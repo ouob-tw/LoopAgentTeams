@@ -23,7 +23,7 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 
 - Write the card in Traditional Chinese and plain words. The title is the question itself. One sentence of context follows.
 - Single choice uses at least two `- A.` items, multiple choice uses `- [ ]` items. Never mix them; `ask` refuses a card without options unless `--free-text` marks a question the user must type, such as an account name. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
-- `--category help --tried TEXT` asks for one action; leave out options and `ask` adds `- A. 已完成`.
+- On a help card, give at least two options that name the outcomes. For example, write `- A. 測試過沒問題` and `- B. 測試過有問題（請寫哪裡）`. For a plain action that only needs a completion signal, leave the options out and pass `--action-only` to get `- A. 已完成`. For a value the user must type, leave the options out and pass `--free-text`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
 - With `L ask`, pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 
@@ -39,6 +39,7 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 | `ticket-confirmation` | Confirming a short-flow ticket and its criteria, ordered by the user or not | Advisors settle it in the user's place |
 | `spec-confirmation` | Confirming a Spec and its consensus version | Same; the vote needs a done spec-review row or `- skip-review:` in the Spec |
 | `requirement` | Trade-offs while discussing requirements | Same |
+| `help` | Ask for hands-on help or its outcome. Pass `--tried TEXT` with the steps already attempted. | User answers |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
 
 Any subject other than `none`, or a card (or Spec consensus) that mentions spending or deleting user data, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel. Two matching votes decide. With three different votes, all three see the previous round’s reasons and vote again, for up to three debate rounds. Any `must_ask` declaration sends the question to the user. A failed or unreadable ballot gets one retry. With one voter unavailable, both remaining votes must agree. If there is still no majority, the user sees the advisors’ reasons.

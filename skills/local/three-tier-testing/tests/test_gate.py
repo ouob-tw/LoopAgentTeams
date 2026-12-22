@@ -901,6 +901,46 @@ class RemoteMixin:
         path.chmod(0o755)
 
 
+class RemoteWatchdogTests(unittest.TestCase):
+    def test_missing_heartbeat_keeps_the_last_valid_timestamp(self):
+        with tempfile.TemporaryDirectory(prefix='suite-gate-heartbeat-') as directory:
+            root = Path(directory)
+            job = root / 'job'
+            clock = root / 'clock'
+            clock.write_text('100\n')
+            for stream in ('out', 'err'):
+                job.with_suffix(f'.{stream}').touch()
+            job.with_suffix('.wpid').touch()
+            job.with_suffix('.run').write_text('exec sleep 30\n')
+            date = root / 'date'
+            date.write_text(f'#!/bin/sh\nexec /bin/cat {shlex.quote(str(clock))}\n')
+            date.chmod(0o755)
+            cat = root / 'cat'
+            # A heartbeat at 109 keeps the job alive through failed reads at 109–114.
+            # Once the clock reaches 120, the watchdog must still enforce the 10-second limit.
+            cat.write_text(f'''#!/bin/sh
+clock={shlex.quote(str(clock))}
+case "$1" in
+    *.alive)
+        case "$(/bin/cat "$clock")" in
+            100) echo 109 > "$clock"; echo 109 ;;
+            109) echo 112 > "$clock" ;;
+            112) echo 114 > "$clock"; exit 1 ;;
+            114) echo 120 > "$clock"; echo malformed ;;
+            120) exit 1 ;;
+        esac
+        ;;
+    *) exec /bin/cat "$@" ;;
+esac
+''')
+            cat.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            result = subprocess.run(['/bin/sh', '-s', str(job), '40', '40', '10', '0'],
+                                    input=gate.REMOTE_WATCHDOG, text=True, env=env,
+                                    capture_output=True, timeout=12, check=True)
+            self.assertEqual(job.with_suffix('.result').read_text(), 'lost 20\n', result.stderr)
+
+
 class ContainerOffloadTests(RemoteMixin, GateCase):
     def setUp(self):
         super().setUp()
@@ -1353,8 +1393,10 @@ else:
         self.assertEqual(run[:3], ['run', '--rm', '--init'])
         for option, value in {
             '--user': f'{os.getuid()}:{os.getgid()}', '--env': 'HOME=/tmp/suite-gate-home',
-            '--tmpfs': '/tmp', '--cap-drop': 'ALL', '--security-opt': 'no-new-privileges',
-            '--pids-limit': '512', '--network': 'bridge', '--workdir': '/work',
+            '--tmpfs': '/tmp:exec,nosuid,nodev', '--cap-drop': 'ALL',
+            '--security-opt': 'no-new-privileges', '--pids-limit': '2048',
+            '--ulimit': 'core=0:0',
+            '--network': 'bridge', '--workdir': '/work',
         }.items():
             self.assertEqual(run[run.index(option) + 1], value)
         self.assertIn('--memory=17179869184', run)
@@ -1439,6 +1481,18 @@ else:
     def test_reconnecting_gate_removes_only_the_unconfirmed_container(self):
         self.brake_here(remote_lost_seconds=2, remote_heartbeat_seconds=0.15,
                         remote_retry_seconds=0.1)
+        # The fake SSH client checks "down" at connect time. Close existing
+        # followers too so the simulated disconnect stops their heartbeats.
+        self.host_tool('s3', 'tail', '''for output do :; done
+for arg do
+    case "$arg" in
+        --pid=*)
+            [ -f "${output%.*}.container" ] || break
+            while [ ! -f "$HOME/../down" ]; do sleep 0.05; done
+            exit 0 ;;
+    esac
+done
+exec /usr/bin/tail "$@"''')
         proc = self.start('run', '--', 'sleep 30')
         self.wait_until(lambda: any(c[0] == 'run' for c in self.docker_calls()))
         [run] = [c for c in self.docker_calls() if c[0] == 'run']

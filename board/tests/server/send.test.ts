@@ -2,8 +2,8 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SendResponse, SentMessage } from '../../src/lib/board/messages.ts';
-import { morariPass, NODE, startFixture, type Fixture } from '../harness.ts';
+import { CLOSED_REASON, type SendResponse, type SentMessage } from '../../src/lib/board/messages.ts';
+import { morariPass, named, NODE, startFixture, type Fixture } from '../harness.ts';
 
 // The fake input command's plan and call log live outside the fixture directory, because the
 // command line has to be known before the fixture creates its own.
@@ -385,5 +385,46 @@ test('an unpaired browser can neither send nor read the sent log', async () => {
 
 	expect(post.status).toBe(401);
 	expect(get.status).toBe(401);
+	expect(calls()).toEqual([]);
+});
+
+// A delivered controller (LAT ended, still bound, #985) is sent to (#1006): typed into while its
+// client runs, and told it is closed (the page then brings it back) once it is gone.
+for (const client of ['claude', 'codex', 'agy'] as const) {
+	test(`a delivered ${client} controller still running is typed into, and stays delivered`, async () => {
+		const luna = fixture.bound('alpha', 'luna', { client, session_status: 'inactive' });
+		fixture.list([luna]);
+		fixture.setHcom({ agents: [{ name: 'vezi', session_id: luna.session_id }] });
+
+		const { status, body } = await send(luna.session_id, '再改一下');
+
+		expect(body.reason).toBeNull();
+		expect(status).toBe(200);
+		expect(calls()).toEqual([['vezi', '再改一下', '--enter']]);
+		expect(named(await fixture.refresh(cookie), 'luna')?.status).toBe('delivered');
+	});
+
+	test(`a delivered ${client} controller with its client gone is answered as closed, typing nothing`, async () => {
+		const luna = fixture.bound('alpha', 'luna', { client, session_status: 'inactive' });
+		fixture.list([luna]);
+		fixture.setHcom({ agents: [] });
+		await fixture.refresh(cookie);
+
+		const { status, body } = await send(luna.session_id, '再改一下');
+
+		expect(status).toBe(409);
+		expect(body.reason).toBe(CLOSED_REASON);
+		expect(calls()).toEqual([]);
+	});
+}
+
+test('a delivered controller hcom does not list is not typed into by its old name', async () => {
+	const luna = fixture.bound('alpha', 'luna', { session_status: 'inactive' });
+	fixture.list([luna]);
+	fixture.setHcom({ listFail: { exit: 1, stderr: 'database is locked' } });
+
+	const { body } = await send(luna.session_id, '再改一下');
+
+	expect(body.reason).toContain('無法確認主控現在的 HCOM 名稱');
 	expect(calls()).toEqual([]);
 });

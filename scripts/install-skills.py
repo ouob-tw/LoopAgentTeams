@@ -2,10 +2,9 @@
 """Install this repo's skills globally for Claude Code and Codex, but only skills whose
 current content passed their full suite.
 
-A skill folder that holds a registered full suite (`full_suites` in `.suite-gate.json`)
-needs a reusable pass in the suite gate's ledger whose run saw the same folder content as
-the work tree now; otherwise nothing is installed and the missing suites are listed with
-the gate command that runs them. Skills without a full suite are installed as they are.
+A skill folder that holds registered full suites (`full_suites` in `.suite-gate.json`)
+needs a reusable pass for every suite on its current scope. The suite scopes must cover
+the skill folder. Skills without a full suite are installed as they are.
 bunx reads a snapshot of the checked content, so a change made meanwhile is not installed.
 A SKILL.md whose frontmatter has an unquoted value holding `: ` is refused before bunx runs,
 since bunx skips such a skill and still exits 0. After bunx, every chosen skill must sit in
@@ -171,17 +170,23 @@ def main(argv=None):
               'current content:', file=sys.stderr)
         suites = []
         for name, suite, result in lacking:
+            if suite is None:
+                print(f'  {name}: registered full-suite scopes do not cover every file in '
+                      f'{skills[name]}', file=sys.stderr)
+                continue
             why = 'the latest run of this content failed' if result == 'failed' \
                 else 'no run of this content'
             print(f"  {name}: {suite['cwd']}: {suite['command']} ({why})", file=sys.stderr)
             if suite['cwd'] not in suites:
                 suites.append(suite['cwd'])
+        if not suites:
+            return 1
         # The snapshot form tests HEAD in a clean checkout, so another agent merging into
         # this work tree mid-run cannot void the record; it is filed under the same
         # content tree, directory and command that the check above reads.
         command = shlex.join(['uv', 'run', '--no-project', 'python', str(gate.SCRIPT), 'run',
                               '--registered', *suites, '--purpose', 'release'])
-        folders = sorted({skills[name] for name, _, _ in lacking})
+        folders = sorted({skills[name] for name, suite, _ in lacking if suite is not None})
         # The snapshot is HEAD's content, the check above is the work tree's.
         uncommitted = [folder for folder, work, head in zip(
             folders, gate.subtrees(ROOT, [f'{tree}:{f}' for f in folders]),

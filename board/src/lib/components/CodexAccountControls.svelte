@@ -18,13 +18,35 @@
 	/** null: the state is not known, so neither on nor off is shown. */
 	const cpaOn = $derived(account.state?.kind === 'disabled' ? false : !account.state || account.state.kind === 'unknown' ? null : true);
 
-	/** What CPA read back after a saved change, shown until a reading agrees (or a newer one disagrees for good). */
+	/** What CPA read back after a saved change, shown until two readings in a row agree with it, or SAVED_MS passes.
+	 *  The board reads CPA every second, so a reading taken before the change can reach the page after the one
+	 *  that already has it; one agreeing reading must not end this, or the stale one would flip the switch back
+	 *  for a second (#999). A reading that disagrees starts the count again and is not shown meanwhile. */
 	let saved = $state<{ weight?: number | null; enabled?: boolean | null; until: number } | null>(null);
 	const SAVED_MS = 30_000;
+	const AGREEING = 2;
+	/** Not reactive: the reading on the page when the answer came, the last one counted, and how many agreed in a row. */
+	let savedFrom: QuotaAccount | null = null;
+	let counted: QuotaAccount | null = null;
+	let agreeing = 0;
+	// Readings that keep disagreeing (or that do not change at all) end it too: judged on the clock every second.
+	$effect(() => {
+		if (!saved) return;
+		const limit = saved.until;
+		const timer = setInterval(() => {
+			if (Date.now() > limit) saved = null;
+		}, 1000);
+		return () => clearInterval(timer);
+	});
 	$effect(() => {
 		if (!saved) return;
 		const agrees = (saved.weight === undefined || saved.weight === cpaWeight) && (saved.enabled === undefined || saved.enabled === cpaOn);
-		if (agrees || now > saved.until) saved = null;
+		if (account !== savedFrom && account !== counted) {
+			counted = account;
+			agreeing = agrees ? agreeing + 1 : 0;
+		}
+		// `now` is the tab's clock, which moves every 30 s: the limit is judged on the clock itself, at each reading.
+		if (agreeing >= AGREEING || Date.now() > saved.until) saved = null;
 	});
 	const weight = $derived(saved?.weight !== undefined ? saved.weight : cpaWeight);
 	const on = $derived(saved?.enabled !== undefined ? saved.enabled : cpaOn);
@@ -89,6 +111,10 @@
 		// Saved or not, the typed weight gives way: to what CPA read back, or to CPA's own state.
 		if ('weight' in change) draft = null;
 		if (answer.code === 'ok') saved = { ...('weight' in change ? { weight: answer.weight } : { enabled: answer.enabled }), until: Date.now() + SAVED_MS };
+		savedFrom = account;
+		counted = null;
+		agreeing = 0;
+
 	}
 
 	async function saveReserve() {

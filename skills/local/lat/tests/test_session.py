@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -589,8 +590,11 @@ cat body
 
     def test_help_and_spec_from_ask_through_stop(self):
         self.cli('activate')
-        def ask(*args, card='## 請確認\n\n- A. 已完成'):
-            return subprocess.run([sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args],
+        def ask(*args, card='## 請確認'):
+            command = [sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args]
+            if args and args[0] == 'help':
+                command.append('--action-only')
+            return subprocess.run(command,
                                   env=self.env, cwd=self.home, text=True, capture_output=True, input=card)
         self.assertIn('--tried', ask('help').stderr)
         self.assertIn('DECIDE: D1 r1', ask('help', '--tried', '已檢查').stdout)
@@ -607,6 +611,37 @@ cat body
         self.assertIn('DECIDE: D2 r1', ask('spec-confirmation', '--spec', spec, card=confirm).stdout)
         self.blocked('共識 v2\nDECIDE: D2 r1')
         self.assertEqual(self.stop('共識 v3\nDECIDE: D2 r1'), '')
+
+    def test_stop_help_commands_publish_cards(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        wait = self.state / 'watch/waits/codex-session1.json'
+        wait.parent.mkdir(parents=True, exist_ok=True)
+        wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
+        env, key, fake, _ = self.setup_decision_hook(self.home)
+        self.env.update(env)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":0.9}}}')
+        cases = (('請你登入\nNO REPLY: 請登入', '--action-only', '## 請登入', 'A 已完成'),
+                 ('請你試用\nDONE: 已準備', None,
+                  '## 頁面打得開嗎？\n\n- A. 打得開\n- B. 打不開', 'A 打得開 / B 打不開'),
+                 ('請提供帳號\nDONE: 已檢查', '--free-text', '## 帳號叫什麼？', '自由作答'))
+        for number, (message, mode, card, options) in enumerate(cases, 1):
+            with self.subTest(mode=mode):
+                held = json.loads(self.stop(message))
+                self.assertEqual(held['decision'], 'block')
+                command = re.search(r'L ask \((--category \w+ --tried) TEXT.*?\)', held['reason'])
+                self.assertIsNotNone(command, held['reason'])
+                argv = [sys.executable, CLI, 'ask', '--subject', 'spend', *command[1].split(), '已檢查']
+                if mode:
+                    self.assertIn(mode, command[0])
+                    argv.append(mode)
+                result = subprocess.run(argv, env=self.env, cwd=self.home, input=card, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'DECIDE: D{number} r1', result.stdout)
+                decision = (self.home / f'.lat/decisions/D{number}.md').read_text()
+                self.assertIn(f'- options: {options}\n', decision)
 
 class Skill(unittest.TestCase):
     def test_offline_character_budget(self):

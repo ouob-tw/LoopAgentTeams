@@ -76,7 +76,12 @@ const WARNINGS = `(() => {
 })()`;
 /** The page with the 終端分頁 open and direct operation started. */
 async function operate() {
-	browser = await launchChrome({ scripts: [WARNINGS], screen: `document.querySelector('.detail')?.innerText ?? ''`, args: [MOUSE] });
+	browser = await launchChrome({
+		scripts: [WARNINGS],
+		screen: `document.querySelector('.detail')?.innerText ?? ''`,
+		args: [MOUSE],
+		env: { ...process.env, FONTCONFIG_FILE: process.env.LAT_SCREEN_TEST_FONTCONFIG ?? process.env.FONTCONFIG_FILE }
+	});
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });

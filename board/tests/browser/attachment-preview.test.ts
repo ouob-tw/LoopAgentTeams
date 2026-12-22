@@ -1,6 +1,6 @@
 // Attached files previewed in a real browser, in the sent log and in the conversation: Markdown laid
 // out and any other text as it is, inside a window over the page; an image at full size in the same
-// window; a PDF in a tab of its own, in Chrome's viewer; anything else still downloads. Nothing in a
+// window; anything else still downloads. Nothing in a
 // file runs, a long text shows its first 200KB only, and the window closes by Esc, a click around it
 // or 關閉, leaving the page where it was.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { deflateSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { withAttachments } from '../../src/lib/board/attachments.ts';
 import { NODE, startFixture, type Fixture } from '../harness.ts';
-import { launchChrome, startChrome, Tab, type Browser } from '../browser.ts';
+import { launchChrome, Tab, type Browser } from '../browser.ts';
 
 /** A 1×1 PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -40,28 +40,6 @@ function crc32(bytes: Buffer): number {
 		for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
 	}
 	return ~crc >>> 0;
-}
-
-/** A one-page PDF that says PREVIEW PDF. */
-function pdf(): Buffer {
-	const text = 'BT /F1 24 Tf 40 60 Td (PREVIEW PDF) Tj ET';
-	const objects = [
-		'<< /Type /Catalog /Pages 2 0 R >>',
-		'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-		'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
-		`<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
-		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
-	];
-	let out = '%PDF-1.4\n';
-	const offsets = objects.map((object, index) => {
-		const offset = out.length;
-		out += `${index + 1} 0 obj\n${object}\nendobj\n`;
-		return offset;
-	});
-	const xref = out.length;
-	out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
-	out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-	return Buffer.from(out);
 }
 
 // Probes: each would set window.pwned if it ever ran.
@@ -123,7 +101,6 @@ beforeAll(async () => {
 		[WIDE_TAIL]: '<p>畫面</p>\n',
 		[SHORT_WIDE]: '<p>畫面</p>\n',
 		[SIX_WIDE]: '<p>畫面</p>\n',
-		'report.pdf': pdf(),
 		'letter.docx': 'not really a word file',
 		'bundle.zip': 'PK not really a zip',
 		'vanish.txt': 'soon gone',
@@ -416,64 +393,6 @@ test('at 390px the window fills the screen and nothing scrolls sideways', async 
 		expect(layout).toMatchObject({ width: 390, height: layout.tall, left: 0, top: 0, page: 390, buttons: true, sideways: [] });
 		expect(layout.content).toBeLessThanOrEqual(layout.contentWidth);
 		await tab.eval(`document.querySelector('${DIALOG}').close()`);
-	}
-}, 60_000);
-
-/**
- * Chrome as the user runs it, with its process sandbox on: the PDF viewer draws nothing in a Chrome
- * started with --no-sandbox, as the other browser tests start it.
- */
-async function sandboxedChrome(): Promise<{ debugPort: number; tab: Tab; close: () => void }> {
-	const { chrome, profile, end: close } = startChrome(['--headless=new', '--no-first-run']);
-	try {
-		const file = join(profile, 'DevToolsActivePort');
-		const deadline = Date.now() + 10_000;
-		while (!(existsSync(file) && readFileSync(file, 'utf8').includes('\n'))) {
-			if (Date.now() > deadline || chrome.exitCode !== null) throw new Error('Chrome with its sandbox did not start');
-			await Bun.sleep(50);
-		}
-		const debugPort = Number(readFileSync(file, 'utf8').split('\n')[0]);
-		return { debugPort, tab: await Tab.open(debugPort), close };
-	} catch (error) {
-		close();
-		throw error;
-	}
-}
-
-test('a PDF opens in a new tab and Chrome’s viewer shows its page', async () => {
-	const chrome = await sandboxedChrome();
-	try {
-		tab = chrome.tab;
-		const [name, value] = cookie.split('=');
-		await tab.send('Network.setCookie', { name, value, url: fixture.url });
-		await tab.navigate(`${fixture.url}/?controller=${session}`);
-		await showSent();
-		await tab.until(`!!${entry('sent', 'report.pdf')}?.querySelector('a.file[target="_blank"]')`, 'the PDF link');
-		// A click of the user's: a page's own click() opens no tab.
-		await tab.eval(`${entry('sent', 'report.pdf')}.querySelector('a.file').id = 'pdf-link'`);
-		await tab.eval(`document.querySelector('#pdf-link').scrollIntoView({ block: 'center' })`);
-		await tab.pointerClick('#pdf-link');
-		const url = `${fixture.url}/api/uploads/file?path=${encodeURIComponent(paths['report.pdf'])}`;
-		const targets = () => fetch(`http://127.0.0.1:${chrome.debugPort}/json/list`).then((response) => response.json() as Promise<{ type: string; url: string; webSocketDebuggerUrl: string }[]>);
-		let state = '';
-		const deadline = Date.now() + 20_000;
-		while (state !== 'success' && Date.now() < deadline) {
-			await Bun.sleep(250);
-			const list = await targets();
-			// Chrome's viewer: a `webview` target in branded Chrome, an `iframe` one in Chrome for Testing.
-			const viewer = list.find((target) => ['webview', 'iframe'].includes(target.type) && target.url.startsWith('chrome-extension://'));
-			if (!list.some((target) => target.type === 'page' && target.url === url) || !viewer) continue;
-			const socket = new WebSocket(viewer.webSocketDebuggerUrl);
-			await new Promise((resolve) => socket.addEventListener('open', resolve, { once: true }));
-			const inside = new Tab(socket);
-			state = await inside.eval<string>(`document.querySelector('pdf-viewer')?.loadState_ ?? ''`).catch(() => '');
-			inside.close();
-		}
-		// The board's own tab is still the board.
-		expect(await tab.eval<boolean>(`!!document.querySelector('#tab-sent')`)).toBe(true);
-		expect(state, JSON.stringify((await targets()).map((target) => [target.type, target.url]))).toBe('success');
-	} finally {
-		chrome.close();
 	}
 }, 60_000);
 

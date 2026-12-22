@@ -2,7 +2,7 @@
 // submitted, the way the stall watcher nudges an agent. Never an HCOM message, so the controller
 // treats it as the user typing in that tab. One attempt, no retry, no other channel. A controller
 // whose HCOM link is paused is typed into through Herdr instead, as an agent hcom does not reach.
-// One closed for its event task gets nothing (`event-wait.ts`).
+// One closed for its event task gets nothing (`event-wait.ts`). A delivered controller (its LAT ended) is sent to like any other: its conversation is still there, and sending does not activate LAT again.
 import { randomUUID } from 'node:crypto';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON, type SendResponse, type SentMessage } from '../board/messages.ts';
@@ -108,12 +108,16 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 	let hcomName = binding?.hcom_name ?? '';
 	// An unbound controller gets nothing typed, so its text only reaches the log as typed.
 	const text = forClient(binding?.client ?? '', typedText(rawText));
+	// A delivered controller hcom does not list: the board's last read may still have it running, so
+	// read again, or it would not be told closed (and brought back).
+	const delivered = binding?.session_status === 'inactive';
+	if (delivered && list.ok && !findAgent(list.agents, controllerId, [])) await board.refresh();
 
 	let status = 409;
 	let reason: string | null;
 	if (!registry.ok) {
 		reason = `無法確認主控是否仍啟用，沒有送出：${registry.reason}`;
-	} else if (!binding || binding.session_status === 'inactive') {
+	} else if (!binding) {
 		// The pages may still show it as running; the re-read also tells them otherwise.
 		const known = (await board.refresh()).controllers.find((candidate) => candidate.id === controllerId);
 		hcomName = known?.hcomName ?? '';
@@ -140,11 +144,13 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		const waits = eventRecordNow(board, controllerId) !== null;
 		const now = waits ? await listAgents(board.config) : list;
 		const listed = now.ok ? findAgent(now.agents, controllerId, [])?.name : undefined;
+		// A delivered controller is typed into only under the name its session is listed by now: its bound one may be another agent's.
 		const known =
 			waits && !now.ok
 				? (await board.sources()).agents.find((agent) => agent.id === controllerId)?.hcomName || (list.ok ? findAgent(list.agents, controllerId, [])?.name : undefined)
 				: listed;
 		if (waits && now.ok && !listed) reason = EVENT_WAIT_REASON;
+		else if (delivered && !listed) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.ok ? 'hcom 的清單上沒有它' : now.reason}`;
 		else if (waits && !now.ok && !known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.reason}`;
 		else {
 			hcomName = known || hcomName;

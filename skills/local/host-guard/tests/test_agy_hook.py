@@ -293,6 +293,8 @@ class InstallTests(Case):
         lat = config['lat-session']
         self.assertEqual(set(lat), {'PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop'})
         self.assertTrue(lat['Stop'][0]['command'].endswith('session hook --client agy'))
+        question, = [group for group in lat['PostToolUse'] if group['matcher'] == '^ask_question$']
+        self.assertTrue(question['hooks'][0]['command'].endswith('session hook --client agy'))
         self.assertNotIn('dockerignore-env', config)  # absent from this HOME
         self.assertIn('No changes', self.cli('install').stdout)
         self.assertEqual(len(self.backups()), 1)
