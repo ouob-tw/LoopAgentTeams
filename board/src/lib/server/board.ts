@@ -652,6 +652,10 @@ function createBoard(): Board {
 		// Pausing and the sent log took time too: the newest lists as of now go into the roster.
 		const rosterNow = () => agentRoster.update(newer(herdrAgents, listedAt, newest.herdr), newer(agents, listedAt, newest.agents), new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 		const allAgents = rosterNow();
+		// Those gone by now are in this read's 已關閉 section: no poll reads again for them. One that goes
+		// while the section is worked out below is left to the poll that sees it.
+		const herdrNow = newer(herdrAgents, listedAt, newest.herdr);
+		if (herdrNow.ok) departures(allAgents.agents, herdrNow.agents);
 		settleAsks(config, allAgents.agents);
 		lastAsks = readAsks(config.asksDir, { executionWaitMs: config.askExecutionWaitMs });
 		lastShareRequests = openRequests(config);
@@ -674,9 +678,6 @@ function createBoard(): Board {
 		});
 		// Closing took time too: the statuses as of now, with no await before they are published.
 		const finalAgents = rosterNow();
-		// Those gone by now are this read's: no poll reads again for them.
-		const herdrNow = newer(herdrAgents, listedAt, newest.herdr);
-		if (herdrNow.ok) departures(finalAgents.agents, herdrNow.agents);
 		// Those there when the lists were asked for too: one gone since is a controller the lists may not have back yet.
 		const aways = new Map([...awaysBefore, ...automation.aways()]);
 		awaysRead = JSON.stringify([...aways]);

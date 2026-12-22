@@ -111,6 +111,8 @@ test('an agent leaves Herdr’s list once; one that only lost its session ID has
 	const [inA, inB] = [listed('s-a', 'p-a'), listed('s-b', 'p-b')];
 	expect(departures([a, b], [inA, inB])).toBe('none');
 	expect(departures([b], [listed(null, 'p-a'), inB])).toBe('none');
+	now = 5_000;
+	expect(departures([b], [listed(null, 'p-a'), inB])).toBe('none');
 	// Its pane goes too: now it left, and once only.
 	expect(departures([b], [inB])).toBe('left');
 	expect(departures([b], [inB])).toBe('none');
@@ -128,3 +130,28 @@ test('an agent leaves Herdr’s list once; one that only lost its session ID has
 	now = 200_000;
 	expect(departures([agent('s-c', 'p-a')], [listed('s-c', 'p-a')])).toBe('left');
 });
+
+test('a pane that stays without a session for a few polls runs another client: its agent has left, once', () => {
+	let now = 0;
+	const departures = createDepartures(() => now);
+	const a = { id: 's-a', inHerdr: true, herdr: { pane: 'p-a' } } as Agent;
+	const with_ = [{ sessionId: 's-a', pane: 'p-a' } as HerdrAgent];
+	const without = [{ sessionId: null, pane: 'p-a' } as HerdrAgent];
+	const at = (time: number, agents: Agent[], herdr: HerdrAgent[]) => ((now = time), departures(agents, herdr));
+	expect(at(0, [a], with_)).toBe('none');
+	expect(at(2_000, [], without)).toBe('none');
+	expect(at(4_000, [], without)).toBe('none');
+	// Back in between, so the time starts anew.
+	expect(at(6_000, [a], with_)).toBe('none');
+	expect(at(8_000, [], without)).toBe('none');
+	expect(at(13_900, [], without)).toBe('none');
+	expect(at(14_000, [], without)).toBe('left');
+	expect(at(16_000, [], without)).toBe('none');
+});
+
+test('an agent that goes while a full read works out the closed ones is read for once more', async () => {
+	const run = Bun.spawn([process.execPath, join(import.meta.dir, '../departure-race.ts')], { stdout: 'pipe', stderr: 'pipe' });
+	const [output, errors, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+	expect({ code, errors }).toEqual({ code: 0, errors: '' });
+	expect(output).toContain('read once more');
+}, 20_000);
