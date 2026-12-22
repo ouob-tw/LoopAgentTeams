@@ -32,6 +32,9 @@ class MassResumeTests(unittest.TestCase):
         self.running = []
         self.resume_failures = []
         self.move_failures = []
+        self.starts_during_stop_check = {}
+        self.bindings_text = None
+        self.config_dir = self.root
         for tool in ('hcom', 'herdr'):
             fake = self.root / tool
             fake.write_text(f'#!{sys.executable}\n' + r'''
@@ -49,29 +52,42 @@ if tool == 'hcom':
     assert args[-2:] == ['--name', 'operator'], args
     args = args[:-2]
     if args[:5] == ['events', '--type', 'life', '--action', 'stopped']:
-        assert '--full' in args, args
+        assert args[:6] == ['events', '--type', 'life', '--action', 'stopped', '--full'], args
         events = fixture['events']
-        if '--after' in args:
-            start = args[args.index('--after') + 1]
-            end = args[args.index('--before') + 1]
+        if len(args) == 12 and args[6:12:2] == ['--after', '--before', '--last']:
+            start, end, count = args[7:12:2]
+            assert all(re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}', value)
+                       for value in (start, end)), args
+            assert count.isascii() and count.isdecimal() and int(count) > 0, args
             events = [row for row in events if start <= row['ts'] < end]
-        if '--sql' in args:
-            query = args[args.index('--sql') + 1]
-            match = re.fullmatch(r"instance = '([A-Za-z0-9_-]+)'", query)
-            assert match, query
+            limit = int(count)
+        elif len(args) == 10 and args[6] == '--sql' and args[8:] == ['--last', '1']:
+            match = re.fullmatch(r"instance = '([A-Za-z0-9_-]+)'", args[7])
+            assert match, args
             events = [row for row in events if row['instance'] == match[1]]
-        limit = int(args[args.index('--last') + 1]) if '--last' in args else 20
+            limit = 1
+            if row := fixture['starts_during_stop_check'].pop(match[1], None):
+                fixture['running'].append(row)
+                Path('fixture.json').write_text(json.dumps(fixture))
+        else:
+            raise AssertionError(args)
         for row in sorted(events, key=lambda event: event['id'])[-limit:]:
             print(json.dumps(row))
     elif args == ['list', '--json']:
         print(json.dumps(fixture['running']))
     elif len(args) == 3 and args[0] == 'r' and args[2] == '--go':
+        if any(row.get('base_name', row['name']) == args[1] for row in fixture['running']):
+            print('Agent is still running', file=sys.stderr)
+            sys.exit(1)
         if args[1] in fixture['resume_failures']:
             print('resume error', file=sys.stderr)
             sys.exit(1)
         row = max((row for row in fixture['events'] if row['instance'] == args[1]),
                   key=lambda event: event['id'])
         snapshot = row['data']['snapshot']
+        if not snapshot.get('session_id'):
+            print('Agent has no session ID', file=sys.stderr)
+            sys.exit(1)
         name = f"{snapshot['tag']}-{args[1]}" if snapshot['tag'] else args[1]
         fixture['running'].append({
             'name': name, 'base_name': args[1], 'session_id': snapshot['session_id'],
@@ -79,6 +95,8 @@ if tool == 'hcom':
         Path('fixture.json').write_text(json.dumps(fixture))
     else:
         raise AssertionError(args)
+elif args == ['plugin', 'config-dir', 'lat.panel']:
+    print(fixture['config_dir'])
 elif args[:2] == ['pane', 'move']:
     assert len(args) == 6 and args[3] == '--workspace' and args[-1] == '--new-tab', args
     if args[4] in fixture['move_failures']:
@@ -89,22 +107,27 @@ else:
 ''')
             fake.chmod(0o700)
 
-    def controller(self, name, sid, workspace=None, client='claude'):
+    def controller(self, name, sid, workspace=None, client='claude', **record):
         states = self.root / 'lat2/sessions'
         states.mkdir(parents=True, exist_ok=True)
         (states / f'{client}-{sid}.json').write_text(json.dumps({
             'version': 2, 'client': client, 'session_id': sid, 'agent': name,
-            'workspace': '/projects/controller', 'status': 'active'}))
+            'workspace': '/projects/controller', 'status': 'active', **record}))
         if workspace:
             self.bindings[sid] = {'session_id': sid, 'hcom_name': name, 'client': client,
                                   'workspace': '/projects/controller',
                                   'herdr_workspace': workspace, 'herdr_pane': 'old:pane'}
 
     def cli(self, *args, code=0, start=START, end=END):
-        (self.root / 'bindings.json').write_text(json.dumps({
-            'version': 2, 'bindings': self.bindings}))
+        self.config_dir.mkdir(exist_ok=True)
+        binding_path = self.config_dir / 'bindings.json'
+        if not binding_path.is_dir():
+            binding_path.write_text(self.bindings_text if self.bindings_text is not None else
+                                    json.dumps({'version': 2, 'bindings': self.bindings}))
         (self.root / 'fixture.json').write_text(json.dumps({
             'events': self.events, 'running': self.running,
+            'starts_during_stop_check': self.starts_during_stop_check,
+            'config_dir': str(self.config_dir),
             'resume_failures': self.resume_failures, 'move_failures': self.move_failures}))
         result = subprocess.run([sys.executable, str(SCRIPT), '--from', start, '--to', end, *args],
                                 env=self.env, cwd=self.root, text=True, capture_output=True, timeout=10)
@@ -188,9 +211,75 @@ else:
                             transcript_path=f'/home/u/.gemini/antigravity-cli/brain/{SID}'
                                             '/.system_generated/logs/transcript_full.jsonl')]
 
+        for args in ((), ('--resume',)):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertIn('kelova\twork-agy\t2026-12-21T18:45:42.025000Z', result.stdout)
+                self.assertIn('manual resume needed', result.stdout)
+        self.assertFalse(any(call[1] in ('r', 'pane') for call in self.calls()))
+
+    def test_controller_that_starts_during_stop_check_is_skipped(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID)]
+        self.starts_during_stop_check['takolu'] = {
+            'name': 'takolu', 'base_name': 'takolu', 'session_id': SID}
+
+        result = self.cli('--resume')
+
+        self.assertIn('takolu: skipped (already running)', result.stdout)
+        self.assertFalse(any(call[1] in ('r', 'pane') for call in self.calls()))
+
+    def test_intentionally_retired_controllers_are_listed_and_skipped(self):
+        self.controller('previous', 'handover-sid', status='inactive', successor='next')
+        self.controller('closed', 'closed-sid', status='inactive', force_reason='user-close')
+        self.controller('deactivated', 'deactivated-sid', status='inactive', force_reason=None)
+        self.events = [stop(1, 'previous', 'handover-sid'), stop(2, 'closed', 'closed-sid'),
+                       stop(3, 'deactivated', 'deactivated-sid')]
+
+        for args in ((), ('--resume',)):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                for name, reason in [('previous', 'LAT handover'), ('closed', 'LAT session closed'),
+                                     ('deactivated', 'LAT session deactivated')]:
+                    self.assertIn(f'{name}\tunknown\t2026-12-21T18:45:42.025000Z\texit:other'
+                                  f'\tskipped ({reason})', result.stdout)
+        self.assertFalse(any(call[1] in ('r', 'pane') for call in self.calls()))
+
+    def test_optional_config_discovery_uses_herdr_for_a_custom_directory(self):
+        self.env.pop('HERDR_PLUGIN_CONFIG_DIR')
+        self.config_dir = self.root / 'custom'
+        self.controller('takolu', SID, 'work-custom')
+        self.events = [stop(1, 'takolu', SID)]
+
         result = self.cli()
 
-        self.assertIn('kelova\twork-agy\t2026-12-21T18:45:42.025000Z', result.stdout)
+        self.assertIn('takolu\twork-custom\t', result.stdout)
+        self.assertIn(['herdr', 'plugin', 'config-dir', 'lat.panel'], self.calls())
+
+    def test_invalid_or_unreadable_bindings_file_warns_and_recovers(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID)]
+        for broken in ('invalid JSON', '[]', '{"version": 2, "bindings": null}', None):
+            with self.subTest(broken=broken):
+                self.bindings_text = broken
+                if broken is None:
+                    (self.root / 'bindings.json').rename(self.root / 'invalid-bindings')
+                    (self.root / 'bindings.json').mkdir()
+                result = self.cli('--resume')
+                self.assertIn('Warning: cannot read Herdr workspace bindings', result.stderr)
+                self.assertIn('takolu: resumed (original workspace unknown)', result.stdout)
+
+    def test_invalid_binding_entry_does_not_hide_sibling_workspaces(self):
+        self.controller('takolu', SID)
+        self.bindings[SID] = None
+        self.controller('other', 'other-sid', 'work-b')
+        self.events = [stop(1, 'takolu', SID), stop(2, 'other', 'other-sid')]
+
+        result = self.cli('--resume')
+
+        self.assertIn('Warning: invalid Herdr workspace binding for takolu', result.stderr)
+        self.assertIn('takolu: resumed (original workspace unknown)', result.stdout)
+        self.assertIn('other: resumed and moved to work-b', result.stdout)
 
     def test_invalid_window_never_calls_hcom(self):
         self.cli('--resume', code=2, start='2026-12-21T18:45:42')
