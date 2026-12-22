@@ -4,9 +4,9 @@ import { expect, test } from 'bun:test';
 import { effortShort, modelShort, shownSettings } from '../../src/lib/board/models.ts';
 
 test('models are shortened like the status line; other ids stay as they are', () => {
-	expect(modelShort('claude-opus-5-6')).toBe('Opus 5.5');
+	expect(modelShort('claude-opus-5-6')).toBe('Opus 5.6');
 	expect(modelShort('claude-fable-5-2')).toBe('Fable 5.2');
-	expect(modelShort('claude-opus-5-6[1m]')).toBe('Opus 5.5');
+	expect(modelShort('claude-opus-5-6[1m]')).toBe('Opus 5.6');
 	expect(modelShort('claude-sonnet-4-5-20250929')).toBe('Sonnet 4.5');
 	expect(modelShort('gpt-6.1-sol')).toBe('GPT-6.1 Sol');
 	expect(modelShort('gpt-6-astra')).toBe('GPT-6 Astra');

@@ -253,5 +253,5 @@ test.skipIf(!CHROME)("the command line's label shows a new controller's settings
 	);
 	fixture.report(luna.session_id, { tag: 'HELP', summary: '第一回合開始了', hcom_name: 'luna', workspace: own });
 	await fixture.refresh(cookie);
-	await until(`${parts} === '["Opus 5.5","H"]'`);
+	await until(`${parts} === '["Opus 5.6","H"]'`);
 }, 30_000);
