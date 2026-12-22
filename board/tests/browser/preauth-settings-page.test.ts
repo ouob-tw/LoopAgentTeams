@@ -46,6 +46,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+	for (const browser of browsers.splice(0)) await browser.close();
 	if (fixture) chmodSync(join(fixture.dir, 'board-state'), 0o700);
 	await fixture?.cleanup();
 	if (config) rmSync(config, { recursive: true, force: true });
