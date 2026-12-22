@@ -486,7 +486,7 @@ test.skipIf(!CHROME)("a controller's header does not show a last-report time eve
 // Wide: an effort; a phone: the same conversation with another model.
 for (const { width, kind, value, flags } of [
 	{ width: 1280, kind: '思考強度', value: 'high', flags: ['--effort', 'high'] },
-	{ width: 390, kind: '模型', value: 'claude-sonnet-5-5', flags: ['--model', 'claude-sonnet-5-5'] }
+	{ width: 390, kind: '模型', value: 'claude-sonnet-5-6', flags: ['--model', 'claude-sonnet-5-6'] }
 ]) {
 	test.skipIf(!CHROME)(`${width}px: a closed controller is woken with the wake's options, resuming its conversation, and the wake is in its sent log`, async () => {
 		const text = `醒來 ${width}`;

@@ -15,7 +15,7 @@ let fixture: Fixture;
 let cookie: string;
 let task: AutomationTask;
 const now = Date.now();
-const review = { status: 'fail', client: 'claude', model: 'claude-opus-5-5', effort: 'medium', startedAt: now - 5_000 } as const;
+const review = { status: 'fail', client: 'claude', model: 'claude-opus-5-6', effort: 'medium', startedAt: now - 5_000 } as const;
 
 const send = (path: string, method: string, body?: unknown) =>
 	fixture.fetch(path, { method, cookie, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });

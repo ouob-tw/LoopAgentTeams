@@ -122,7 +122,7 @@ async function propose(agents: AgentDouble[]) {
 		schedule: { type: 'daily' },
 		time: '08:30',
 		limitMinutes: 45,
-		agent: { ...agent.agent, client: 'claude', model: 'claude-sonnet-5-5', unattended: { goal: '修掉過夜出現的錯誤', done: ['測試通過並寫好回報'], scope: { ticket_confirmation: true } } },
+		agent: { ...agent.agent, client: 'claude', model: 'claude-sonnet-5-6', unattended: { goal: '修掉過夜出現的錯誤', done: ['測試通過並寫好回報'], scope: { ticket_confirmation: true } } },
 		review: { enabled: true, checklist: ['每個錯誤都有原因與處理結果'], client: 'codex', model: 'gpt-6.1-sol', effort: 'high' }
 	};
 	const checked = commandTask(zomona.folder, {
@@ -187,7 +187,7 @@ for (const size of SIZES) {
 			'Agent 任務',
 			'每天 08:30（Asia/Taipei）',
 			'45 分鐘',
-			'claude-sonnet-5-5',
+			'claude-sonnet-5-6',
 			'brief.md',
 			'已查證：grp-vasuno（Claude）',
 			'LAT 主控',

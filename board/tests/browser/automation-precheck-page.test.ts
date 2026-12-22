@@ -43,7 +43,7 @@ beforeAll(async () => {
 				time: '02:00',
 				limitMinutes: 120,
 				kind: 'agent',
-				agent: { client: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', folder: work, brief: 'brief.md' },
+				agent: { client: 'claude', model: 'claude-sonnet-5-6', effort: 'medium', folder: work, brief: 'brief.md' },
 				review
 			})
 		).json() as Promise<AutomationTask>;

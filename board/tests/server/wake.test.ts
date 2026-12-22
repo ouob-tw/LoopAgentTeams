@@ -269,13 +269,13 @@ test("a Claude resume keeps the permission mode its record last had, which hcom'
 	// hcom kept arguments without it: the last stop's are the ones it repeats.
 	const later = await ended();
 	recorded(later.id, 'bypassPermissions', ['--dangerously-skip-permissions']);
-	recorded(later.id, 'bypassPermissions', ['--model', 'claude-opus-5-5']);
+	recorded(later.id, 'bypassPermissions', ['--model', 'claude-opus-5-6']);
 	expect(await resumeArgs(later)).toEqual(['--permission-mode', 'bypassPermissions']);
 });
 
 test('a resume adds nothing when the stored arguments give the mode already, or the mode is not known', async () => {
 	const flagged = await ended();
-	recorded(flagged.id, 'bypassPermissions', ['--model', 'claude-opus-5-5', '--dangerously-skip-permissions']);
+	recorded(flagged.id, 'bypassPermissions', ['--model', 'claude-opus-5-6', '--dangerously-skip-permissions']);
 	expect(await resumeArgs(flagged)).toEqual([]);
 
 	const given = await ended();

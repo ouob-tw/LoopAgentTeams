@@ -177,13 +177,13 @@ test('an agent task keeps its fields', async () => {
 	expect(task.agent).toEqual({ client: 'codex', model: 'gpt-6.1-sol', effort: 'medium', folder: work, brief: 'docs/brief.md' });
 	expect(task.command).toBeUndefined();
 	// The checking agent defaults to the other client than the task's own.
-	expect(task.review).toEqual({ enabled: true, checklist: ['PDF 中文與圖片正常', '發票已開立'], client: 'claude', model: 'claude-opus-5-5', effort: 'medium' });
+	expect(task.review).toEqual({ enabled: true, checklist: ['PDF 中文與圖片正常', '發票已開立'], client: 'claude', model: 'claude-opus-5-6', effort: 'medium' });
 });
 
 test('the checking agent\'s client, model and effort are saved as chosen, and checked', async () => {
-	const task = await create(commandTask({ name: '檢查設定', review: { enabled: true, checklist: ['備份檔存在'], client: 'claude', model: 'claude-sonnet-5-5', effort: 'high' } }));
-	expect(task.review).toEqual({ enabled: true, checklist: ['備份檔存在'], client: 'claude', model: 'claude-sonnet-5-5', effort: 'high' });
-	expect((await viewOf(task.id)).task.review.model).toBe('claude-sonnet-5-5');
+	const task = await create(commandTask({ name: '檢查設定', review: { enabled: true, checklist: ['備份檔存在'], client: 'claude', model: 'claude-sonnet-5-6', effort: 'high' } }));
+	expect(task.review).toEqual({ enabled: true, checklist: ['備份檔存在'], client: 'claude', model: 'claude-sonnet-5-6', effort: 'high' });
+	expect((await viewOf(task.id)).task.review.model).toBe('claude-sonnet-5-6');
 	// A command task's checker is Codex unless chosen.
 	expect((await create(commandTask({ name: '檢查預設' }))).review).toMatchObject({ client: 'codex', model: 'gpt-6.1-sol', effort: 'medium' });
 	const wrong = await send('/api/automation', 'POST', commandTask({ review: { enabled: true, checklist: ['x'], client: 'gemini', model: ' ', effort: 'max' } }));

@@ -23,7 +23,7 @@ function statusInput(overrides: Record<string, unknown> = {}) {
 		session_id: 'claude-session-1',
 		transcript_path: '/home/someone/.claude/projects/x/claude-session-1.jsonl',
 		cwd: '/work',
-		model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' },
+		model: { id: 'claude-opus-5-6', display_name: 'Opus 5.5' },
 		workspace: { current_dir: '/work' },
 		context_window: { used_percentage: 42, total_input_tokens: 84000, context_window_size: 200000 },
 		rate_limits: { five_hour: { used_percentage: 37, resets_at: 1792250000 }, seven_day: { used_percentage: 20 } },

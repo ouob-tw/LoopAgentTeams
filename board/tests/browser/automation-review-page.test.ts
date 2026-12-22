@@ -53,7 +53,7 @@ beforeAll(async () => {
 		})
 	).json();
 	// Two runs the checker judged, as the record keeps them: an earlier period passed, this one failed.
-	const review = { client: 'claude', model: 'claude-opus-5-5', effort: 'medium' };
+	const review = { client: 'claude', model: 'claude-opus-5-6', effort: 'medium' };
 	const runs: AutomationRun[] = [
 		{
 			id: passedRun,
