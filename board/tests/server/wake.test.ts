@@ -16,7 +16,7 @@ import {
 	type WakeResponse,
 	type WakeView
 } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, sleep, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-wake-'));
 const commandEnv = {
@@ -462,6 +462,25 @@ test('the board settles an attempt as succeeded by itself once the session shows
 	expect((await wakes(target.id))[0]).toMatchObject({ id: target.first.id, open: false, closed: 'succeeded', pane: 'wP:p3' });
 	expect(resumes()).toHaveLength(1);
 });
+
+test('with a page open the attempt is settled within a few seconds of its session being listed, not at the next full read a minute later', async () => {
+	const target = await openAttempt();
+	const page = fixture.watch(cookie);
+	try {
+		await until(() => !!page.latest(), 5_000, 'the first snapshot');
+		await fixture.refresh(cookie);
+		// Two polls without it, and no file changes from here on.
+		await sleep(5_000);
+		expect((await wakes(target.id))[0]).toMatchObject({ id: target.first.id, open: true });
+		const reads = fixture.helperArgs('list').length;
+		hcomPlan({ agents: [agent(target.name, target.id, 'wP:p3')] });
+		for (const from = Date.now(); (await wakes(target.id))[0].closed !== 'succeeded'; await sleep(200)) if (Date.now() - from > 8_000) throw new Error('the attempt stayed open');
+		await sleep(3_000);
+		expect(fixture.helperArgs('list').length).toBe(reads + 1);
+	} finally {
+		page.close();
+	}
+}, 40_000);
 
 test('the same HCOM name in the agent list, not yet bound, refuses a second resume', async () => {
 	const target = await openAttempt({ exit: 0 });

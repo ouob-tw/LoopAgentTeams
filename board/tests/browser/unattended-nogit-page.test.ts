@@ -100,6 +100,8 @@ test.skipIf(!CHROME)('the menu shows the mode, and the form turns it on, edits i
 	await shot(a, '1280-nogit-on');
 
 	await a.until(`!!document.querySelector('${CARD} .details') || (document.querySelector('${CARD} .summary').click(), false)`, 'the details');
+	// The new version is pushed before the save's own answer is in; until then the card says 更新中.
+	await a.until(`(${button(CARD, '修改')} ?? { disabled: true }).disabled === false`, 'the card to take the next change');
 	await a.eval(`${button(CARD, '修改')}.click()`);
 	await a.until(`document.querySelector('${DRAWER} textarea')?.value === '看板選單顯示目前模式\\n測試全過'`, 'the form with the version in effect');
 	await a.eval(type(`${DRAWER} textarea`, '看板選單顯示目前模式'));
@@ -107,6 +109,7 @@ test.skipIf(!CHROME)('the menu shows the mode, and the form turns it on, edits i
 	await a.until(`document.querySelector('${CARD} .summary')?.innerText.includes('條件 1 條')`, 'the new version on the card');
 	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions.map((version: { source: string }) => version.source)).toEqual(['board-form', 'user-edit']);
 
+	await a.until(`(${button(CARD, '關掉')} ?? { disabled: true }).disabled === false`, 'the card to take the next change');
 	await a.eval(`${button(CARD, '關掉')}.click()`);
 	await a.until(`${MARK} === '' && ${BADGE} === ''`, 'manual again');
 	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions.at(-1).end_reason).toBe('off');

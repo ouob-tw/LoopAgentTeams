@@ -4,7 +4,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { startFixture, uvPython, type Fixture } from '../harness.ts';
 import { CHROME, fakeMic, launchChrome, micIconOff, micOf, shot, speak, type Browser, type Tab } from '../browser.ts';
 
@@ -41,8 +41,12 @@ beforeAll(async () => {
 	cookie = await fixture.login('preauth-settings-page');
 }, 30_000);
 
+afterEach(async () => {
+	for (const browser of browsers.splice(0)) await browser.close();
+});
+
 afterAll(async () => {
-	for (const browser of browsers) await browser.close();
+	for (const browser of browsers.splice(0)) await browser.close();
 	if (fixture) chmodSync(join(fixture.dir, 'board-state'), 0o700);
 	await fixture?.cleanup();
 	if (config) rmSync(config, { recursive: true, force: true });
