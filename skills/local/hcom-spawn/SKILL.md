@@ -23,7 +23,7 @@ Name the task type; the tool picks model and effort from `scripts/models.json`, 
 | `qa` | Acceptance testing | terra medium → 6.1 sol medium/high → astra medium |
 | `analyst` | /analyst | fable medium/high/xhigh; `--unavailable` gives astra |
 
-Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable-5-2, astra = gpt-6.3-astra, sol = gpt-6.2-sol, terra = gpt-6.1-terra. `backend-complex` needs `--complex-reason modules|interface|unknown-cause` (3+ modules; data or interface change; cause still unknown after one attempt); without one of these, use `backend`. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
+Models: sonnet = claude-sonnet-5-6, opus = claude-opus-5-6, fable = claude-fable-5-2, astra = gpt-6.3-astra, sol = gpt-6.2-sol, terra = gpt-6.1-terra. `backend-complex` needs `--complex-reason modules|interface|unknown-cause` (3+ modules; data or interface change; cause still unknown after one attempt); without one of these, use `backend`. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
 
 - Use `--qa SCENARIO` when an acceptance check involves passkeys, virtual authenticators or session expiry, revocation or anonymous access.
 - The user's choice wins: `--vendor claude|codex` when they only name a vendor, `--model ID` for a named model (verify the ID and its efforts first; Claude launches even with a wrong ID). Pass a calling skill's model as `--skill-model`, an effort ceiling as `--cap`.

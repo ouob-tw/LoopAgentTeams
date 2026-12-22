@@ -35,7 +35,7 @@ uv run --no-project python <本技能資料夾>/scripts/task-proposal.py
   "time": "09:00",
   "limitMinutes": 30,
   "kind": "agent",
-  "agent": { "client": "claude", "model": "claude-sonnet-5-5", "effort": "medium", "folder": "~/project", "brief": "automation/deps.md" },
+  "agent": { "client": "claude", "model": "claude-sonnet-5-6", "effort": "medium", "folder": "~/project", "brief": "automation/deps.md" },
   "review": { "enabled": true, "checklist": ["報告列出每個過期套件與版本"], "client": "codex", "model": "gpt-6.1-sol", "effort": "medium" }
 }
 ```
