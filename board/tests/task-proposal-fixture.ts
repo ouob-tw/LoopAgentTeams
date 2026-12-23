@@ -70,7 +70,11 @@ export function commandEnv(board: Fixture, agent?: AgentDouble, extra: Record<st
 /** Run the command as the agent's child; without an agent, orphaned first, so no claude or codex
  *  process (such as the one running these tests) is above it. */
 export function asAgent(board: Fixture, agent: AgentDouble | null, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<CliResult> {
-	const command = [uvPython(), CLI, ...args];
+	return runAsAgent(board, agent, [uvPython(), CLI, ...args], options);
+}
+
+/** Any command the same way. */
+export function runAsAgent(board: Fixture, agent: AgentDouble | null, command: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<CliResult> {
 	const env = commandEnv(board, agent ?? undefined, options.env);
 	if (!agent) return runCli('/bin/sh', ['-c', '( "$@" & )', 'orphan', ...command], { env, input: options.input });
 	return runCli('/bin/sh', ['-c', 'cd "$0" && exec "$@"', agent.folder, clientBinary(board, agent.client), ...command], { env, input: options.input });

@@ -67,6 +67,9 @@ test.each(SENDERS)('%s: a request sent as the server closes the idle connection 
 test('a GET and a POST through the HTTPS proxy each reach the server once, on their own connections', async () => {
 	const send = sender('the HTTPS proxy');
 	for (const method of ['GET', 'POST']) expect(await outcome(send('/echo', { method }))).toBe(200);
+	// The server's lines come over a pipe, after the answers; a request sent twice would be logged before this one (#1019).
+	await outcome(send('/after-echo'));
+	await until(() => seen('request', '/after-echo').length, 5_000, 'the last request to be logged');
 	const sent = seen('request', '/echo');
 	expect(sent.map((entry) => entry.method)).toEqual(['GET', 'POST']);
 	expect(sent[0].connection).not.toBe(sent[1].connection);

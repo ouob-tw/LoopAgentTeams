@@ -3,11 +3,16 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import json
+import os
 import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from lat_ask_voter import NOT_FOUND, TIMED_OUT, guarded
+
+VOTE_SECONDS = 120
 
 
 def plan(tool, unattended):
@@ -53,7 +58,21 @@ def ballot_object(text):
     return found[0]
 
 
-def vote(tool, model, effort, prompt, options, rules, direct):
+def run_voter(command, prompt, cwd, lifeline):
+    try:
+        # The guard keeps the time limit and ends every process; its own limit is only a safety net.
+        return subprocess.run(guarded(command, VOTE_SECONDS, lifeline), input=prompt, cwd=cwd, text=True,
+                              capture_output=True, check=True, timeout=VOTE_SECONDS + 30,
+                              pass_fds=[lifeline], start_new_session=True).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode == TIMED_OUT:
+            raise subprocess.TimeoutExpired(command[0], VOTE_SECONDS) from error
+        if error.returncode == NOT_FOUND:
+            raise FileNotFoundError(command[0]) from error
+        raise
+
+
+def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
     flag, stdout = 'invalid', ''
     try:
         with tempfile.TemporaryDirectory() as cwd:
@@ -64,9 +83,7 @@ def vote(tool, model, effort, prompt, options, rules, direct):
                            '--model', model, '--effort', effort],
                 'agy': ['agy', '--model', model, '-p', prompt],
             }[tool]
-            result = subprocess.run(command, input='' if tool == 'agy' else prompt, cwd=cwd,
-                                    text=True, capture_output=True, check=True, timeout=120)
-        stdout = result.stdout
+            stdout = run_voter(command, '' if tool == 'agy' else prompt, cwd, lifeline)
         reply = ballot_object(stdout)
         if reply.get('must_ask') in ['none', *rules]:
             flag = reply['must_ask']
@@ -88,12 +105,12 @@ def vote(tool, model, effort, prompt, options, rules, direct):
         return None, type(error).__name__, flag
 
 
-def collect_vote(tool, model_for, prompt, options, rules, direct):
+def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
     attempts = []
     for _ in range(2):
         try:
             model, effort = model_for(tool)
-            choice, reason, flag = vote(tool, model, effort, prompt, options, rules, direct)
+            choice, reason, flag = vote(tool, model, effort, prompt, options, rules, direct, lifeline)
         except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError) as error:
             model, choice, reason, flag = 'unavailable', None, type(error).__name__, 'invalid'
         attempts.append((model, choice, reason, flag))
@@ -148,26 +165,32 @@ def consult(context, options, unattended, rules, on_behalf=False):
     tools = ('codex', 'claude', 'agy')
     history = '\n## Ballots\n'
     last = []
-    with ThreadPoolExecutor(max_workers=len(tools)) as pool:
-        # The first round is independent. Each debate round sees the same previous ballots.
-        for number in range(4):
-            request = prompt + ('\nPrevious opinions: ' + json.dumps(last, ensure_ascii=False) if last else '')
-            pending = [pool.submit(collect_vote, tool, model_for, request, options, rules, direct)
-                       for tool in tools]
-            last = []
-            flagged = False
-            for tool, future in zip(tools, pending):
-                for model, choice, reason, flag in future.result():
-                    history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
-                # A mandatory item from any advisor outranks the count.
-                flagged |= flag != 'none' and (choice is not None or flag != 'invalid')
-                last.append((tool, model, choice, reason))
-            if flagged:
-                break
-            counts = Counter(choice for _, _, choice, _ in last if choice is not None)
-            for choice, count in counts.items():
-                if count >= 2:
-                    return choice, last, history
-            if counts.total() < len(tools):
-                break
+    # The system closes the write end when this process ends, so the guards see even a SIGKILL.
+    read_end, write_end = os.pipe()
+    with open(read_end, 'rb'), open(write_end, 'wb') as alive, ThreadPoolExecutor(max_workers=len(tools)) as pool:
+        try:
+            # The first round is independent. Each debate round sees the same previous ballots.
+            for number in range(4):
+                request = prompt + ('\nPrevious opinions: ' + json.dumps(last, ensure_ascii=False) if last else '')
+                pending = [pool.submit(collect_vote, tool, model_for, request, options, rules, direct, read_end)
+                           for tool in tools]
+                last = []
+                flagged = False
+                for tool, future in zip(tools, pending):
+                    for model, choice, reason, flag in future.result():
+                        history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
+                    # A mandatory item from any advisor outranks the count.
+                    flagged |= flag != 'none' and (choice is not None or flag != 'invalid')
+                    last.append((tool, model, choice, reason))
+                if flagged:
+                    break
+                counts = Counter(choice for _, _, choice, _ in last if choice is not None)
+                for choice, count in counts.items():
+                    if count >= 2:
+                        return choice, last, history
+                if counts.total() < len(tools):
+                    break
+        finally:
+            # Before the pool waits for its votes: on an interrupt they end now.
+            alive.close()
     return 'human', last, history

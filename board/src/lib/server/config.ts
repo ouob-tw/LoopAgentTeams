@@ -168,6 +168,8 @@ export interface BoardConfig {
 	/** How long after answering 為事件任務暫停並關閉自己 the board closes the controller (#764), so the
 	 *  answer reaches its command first. */
 	eventAwayCloseMs: number;
+	/** How long after its answer the board closes an agent that asked to close itself (#1021). */
+	selfCloseMs: number;
 	/** How often a running agent task's agent is looked at (hcom's list, its last reply). */
 	automationAgentPollMs: number;
 	/** Waits before each retry of a launch from a form that hcom failed for a moment; one retry each. */
@@ -473,6 +475,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		automationTickMs: seconds(env.LAT_BOARD_AUTOMATION_TICK_SECONDS, 60_000),
 		lineExpiryCheckMs: seconds(env.LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS, 60 * 60 * 1000),
 		eventAwayCloseMs: seconds(env.LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS, 3_000),
+		selfCloseMs: seconds(env.LAT_BOARD_SELF_CLOSE_SECONDS, 3_000),
 		automationAgentPollMs: seconds(env.LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS, 10_000),
 		launchRetryWaitsMs: (env.LAT_BOARD_LAUNCH_RETRY_WAITS_SECONDS || '1,3,6').split(',').map((value) => seconds(value, 0)),
 		launchCheckMs: seconds(env.LAT_BOARD_LAUNCH_CHECK_SECONDS, 15_000),

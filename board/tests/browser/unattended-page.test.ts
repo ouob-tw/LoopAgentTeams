@@ -40,6 +40,32 @@ const NO_SIDEWAYS = `document.scrollingElement.scrollWidth <= innerWidth`;
  *  test holds #688's 2 s from a tap to both pages for create, edit and off. This limit only catches a
  *  page that waits far longer; every time is logged, so a slower path shows in the timing lines. */
 const PAGES_MS = 4_000;
+/** Wall-clock time in a page, the same clock in every page of this host. The time a change takes to
+ *  show is measured with it, inside the pages: from the tap to the moment the page's own DOM showed
+ *  the change, not to when this test's polling and DevTools round trips noticed it. */
+const EPOCH = `(performance.timeOrigin + performance.now())`;
+/** In `tab`, note the moment `condition` first holds (read it with `shownAt`): looked at after every
+ *  change of the page's DOM, and on every frame for what only a style change shows. A new watch ends
+ *  the older ones of that page, so an older condition that is still true cannot note a later change. */
+const watchFor = (tab: Tab, condition: string) =>
+	tab.eval(`(() => {
+		const id = (window.__watchId = (window.__watchId ?? 0) + 1);
+		window.__shownAt = null;
+		const watching = () => window.__watchId === id && window.__shownAt === null;
+		const check = () => { if (watching() && (${condition})) window.__shownAt = ${EPOCH}; if (!watching()) stop.disconnect(); };
+		const stop = new MutationObserver(check);
+		stop.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+		const frame = () => { check(); if (watching()) requestAnimationFrame(frame); };
+		frame();
+	})()`);
+/** The moment the watched change showed in `tab`; a change that was never seen fails the test. */
+const shownAt = async (tab: Tab) => {
+	const at = await tab.eval<number | null>(`window.__shownAt`);
+	expect(at).not.toBeNull();
+	return at!;
+};
+/** Press the button in `tab`; the moment of the press in the page. */
+const pressAt = (tab: Tab, element: string) => tab.eval<number>(`(() => { const at = ${EPOCH}; ${element}.click(); return at; })()`);
 /** What can be tapped under `scope` (buttons, labels, boxes to type in) less than a finger (44px)
  *  high, by what it says and its height; `nothing to tap` when none is shown, so a wrong scope cannot pass. */
 const TAPPABLE = ['button', 'label', 'input:not([type="checkbox"])', 'textarea'];
@@ -180,15 +206,16 @@ test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a 
 	expect(await a.eval(MARK)).toBe('');
 	expect(existsSync(grantFile)).toBe(false);
 	await a.eval('window.fetch = window.__send');
-	const sentAt = Date.now();
-	await a.eval(`${button(DRAWER, '確認開啟')}.click()`);
-	await Promise.all([
-		a.until(`!document.querySelector('${DRAWER}') && ${MARK} === '無人' && ${BADGE} === '無人模式（來自這個主控）'`, 'the mark and badge'),
-		b.until(`${MARK} === '無人' && ${BADGE} === '無人模式（來自這個主控）'`, 'the mark and badge in the other browser')
-	]);
+	const shownA = `!document.querySelector('${DRAWER}') && ${MARK} === '無人' && ${BADGE} === '無人模式（來自這個主控）'`;
+	const shownB = `${MARK} === '無人' && ${BADGE} === '無人模式（來自這個主控）'`;
+	await Promise.all([watchFor(a, shownA), watchFor(b, shownB)]);
+	const sentAt = await pressAt(a, button(DRAWER, '確認開啟'));
+	await Promise.all([a.until(shownA, 'the mark and badge'), b.until(shownB, 'the mark and badge in the other browser')]);
 	// Both pages show it soon after the tap (#688), the time logged.
-	console.log(`timing: 確認開啟 → both pages ${Date.now() - sentAt} ms`);
-	expect(Date.now() - sentAt).toBeLessThan(PAGES_MS);
+	const took = Math.max(await shownAt(a), await shownAt(b)) - sentAt;
+	console.log(`timing: 確認開啟 → both pages ${Math.round(took)} ms`);
+	expect(took).toBeGreaterThan(0);
+	expect(took).toBeLessThan(PAGES_MS);
 	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions[0]).toMatchObject({ goal: '#577 按鈕字改「儲存」、#578 修錯字', source: 'board-form' });
 	expect(await a.eval<string>(`document.querySelector('${CARD} .summary').innerText`)).toContain('條件 2 條');
 	await save(a, '1280-card-collapsed');
@@ -206,14 +233,14 @@ test.skipIf(!CHROME)('the card opens to the goal, conditions, stop and layers; �
 	await a.eval(`${button(CARD, '修改')}.click()`);
 	await a.until(`document.querySelector('${DRAWER} input[type="text"]')?.value === '#577 按鈕字改「儲存」、#578 修錯字'`, 'the form with the version in effect');
 	await a.eval(`(() => { const box = document.querySelector('${DRAWER} textarea'); box.value = '#577、#578 都合併進開發分支'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-	const sentAt = Date.now();
-	await a.eval(`${button(DRAWER, '送出修改')}.click()`);
-	await Promise.all([
-		a.until(`document.querySelector('${CARD} .summary')?.innerText.includes('條件 1 條')`, 'the new version on the card'),
-		b.until(`document.querySelector('${CARD} .summary')?.innerText.includes('條件 1 條')`, 'the new version in the other browser')
-	]);
-	console.log(`timing: 送出修改 → both pages ${Date.now() - sentAt} ms`);
-	expect(Date.now() - sentAt).toBeLessThan(PAGES_MS);
+	const edited = `document.querySelector('${CARD} .summary')?.innerText.includes('條件 1 條')`;
+	await Promise.all([watchFor(a, edited), watchFor(b, edited)]);
+	const sentAt = await pressAt(a, button(DRAWER, '送出修改'));
+	await Promise.all([a.until(edited, 'the new version on the card'), b.until(edited, 'the new version in the other browser')]);
+	const took = Math.max(await shownAt(a), await shownAt(b)) - sentAt;
+	console.log(`timing: 送出修改 → both pages ${Math.round(took)} ms`);
+	expect(took).toBeGreaterThan(0);
+	expect(took).toBeLessThan(PAGES_MS);
 	const versions = JSON.parse(readFileSync(grantFile, 'utf8')).versions;
 	expect(versions.map((version: { source: string }) => version.source)).toEqual(['board-form', 'user-edit']);
 	const log = readFileSync(join(fixture.dir, 'board-state/sent-log.jsonl'), 'utf8');
@@ -296,16 +323,19 @@ test.skipIf(!CHROME)('關掉 on the card says 更新中, then turns it back to m
 	const [a, b] = [browsers[0].tab, browsers[1].tab];
 	await save(a, '1280-roster-mark');
 	await holdGrants(a);
-	const at = Date.now();
-	await a.eval(`${button(CARD, '關掉')}.click()`);
+	const off = `${MARK} === '' && ${BADGE} === ''`;
+	await watchFor(b, off);
+	const at = await pressAt(a, button(CARD, '關掉'));
 	await a.until(`${UPDATING_CARD} === '更新中' && ${UPDATING_ROSTER} === '更新中'`, '更新中 while the write is under way');
 	await save(a, '1280-updating');
 	await a.until(`${UPDATING_ROSTER} === '' && ${MARK} === '' && ${BADGE} === ''`, 'manual, and the mark off, on this page');
 	await save(a, '1280-updating-after');
-	await b.until(`${MARK} === '' && ${BADGE} === ''`, 'the mark and badge gone in the other browser');
+	await b.until(off, 'the mark and badge gone in the other browser');
 	// Less the 700 ms this page held the write back for.
-	console.log(`timing: 關掉 → other page ${Date.now() - at - 700} ms`);
-	expect(Date.now() - at - 700).toBeLessThan(PAGES_MS);
+	const took = (await shownAt(b)) - at - 700;
+	console.log(`timing: 關掉 → other page ${Math.round(took)} ms`);
+	expect(took).toBeGreaterThan(0);
+	expect(took).toBeLessThan(PAGES_MS);
 	await b.eval(`document.querySelector('.cmd button[aria-label="選項"]').click()`);
 	await b.until(`document.querySelector('${MENU}')?.innerText.includes('現在：人工確認（來自這個主控）')`, 'the menu back to manual');
 	await save(b, '1280-after-off');

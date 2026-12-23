@@ -1,7 +1,7 @@
 // Two looks at a conversation's client are one client only by PID and start time (#1008): a PID alone
 // may have been given to another process between them.
 import { expect, test } from 'bun:test';
-import { isAppServer, sameClient, type HeldClient } from '../../src/lib/server/held-conversation.ts';
+import { isAppServer, isEphemeral, sameClient, type HeldClient } from '../../src/lib/server/held-conversation.ts';
 
 const seen: HeldClient = { pane: 'wA:p1', shellPid: 10, processes: [{ pid: 20, ticks: 500 }, { pid: 21, ticks: 501 }], linked: [], unknown: [] };
 
@@ -29,4 +29,18 @@ for (const [argv, is] of [
 	[['/x/bin/codex'], false]
 ] as const) {
 	test(`${argv.join(' ')}: ${is ? '' : 'not '}Codex's background service`, () => expect(isAppServer([...argv])).toBe(is));
+}
+
+for (const [argv, is] of [
+	[['node', '/x/bin/codex', 'exec', '--ephemeral', '--skip-git-repo-check', '-'], true],
+	[['/x/bin/codex', '-c', 'a=b', 'exec', '--model', 'm', '--ephemeral', 'do it'], true],
+	[['/x/bin/codex', 'exec', 'do it'], false],
+	[['/x/bin/codex', 'exec', '--', '--ephemeral'], false],
+	[['/x/bin/codex', 'exec', '--ephemeral', 'resume', '--last'], false],
+	[['/x/bin/codex', 'exec', 'fork', 'x', '--ephemeral'], false],
+	[['/x/bin/codex', 'explain', 'exec', '--ephemeral'], false],
+	[['/x/bin/codex', '--ephemeral'], false],
+	[['/x/bin/codex'], false]
+] as const) {
+	test(`${argv.join(' ')}: ${is ? '' : 'may have a '}saved conversation${is ? ' not possible' : ''}`, () => expect(isEphemeral([...argv])).toBe(is));
 }

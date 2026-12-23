@@ -189,6 +189,8 @@ const entry = (mode: 'manual' | 'unattended') => ({
 async function plan(unattended: unknown) {
 	// The plan's entry for a command is the whole output the fake prints for it.
 	fixture.setHelper({ output: { controllers: [luna] }, unattended: { output: { unattended: [{ ...(unattended as object), session_id: SESSION }] } } });
+	// The board keeps a mode until a file it was read from changes, and the fake's answer has none.
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
 	await fixture.refresh(cookie);
 }
 

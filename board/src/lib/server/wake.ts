@@ -28,6 +28,7 @@ import { everyController, type Controller } from '../board/types.ts';
 import {
 	RESUME_BUSY_REASON,
 	RESUME_UNCONFIRMED_REASON,
+	RUNNING_UNSURE_REASON,
 	WAKE_UNKNOWN_REASON,
 	type AbandonResponse,
 	type SentWake,
@@ -49,6 +50,7 @@ import { appendPane, appendResult, appendTabError, closeResume, openResume, resu
 import { followMessage, messageAwaited } from './wake-message.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
+import { findRunning } from './held-conversation.ts';
 import { clientGone } from './process-hooks.ts';
 import { bypassResumeArgs, keepPermission } from './permission.ts';
 
@@ -99,6 +101,16 @@ interface Delivery {
 	typedAt?: number;
 }
 
+/** Type the entry's text into a client hcom does not list, filling in how it went. */
+async function typeThroughHerdr(board: Board, pane: string, entry: SentWake): Promise<Delivery> {
+	const typedAt = Date.now();
+	const typed = await agentCommand(board.config, ['prompt', pane, entry.text]);
+	entry.route = 'inject';
+	entry.outcome = typed.ok ? 'sent' : 'failed';
+	entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
+	return { abandon: null, logged: false, logError: null, typedAt };
+}
+
 /** Type the text in or resume, filling in the entry. */
 async function deliver(board: Board, controller: Controller | undefined, request: WakeRequest, entry: SentWake): Promise<Delivery> {
 	const refuse = (reason: string, abandon: string | null = null): Delivery => ((entry.error = reason), { abandon, logged: false, logError: null });
@@ -126,12 +138,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) {
 			return refuse(hookless ? AGENT_NO_HOOKS_WAKE_REASON : AGENT_RUNNING_WAKE_REASON);
 		}
-		const typedAt = Date.now();
-		const typed = await agentCommand(board.config, ['prompt', listed.herdr.pane, entry.text]);
-		entry.route = 'inject';
-		entry.outcome = typed.ok ? 'sent' : 'failed';
-		entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
-		return { abandon: null, logged: false, logError: null, typedAt };
+		return typeThroughHerdr(board, listed.herdr.pane, entry);
 	}
 	if (hookless) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
 	if (!plan.agent) {
@@ -146,6 +153,15 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			return refuse(`讀不到送出紀錄，沒有送出：${(error as Error).message}`);
 		}
 		if (switching && UNSETTLED_STOP.has(switching.state)) return refuse(SWITCH_UNSETTLED_REASON);
+		// Neither list may know a client that runs on: Herdr tells no session for agy, and a moved pane has
+		// another ID than hcom keeps (#1014). The processes themselves tell.
+		const running = await findRunning(board, { id: controller.id, client });
+		if ('unsure' in running) return refuse(`${RUNNING_UNSURE_REASON}：${running.unsure}`);
+		if ('pane' in running) {
+			if (chose(choice)) return refuse(WAKE_RUNNING_CHOICE_REASON);
+			if (!typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
+			return typeThroughHerdr(board, running.pane, entry);
+		}
 		if (chose(choice) && isSwitchClient(client)) {
 			if (client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
@@ -418,6 +434,9 @@ export function resumePlain(
 		if ('refuse' in plan) return refuse(plan.refuse, plan.abandon);
 		if (plan.agent) return refuse(AGENT_RUNNING_WAKE_REASON);
 		if (messageAwaited(board, agent.sessionId)) return refuse(RESUME_BUSY_REASON);
+		const running = await findRunning(board, { id: agent.sessionId, client: agent.client });
+		if ('unsure' in running) return refuse(`${RUNNING_UNSURE_REASON}：${running.unsure}`);
+		if ('pane' in running) return refuse(AGENT_RUNNING_WAKE_REASON);
 		// Written since the caller's checks: it is left to its event task.
 		if (eventRecordNow(board, agent.sessionId)) return refuse(EVENT_WAIT_REASON);
 		entry.route = 'resume';
