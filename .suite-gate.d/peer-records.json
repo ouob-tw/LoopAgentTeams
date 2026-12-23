@@ -11,7 +11,8 @@
         "board/src/lib/server/agent-switch.ts",
         "board/src/lib/server/closed-agents.ts",
         "board/src/lib/server/relink.ts",
-        "board/src/lib/server/relaunch.ts"
+        "board/src/lib/server/relaunch.ts",
+        "board/src/lib/server/automation-host.ts"
       ],
       "tests": [
         "board/tests/unit/board-peer-records.test.ts"
@@ -32,6 +33,22 @@
       ],
       "tests": [
         "board/tests/unit/shared-data-compat.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/tests/shared-data-readers.py",
+        "board/hooks/board-ask.py",
+        "skills/local/hcom-spawn/scripts/reaper.py",
+        "skills/local/lat/scripts/lat_watch.py",
+        "skills/local/task-proposal/scripts/task-proposal.py",
+        "skills/local/lat/scripts/lat-unattended.py",
+        "skills/local/lat/scripts/lat_unattended_start.py",
+        "skills/local/lat/herdr-panel/grants.py",
+        "skills/local/lat/scripts/lat_preauth.py"
+      ],
+      "tests": [
+        "board/tests/unit/shared-data-readers.test.ts"
       ]
     }
   ]

@@ -50,7 +50,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_HCOM_PAUSED_DIR` | 暫停通訊紀錄的目錄（絕對路徑；不是絕對路徑時當成沒設），LAT 停住監控與程序回收讀同一個目錄 | `$XDG_STATE_HOME/lat/hcom-paused` |
 | `LAT_BOARD_ASKS_DIR` | 看板提問的共用目錄（絕對路徑；不是絕對路徑時當成沒設），hook 與看板讀寫同一個目錄，兩邊要一致 | `$XDG_STATE_HOME/lat/board-asks` |
 | `LAT_BOARD_PROPOSALS_DIR` | 任務提案資料夾（絕對路徑；不是絕對路徑時當成沒設），每筆提案一個提案檔與一個結果檔；Agent 的提案指令讀同一個目錄，兩邊要一致 | `$XDG_STATE_HOME/lat/task-proposals` |
-| `LAT_BOARD_PEER_STATE_DIR` | 另一個看板的狀態目錄（絕對路徑，且不是自己的；否則當成沒設）。預覽站與正式站互相指定對方，以唯讀方式讀對方的送出紀錄 `sent-log.jsonl`：對方關閉的主控這邊卡片一起消失、對方切換模型中的 Agent 不列入「已關閉」、對方新建中的主控有啟動中卡片、對方剛傳話或喚醒的主控顯示工作中。對方正在切換、喚醒接回或啟動的主控與 Agent，這邊的喚醒、切換模型與權限、接回與重新啟動一律拒絕，直到對方結束，或對方那筆紀錄最後一次更新後超過 `LAT_BOARD_LAUNCH_WAIT_SECONDS`（避免對方看板中途停掉就永遠卡住）；這段時間過後也不再從「已關閉」清單排除。對方的切換、接回與回報狀態仍由對方自己處理，這邊不寫入、不清理 | 未設：只看自己的紀錄 |
+| `LAT_BOARD_PEER_STATE_DIR` | 另一個看板的狀態目錄（絕對路徑，且不是自己的；否則當成沒設）。預覽站與正式站互相指定對方，以唯讀方式讀對方的送出紀錄 `sent-log.jsonl`：對方關閉的主控這邊卡片一起消失、對方切換模型中的 Agent 不列入「已關閉」、對方新建中的主控有啟動中卡片、對方剛傳話或喚醒的主控顯示工作中。對方正在切換、喚醒接回、重新啟動、由自動化任務接回或啟動的主控與 Agent，這邊的喚醒、切換模型與權限、接回、重新啟動與自動化任務接回一律拒絕（重新啟動與自動化接回以 `restart-mark` 行告知對方，只在設了這個變數時寫），直到對方結束，或對方那筆紀錄最後一次更新後超過 `LAT_BOARD_LAUNCH_WAIT_SECONDS`（避免對方看板中途停掉就永遠卡住）；這段時間過後也不再從「已關閉」清單排除。對方的切換、接回與回報狀態仍由對方自己處理，這邊不寫入、不清理 | 未設：只看自己的紀錄 |
 | `LAT_BOARD_PROPOSAL_SOCKET` | Agent 送出與撤回提案的本機 socket（絕對路徑），提案指令連同一個 | 任務提案資料夾裡的 `board.sock` |
 | `LAT_BOARD_PROPOSAL_ACCEPTOR_COMMAND` | 執行提案接收程式的指令（JSON 字串陣列），看板會在後面加 socket 路徑 | `["uv","run","--no-project","python","<board>/hooks/task-proposal-acceptor.py"]` |
 | `LAT_BOARD_ASK_EXECUTION_WAIT_SECONDS` | Codex 回合結束後才允許的權限確認，等看到它執行的最長時間（秒），測試用 | `604800`（7 天） |

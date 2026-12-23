@@ -94,7 +94,20 @@ export interface UnattendedTaskRun extends TaskUnattended {
 	maxHours: number;
 }
 
+/** A restart, or a resume an automation task makes, which no wake or switch line records, told to
+ *  the other board (`peer-records.ts`): a line as it starts, and one with the same ID, `done`, once
+ *  no further client of it can start. */
+export interface RestartMark {
+	kind: 'restart-mark';
+	id: string;
+	time: string;
+	sessionId: string;
+	op: 'restart' | 'resume';
+	done?: true;
+}
+
 export type Line =
+	| RestartMark
 	| AutomationTaskSave
 	| UnattendedTaskRun
 	| UnattendedRequest

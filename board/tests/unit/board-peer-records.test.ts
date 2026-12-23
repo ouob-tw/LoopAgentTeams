@@ -3,6 +3,7 @@
 // nothing is written to its folder. The board runs in this process against fake commands and
 // temporary folders; the other board is its sent log, written as the board writes its own.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,14 +15,16 @@ import type { SentSwitch } from '../../src/lib/board/models.ts';
 import type { SentWake } from '../../src/lib/board/wake.ts';
 import { switchAgentModel } from '../../src/lib/server/agent-switch.ts';
 import { resumeClosed } from '../../src/lib/server/closed-agents.ts';
+import type { AgentHost } from '../../src/lib/server/automation-agent.ts';
+import { boardAgentHost } from '../../src/lib/server/automation-host.ts';
 import { relinkAgent } from '../../src/lib/server/relink.ts';
 import { switchModel } from '../../src/lib/server/switch.ts';
 import { wakeController } from '../../src/lib/server/wake.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import type { Board } from '../../src/lib/server/board.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
-import { peerSends } from '../../src/lib/server/peer-records.ts';
-import { appendSent, type Line } from '../../src/lib/server/sent-log.ts';
+import { peerBusyReason, peerSends } from '../../src/lib/server/peer-records.ts';
+import { appendSent, readPeerLines, type Line } from '../../src/lib/server/sent-log.ts';
 import { answerHerdrList, PROPOSAL_ACCEPTOR, uvPython } from '../harness.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -95,6 +98,9 @@ beforeAll(async () => {
 		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-herdr.mjs'), dir]),
 		LAT_BOARD_CSWAP_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-cswap.mjs'), dir]),
 		LAT_BOARD_PD_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-pd.mjs'), dir]),
+		LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2',
+		LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2',
+		HERDR_PANE_ID: 'wA:p-board',
 		LAT_BOARD_PROPOSALS_DIR: join(dir, 'task-proposals'),
 		LAT_BOARD_PROPOSAL_SOCKET: join(dir, 'task-proposal.sock'),
 		LAT_BOARD_PROPOSAL_ACCEPTOR_COMMAND: JSON.stringify([uvPython(), PROPOSAL_ACCEPTOR]),
@@ -309,6 +315,77 @@ test('what the other board starts while a wake is being checked here still stops
 	} finally {
 		rmSync(join(dir, 'hcom.json'));
 	}
+});
+
+/** An agent Herdr runs in a process with no hcom hooks, so it can be restarted, and hcom's plan
+ *  that brings it back. The process is a real child of this test, for the board to read /proc. */
+function hookless(sessionId: string) {
+	const child = spawn('sleep', ['60'], { env: { PATH: process.env.PATH ?? '' }, stdio: 'ignore' });
+	const agent = { agent: 'claude', agent_session: { kind: 'id', value: sessionId }, agent_status: 'idle', cwd: dir, pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA' };
+	const running = { pane_id: 'wA:p1', shell_pid: 4242, foreground_process_group_id: child.pid, foreground_processes: [{ pid: child.pid, name: 'claude', argv: ['claude', '--resume', sessionId] }] };
+	const herdr = { agents: [agent], workspaces: [{ workspace_id: 'wA', number: 1, label: 'A' }], panes: [{ pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA', cwd: dir }], tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'a' }], screens: { 'wA:p1': ['╭\n' + '─'.repeat(40) + '\n❯ \n' + '─'.repeat(40) + '\n  ⏵⏵ auto mode on (shift+tab to cycle)'] } };
+	const write = (fields: object) => writeFileSync(join(dir, 'herdr.json'), JSON.stringify({ ...herdr, ...fields }));
+	// `/exit` leaves the client in the foreground until `exit` is called.
+	write({ processes: { 'wA:p1': running }, exitOnPrompt: { 'wA:p1': { foreground: running.foreground_processes } } });
+	writeFileSync(join(dir, 'transcripts', `${sessionId}.jsonl`), JSON.stringify({ kind: 'user', time: now(), text: 'hi' }) + '\n');
+	writeFileSync(join(dir, 'launch-args.json'), JSON.stringify({ [sessionId]: [] }));
+	writeFileSync(join(dir, 'hcom.json'), JSON.stringify({ holdTerminal: true, agents: [], names: ['modi'] }));
+	return {
+		exit: () => write({ processes: { 'wA:p1': { ...running, foreground_process_group_id: 4243, foreground_processes: [{ pid: 4243, name: 'bash', argv: ['-bash'] }] } } }),
+		cleanup() {
+			child.kill();
+			for (const file of ['herdr.json', 'hcom.json', 'launch-args.json']) rmSync(join(dir, file), { force: true });
+		}
+	};
+}
+const typedExit = (times: number) => () => {
+	try {
+		return readFileSync(join(dir, 'herdr-calls.jsonl'), 'utf8').split('\n').filter((line) => line.includes('/exit')).length >= times;
+	} catch {
+		return false;
+	}
+};
+async function until(done: () => boolean) {
+	for (let tries = 0; !done(); tries++) {
+		if (tries > 100) throw new Error('timed out');
+		await Bun.sleep(50);
+	}
+}
+/** What the other board would be told of a session by this board's log. */
+const toldThere = (sessionId: string) => peerBusyReason(readPeerLines(stateDir), sessionId, null, Date.now(), 180_000);
+
+test('a restart is announced in the log while it runs, and stops short of `hcom r` when the other board has begun', async () => {
+	const agent = hookless('session-restart');
+	try {
+		await read();
+		const restart = relinkAgent(board, 'session-restart');
+		await until(typedExit(1));
+		expect(toldThere('session-restart')).toContain('另一個看板正在重新啟動它');
+		// Only now does the other board wake it.
+		appendSent(peerDir, openWakeOf('session-restart', now()));
+		agent.exit();
+		const reason = (await restart).body.reason ?? '';
+		expect(reason).toContain('另一個看板正在喚醒它');
+		expect(reason).toContain('hcom r session-restart');
+		expect(hcomRuns('session-restart')).toEqual([]);
+		expect(toldThere('session-restart')).toBeNull();
+	} finally {
+		agent.cleanup();
+	}
+});
+
+test.each([
+	['handback', (host: AgentHost, id: string) => host.resumeController(id, 'wA', 'go').then((result) => result.reason ?? '')],
+	['fix-round', (host: AgentHost, id: string) => host.resume(id, 'wA', 'go').then((reason) => reason ?? '')]
+])("an event task's or a task agent's resume (%s) is held by the other board's action, and announced here", async (name, call) => {
+	const host = boardAgentHost(loadConfig(), () => board);
+	appendSent(peerDir, openWakeOf(`session-held-${name}`, now()));
+	expect(await call(host, `session-held-${name}`)).toContain('另一個看板正在喚醒它');
+	expect(hcomRuns(`session-held-${name}`)).toEqual([]);
+	await call(host, `session-free-${name}`);
+	expect(hcomRuns(`session-free-${name}`)).toHaveLength(1);
+	const marks = readPeerLines(stateDir).filter((line) => line.kind === 'restart-mark' && line.sessionId === `session-free-${name}`);
+	expect(marks.map((mark) => mark.kind === 'restart-mark' && !!mark.done)).toEqual([false, true]);
 });
 
 test("the other board's resume is waited on until its message arrives or is lost", () => {

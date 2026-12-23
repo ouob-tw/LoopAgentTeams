@@ -9,6 +9,7 @@
 // see that it did. A Codex session keeps its mode; one changed with `/permissions` since its last
 // turn cannot be seen. Only by the user's press, one agent at a time, queued like a send.
 import { CLAUDE_MODE_LABEL, codexMode, permissionFixedBy, readClaudeScreen } from '../board/permissions.ts';
+import { markUnderWay } from './peer-records.ts';
 import { AGENT_OWN_PANE_RELINK_REASON, type AgentAction } from '../board/agent-actions.ts';
 import type { Agent } from '../board/types.ts';
 import { attempt } from './agent-control.ts';
@@ -162,6 +163,14 @@ export function relinkAgent(board: Board, agentId: string) {
 			const since = otherBoard();
 			if (since) return { route: null, reason: since };
 			const pane = agent.herdr.pane;
+			let announced: () => void;
+			try {
+				announced = markUnderWay(config, agentId, 'restart');
+			} catch (error) {
+				return { route: null, reason: `寫不進送出紀錄，沒有重新啟動：${(error as Error).message}` };
+			}
+			/** Whether a client `hcom r` started may still come up: the announcement then runs out by itself. */
+			let mayCome = false;
 			relinking.add(agentId);
 			try {
 				// A registered name must leave hcom's list for `hcom r` to take it back.
@@ -208,9 +217,15 @@ export function relinkAgent(board: Board, agentId: string) {
 				}
 				const gone = await waitForExit(board, pane, agent.client);
 				if (gone !== true) return { route: 'herdr', reason: `送出 /exit 後等了 ${EXIT_WAIT_MS / 1000} 秒，窗格還不能開新程序（${gone}），沒有啟動新程序；/exit 可能還排著，請到 Herdr 看它的畫面。`, text: '/exit' };
+				// The wait for its exit was long: nothing is awaited between this look and `hcom r`.
+				const begun = otherBoard();
+				if (begun) return { route: 'herdr', reason: `${begun}舊程序已結束，沒有啟動新程序。${wayBack}`, text };
+				mayCome = true;
 				const resumed = await resumeAgent(config, { sessionId: agentId, herdrWorkspace: agent.herdr.workspace, prompt: '', extraArgs, intoPane: pane });
+				if (resumed.outcome === 'failed') mayCome = false;
 				if (resumed.outcome === 'failed') return { route: 'hcom', reason: `舊程序已結束，但新程序沒有啟動：${resumed.reason}。${wayBack}`, text };
 				const back = await waitForLink(board, agentId, pane);
+				mayCome = 'why' in back;
 				if ('why' in back) return { route: 'hcom', reason: `舊程序已結束，也執行了 hcom r，但${back.why}，沒有當成已接回；請到 Herdr 看它的畫面，它要是已經結束：${wayBack}`, text };
 				if (ready.name !== null && back.name !== ready.name) return { route: 'hcom', reason: `它重新啟動了，但接回時的名稱是 @${back.name}，不是原本的 @${ready.name}。`, text };
 				try {
@@ -223,6 +238,7 @@ export function relinkAgent(board: Board, agentId: string) {
 				return { route: 'hcom', reason: null, text };
 			} finally {
 				relinking.delete(agentId);
+				if (!mayCome) announced();
 				// However it ended, the page shows where it stands now.
 				await board.refresh();
 			}

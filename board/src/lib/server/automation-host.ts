@@ -13,6 +13,7 @@ import { killAgent, launchBlocked, listAgents, resumeAgent, sendMessage, stopAge
 import { readProvider, readTranscript } from './helper.ts';
 import { automationWorkspace, readScreen } from './herdr.ts';
 import { startLaunch } from './launch.ts';
+import { markUnderWay } from './peer-records.ts';
 import { launchWithRetry } from './launch-retry.ts';
 import { queued } from './send.ts';
 
@@ -45,6 +46,21 @@ export async function closeHalfLaunched(config: BoardConfig, tag: string): Promi
 
 /** The host every agent task's run goes through; `board` is read when a run first needs it. */
 export function boardAgentHost(config: BoardConfig, board: () => Board, retry: { waitsMs?: readonly number[]; pause?: (ms: number, halted: () => Cut | null) => Promise<void> } = {}): AgentHost {
+	/** `hcom r`, unless the other board is at this conversation, and announced to it meanwhile. */
+	async function resumeAnnounced(sessionId: string, herdrWorkspace: string, prompt: string) {
+		const busy = board().peerBusy(sessionId, null);
+		if (busy) return { refused: busy };
+		let done: () => void;
+		try {
+			done = markUnderWay(config, sessionId, 'resume');
+		} catch (error) {
+			return { refused: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
+		}
+		const resumed = await resumeAgent(config, { sessionId, herdrWorkspace, prompt, extraArgs: [] });
+		// One that may still come up is left announced, for the launch wait.
+		if (resumed.outcome === 'started' || resumed.outcome === 'failed') done();
+		return resumed;
+	}
 	return {
 		pollMs: config.automationAgentPollMs,
 		async launch(spec) {
@@ -138,7 +154,8 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		inTurn: queued,
 		async resumeController(sessionId, workspace, prompt) {
 			if (!workspace) return { outcome: 'failed', name: null, reason: '不知道原主控開在哪個 Herdr 工作區' };
-			const resumed = await resumeAgent(config, { sessionId, herdrWorkspace: workspace, prompt, extraArgs: [] });
+			const resumed = await resumeAnnounced(sessionId, workspace, prompt);
+			if ('refused' in resumed) return { outcome: 'failed', name: null, reason: resumed.refused };
 			return { outcome: resumed.outcome === 'started' ? 'started' : resumed.outcome === 'failed' ? 'failed' : 'pending', name: resumed.hcomName, reason: resumed.reason };
 		},
 		async message(name, text) {
@@ -147,7 +164,8 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		},
 		async resume(sessionId, workspace, prompt) {
 			if (!workspace) return '不知道它原本開在哪個 Herdr 工作區';
-			const resumed = await resumeAgent(config, { sessionId, herdrWorkspace: workspace, prompt, extraArgs: [] });
+			const resumed = await resumeAnnounced(sessionId, workspace, prompt);
+			if ('refused' in resumed) return resumed.refused;
 			return resumed.outcome === 'failed' ? (resumed.reason ?? '接回失敗') : null;
 		}
 	};
