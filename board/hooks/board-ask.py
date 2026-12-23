@@ -59,7 +59,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve()
+# Not resolved: a release is run through its `current` link, and what is written must stay on it.
+SCRIPT = Path(os.path.abspath(__file__))
 HEARTBEAT = 'heartbeat'
 HEARTBEAT_STALE_SECONDS = 90
 # The #284 experiment: both clients honoured a 620 s answer under a 660 s hook timeout.

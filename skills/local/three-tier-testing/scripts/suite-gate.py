@@ -7428,14 +7428,25 @@ def cmd_estimate(commit):
 
     def usual(holder):
         times = _last_durations(records, lambda r: r.get('command') == holder.get('command'))
-        return times[-1] if times else 0
+        return times[-1] if times else None
 
-    queue = (max((max(0, usual(h) - (time.time() - h.get('since', time.time()))) for h in running),
-                 default=0) + sum(usual(h) for h in waiting))
-    print(f'queued now: {len(running)} running, {len(waiting)} waiting, about {fmt_seconds(queue)}')
+    held = [(h, usual(h)) for h in running]
+    queued = [usual(h) for h in waiting]
+    queue_unknown = any(t is None for _, t in held) or None in queued
+    queue = (max((max(0, t - (time.time() - h.get('since', time.time()))) for h, t in held
+                  if t is not None), default=0) + sum(t or 0 for t in queued))
+    counts = f'queued now: {len(running)} running, {len(waiting)} waiting'
+    if queue_unknown:
+        print(f'{counts}, their time cannot be estimated (no passing record)')
+    else:
+        print(f'{counts}, about {fmt_seconds(queue)}')
+    if (unknown or queue_unknown) and not total + queue:
+        print('expected wait: cannot be estimated, no passing record of the earlier times')
+        return 0
     done = datetime.fromtimestamp(time.time() + total + queue, ZoneInfo('Asia/Taipei'))
     print(f'expected wait: up to {fmt_seconds(total + queue)}, ready about {done:%H:%M} Asia/Taipei'
-          + (f' (plus {unknown} suite(s) with unknown time)' if unknown else ''))
+          + (f' (plus {unknown} suite(s) with unknown time)' if unknown else '')
+          + (' (plus queued runs with unknown time)' if queue_unknown else ''))
     return 0
 
 def pushed_commits(root, lines):
@@ -8113,7 +8124,8 @@ def systemd_word(word):
 
 def unit_texts(root, uv, nightly=False):
     command = ' '.join(systemd_word(w) for w in [uv, 'run', '--no-project', 'python',
-                                                  str(SCRIPT), 'background', '--repo', str(root)])
+                                                  os.path.abspath(__file__), 'background',
+                                                  '--repo', str(root)])
     path = os.environ.get('PATH', '').replace('%', '%%').replace('\\', '\\\\') \
         .replace('"', '\\"')
     head = (UNIT_CREATED + '# Added by suite-gate.py install-background.\n[Unit]\n'

@@ -1285,6 +1285,8 @@ class ReleasePushTests(PrePushCase):
         self.change()
         first = self.gate('estimate')
         self.assertIn('no passing record', first.stdout)
+        self.assertIn('cannot be estimated', first.stdout)
+        self.assertNotIn('up to 0s', first.stdout)
         self.passes()
         done = self.gate('estimate')
         self.assertIn('already passed', done.stdout)

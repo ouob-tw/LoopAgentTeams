@@ -200,6 +200,92 @@ class Production(ReleaseCase):
         self.assertIn('send a new preview from `dev`', reasons)
 
 
+class ReleaseSource(ReleaseCase):
+    """release_flow.production_source (#1039): where a production deploy and the host's skills
+    may come from."""
+    DEPLOY = ('[actions.deploy-prod]\nallow = true\n[actions.install-host]\nallow = true\n')
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.global_file,
+                   'version = 1\nintegration_branch = "dev"\n' + PREAUTH + self.DEPLOY)
+
+    def switch(self, on):
+        flow = dict(FLOW, release_flow=dict(FLOW['release_flow'], production_source=on))
+        (self.repo / '.suite-gate.json').write_text(json.dumps(flow))
+        return self.commit(f'switch {on} (#1)', 'switch.txt')
+
+    def release_main(self, commit):
+        git(self.repo, 'push', '-q', 'origin', f'{commit}:refs/heads/main')
+
+    def deploy_check(self, action, commit):
+        return self.check(action, '--commit', commit)
+
+    def test_off_ships_dev_as_before_and_on_ships_only_the_remote_main_tip(self):
+        off = self.switch(False)
+        for action in ('deploy-prod', 'install-host'):
+            with self.subTest(action, switch='off'):
+                self.assertEqual(self.deploy_check(action, off)['verdict'], 'allow')
+        on = self.switch(True)
+        self.release_main(on)
+        ahead = self.commit('not released yet (#1)')
+        (self.repo / 'a.txt').write_text('uncommitted')
+        for action in ('deploy-prod', 'install-host'):
+            with self.subTest(action, switch='on'):
+                self.assertEqual(self.deploy_check(action, on)['verdict'], 'allow')
+                refused = self.deploy_check(action, ahead)
+                self.assertNotEqual(refused['verdict'], 'allow')
+                self.assertIn('not the tip of the remote `main`', ' '.join(refused['reasons']))
+
+    def test_an_approved_hotfix_on_main_deploys(self):
+        self.switch(True)
+        self.release_main('dev')
+        git(self.repo, 'switch', '-qc', 'hotfix/1-login')
+        head = self.commit('fix login (#1)', 'fix.txt')
+        git(self.repo, 'switch', '-q', 'dev')
+        self.release_main(head)
+        self.assertEqual(self.deploy_check('deploy-prod', head)['verdict'], 'allow')
+
+    def test_an_earlier_release_is_a_rollback_and_a_commit_never_released_is_refused(self):
+        first = self.switch(True)
+        skipped = self.commit('never deployed (#1)')
+        latest = self.commit('latest (#1)')
+        self.release_main(latest)
+        self.write(self.repo / '.lat/deploy-history.jsonl', json.dumps(
+            dict(action='deploy-prod', target=None, commit=first, result='succeeded')) + '\n')
+        self.assertEqual(self.deploy_check('deploy-prod', first)['reason_kinds'], ['rollback'])
+        self.assertIn('condition', self.deploy_check('deploy-prod', skipped)['reason_kinds'])
+
+
+    def test_do_binds_the_command_to_the_approved_commit_and_wants_it_back(self):
+        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 0\necho \'[{"name":"orch"}]\'\n')
+        (self.bin / 'hcom').chmod(0o755)
+        tip = self.switch(True)
+        self.release_main(tip)
+        self.commit('not released (#1)')
+        history = self.repo / '.lat/deploy-history.jsonl'
+        do = ('do', '--action', 'deploy-prod', '--commit', tip, '--')
+        unbound = self.run_tool(*do, 'sh', '-c', 'git rev-parse HEAD > built')
+        self.assertNotEqual(unbound.returncode, 0, unbound.stdout)
+        self.assertIn('LAT_RELEASE_PROOF', unbound.stderr)
+        self.assertEqual(json.loads(history.read_text().splitlines()[-1])['result'], 'failed')
+        bound = self.run_tool(*do, 'sh', '-c', 'printf %s "$LAT_DEPLOY_COMMIT" > built; '
+                              'printf "%s\\n" "$LAT_RELEASE_COMMIT" > "$LAT_RELEASE_PROOF"')
+        self.assertEqual(bound.returncode, 0, bound.stderr)
+        self.assertEqual((self.repo / 'built').read_text(), tip)
+        self.assertEqual(json.loads(history.read_text().splitlines()[-1])['result'], 'succeeded')
+
+    def test_a_linked_worktree_may_not_release(self):
+        tip = self.switch(True)
+        self.release_main(tip)
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        for action in ('deploy-prod', 'install-host'):
+            with self.subTest(action):
+                verdict = self.check(action, '--commit', tip, '--workspace', str(linked), cwd=linked)
+                self.assertIn('is not the main checkout', ' '.join(verdict['reasons']))
+
+
 class HotfixQuestion(ReleaseCase):
     """The question the user reads: asked through the public `ask`, answered in chat."""
     run_cli, cli, answer = routing.Routing.run_cli, routing.Routing.cli, routing.Routing.answer
