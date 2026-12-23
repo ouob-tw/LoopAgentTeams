@@ -2431,6 +2431,10 @@ def unsafe_source_lines(word, folder):
     return sum(not SOURCE_SAFE.fullmatch(line) for line in lines)
 
 
+# The one `.Config.Env` template that prints names only, as DOCKER_ENV_MESSAGE hands it out.
+DOCKER_ENV_NAMES = '{{range .Config.Env}}{{println (index (split . "=") 0)}}{{end}}'
+
+
 def docker_env_dump(args):
     """What a docker command prints of a container's environment, else None."""
     verb = next((i for i, word in enumerate(args) if word in ('inspect', 'exec')), None)
@@ -2447,7 +2451,8 @@ def docker_env_dump(args):
         template = next((w.split('=', 1)[1] if '=' in w else (rest[i + 1] if i + 1 < len(rest) else '')
                          for i, w in enumerate(rest)
                          if w in ('-f', '--format') or w.startswith('--format=')), None)
-        if template is None or re.search(r'Env|^\s*json\s*$|\.Config\s*}}|{{\s*(?:json\s+)?\.\s*}}', template):
+        if template is None or re.search(r'Env|^\s*json\s*$|\.Config\s*}}|{{\s*(?:json\s+)?\.\s*}}',
+                                         template.replace(DOCKER_ENV_NAMES, '')):
             return 'prints the whole container record, environment included (`docker inspect`)'
         return None
     words = iter(rest)

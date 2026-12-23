@@ -1,7 +1,10 @@
 """The secret-file rule: commands and Claude tools that would print .env, .env.* or .keys/
 content are blocked; name-only checks, templates and loading without printing pass.
 Every file here is a fake in a temp folder."""
+import collections
 import os
+import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -53,6 +56,45 @@ class SecretReadTests(HookCase):
         self.assert_blocked(result, 'reads the secret file')
         self.assertIn(str(guard.LOADER), result.stderr)
         self.assertNotIn(FAKE, result.stderr + result.stdout)
+
+    def test_every_command_a_refusal_prints_is_allowed(self):
+        # A refused agent copies the command from the message (ouob-tw/LoopAgentTeams-work#1033).
+        (self.tmp / 'check.py').write_text('print(1)\n')
+        values = dict(loader=guard.LOADER_COMMAND, loader_sh=shlex.quote(str(guard.LOADER_SH)), path='.env',
+                      cores=1, last=0, quota=100, limit='40G', verb='devices', target='', avd='pixel',
+                      root=str(self.tmp), flag='-L', host='h', name='NAME', container='c', machine='m')
+        holes = {'<seconds>': '600', '<test command>': 'pytest', '<command>': 'true', '<PID>': '123',
+                 '<phone serial>': 'SER'}
+        whole = {'test -f': 'test -f .env', 'ls': 'ls .env', 'stat': 'stat .env',
+                 'grep -l': 'grep -l KEY .env', 'cp F F.bak': 'cp .env .env.bak',
+                 'uv run --no-project python SCRIPT': 'uv run --no-project python check.py'}
+        programs = {'command', 'find', 'taskset', 'systemd-run', 'pgrep', 'kill', 'vm', 'docker', 'uv',
+                    'ssh', 'pd', 'test', 'ls', 'stat', 'grep', 'cp', 'avdmanager', 'adb', '.'}
+
+        def texts(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, tuple):
+                for item in value:
+                    yield from texts(item)
+
+        commands = set()
+        for name, value in vars(guard).items():
+            if not (name.isupper() and re.search('MESSAGE|USAGE|HINTS|NOTE|FILTER|UNGUARDED', name)):
+                continue
+            for text in texts(value):
+                for command in re.findall(r'`([^`]+)`', text.format_map(collections.defaultdict(str, values))):
+                    command = whole.get(command, command)
+                    for hole, word in holes.items():
+                        command = command.replace(hole, word)
+                    command = re.sub(r'<[^<>]*>', 'x', re.sub(r' \[[^]]*\]', '', command))
+                    if command.split()[0] in programs:
+                        commands.add(command)
+        self.assertGreater(len(commands), 30)
+        self.assertEqual(sum(c.startswith('docker inspect') for c in commands), 2)
+        for command in sorted(commands):
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
 
     def test_each_reader_is_blocked_on_each_secret_file(self):
         for target in TARGETS:
