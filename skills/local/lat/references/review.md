@@ -18,6 +18,7 @@ A 甲 or 乙 finding states the ordinary user action, the file:line it reaches a
 - Problems found by QA, after merge, by a suite or after deploy: `ledger problem --row <an open row> --finding '<grade>:<ticket that caused it, stage, one line>'` on the QA row before it is done, or on the row opened for the fix.
 - After a correction or retraction, use `ledger problem-update ID --superseded REPLACEMENT` or `--withdrawn REASON`, even after the row closes. The original stays on record.
 - For automatic merge, give `preauth check --action merge --branch BRANCH --commit SHA` a completed implementation with an independent final review, a passing pre-merge summary and no open 甲 or 乙. Complete QA on that commit (checked out at QA start or given with `done --commit`) unless the confirmed tiny change touches only docs or tests.
+- To move a tiny ticket to the normal flow, run `ledger leave-tiny <row> --reason TEXT` with any row of it; done rows are fine and their work is not redone. The merge then needs QA whatever the change touches. A final independent review of the exact commit still counts; the tiny confirmation does not. `--tiny` is refused once the ticket has a normal implementation, QA or QA draft row.
 - `L dispatch --stage review --base-commit BASE` prints whether one reviewer (Standards) or two (Standards and Spec) suits the change size.
 
 ## Spec review

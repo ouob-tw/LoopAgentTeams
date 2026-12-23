@@ -140,7 +140,7 @@ USER_ONLY_KINDS = ('allow-false', 'condition')
 SEND_BACK_LIMIT = 3
 FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, then check again'
 TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
-            'normal flow')
+            'normal flow (`ledger leave-tiny`)')
 ACTION_KEYS = {'allow': bool, 'branches': list, 'target': str, 'rollback': str, 'runbook': str,
                'source': str, 'hours': str, 'timezone': str}
 # Only the project knows its environments, how to roll them back and where its deploy doc is.
@@ -978,15 +978,17 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
     carries (a row's branch points at it, or a non-merge commit the integration branch lacks
     names the ticket): the tiny check's hard limits from the ticket card's base commit, an impl row the
     orchestrator owns, and the reviewer's four-limit confirmation, which must cover every hint
-    the check shows now, on the same content. Rows are grouped by ticket the way the ledger
+    the check shows now, on the same content. Cancelled rows count only for the base commit
+    (tiny_base). Rows are grouped by ticket the way the ledger
     does (a bare number is the project's own tracker). Each refusal tells the orchestrator to
     return to the normal flow."""
-    items = [item for item in (ledger or {}).get('items') or [] if isinstance(item, dict)]
+    from lat_ledger import ticket_keys, tiny_base
+    recorded = [item for item in (ledger or {}).get('items') or [] if isinstance(item, dict)]
+    items = [item for item in recorded if item.get('status') != 'cancelled']
     own = own_tracker(top) or ''
 
     def keys(item):
-        return {((repo or own).lower(), number) for repo, number in re.findall(
-            r'(?<![\w&/])(?:([\w.-]+/[\w.-]+))?#?(\d+)\b', str(item.get('ticket', '')))}
+        return ticket_keys(item.get('ticket', ''), own)
     tickets = list(dict.fromkeys(key for item in items if item.get('tiny') for key in keys(item)))
     if not tickets:
         return []
@@ -1006,18 +1008,20 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
                 or re.search(rf'#{key[1]}\b', messages)):
             continue
         label = f'tiny-lane ticket {ticket_name(key)}'
+        back = size.normal_flow(next(row.get('id') for row in rows if row.get('tiny')))
         impl = next((row for row in rows if row.get('stage') == 'impl'), None)
         try:
             if not impl or not impl.get('base_commit'):
                 raise ValueError('no impl row with a base commit')
-            check = size.tiny_check(top, impl['base_commit'], version, integration)
+            base = tiny_base(top, [item for item in recorded if key in keys(item)])
+            check = size.tiny_check(top, base, version, integration)
         except ValueError as error:
             problems.append(('condition', f'{label}: the tiny check cannot run ({error}); '
-                                          f'{size.NORMAL_FLOW}', TINY_FIX))
+                                          f'{back}', TINY_FIX))
             continue
         refused = check['problems'] + size.orchestrator_problems(
             rows, ledger.get('orchestrator'), orchestrator)
-        problems += [('condition', f'{label}: {reason}; {size.NORMAL_FLOW}', TINY_FIX)
+        problems += [('condition', f'{label}: {reason}; {back}', TINY_FIX)
                      for reason in refused]
         if refused:
             continue
@@ -1034,7 +1038,7 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
                 f'{label} has no reviewer confirmation of the four limits (one ticket, at most '
                 f'{size.TINY_CODE_LINES} added code lines, no new feature, no data or storage '
                 f'format change){shown}. The reviewer confirms with {record}; otherwise '
-                f'{size.NORMAL_FLOW}'), TINY_FIX))
+                f'{back}'), TINY_FIX))
             continue
         if confirmed[-1].get('content') != check['content']:
             problems.append(('condition', (
@@ -1042,14 +1046,14 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
                 f'{str(confirmed[-1].get("content"))[:12]} at commit '
                 f'{str(confirmed[-1].get("commit"))[:12]}, now {check["content"][:12]} at '
                 f'{version[:12]}){shown}. The reviewer looks at the new change and confirms '
-                f'again with {record}; otherwise {size.NORMAL_FLOW}'), TINY_FIX))
+                f'again with {record}; otherwise {back}'), TINY_FIX))
             continue
         missing = [hint for hint in check['hints'] if hint not in confirmed[-1].get('hints', [])]
         if missing:
             problems.append(('condition', (
                 f'{label}: the reviewer confirmation does not cover these hints: '
                 f'{"; ".join(missing)}. The reviewer confirms again with {record}; otherwise '
-                f'{size.NORMAL_FLOW}'), TINY_FIX))
+                f'{back}'), TINY_FIX))
     return problems
 
 
