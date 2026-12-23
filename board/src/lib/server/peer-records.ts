@@ -3,8 +3,12 @@
 // settles, continues or repeats an action works from this board's own log alone, so that each action
 // is finished by the board that started it.
 import { join } from 'node:path';
+import type { SwitchView } from '../board/models.ts';
+import { readLaunches } from './launch-record.ts';
 import { exceptionFields, log } from './log.ts';
+import { openResumes } from './resume-record.ts';
 import { readPeerLines, SENT_LOG_FILE, type Line } from './sent-log.ts';
+import { openSwitches } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
 
 export function createPeerRecords(peerStateDir: string | null) {
@@ -46,4 +50,35 @@ export function peerSends(lines: readonly Line[], now: number, waitMs: number) {
 		sends.push({ id: wake.id, controllerId: wake.controllerId, time: Date.parse(wake.time), wakeId: wake.id, arrived });
 	}
 	return sends;
+}
+
+/*
+ * What the other board still has under way holds up the same here, for the launch wait
+ * (`LAT_BOARD_LAUNCH_WAIT_SECONDS`) after its last line: the wait after which a board gives up on
+ * its own resume or launch (`overdue`). An open record of its own has no other end, so one a board
+ * left behind when it stopped would otherwise hold this one up for good; from then on this board's
+ * own checks of what runs decide.
+ */
+
+/** The other board's open model or permission switches still under way. */
+export function peerSwitches(lines: readonly Line[], now: number, waitMs: number): SwitchView[] {
+	const open = openSwitches(lines, now, waitMs);
+	if (!open.length) return open;
+	const latest = new Map<string, number>();
+	for (const line of lines) {
+		const id = line.kind === 'switch' ? line.id : line.kind === 'switch-step' || line.kind === 'wake' ? line.switchId : null;
+		if (id) latest.set(id, Math.max(latest.get(id) ?? 0, Date.parse(line.time)));
+	}
+	return open.filter((view) => now - latest.get(view.id)! < waitMs);
+}
+
+const busy = (doing: string) => `另一個看板正在${doing}，這裡沒有執行。請到那個看板查看，或稍後再試。`;
+
+/** Why nothing may wake, switch or restart this conversation now: what the other board is doing to
+ *  it, or to the agent it is launching under this HCOM name; null when nothing. */
+export function peerBusyReason(lines: readonly Line[], sessionId: string, hcomName: string | null, now: number, waitMs: number): string | null {
+	if (peerSwitches(lines, now, waitMs).some((view) => view.controllerId === sessionId)) return busy('切換它的模型或權限');
+	if (openResumes(lines, now, waitMs).some((wake) => wake.controllerId === sessionId && !wake.overdue)) return busy('喚醒它');
+	const starting = hcomName && readLaunches(lines, now, waitMs).some((launch) => launch.state === 'starting' && launch.hcomName === hcomName && !launch.earlierSessions.includes(sessionId));
+	return starting ? busy('啟動它') : null;
 }

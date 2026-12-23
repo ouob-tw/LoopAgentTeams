@@ -153,8 +153,14 @@ export function relinkAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'relink', null, async (agent): Promise<{ route: AgentAction['route']; reason: string | null; text?: string }> => {
 			const { config } = board;
+			const otherBoard = () => board.peerBusy(agentId, agent.hcomName);
+			const there = otherBoard();
+			if (there) return { route: null, reason: there };
 			const ready = await prepare(board, agent as Agent & { id: string });
 			if ('refuse' in ready) return { route: null, reason: ready.refuse };
+			// Again with nothing awaited before the stop: the other board may have begun meanwhile.
+			const since = otherBoard();
+			if (since) return { route: null, reason: since };
 			const pane = agent.herdr.pane;
 			relinking.add(agentId);
 			try {
@@ -191,6 +197,8 @@ export function relinkAgent(board: Board, agentId: string) {
 				const [busy, draft] = await Promise.all([whyBusy(board, agentId, pane), whyNotEmpty(board, agent.client, pane)]);
 				if (busy) return { route, reason: `${busy}，沒有重新啟動；等它停下再按。${untouched}` };
 				if (draft) return { route, reason: `${draft}，沒有重新啟動；清空輸入框再按。${untouched}` };
+				const busyThere = otherBoard();
+				if (busyThere) return { route, reason: `${busyThere}${untouched}` };
 				const text = `hcom r ${agentId} ${extraArgs.map(quoted).join(' ')}`.trim();
 				const wayBack = `對話沒有遺失，可以在那個窗格執行 ${text} 接回。`;
 				const exit = await agentCommand(config, ['prompt', pane, '/exit']);

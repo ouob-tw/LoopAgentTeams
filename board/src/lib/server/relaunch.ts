@@ -98,6 +98,8 @@ export async function relaunchSwitch(board: Board, controller: SwitchTarget, vie
 	const lists = view.untracked && relaunch.session ? await Promise.all([listAgents(config), listHerdrAgents(config)]) : null;
 	const again = lists && whyRunsAgain(relaunch.session!, ...lists);
 	if (again) return fail(again, 409);
+	const busy = board.peerBusy(controller.id, controller.hcomName);
+	if (busy) return respondLogged(board, view.id, { reason: busy, status: 409 }, null);
 	// In the log before hcom runs, with no name yet: a board stopped meanwhile waits out the launch
 	// wait before it launches again.
 	const logError = step(board, view.id, { state: 'resuming', error: null, relaunchedName: '' });

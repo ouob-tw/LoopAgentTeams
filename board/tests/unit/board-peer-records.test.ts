@@ -11,6 +11,12 @@ import type { AgentAction } from '../../src/lib/board/agent-actions.ts';
 import type { SentLaunch } from '../../src/lib/board/launch.ts';
 import type { SentMessage } from '../../src/lib/board/messages.ts';
 import type { SentSwitch } from '../../src/lib/board/models.ts';
+import type { SentWake } from '../../src/lib/board/wake.ts';
+import { switchAgentModel } from '../../src/lib/server/agent-switch.ts';
+import { resumeClosed } from '../../src/lib/server/closed-agents.ts';
+import { relinkAgent } from '../../src/lib/server/relink.ts';
+import { switchModel } from '../../src/lib/server/switch.ts';
+import { wakeController } from '../../src/lib/server/wake.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import type { Board } from '../../src/lib/server/board.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
@@ -61,7 +67,7 @@ function bound(sessionId: string, name: string): HelperController {
 
 beforeAll(async () => {
 	await new Promise<void>((resolve) => herdr.listen(join(dir, 'herdr.sock'), resolve));
-	for (const name of ['reports', 'home', 'herdr-config', 'herdr-state', 'transcripts', 'peer-state']) mkdirSync(join(dir, name));
+	for (const name of ['reports', 'home', 'herdr-config', 'herdr-state', 'transcripts', 'peer-state', 'processes']) mkdirSync(join(dir, name));
 	// The delivered one is still bound, and hcom runs it; the two others have ended.
 	writeFileSync(join(dir, 'helper.json'), JSON.stringify({ output: { controllers: [bound('session-done', 'vera')] } }));
 	writeFileSync(join(dir, 'hcom-running.json'), JSON.stringify([{ name: 'vera', session_id: 'session-done' }]));
@@ -70,6 +76,10 @@ beforeAll(async () => {
 	controller('session-switch', 'nova');
 	stopped('session-switch', 'nova', 2);
 	controller('session-done', 'vera', true);
+	for (const [index, name] of ['switching', 'resuming', 'starting', 'racing', 'left'].entries()) {
+		controller(`session-${name}`, name);
+		stopped(`session-${name}`, name, 10 + index);
+	}
 	Object.assign(process.env, {
 		HOME: join(dir, 'home'),
 		LAT_BOARD_STATE_DIR: stateDir,
@@ -206,6 +216,99 @@ test('the other board is read only when a different, absolute folder is named', 
 	expect(loadConfig({ ...base, LAT_BOARD_PEER_STATE_DIR: 'peer-state' }).peerStateDir).toBeNull();
 	expect(loadConfig({ ...base, LAT_BOARD_PEER_STATE_DIR: `${stateDir}/` }).peerStateDir).toBeNull();
 	expect(loadConfig({ ...base, LAT_BOARD_PEER_STATE_DIR: peerDir }).peerStateDir).toBe(peerDir);
+});
+
+/** Wake, switch and 接回 of one session, as their routes call them; why each was refused. */
+async function refusals(sessionId: string) {
+	const request = { controllerId: sessionId, model: null, effort: null };
+	const chosen = { model: 'claude-opus-5-5', effort: null };
+	const results = [
+		await wakeController(board, { ...request, text: '繼續' }),
+		await switchModel(board, { ...request, ...chosen }),
+		await switchAgentModel(board, sessionId, chosen),
+		await resumeClosed(board, sessionId, { text: '', model: null, effort: null })
+	];
+	return results.map((result) => result.body.reason ?? '');
+}
+/** The clients hcom was asked to start or stop. */
+function hcomRuns(sessionId: string): string[] {
+	try {
+		return readFileSync(join(dir, 'hcom-calls.jsonl'), 'utf8').split('\n').filter((line) => line.includes(sessionId));
+	} catch {
+		return [];
+	}
+}
+const openSwitchOf = (sessionId: string, time: string): SentSwitch => ({ id: `switch-${sessionId}-${time}`, kind: 'switch', time, controllerId: sessionId, hcomName: sessionId.slice(8), client: 'claude', from: null, to: { model: 'claude-opus-5-5', effort: null }, route: 'restart', state: 'stopping', error: null, pane: 'pane-9' });
+const openWakeOf = (sessionId: string, time: string): SentWake => ({ id: `wake-${sessionId}-${time}`, kind: 'wake', time, controllerId: sessionId, hcomName: sessionId.slice(8), text: '', route: 'resume', herdrWorkspace: 'ws', herdrWorkspaceLabel: 'ws', workspaceCreated: false, resumedName: null, pane: null, extraArgs: [], switchId: null, outcome: 'pending', error: null });
+const startingOf = (hcomName: string, time: string): SentLaunch => ({ id: `launch-${hcomName}-${time}`, kind: 'launch', time, client: 'claude', folder: dir, scope: dir, text: '', gitInit: false, herdrWorkspace: 'ws', herdrWorkspaceLabel: 'ws', workspaceCreated: false, hcomName, earlierSessions: [], outcome: 'started', error: null });
+
+test.each([
+	['switching', (time: string) => openSwitchOf('session-switching', time), '另一個看板正在切換它的模型或權限'],
+	['resuming', (time: string) => openWakeOf('session-resuming', time), '另一個看板正在喚醒它'],
+	['starting', (time: string) => startingOf('starting', time), '另一個看板正在啟動它']
+])('what the other board is %s cannot be woken, switched, brought back or restarted here', async (name, record, words) => {
+	await read();
+	appendSent(peerDir, record(now()));
+	const before = readFileSync(peerLog, 'utf8');
+	const reasons = await refusals(`session-${name}`);
+	// An agent Herdr does not list has no HCOM name to match a launch by, and is refused as gone.
+	if (name === 'starting') reasons.splice(2, 1);
+	for (const reason of reasons) expect(reason).toContain(words);
+	expect(hcomRuns(`session-${name}`)).toEqual([]);
+	expect(readFileSync(peerLog, 'utf8')).toBe(before);
+});
+
+test('a listed agent the other board is switching or starting is not switched or restarted here', async () => {
+	const agent = { agent: 'claude', agent_session: { kind: 'id', value: 'session-listed' }, agent_status: 'idle', cwd: dir, pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA' };
+	writeFileSync(join(dir, 'herdr.json'), JSON.stringify({ agents: [agent], workspaces: [{ workspace_id: 'wA', number: 1, label: 'A' }], panes: [], tabs: [] }));
+	try {
+		await read();
+		const logged = openSwitchOf('session-listed', now());
+		appendSent(peerDir, logged);
+		expect((await relinkAgent(board, 'session-listed')).body.reason).toContain('另一個看板正在切換它的模型或權限');
+		expect(hcomRuns('session-listed')).toEqual([]);
+		// Given up there; then only its launch, under the name hcom lists, is under way.
+		appendSent(peerDir, { kind: 'switch-step', switchId: logged.id, state: 'abandoned', time: now() });
+		const running = readFileSync(join(dir, 'hcom-running.json'), 'utf8');
+		writeFileSync(join(dir, 'hcom-running.json'), JSON.stringify([...JSON.parse(running), { name: 'fresh', session_id: 'session-listed', launch_context: { pane_id: 'wA:p1' } }]));
+		try {
+			appendSent(peerDir, startingOf('fresh', now()));
+			await read();
+			const chosen = { model: 'claude-opus-5-5', effort: null };
+			expect((await switchAgentModel(board, 'session-listed', chosen)).body.reason).toContain('另一個看板正在啟動它');
+			expect((await relinkAgent(board, 'session-listed')).body.reason).toContain('另一個看板正在啟動它');
+		} finally {
+			writeFileSync(join(dir, 'hcom-running.json'), running);
+		}
+	} finally {
+		rmSync(join(dir, 'herdr.json'));
+	}
+});
+
+test('a record the other board left open past the launch wait holds nothing up', async () => {
+	const old = new Date(Date.now() - 10 * 60_000).toISOString();
+	appendSent(peerDir, openSwitchOf('session-left', old));
+	appendSent(peerDir, openWakeOf('session-left', old));
+	appendSent(peerDir, startingOf('left', old));
+	expect((await read()).closed).toContain('session-left');
+	const woken = await wakeController(board, { controllerId: 'session-left', text: '繼續', model: null, effort: null });
+	expect(woken.body.reason ?? '').not.toContain('另一個看板');
+	expect(hcomRuns('session-left')).toHaveLength(1);
+});
+
+test('what the other board starts while a wake is being checked here still stops it', async () => {
+	await read();
+	// Holds the wake's look at hcom's list, after its first look at the other board.
+	writeFileSync(join(dir, 'hcom.json'), JSON.stringify({ listDelayMs: 700 }));
+	try {
+		const woken = wakeController(board, { controllerId: 'session-racing', text: '繼續', model: null, effort: null });
+		await Bun.sleep(250);
+		appendSent(peerDir, openSwitchOf('session-racing', now()));
+		expect((await woken).body.reason).toContain('另一個看板正在切換它的模型或權限');
+		expect(hcomRuns('session-racing')).toEqual([]);
+	} finally {
+		rmSync(join(dir, 'hcom.json'));
+	}
 });
 
 test("the other board's resume is waited on until its message arrives or is lost", () => {

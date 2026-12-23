@@ -32,7 +32,7 @@ import { createAgentRoster, createDepartures, LAG_CONFIRM_MS, type HerdrAgentLis
 import { awaitsRecord } from './launched-by.ts';
 import { createReadPace } from './read-pace.ts';
 import { createSentWait, SENT_WAIT_MS } from './sent-wait.ts';
-import { createPeerRecords, peerSends } from './peer-records.ts';
+import { createPeerRecords, peerBusyReason, peerSends, peerSwitches } from './peer-records.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
@@ -124,6 +124,10 @@ export interface Board {
 	 *  wake `wakeId`: it shows 進行中 from now, until it is seen at work, its turn is known to be
 	 *  over or it takes too long (#1017). `since`: just before the message was typed in. */
 	sentTo(controllerId: string, since: number, wakeId?: string): void;
+	/** Why the other board's actions on this session, or on the agent it is launching under this HCOM
+	 *  name, forbid waking, switching or restarting it now; null when they do not. Its log is read
+	 *  again at each call, so asked right before the action. */
+	peerBusy(sessionId: string, hcomName: string | null): string | null;
 	/** What became of that wake's message: the conversation has it (`arrived`), or it never will, and the
 	 *  controller no longer counts as at work for it. */
 	resumeTold(controllerId: string, wakeId: string, arrived: boolean): void;
@@ -735,8 +739,8 @@ function createBoard(): Board {
 			}
 		}
 		const peerLines = peer.lines();
-		// Only to be shown: nothing here continues or settles a switch the other board started.
-		const peerSwitches = openSwitches(peerLines, config.now(), config.launchWaitMs);
+		// Nothing here continues or settles a switch the other board started.
+		const switchingThere = peerSwitches(peerLines, config.now(), config.launchWaitMs);
 		waitForPeerSends(peerLines);
 		try {
 			if (log instanceof Error) throw log;
@@ -775,7 +779,7 @@ function createBoard(): Board {
 			running: lastRunning,
 			stops,
 			// One being restarted is off Herdr's list for a moment, and not closed.
-			switching: new Set([...[...lastSwitches, ...peerSwitches].map((view) => view.controllerId), ...relinking]),
+			switching: new Set([...[...lastSwitches, ...switchingThere].map((view) => view.controllerId), ...relinking]),
 			now: config.now()
 		});
 		// Closing took time too: the statuses as of now, with no await before they are published.
@@ -1233,6 +1237,7 @@ function createBoard(): Board {
 				void pollStatus();
 			}, config.statusAfterActionMs);
 		},
+		peerBusy: (sessionId, hcomName) => peerBusyReason(peer.lines(), sessionId, hcomName, config.now(), config.launchWaitMs),
 		sentTo(controllerId, since, wakeId) {
 			sentWait.add(controllerId, since, wakeId);
 			if (!closed && sources) publish(sources);

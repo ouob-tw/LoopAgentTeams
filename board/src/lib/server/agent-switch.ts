@@ -83,6 +83,8 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice): Prom
 	const listed = await listedNow(board, agentId);
 	// Herdr's list as read now has it; a row kept from an earlier list does not count.
 	const agent = 'reason' in listed ? undefined : (listed.agent as Agent & { id: string });
+	const busy = board.peerBusy(agentId, agent?.hcomName ?? null);
+	if (busy) return finish(board, newEntry(board, agentId, agent && targetOf(agent), choice), { reason: busy });
 	let open: SwitchView | null;
 	try {
 		const now = config.now();
