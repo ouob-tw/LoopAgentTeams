@@ -683,5 +683,77 @@ class FormatNamesAreNotTickets(WriteCase):
         self.assertIn('(no ticket)', self.reasons('fix: x (ABC/DEF#9)', 'ask'))
 
 
+class AdvisorSettlement(Routing):
+    """Two advisors' yes runs an action only where the user need not answer (#1046)."""
+
+    def advisors(self, vote='A'):
+        reply = json.dumps(dict(vote=vote, must_ask='none', reason=f'選 {vote}'), ensure_ascii=False)
+        for name in ('codex', 'claude'):
+            self.write(self.bin / name, f"#!/bin/sh\ncat >/dev/null\necho '{reply}'\n")
+            (self.bin / name).chmod(0o755)
+
+    def refused_by_setting(self, **ready):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        return self.ready_merge(**ready)
+
+    def merge_do(self, head, key='D1', fail=False):
+        result = self.run_tool('do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question', key,
+                               '--', sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode != 0, fail, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_two_votes_run_a_merge_and_the_record_says_advisors(self):
+        self.advisors()
+        head = self.refused_by_setting()
+        out = self.ask(f'merge dev {head}', '--confirm-option', 'A')
+        self.assertIn('D1 advisor-resolved A', out)
+        self.assertIn('--question D1', out)
+        self.merge_do(head)
+        self.assertTrue((self.repo / 'ran').exists())
+        self.assertEqual(self.records()[0]['kind'], 'advisor')
+        report = self.run_tool('report').stdout
+        self.assertIn('參謀代決，待決 D1', report)
+        self.assertNotIn('人工核准，待決', report)
+
+    def test_an_advisors_no_runs_nothing(self):
+        self.advisors('B')
+        head = self.refused_by_setting()
+        self.assertIn('advisor-resolved B', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+        self.merge_do(head, fail=True)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_the_user_overrules_the_settlement(self):
+        self.advisors()
+        head = self.refused_by_setting()
+        self.ask(f'merge dev {head}', '--confirm-option', 'A')
+        self.cli('ask', '--client', 'claude', '--reopen', 'D1')
+        self.merge_do(head, fail=True)
+        self.answer('D1', 'B 不要合併')
+        self.merge_do(head, fail=True)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_advisors_never_waive_a_gate_condition(self):
+        self.advisors()
+        head = self.refused_by_setting(reviewer=None)
+        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
+                      'no reviewer is available')
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_a_condition_that_appeared_after_the_settlement_needs_a_new_question(self):
+        self.advisors()
+        head = self.refused_by_setting()
+        self.ask(f'merge dev {head}', '--confirm-option', 'A')
+        self.gate_state.joinpath('ledger.jsonl').unlink()
+        self.merge_do(head, fail=True)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_a_push_to_main_always_goes_to_the_user(self):
+        self.advisors()
+        self.write(self.project_file, '[actions.push]\nallow = false\nbranches = ["main"]\n')
+        git(self.repo, 'branch', 'main')
+        self.assertIn('DECIDE:', self.ask('push main', '--confirm-option', 'A'))
+
+
 if __name__ == '__main__':
     unittest.main()

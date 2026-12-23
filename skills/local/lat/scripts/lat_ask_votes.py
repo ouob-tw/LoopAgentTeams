@@ -13,6 +13,8 @@ import tempfile
 from lat_ask_voter import NOT_FOUND, TIMED_OUT, guarded
 
 VOTE_SECONDS = 120
+# Subjects the advisors may settle (#1046): one advisor's mark no longer holds them back.
+OPEN = ('publish',)
 
 
 def plan(tool, unattended):
@@ -85,7 +87,7 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
             }[tool]
             stdout = run_voter(command, '' if tool == 'agy' else prompt, cwd, lifeline)
         reply = ballot_object(stdout)
-        if reply.get('must_ask') in ['none', *rules]:
+        if reply.get('must_ask') in ['none', *rules, *OPEN]:
             flag = reply['must_ask']
         choice, reason = reply['vote'], ' '.join(reply['reason'].split())
         if (not reason or not isinstance(choice, str) or not choice.strip()
@@ -99,7 +101,7 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         # An unreadable reply that still names a mandatory item counts as that declaration.
         if flag in ('invalid', 'none') and (
-                any(value != 'none' for value in re.findall(r'"must_ask"\s*:\s*"([^"]*)"', stdout))
+                any(value not in ('none', *OPEN) for value in re.findall(r'"must_ask"\s*:\s*"([^"]*)"', stdout))
                 or re.search(r'"vote"\s*:\s*"human"', stdout)):
             flag = 'invalid-declared'
         return None, type(error).__name__, flag
@@ -120,15 +122,16 @@ def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
     return attempts
 
 
-DELEGATED = ('Technical details, reasonable assumptions and sample selection are delegated within scope. '
-             'For other questions cite existing authority in your reason or vote "human". '
-             'Vote "human" if outside authority or if user input is needed. ')
+DELEGATED = 'Technical details, reasonable assumptions and sample selection are delegated within scope. '
 BEHALF = ('You are deciding this in the user\'s place: the majority is carried out without asking them. '
           'Choose what the user would choose, judging from what the data shows they said and want, '
           'and check the whole ticket or Spec against it. An option that asks for changes is a normal vote. '
-          'A false direct_ticket means no user order covers the whole ticket. '
-          'Vote "human" when the options depart from an intent the user already stated, or when only '
-          'the user can supply a fact the choice depends on. ')
+          'A false direct_ticket means no user order covers the whole ticket. ')
+# Appended to both: when to leave the question to the user.
+JUDGE = ('Choose an option whenever the data lets you judge it; publishing or releasing is yours to decide too. '
+         'Vote "human" only when the options depart from an intent the user already stated, or when '
+         'only the user can supply a fact the choice depends on, and name the missing information in '
+         'your reason. ')
 
 
 def consult(context, options, unattended, rules, on_behalf=False):
@@ -151,11 +154,11 @@ def consult(context, options, unattended, rules, on_behalf=False):
               'the applicable item, regardless of your vote. Otherwise explicitly return "none". '
               'The mandatory items are ' + json.dumps(rules, ensure_ascii=False) + '. '
               'Use spend for any cost or charge, delete-user-data for deletion of user records, '
-              'account-quota for changing accounts or quota, and publish for releasing anything outside '
-              'or to a public place. Merges, pushes and deployments that only appear as later steps '
-              'have their own check and are not publish. '
+              'account-quota for changing accounts or quota, and launch-experience when the user must try '
+              'a new version before it goes live: pushing it to main, its first production deploy or a '
+              'hotfix release. A new subscription or payment method is spend. '
               'Vote an option letter (or a concrete answer for free text). '
-              + (BEHALF if on_behalf else DELEGATED) + check
+              + (BEHALF if on_behalf else DELEGATED) + JUDGE + check
               + 'Vote "human" if spending or deletion of user data is possible.\n'
               + json.dumps(context, ensure_ascii=False))
     @cache
@@ -175,14 +178,16 @@ def consult(context, options, unattended, rules, on_behalf=False):
                 pending = [pool.submit(collect_vote, tool, model_for, request, options, rules, direct, read_end)
                            for tool in tools]
                 last = []
-                flagged = False
+                flagged, asking = False, 0
                 for tool, future in zip(tools, pending):
                     for model, choice, reason, flag in future.result():
                         history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
                     # A mandatory item from any advisor outranks the count.
-                    flagged |= flag != 'none' and (choice is not None or flag != 'invalid')
+                    flagged |= flag not in ('none', *OPEN) and (choice is not None or flag != 'invalid')
+                    asking += choice == 'human' or flag in OPEN
                     last.append((tool, model, choice, reason))
-                if flagged:
+                # Two advisors saying the user should be asked outrank any count.
+                if flagged or asking >= 2:
                     break
                 counts = Counter(choice for _, _, choice, _ in last if choice is not None)
                 for choice, count in counts.items():

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -502,7 +503,8 @@ class Questions(unittest.TestCase):
     def test_direct_ticket_cannot_authorize_an_action(self):
         self.votes([self.approval] * 2)
         with patch('lat_preauth.recheck', return_value=(None, None)), \
-                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)):
+                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)), \
+                patch('lat_preauth.advisor_blocker', return_value='a condition'):
             result = self.cli(*self.direct_args, '--authority', self.direct_source,
                               '--action', 'merge dev abcdef123', card=self.direct_card)
         self.assertIn('DECIDE:', result)
@@ -612,7 +614,7 @@ class Questions(unittest.TestCase):
 
     def test_no_majority_or_one_mandatory_item_still_asks_the_user(self):
         for category, flags in self.on_behalf().items():
-            for item in ('spend', 'delete-user-data', 'account-quota', 'publish'):
+            for item in ('spend', 'delete-user-data', 'account-quota', 'launch-experience'):
                 with self.subTest(category=category, declared=item):
                     calls = self.votes('A')
                     self.assertIn('DECIDE:', self.cli('ask', '--subject', item, '--category', category, *flags,
@@ -628,6 +630,37 @@ class Questions(unittest.TestCase):
                     self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', category, *flags,
                                                       card=self.confirm_card))
         self.assertEqual(self.answered_on_board(), {})
+
+    def test_one_advisor_cannot_hold_back_two_matching_votes_on_a_publish_question(self):
+        mark = dict(vote='A', reason='goes public', must_ask='publish')
+        for n, (category, flags) in enumerate([*self.on_behalf().items(), ('other', ())], 1):
+            with self.subTest(category=category):
+                calls = self.votes('A', agy=[mark])
+                self.assertEqual(self.cli('ask', '--subject', 'publish', '--category', category, *flags,
+                                          card=self.confirm_card), f'D{n} advisor-resolved A\n')
+                self.assertEqual(len(calls), 3)
+                shown = self.answered_on_board()[f'D{n}']
+                self.assertEqual(shown['answer'], '參謀 3:0 定案：A. 照規格做')
+                self.assertIn('不是你的答覆', shown['context'])
+                self.assertFalse(ask.answered(self.root, 'sid', f'D{n}'))
+
+    def test_two_advisors_saying_ask_the_user_sends_it_to_the_user(self):
+        mark = dict(vote='A', reason='goes public', must_ask='publish')
+        for votes in (dict(codex=['human'], claude=['human'], agy='A'), dict(codex=[mark], claude=[mark], agy='A'),
+                      dict(codex=['human'], claude=[mark], agy='A')):
+            with self.subTest(votes=votes):
+                self.votes(**votes)
+                self.assertIn('DECIDE:', self.cli('ask', '--subject', 'publish', '--category', 'requirement',
+                                                  card=self.confirm_card))
+
+    def test_advisors_are_told_to_choose_and_to_name_what_only_the_user_knows(self):
+        calls = self.votes('A')
+        self.cli('ask', '--subject', 'publish', '--category', 'other')
+        prompt = calls[0][1]
+        self.assertIn('name the missing information', prompt)
+        self.assertNotIn('cite existing authority', prompt)
+        items = json.loads(re.search(r'The mandatory items are (\[.*?\])\.', prompt)[1])
+        self.assertEqual(items, ['spend', 'delete-user-data', 'account-quota', 'launch-experience'])
 
     def test_sensitive_consensus_skips_the_vote(self):
         flags = self.on_behalf()['spec-confirmation']
@@ -920,7 +953,7 @@ class Questions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '--subject.*spend.*delete-user-data.*custom'):
                 self.cli('ask', '--category', 'technical', *flags)
         self.assertFalse(self.decisions.exists())
-        for subject in ('spend', 'account-quota', 'publish', 'custom'):
+        for subject in ('spend', 'account-quota', 'launch-experience', 'custom'):
             self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical'))
         self.assertFalse(calls)
         self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
@@ -1080,7 +1113,7 @@ class Questions(unittest.TestCase):
                      card='## 選哪個？\n\n- A. 甲\n- B. 乙')
 
     def test_help_value_request_uses_free_text(self):
-        args = ('ask', '--subject', 'publish', '--category', 'help', '--tried', '已檢查設定')
+        args = ('ask', '--subject', 'spend', '--category', 'help', '--tried', '已檢查設定')
         card = '## 測試站帳號叫什麼？\n請輸入測試站帳號名稱。'
         with self.assertRaisesRegex(ValueError, 'type a value.*--free-text'):
             self.cli(*args, card=card)

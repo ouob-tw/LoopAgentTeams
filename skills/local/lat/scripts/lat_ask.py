@@ -598,7 +598,8 @@ def subjects():
         rules = []
     if not isinstance(rules, list) or not all(isinstance(rule, str) and line(rule) != 'none' for rule in rules):
         raise ValueError('Repair global advisor.must_ask before requesting votes')
-    return list(dict.fromkeys(['spend', 'delete-user-data', 'account-quota', 'publish', *rules]))
+    return list(dict.fromkeys(['spend', 'delete-user-data', 'account-quota', 'publish', 'launch-experience',
+                               *rules]))
 
 
 def keyword_backstop(category, card, rules):
@@ -934,21 +935,23 @@ def issue_order(order, ticket):
     return len(parts) == 2 and all(part.strip() for part in parts)
 
 
-def route(args, card, order, consensus, rules):
+def route(args, card, order, consensus, rules, advisable):
+    """`advisable` is false for an action question only the user may answer."""
+    from lat_ask_votes import OPEN
     evidence = card
     if args.category == 'ticket-confirmation':
         evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])])
     elif args.category == 'spec-confirmation':
         evidence = card + '\n' + consensus
-    if args.subject[0] != 'none' or keyword_backstop(args.category, evidence, rules):
+    if args.subject[0] not in ('none', *OPEN) or keyword_backstop(args.category, evidence, rules):
         return 'must-ask-user'
-    if args.action or args.category in ('help', 'preauth-ask', 'account-quota', 'user-account'):
+    if not advisable or args.category in ('help', 'preauth-ask', 'account-quota', 'user-account'):
         return 'ask-user'
     return 'advisors'
 
 
 def submit(args):
-    from lat_ask_votes import consult
+    from lat_ask_votes import OPEN, consult
     workspace, sid, number = session(args)
     if args.publish:
         text = decision(workspace, args.publish).read_text()
@@ -974,6 +977,7 @@ def submit(args):
         print(f'DECIDE: {args.reopen} r1')
         return
     rules = subjects()
+    restricted = [rule for rule in rules if rule not in OPEN]
     if not args.subject or len(args.subject) != 1 or args.subject[0] not in ['none', *rules]:
         raise ValueError('Declare exactly one --subject from: none, ' + ', '.join(rules))
     subject = args.subject[0]
@@ -1000,7 +1004,7 @@ def submit(args):
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
     card = choices(card, args.category, args.free_text, args.action_only)
     _, _, options = parse(card)
-    shown = []
+    shown, advisable = [], True
     if args.action:
         if args.action.split()[0] == 'install-host':
             from lat_preauth import INSTALL_HOST_WAY
@@ -1018,6 +1022,7 @@ def submit(args):
             raise ValueError(f'--controller-workspace is not the workspace of this session ({workspace})')
         action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid)
         card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
+        advisable = not lat_preauth.advisor_blocker(action_line, other or workspace, sid)
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
@@ -1046,7 +1051,7 @@ def submit(args):
     else:
         direct = ticket and not grant and direct_ticket(order, card)
     evidence = raw + '\n' + supplied if args.as_requested else order
-    routing = route(args, card, evidence, consensus, rules)
+    routing = route(args, card, evidence, consensus, restricted, advisable)
     if args.replaces and routing == 'advisors':
         # A row blocked for a human answer only unblocks after one.
         routing = 'ask-user'
@@ -1062,7 +1067,8 @@ def submit(args):
     if args.as_requested:
         context['as_requested'] = True
     if routing != 'must-ask-user':
-        choice, votes, history = consult(context, options, bool(grant), rules, category in ON_BEHALF)
+        behalf = category in ON_BEHALF or bool(args.action) or subject in OPEN
+        choice, votes, history = consult(context, options, bool(grant), restricted, behalf)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
@@ -1076,12 +1082,12 @@ def submit(args):
             extra += (f'- action: {action_line}\n- confirm-option: {args.confirm_option} {label}\n'
                       f'- action-reasons: {json.dumps(keys, ensure_ascii=False)}\n- offer-revision: r1\n'
                       + (f'- action-workspace: {other}\n' if other else ''))
-        elif routing == 'advisors' and choice != 'human' and rules == subjects():
+        if routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)
-            if category in ON_BEHALF and choice not in options:
+            if (category in ON_BEHALF or args.action) and choice not in options:
                 choice = 'human'
-            elif (grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]
+            elif (grant and not args.action and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]
                     and confirmed):
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
@@ -1103,16 +1109,22 @@ def submit(args):
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
         key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
                    args.free_text, replaces=args.replaces, action_only=args.action_only)
+    def approved(key):
+        return lat_preauth.approved_do_command(
+            action_line, key, other, other and (args.controller_workspace or (
+                workspace if lat_preauth.shared_lat_dir(other).resolve()
+                != lat_preauth.shared_lat_dir(workspace).resolve() else None)))
+
     if status == 'pending':
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
         if args.action and args.action.split()[0] in ('merge', 'push', 'deploy-test', 'deploy-prod'):
-            print('After the yes, run: ' + lat_preauth.approved_do_command(
-                action_line, key, other, other and (args.controller_workspace or (
-                    workspace if lat_preauth.shared_lat_dir(other).resolve()
-                    != lat_preauth.shared_lat_dir(workspace).resolve() else None))))
+            print('After the yes, run: ' + approved(key))
     else:
         print(f'{key} {status} {choice}')
-        if status == 'advisor-resolved' and category in ON_BEHALF:
+        if args.action and choice == args.confirm_option:
+            print('The advisors said yes; run: ' + approved(key))
+        if (status == 'advisor-resolved' and choice in options
+                and (category in ON_BEHALF or args.action or subject in OPEN)):
             try:
                 show_settlement(workspace, sid, key, card, choice, votes)
             except (OSError, ValueError) as error:

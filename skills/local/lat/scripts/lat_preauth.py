@@ -131,6 +131,10 @@ REASON_KINDS = {'allow-false': 'a layer sets allow=false',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
 USER_ONLY_KINDS = ('allow-false', 'condition')
+# What two advisors may answer for (#1046): a permission no layer gave or one layer refused. A
+# condition is a gate, so it stays with the user. So does a push to a release branch.
+ADVISOR_KINDS = ('unset', 'allow-false')
+RELEASE_BRANCHES = ('main', 'master')
 # Each reason also carries a fix (reason_fixes) when the agent can settle it alone; a reason
 # without one needs the user. When every reason has a fix the verdict is `fix`: the check sends
 # the action back to the agent instead of asking the user. Each `check` or `do` that sends the
@@ -176,6 +180,7 @@ SETTLEABLE_WORDS = ('change-acceptance', 'new-ticket', 'scope-expansion')
 DECISION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 GRANT_KEYS = ('allow', 'branches')
 REPORT_GROUPS = ((('auto',), '依預先授權自動執行'), (('manual',), '人工核准（合併、推送、部署）'),
+                 (('advisor',), '參謀代決（合併、推送、部署）'),
                  (('bug-intake', 'appearance-intake'), '免確認開工'), (('grant', 'board'), '設定寫入'))
 HOURS = re.compile(r'((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)')
 BOARD_WRITES = 'preauth-writes.jsonl'
@@ -1700,6 +1705,60 @@ def open_reasons(action_line, workspace, sid):
             [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'))
 
 
+def deployed_to_production(top, commit):
+    """Whether the project's deploy history has a successful full production deploy of `commit`."""
+    try:
+        entries = read_deploy_history(top)
+    except (OSError, ValueError):
+        return False
+    return any(entry.get('action') == 'deploy-prod' and full_success(entry)
+               and isinstance(entry.get('commit'), str) and same_commit(entry['commit'], commit)
+               for entry in entries)
+
+
+def advisor_blocker(action_line, workspace, sid):
+    """Why only the user may approve this action now, or None when two advisors' yes is enough."""
+    words = action_line.split() + [None, None]
+    action = words[0]
+    if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
+        return f'{action} is not an action advisors settle'
+    branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
+    if action == 'push' and branch in RELEASE_BRANCHES:
+        return f'a push to `{branch}` releases a new version, which the user confirms'
+    try:
+        if action == 'deploy-prod':
+            top = git(workspace, 'rev-parse', '--show-toplevel')
+            version = top and resolve_version(Path(top), commit or 'HEAD')
+            if not version or not deployed_to_production(Path(top), version):
+                return ('no successful deploy-prod of this commit is in the deploy history, so it is a '
+                        'first production deploy, which the user confirms')
+        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+    except DO_ERRORS as error:
+        return f'cannot check what stops {action}: {error}'
+    other = [reason for reason, kind in zip(result['reasons'], result['reason_kinds'])
+             if kind not in ADVISOR_KINDS]
+    return f'advisors cannot waive: {"; ".join(other)}' if other else None
+
+
+def settled_by_advisors(path):
+    try:
+        return read_decision_status(path).status == 'advisor-resolved'
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def require_advisor_yes(path, offer, blocker):
+    """Refuse unless the advisors chose the offered yes option and may still answer for the user."""
+    if blocker:
+        raise Refused(f'{path.stem} was settled by advisors, who cannot approve this: {blocker}. Ask the user')
+    header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+    chosen = re.search(r'^- choice: ([A-Z]) (.*)$', header, re.M)
+    if (offer['version'] != offer['revision'] or not chosen or chosen[1] != offer['letter']
+            or plain_option(chosen[2]) != plain_option(offer['label'])):
+        raise Refused(f'the advisors did not choose {offer["letter"]}「{offer["label"]}」 on {path.stem}, '
+                      'the option that means yes, so the command was not run')
+
+
 def read_offer(path):
     """What `ask --action` stored in the record's header, else None."""
     try:
@@ -2223,12 +2282,12 @@ def report_line(entry):
                    f'{report_notice(entry["notice_after"])}'
                    if 'notice_before' in entry else '')
         return f'- {head}：{entry.get("result")}；依據：{entry.get("basis")}{notices}'
-    if kind == 'manual':
+    if kind in ('manual', 'advisor'):
         head = ' '.join(str(part) for part in (entry.get('action'), entry.get('target'),
                                                entry.get('commit')) if part)
         where = f'（動作在 {entry["action_repo"]}）' if 'action_repo' in entry else ''
         return (f'- {head}{where}：{entry.get("result")}；'
-                f'人工核准，待決 {entry.get("question")}')
+                f'{"人工核准" if kind == "manual" else "參謀代決"}，待決 {entry.get("question")}')
     if kind == 'bug-intake':
         # Records written before this condition existed have no such field.
         guard = (f'；查過沒有既有保護：{entry["no_existing_guard"]}'
@@ -2364,13 +2423,18 @@ def cmd_do(args):
                                  if set(reason_keys(reason)) - offer['reasons']]):
             raise Refused(f'these reasons were not shown on {args.question}: {"; ".join(unseen)}. Ask again '
                           f'with {again()}')
-        require_human_answer(top, record, args.question)
-        if note := require_yes(path, offer):
-            if not args.note_read:
-                raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a condition. '
-                              "Meet it, then run the same command with --note-read '<how the note was met>'")
-            entry.update(note=note, note_read=args.note_read)
-        entry.update(kind='manual', question=args.question)
+        by_advisors = settled_by_advisors(path)
+        if by_advisors:
+            require_advisor_yes(path, offer, advisor_blocker(target, args.workspace or Path.cwd(), sid))
+        else:
+            require_human_answer(top, record, args.question)
+            if note := require_yes(path, offer):
+                if not args.note_read:
+                    raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a '
+                                  "condition. Meet it, then run the same command with --note-read '<how the "
+                                  "note was met>'")
+                entry.update(note=note, note_read=args.note_read)
+        entry.update(kind='advisor' if by_advisors else 'manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
     elif result['verdict'] == 'fix':
@@ -2393,7 +2457,8 @@ def cmd_do(args):
         entry['action_repo'] = str(repo)
     deploy = None
     if action in DEPLOY_ACTIONS:
-        approval = dict(approval='manual', question=args.question) if args.question else dict(approval='preauth')
+        approval = (dict(approval=entry['kind'], question=args.question) if args.question
+                    else dict(approval='preauth'))
         deploy = deploy_entry(args, **approval)
     notices = action in MAIN_CHECKOUT_ACTIONS and not args.question
     if notices:
@@ -2816,7 +2881,7 @@ def register(subparsers):
     sub.add_argument('--action', choices=tuple(ACTIONS))
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--branch', help='target branch for merge or push')
-    sub.add_argument('--question', help='ID of a human approval decision')
+    sub.add_argument('--question', help='ID of the approval decision')
     sub.add_argument('--note-read', help='how the note on the yes answer was met')
     sub.add_argument('--source', help="bug-intake, appearance-intake: where the user's own "
                                       'message is')

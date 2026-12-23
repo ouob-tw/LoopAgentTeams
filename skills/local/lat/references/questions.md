@@ -30,7 +30,7 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 
 ## Categories
 
-`--category` decides the route. `--subject` names what the question touches: `none`, `spend`, `delete-user-data`, `account-quota` (changing accounts or quota), `publish` (releasing outside or to a public place) or one global `must_ask` item.
+`--category` decides the route. `--subject` names what the question touches: `none`, `publish` (releasing outside or to a public place), `spend` (also a new subscription or payment method), `delete-user-data`, `account-quota` (changing accounts or quota), `launch-experience` (the user's own trial before a new version goes live) or one global `must_ask` item.
 
 | Category | Use for | Route |
 |---|---|---|
@@ -43,9 +43,14 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 | `help` | Ask for hands-on help or its outcome. Pass `--tried TEXT` with the steps already attempted. | User answers |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
 
-Any subject other than `none`, or a card (or Spec consensus) that mentions spending or deleting user data, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel. Two matching votes decide. With three different votes, all three see the previous round’s reasons and vote again, for up to three debate rounds. Any `must_ask` declaration sends the question to the user. A failed or unreadable ballot gets one retry. With one voter unavailable, both remaining votes must agree. If there is still no majority, the user sees the advisors’ reasons.
+A subject other than `none` or `publish`, or a card (or Spec consensus) that mentions spending or deleting user data, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel:
 
-For the three kinds settled in the user's place, carry out the winning option, also when it asks for changes: revise, then ask again. Advisors see only the card, `--authority` and the whole Spec, so quote there what the user said about the matter. They vote `human` when the options depart from it. The board lists these settlements among the answered questions as `參謀 2:1 定案` with every reason.
+- Two matching votes decide, also when the third advisor marks the question as one to ask.
+- Two advisors voting `human` (or marking it `publish`) send it to the user. So does any advisor marking one of the other subjects above.
+- With three different votes, all three see the previous round's reasons and vote again, for up to three debate rounds; no majority then goes to the user with the reasons.
+- A failed or unreadable ballot gets one retry. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
+
+Advisors are told to choose whenever the data lets them judge, and to name what only the user knows when they vote `human`. For the three kinds settled in the user's place, and for publish and action questions, carry out the winning option, also when it asks for changes: revise, then ask again. Advisors see only the card, `--authority` and the whole Spec, so quote there what the user said about the matter. The board lists these settlements among the answered questions as `參謀 2:1 定案` with every reason.
 
 Outside unattended mode, for an unchanged user-supplied issue pipe the verbatim order including its issue number and entire body to `L ask --category ticket-confirmation --ticket N --confirm-option A --subject none --as-requested chat` (replace chat with the source and none with any mandatory subject), e.g. `{ echo '<user words>'; gh issue view N --json number,title,body; }`. The tool writes the card from that text (ticket title, its criteria, the user's words once) and refuses a ready-made card on stdin. Tickets split from one user order are confirmed in one card: `--ticket N,M,...` with one JSON object per ticket. For other direct corrections pass `--confirm-option A --authority 'user chat-42 ← 「請改日期格式，顯示年月日」'` with the actual affirmative letter, message source and full user order. For multiline orders use a JSON string in place of the corner quotes, e.g. `user chat-42 ← "請改日期格式\n顯示年月日"`. On the card quote each change on its own line (`修改：改日期格式`) and each completion condition on its own line (`驗收：顯示年月日`). Advisors check the entire scope against the order. For unclear requests or changed scope or criteria submit a normal card without direct authority.
 
@@ -55,6 +60,7 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 
 ## Answers and settlements
 
+- A settlement is never the user's answer: its record says `advisor-resolved`.
 - Only a human answer releases a pending question. No reply, an agent's report or an advisor opinion is not consent. Silence after other work finishes is not consent either.
 - Board and panel answers are recorded automatically as `status: answered`. Read the recorded answer and act inside what it covers. If it is ambiguous or covers several questions loosely, ask again with a new card.
 - For an answer given in chat, record it. Both paths are in the main checkout:
@@ -62,13 +68,22 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 - After the answer, release work blocked with `--row` by `ledger unblock <row>`.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
 - Include the one-line settlement count from `L session deactivate` in the delivery report. The board's 回顧 tab holds the details. If the user overrules a settlement, run `L ask --reopen D1` and follow the new answer.
-- Outside those three kinds advisors never widen authority. They cannot release a question the user has already been asked.
+- Advisors approve an action only as [Action questions](#action-questions) allows. They cannot release a question the user has already been asked.
 
 ## Preauthorization
 
 - `preauth check --action merge|push|deploy-test|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
 - `fix` means every reason has an agent fix (`Fix:` lines): hand it back to the owning agent and check again; never ask the user. From the fourth send-back of the same action and commit it escalates: get it fixed, or ask the user (showing every reason); only an answer given after the escalation lets `do --question` waive the `Fix` items. Before that the verdict line of a mixed ask names only the user's reasons, while a question card lists every reason, and `do --question` refuses while any `Agent fix first` line remains.
 - When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. `ask --action` also needs `--confirm-option LETTER`, the option that means yes: the tool writes every current reason on the card (it first prints them numbered; give a Traditional Chinese line for each with `--reason-zh N=…`, and the original wording goes into the details), and `do --question` runs only the action and commit the question named, when the user picked that option and no reason has appeared that the card did not show; pass `ask` the same `--workspace` as `do`. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
+
+### Action questions
+
+`ask --action` goes to the advisors when two votes may approve it; `preauth do --question <ID>` then runs it and records `參謀代決`. They may approve a merge, a push to a branch other than `main`, a test or preview deploy, and a production deploy (also a rollback) of a commit that already has a successful full `deploy-prod` record in the project's deploy history. The user alone answers:
+
+- a push of a new version to `main`,
+- a production deploy of any other commit (a first production deploy) and a hotfix release,
+- an action stopped by anything but a setting that is unset or `allow=false`: tests, review, QA, holds, hours and branch conditions keep the rules above.
+
 - The push check reads ticket references (`#N`, `owner/repo#N`) anywhere in each unpushed commit message. An `owner/repo#N` whose owner and repo have no lowercase letter (`CRLF/PKCS#8`, `TCP/IP#1`) is plain text, not a ticket, unless that repo is the project's own tracker or a repo a ledger ticket names. The commit-msg hook's `cites()` does not apply this exception.
 - When the user chooses merge but not push, run `preauth hold add` right after the merge; later push and deploy questions list the held commits.
 
