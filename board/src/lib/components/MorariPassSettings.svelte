@@ -1,7 +1,6 @@
 <script lang="ts">
-	// One of the board's passes in the settings dialog's 帳號與分享: the Morari pass (ADR 0017) or the
-	// LINE agent pass (ADR 0018), each a block of its own. Whether there is one and it is on, its last
-	// use, and making, replacing or disabling it. A new pass shows once, until the dialog reads the
+	// One row of the settings' 通行證 (PassSettings.svelte): the Morari pass (ADR 0017) or the LINE
+	// agent pass (ADR 0018). What it may do, whether there is one and it is on, its last use, and making, replacing or disabling it. A new pass shows once, until the dialog reads the
 	// list again; the board keeps only its hash. A test device sees it and changes nothing.
 	import Check from '@lucide/svelte/icons/check';
 	import Copy from '@lucide/svelte/icons/copy';
@@ -14,10 +13,10 @@
 
 	/** Which pass, where it is kept, and who it is given to and stops. */
 	const KINDS = {
-		morari: { title: 'Morari 通行證', api: '/api/morari-pass', holder: 'Morari', stopped: '助理' },
-		line: { title: 'LINE agent 通行證', api: '/api/line-agent-pass', holder: 'LINE agent', stopped: ' LINE agent ' }
+		morari: { name: 'Morari', may: '操作看板，不含登入與 passkey 核准', api: '/api/morari-pass', holder: 'Morari', stopped: '助理' },
+		line: { name: 'LINE agent', may: '看狀態、傳話、開主控、回答待決題', api: '/api/line-agent-pass', holder: 'LINE agent', stopped: ' LINE agent ' }
 	} as const;
-	let { kind = 'morari' }: { kind?: keyof typeof KINDS } = $props();
+	let { kind }: { kind: keyof typeof KINDS } = $props();
 	const pass = $derived(KINDS[kind]);
 
 	let status = $state.raw<PassStatus | null>(null);
@@ -95,18 +94,23 @@
 	const at = (iso: string) => dayAndTime.format(Date.parse(iso));
 </script>
 
-<section class="pass" aria-label={pass.title}>
-	<h4>{pass.title}</h4>
+<div class="pass" role="group" aria-label="{pass.name} 通行證" data-pass={kind}>
+	<div class="head">
+		<h5>{pass.name}</h5>
+		{#if status && status.state !== 'none'}
+			<p class="state" class:on={status.state === 'active'}>
+				{#if status.state === 'active'}
+					<ShieldCheck size="1em" aria-hidden="true" />啟用中
+				{:else}
+					<ShieldOff size="1em" aria-hidden="true" />已停用
+				{/if}
+			</p>
+		{/if}
+	</div>
+	<p class="note" data-pass-may>{pass.may}</p>
 	{#if status}
 		{#if status.state !== 'none'}
-			<div class="box" data-pass-state={status.state}>
-				<p class="state">
-					{#if status.state === 'active'}
-						<ShieldCheck size="1em" aria-hidden="true" class="on" />啟用中
-					{:else}
-						<ShieldOff size="1em" aria-hidden="true" />已停用
-					{/if}
-				</p>
+			<div class="uses" data-pass-state={status.state}>
 				<p class="note">
 					產生 {at(status.createdAt!)}{#if status.disabledAt}・停用 {at(status.disabledAt)}{/if}
 				</p>
@@ -155,31 +159,34 @@
 	{#if failure}
 		<p class="failed" role="alert">{failure}</p>
 	{/if}
-</section>
+</div>
 
 <style>
-	h4 {
-		margin: 0 0 0.35rem;
-		font-size: max(0.8rem, var(--min-font, 0px));
-		color: var(--muted);
+	.pass {
+		padding: 0.5rem 0.6rem;
 	}
-	.box {
-		margin-bottom: 0.5rem;
-		padding: 0.4rem 0.6rem;
-		border: 1px solid var(--line);
-		border-radius: var(--radius);
+	.head {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 0.8rem;
+		align-items: center;
+		justify-content: space-between;
+	}
+	h5 {
+		margin: 0;
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.state {
 		display: flex;
 		gap: 0.4rem;
 		align-items: center;
 		margin: 0;
-		font-weight: 700;
+		color: var(--muted);
 	}
 	.state :global(svg) {
 		flex: none;
 	}
-	.state :global(.on) {
+	.state.on {
 		color: var(--ok);
 	}
 	.note {
@@ -189,7 +196,7 @@
 		overflow-wrap: anywhere;
 	}
 	.fresh {
-		margin-bottom: 0.5rem;
+		margin-top: 0.5rem;
 	}
 	.secret {
 		display: flex;
@@ -228,6 +235,7 @@
 		font-size: max(0.85rem, var(--min-font, 0px));
 	}
 	.choices {
+		margin-top: 0.5rem;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.4rem;
@@ -246,10 +254,7 @@
 		font-weight: 700;
 	}
 	@media (max-width: 600px) {
-		h4 {
-			margin-bottom: 0.15rem;
-		}
-		.box,
+		.pass,
 		.secret {
 			padding: 0.25rem 0.5rem;
 		}

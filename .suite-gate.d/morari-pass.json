@@ -4,6 +4,7 @@
       "paths": [
         "board/src/lib/board/morari-pass.ts",
         "board/src/lib/components/MorariPassSettings.svelte",
+        "board/src/lib/components/PassSettings.svelte",
         "board/src/lib/server/morari-pass.ts",
         "board/src/lib/server/pass-gate.ts",
         "board/src/lib/server/pass-rules.ts",
