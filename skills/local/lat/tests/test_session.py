@@ -82,18 +82,27 @@ class Session(unittest.TestCase):
         self.cli('deactivate')
         self.assertEqual(self.stop('hello'), '')
 
+    def fake_notes(self):
+        """A copy of this skill and hcom-spawn whose notes are the test's own."""
+        notes = {'claude-opus-5-6': 'note for opus', 'claude-sonnet-5-6': 'note for sonnet'}
+        for skill in (SKILL, SKILL.parent / 'hcom-spawn'):
+            shutil.copytree(skill, self.home / 'skills' / skill.name, ignore=shutil.ignore_patterns('tests'))
+        (self.home / 'skills/hcom-spawn/scripts/model-notes.json').write_text(json.dumps(notes))
+        return notes
+
     def activate_under_claude(self, *flags):
         """What `session activate` prints below a client process named claude, started with `flags`."""
         fake = self.home / 'bin/claude'
         if not fake.exists():
             fake.parent.mkdir()
             shutil.copy(shutil.which('bash'), fake)
-        script = shlex.join([sys.executable, str(CLI), 'session', 'activate', '--client', 'claude']) + '; true'
+        script = shlex.join([sys.executable, str(self.home / 'skills/lat/scripts/lat.py'), 'session', 'activate',
+                             '--client', 'claude']) + '; true'
         return subprocess.run([fake, '-c', script, 'claude', *flags], env=self.env, cwd=self.home,
                               text=True, capture_output=True, check=True).stdout
 
     def test_activation_prints_the_controllers_model_note(self):
-        notes = json.loads((SKILL.parent / 'hcom-spawn/scripts/model-notes.json').read_text())
+        notes = self.fake_notes()
         settings = self.home / '.claude/settings.json'
         settings.parent.mkdir()
         transcript = self.home / '.claude/projects/p/session1.jsonl'

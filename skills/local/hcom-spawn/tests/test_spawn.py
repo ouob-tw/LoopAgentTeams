@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,7 +74,10 @@ printf "%s\n" "$@"
                          [['gpt-6.3-astra', 'medium'], ['gpt-6.3-astra', 'high']])
 
     def test_model_note_follows_the_launched_model_not_the_brief(self):
-        notes = json.loads((SCRIPTS / 'model-notes.json').read_text())
+        notes = {'claude-opus-5-6': 'note for opus', 'claude-sonnet-5-6': 'note for sonnet'}
+        scripts = self.root / 'skill/scripts'
+        shutil.copytree(SCRIPTS, scripts)
+        (scripts / 'model-notes.json').write_text(json.dumps(notes))
         brief = self.root / 'job.md'
         brief.write_text('task\n')
         plain = f'Your task from me is in {brief}. Read that file and follow it.'
@@ -82,7 +86,7 @@ printf "%s\n" "$@"
                             ('claude-haiku-5-5', None), ('gpt-6.2-sol', None)]:
             with self.subTest(model=model):
                 lines = self.cli('spawn', 'review', '--model', model, '--name', 'me', '--tag', 'me-job',
-                                 '--brief', str(brief))
+                                 '--brief', str(brief), script=scripts / 'spawn.py')
                 self.assertEqual(lines[-1], f'{plain} {note}' if note else plain)
                 self.assertEqual(brief.read_text(), 'task\n')
 
