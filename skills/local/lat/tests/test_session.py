@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,28 @@ class Session(unittest.TestCase):
                 self.assertEqual(list((self.home / '.lat/decisions').glob('D*.md')), [])
                 self.assertEqual(list((self.home / '.lat/questions').glob('*.md')), [])
                 self.assertEqual(list((self.home / 'lat/reports').glob('*.jsonl')), [])
+
+    def test_english_reply_is_sent_back_once(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        english = 'Gate passed. Now writing the retry brief and checking the implementer results.\n\nDONE: 已合併'
+        held = json.loads(self.stop(english))
+        self.assertEqual(held.get('decision'), 'block')
+        self.assertIn('Traditional Chinese', held['reason'])
+        # A second Stop of the same turn passes, so the check can never loop.
+        again = json.dumps(dict(hook_event_name='Stop', session_id='session1', cwd=str(self.home),
+                                last_assistant_message=english, stop_hook_active=True))
+        self.assertEqual(self.cli('hook', '--client', 'codex', data=again), '')
+        for english in ('Fine. Continue waiting.\n\nNO REPLY: 等待實作者回報',
+                        'The gate passed and the retry brief is out; the implementer has not replied to the '
+                        'second request.\n\nNO REPLY: 等待實作者回報第二次請求的結果，預計三十分鐘後再檢查一次進度'):
+            with self.subTest(english=english):
+                self.assertEqual(json.loads(self.stop(english)).get('decision'), 'block')
+        for chinese in ('閘門通過，接著寫重試說明並核對實作者的結果。\n\nDONE: 已合併',
+                        '已把 `lat_session.py` 的 stop_reason 改好，測試在 skills/local/lat/tests 通過。\n\nDONE: 已合併',
+                        '三個測試都通過：test_close_uses_tracker、test_stop_hook、test_english_reply-case。\n\nDONE: 已合併',
+                        'DONE: merged and pushed'):
+            with self.subTest(chinese=chinese):
+                self.assertEqual(self.stop(chinese), '')
 
     def test_activation_and_deactivation(self):
         self.assertEqual(self.stop('hello'), '')
@@ -520,6 +543,8 @@ cat body
         cmd = 'gh issue close 5 -c "per D1 r1"'
         self.assertEqual(close(cmd).returncode, 2)
         answer.write_text('- status: answered\n- version: r1\n## 答覆\n- 答覆：A\n- 來源：聊天\n')
+        self.assertEqual(close(cmd).returncode, 2)  # the answer must be about this ticket
+        answer.write_text('- status: answered\n- version: r1\n#5 少一項可以關嗎？\n## 答覆\n- 答覆：A\n- 來源：聊天\n')
         self.assertEqual(close(cmd).returncode, 0)
         self.assertEqual(close(cmd.replace('r1', 'r2')).returncode, 2)
         self.assertEqual(close('gh issue close 5\n' + cmd).returncode, 2)
@@ -559,6 +584,42 @@ cat body
         self.assertIsNone(reminder())
         subprocess.run([*git, 'switch', '-q', 'fix/other'], check=True)
         self.assertIn('on `fix/other`', reminder())
+
+    def test_direct_merge_into_the_integration_branch_is_refused(self):
+        # A refused merge check was followed by `; git merge`, which moved dev anyway.
+        git = ['git', '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-C', str(self.home)]
+        subprocess.run([*git, 'init', '-q', '-b', 'dev'], check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        subprocess.run([*git, 'branch', 'fix/1'], check=True)
+        subprocess.run([*git, 'worktree', 'add', '-q', str(self.home / 'wt'), 'fix/1'], check=True)
+        (self.home / '.lat').mkdir(exist_ok=True)
+        (self.home / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.cli('activate')
+
+        def merge(command, cwd=self.home):
+            data = dict(hook_event_name='PreToolUse', session_id='session1', cwd=str(cwd),
+                        tool_name='Bash', tool_input=dict(command=command))
+            return subprocess.run([sys.executable, CLI, 'session', 'hook'], cwd=self.home, env=self.env,
+                                  text=True, input=json.dumps(data), capture_output=True)
+        do = 'uv run --no-project python lat.py preauth do --action merge --branch dev --commit abc -- git merge fix/1'
+        other = self.home.parent / (self.home.name + '-other')  # an unrelated repository, also on dev
+        subprocess.run(['git', 'init', '-q', '-b', 'dev', str(other)], check=True)
+        self.addCleanup(shutil.rmtree, other, True)
+        for command in ('git merge fix/1', f'{do} | tail -3; git merge --ff-only fix/1',
+                        'GIT_EDITOR=true git merge fix/1',
+                        f'git -C {self.home} merge fix/1', f'cd {self.home} && git merge fix/1'):
+            result = merge(command, cwd='/' if str(self.home) in command and ';' not in command else self.home)
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn('preauth do --action merge --branch dev --commit <commit being merged> -- git ',
+                          result.stderr)
+            self.assertIn(' fix/1\n', result.stderr)
+            self.assertIn("preauth check --action merge --branch dev --commit <commit> --cannot-fix '<why>'", result.stderr)
+            self.assertIn("--action 'merge dev <commit>'` and add --question <decision ID> to the first command", result.stderr)
+        for command, cwd in ((do, self.home), ('git merge --abort', self.home), ('git merge dev', self.home / 'wt'),
+                             (f'git -C {other} merge topic', self.home),
+                             ('git log --merges', self.home), ('hcom send @x -- "then git merge fix/1"', self.home),
+                             (f'cd {self.home / "wt"} && git merge dev', self.home)):
+            self.assertEqual(merge(command, cwd).returncode, 0, command)
 
     def test_resume_compact_and_running_monitor(self):
         import fcntl

@@ -96,13 +96,13 @@ class PreauthCase(unittest.TestCase):
         return git(self.repo, 'rev-parse', 'HEAD')
 
     def ready_merge(self, *, qa='qa', reviewer='peer', passed=True, problem=False, tiny=False, stale=False,
-                    mutate=None):
+                    mutate=None, **qa_fields):
         head = git(self.repo, 'rev-parse', 'HEAD')
         path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
         self.session(ledger=str(path))
         impl = dict(id=1, agent='dev', stage='impl', ticket='#1', status='done', tiny=False,
                     evidence={'commit': [head[:10]]})
-        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester', ticket='1')],
+        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester', ticket='1', **qa_fields)],
                    reviews=[dict(row=1, reviewer=reviewer, final=True, commit=head, findings=[])],
                    problems=[dict(id=1, row=2, level='甲', resolution=None)] if problem else [])
         if qa is None:
@@ -147,6 +147,32 @@ class LayerTests(PreauthCase):
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
         self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'fix')
+
+    def test_production_and_release_ask_about_failed_qa_of_shipped_tickets_and_list_unproven(self):
+        failed = dict(qa_counts={'pass': 3, 'fail': 1, 'unproven': 1})
+        text = 'QA row 2 for 1 ended with 1 FAIL and 1 UNPROVEN'
+        self.ready_merge(**failed)
+        # No shipped commit cites #1 yet: the result is another ticket's business.
+        self.assertNotIn(text, json.dumps(self.check('deploy-prod'), ensure_ascii=False))
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit',
+                        '--allow-empty', '--no-verify', '-qm', 'fix: faster list (#1)'], check=True, env=GIT_ENV)
+        self.ready_merge(**failed)
+        for action, extra in (('deploy-prod', ()), ('push', ('--branch', 'main'))):
+            verdict = self.check(action, *extra)
+            reason, = [r for r in verdict['reasons'] if text in r]
+            self.assertIn("ledger qa-waive 2 --decision '<ID> r<N>'", reason)
+            self.assertIsNone(verdict['reason_fixes'][verdict['reasons'].index(reason)])
+        # The test site is where open items get proven, and dev is not a release.
+        self.assertNotIn(text, ' '.join(self.check('deploy-test')['reasons']))
+        self.assertNotIn(text, ' '.join(self.check('push', '--branch', 'dev')['reasons']))
+        self.ready_merge(**failed, qa_waiver='D1 r1')
+        self.assertNotIn(text, ' '.join(self.check('deploy-prod')['reasons']))
+        # UNPROVEN alone does not ask: it is listed, so the record and the delivery report carry it.
+        self.ready_merge(qa_counts={'pass': 3, 'fail': 0, 'unproven': 2})
+        verdict = self.check('deploy-prod')
+        listed = 'ships with QA row 2 for 1 ended with 0 FAIL and 2 UNPROVEN'
+        self.assertNotIn('UNPROVEN', ' '.join(verdict['reasons']))
+        self.assertIn(listed, verdict['basis'])
 
     def test_merge_reports_both_missing_review_and_missing_qa(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
@@ -608,6 +634,27 @@ class HoldTests(WriteCase):
             self.assertEqual(result.returncode, expected, result.stderr)
             self.assertEqual(self.records()[-1]['commit'], self.held)
             self.assertEqual(self.records()[-1]['result'], 'failed' if expected else 'succeeded')
+
+    def test_do_push_sends_only_the_tags_its_command_names(self):
+        # `git push origin --tags` published dev tags nobody approved.
+        git(self.repo, 'update-ref', 'refs/remotes/origin/dev', self.held)
+        refs = (f'refs/heads/dev {self.held} refs/heads/dev {"0"*40}\n'
+                f'refs/tags/v1 {self.held} refs/tags/v1 {"0"*40}\n'
+                f'refs/tags/dev30 {self.held} refs/tags/dev30 {"0"*40}\n')
+        wrapper = ('import subprocess, sys; sys.exit(subprocess.run('
+                   f'sys.argv[1:sys.argv.index("--end")], input={refs!r}, text=True).returncode)')
+        hook = (sys.executable, '-c', DRIVER, str(SCRIPTS), 'preauth', 'pre-push', 'origin')
+        flags = ('do', '--action', 'push', '--branch', 'dev', '--commit', 'dev', '--', sys.executable, '-c', wrapper)
+        result = self.run_tool(*flags, *hook, '--end', 'git', 'push', 'origin', 'dev', '--tags')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('tag `v1` is not named', result.stderr)
+        self.assertIn('git push origin <branch> dev30', result.stderr)
+        result = self.run_tool(*flags, *hook, '--end', 'git', 'push', 'origin', 'dev', 'v1')
+        self.assertIn('tag `dev30` is not named', result.stderr)
+        self.assertNotIn('tag `v1`', result.stderr)
+        result = self.run_tool(*flags, *hook, '--end', 'git', 'push', 'origin', 'dev', 'v1', 'refs/tags/dev30')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_tool('pre-push', 'origin', stdin=refs.split('\n', 1)[1]).returncode, 1)
 
     def test_held_push_and_deploy_and_active_hook(self):
         self.add()

@@ -1125,7 +1125,8 @@ def unpushed(top, version):
     return set(listed.split()).__contains__
 
 
-def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False):
+def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False,
+             cannot_fix=None):
     """The check's verdict as a dict: verdict (allow, fix, escalate or ask), action, target,
     basis lines, reasons, reason_kinds giving each reason's kind (REASON_KINDS) and
     reason_fixes giving each reason's agent fix or None when it needs the user, both in the
@@ -1233,6 +1234,21 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                     'ledger of this repo' + ''.join(
                         f'; {", ".join(f"#{n}" for n in sorted(tickets))} on {name}'
                         for name, tickets in sorted(found.items())))
+    if ledger and (action == 'deploy-prod' or action == 'push' and branch == 'main'):
+        from lat_ledger import qa_gap_text, qa_gaps, ticket_ref
+        # Production and release only, and only tickets whose commits are in what ships. A FAIL asks
+        # the user, with no fix line. UNPROVEN alone is listed in the basis, which the action record
+        # and the delivery report carry: asking on it would ask at nearly every release (retro B02).
+        since = [f"--since={ledger['created_at']}"] if ledger.get('created_at') else []
+        log = git(top, 'log', '--format=%B', *since, commit or 'HEAD')
+        shipped = None if log is None else {number for _, number in ISSUE_REF.findall(log)}
+        rows = [row for row in qa_gaps(ledger)
+                if shipped is None or ticket_ref(ledger['workspace'], row['ticket'])[1] in shipped]
+        ask('condition', *(f"{qa_gap_text(row)}; fix and prove it in a new QA row, or ask the user and record "
+                           f"the answer with `lat.py ledger qa-waive {row['id']} --decision '<ID> r<N>'` "
+                           '(one question may cover several rows if it names each ticket)'
+                           for row in rows if row['qa_counts']['fail']))
+        result['basis'] += [f'ships with {qa_gap_text(row)}' for row in rows if not row['qa_counts']['fail']]
     merged = resolve_version(top, commit) if action == 'merge' and commit else None
     if action == 'merge' and not merged:
         ask('condition', 'Give --commit with a resolvable version to merge',
@@ -1296,7 +1312,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         # The version asked about: an explicit --commit, else what the check resolved (HEAD).
         asked = (resolve_version(top, commit) or commit) if commit else None
         key = ' '.join(filter(None, (action, branch, asked or merged or version)))
-        route(result, top, session, key, attempt)
+        route(result, top, session, key, attempt, cannot_fix)
     return result
 
 
@@ -1304,7 +1320,7 @@ def send_back_path(top, session):
     return shared_lat_dir(top) / 'v2/preauth-send-backs' / f'{session}.json'
 
 
-def route(result, top, session, key, attempt):
+def route(result, top, session, key, attempt, cannot_fix=None):
     """Send-backs of one action, branch and version in this session: an attempt with a reason
     the agent can fix adds one, an allow clears them. Past SEND_BACK_LIMIT, or when the count
     cannot be read or kept, the result is escalated: `fix` becomes `escalate`, a mixed ask
@@ -1317,13 +1333,15 @@ def route(result, top, session, key, attempt):
     try:
         if attempt:
             with locked(path.with_name(path.name + '.lock')):
-                entry = bump(path, key, result['verdict'] != 'allow')
+                entry = bump(path, key, result['verdict'] != 'allow', cannot_fix)
         else:
             entry = read_counts(path).get(key) or dict(count=0)
     except (OSError, ValueError) as error:
         entry, why = None, f'the send-back count cannot be read or kept ({error})'
     else:
         why = f'sent back {entry["count"]} times for {key}'
+        if entry.get('cannot_fix'):
+            why = f'the orchestrator declared that no agent can fix {key} ({entry["cannot_fix"]})'
     if result['verdict'] == 'allow' or (entry and entry['count'] <= SEND_BACK_LIMIT):
         return
     result['escalated'] = why + ('; the orchestrator decides: get it fixed, or ask the user, '
@@ -1344,15 +1362,18 @@ def read_counts(path):
     return counts
 
 
-def bump(path, key, add):
+def bump(path, key, add, cannot_fix=None):
     """Add one send-back for `key` (dating the escalation), or clear it; the caller holds the
-    lock. Returns the entry."""
+    lock. `cannot_fix`, the orchestrator's reason why no agent can settle it, escalates at
+    once and stays in the entry. Returns the entry."""
     original = _current_bytes(path)
     counts = read_counts(path)
     entry = dict(count=0, escalated_at=None)
     if add:
         entry = counts[key] = dict(counts.get(key) or entry)
         entry['count'] += 1
+        if cannot_fix:
+            entry.update(count=max(entry['count'], SEND_BACK_LIMIT + 1), cannot_fix=cannot_fix)
         if entry['count'] > SEND_BACK_LIMIT and not entry.get('escalated_at'):
             entry['escalated_at'] = current_time().isoformat()
     else:
@@ -1513,7 +1534,8 @@ def notify(args, text):
 
 def cmd_check(args):
     result = evaluate(args.action, branch=args.branch, commit=args.commit,
-                      workspace=args.workspace, session=args.session_id, attempt=True)
+                      workspace=args.workspace, session=args.session_id, attempt=True,
+                      cannot_fix=(args.cannot_fix or '').strip() or None)
     if result['verdict'] == 'allow' and args.action in MAIN_CHECKOUT_ACTIONS:
         result['next_steps'] = 'Use lat.py preauth do to notify, execute and record.'
     if args.json:
@@ -2181,9 +2203,16 @@ def cmd_do(args):
                            args.commit)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
+        target = ' '.join(filter(None, (action, args.branch, args.commit)))
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
                       f'command runs: {verdict_line(result)}. An answer waives them only after '
-                      f'{SEND_BACK_LIMIT} send-backs escalate. ' + ' '.join(check_lines(result)))
+                      'the user was shown every reason. If no agent can fix one (a row wrongly marked '
+                      '--tiny is fixed with `lat.py ledger leave-tiny ROW --reason WHY`), or the user '
+                      'already agreed to an exception, run `lat.py preauth check --action '
+                      f'{action}' + (f' --branch {args.branch}' if args.branch else '')
+                      + (f' --commit {args.commit}' if args.commit else '')
+                      + " --cannot-fix 'WHY'`, ask again with `lat.py ask ... --action "
+                      f"'{target}'` and pass that question here. " + ' '.join(check_lines(result)))
     if args.question:
         require_human_answer(top, record, args.question)
         entry.update(kind='manual', question=args.question)
@@ -2224,7 +2253,7 @@ def cmd_do(args):
     if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
         raise refusal  # Another controller may have switched branches while the check ran.
     # A merge runs where its branch was checked: --workspace, else the current folder.
-    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit),
+    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit, words=command),
                         cwd=args.workspace if action == 'merge' else None)
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []
@@ -2466,6 +2495,17 @@ def controller_push_problems(top, refs, remote):
             continue  # a deletion sends no commit
         head = f'session {session} is an active LAT controller of this repo'
         if not remote_ref.startswith('refs/heads/'):
+            tag = remote_ref.removeprefix('refs/tags/')
+            named = marker.get('action') == 'push' and any(
+                word in (tag, remote_ref) or word.endswith((':' + tag, ':' + remote_ref))
+                for word in marker.get('words') or [])
+            if remote_ref.startswith('refs/tags/') and not named:
+                # `--tags` sends every local tag, approved or not (retro B16: dev tags published).
+                problems.append(
+                    f'{head} and tag `{tag}` is not named in a `do --action push` command. Push each '
+                    f'tag by name: `preauth do --action push --branch <branch> --commit <commit> '
+                    f'[--question <decision ID>] -- git push {remote} <branch> {tag}`')
+                continue
             unchecked = unchecked_commits(top, local, marker)
             if unchecked:
                 problems.append(
@@ -2582,6 +2622,9 @@ def register(subparsers):
     sub.add_argument('--branch', help='target branch (merge, push)')
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--json', action='store_true')
+    sub.add_argument('--cannot-fix', metavar='WHY',
+                     help='no agent can fix the reasons, or the user agreed to an exception: escalate now, '
+                          'so that a question with this action shows the user every reason')
     commands.add_parser('show', parents=[common],
                         help='effective settings and where each value came from')
     sub = commands.add_parser('grant', parents=[common],

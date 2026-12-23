@@ -173,6 +173,34 @@ class Routing(WriteCase):
         self.assertTrue((self.repo / 'ran').exists())
         self.assertEqual(self.records()[0]['question'], 'D2')
 
+    def test_declaring_a_reason_unfixable_escalates_in_one_call_and_the_answer_then_runs(self):
+        self.write(self.global_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        self.decision('D1')  # the user agreed in a card without an action line
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        at = '2026-11-01T00:00:00+08:00'
+        refused = self.run_tool(*flags, '--question', 'D1', *run, moment=at)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"preauth check --action merge --branch dev --commit {head} --cannot-fix 'WHY'",
+                      refused.stderr)
+        self.assertIn(f"--action 'merge dev {head}'", refused.stderr)
+        self.assertIn('ledger leave-tiny ROW --reason WHY', refused.stderr)
+        declared = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head,
+                                 '--cannot-fix', 'the reviewer left; the user accepts the risk', moment=at)
+        self.assertIn('escalate merge dev', declared.stdout + declared.stderr)
+        self.assertIn('declared that no agent can fix', declared.stdout + declared.stderr)
+        self.assertIn('the user accepts the risk', declared.stdout + declared.stderr)
+        self.assertEqual(self.run_tool(*flags, '--question', 'D1', *run, moment=at).returncode, 1)
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        text = path.read_text().replace('2026-10-25T00:30:34', '2026-11-02T09:00:00')
+        path.write_text(text.replace('- status:', f'- action: merge dev {head}\n- status:', 1))
+        result = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+        self.assertEqual(self.records()[0]['question'], 'D2')
+
     def test_an_escalated_mixed_ask_shows_every_reason(self):
         self.write(self.global_file, MERGE)
         self.write(self.project_file, '[actions.merge]\nallow = false\n')

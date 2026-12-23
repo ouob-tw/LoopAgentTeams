@@ -25,6 +25,7 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 - Single choice uses at least two `- A.` items, multiple choice uses `- [ ]` items. Never mix them; `ask` refuses a card without options unless `--free-text` marks a question the user must type, such as an account name. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
 - On a help card, give at least two options that name the outcomes. For example, write `- A. 測試過沒問題` and `- B. 測試過有問題（請寫哪裡）`. For a plain action that only needs a completion signal, leave the options out and pass `--action-only` to get `- A. 已完成`. For a value the user must type, leave the options out and pass `--free-text`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
+- A card with subject `spend` states what one complete attempt costs, counting every call it makes (tool follow-ups, titles, retries, scoring), and keeps one attempt for the final candidate.
 - With `L ask`, pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 
 ## Categories

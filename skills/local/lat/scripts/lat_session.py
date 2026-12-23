@@ -484,6 +484,65 @@ def branch_drift(record, payload, path):
         '`preauth do --action merge` refuses to merge on another branch.')}}))
 
 
+def direct_merge(record, payload):
+    """Refuse `git merge` typed on the integration branch: only `preauth do --action merge` checks
+    review, QA and the pre-merge summary first (retro B16: a refused check followed by `; git merge`)."""
+    import shlex
+    import lat_preauth
+    from lat_close import SHELL_OPERATORS, unquoted_newlines_end_commands
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or 'merge' not in command:
+        return 0
+    try:
+        lexer = shlex.shlex(unquoted_newlines_end_commands(command), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return 0  # Text the lexer cannot read is left to Git; this guard only catches the plain form.
+    where = Path(payload.get('cwd') or record['workspace'])
+    for index, word in enumerate(words):
+        start = index
+        while start and re.fullmatch(r'[A-Za-z_]\w*=.*', words[start - 1]):
+            start -= 1  # GIT_EDITOR=true git merge ...
+        if start and not set(words[start - 1]) <= SHELL_OPERATORS:
+            continue  # An argument, such as the command `preauth do ... -- git merge` runs.
+        rest = words[index + 1:]
+        rest = rest[:next((i for i, w in enumerate(rest) if set(w) <= SHELL_OPERATORS), len(rest))]
+        if word == 'cd' and rest and '$' not in rest[0]:
+            where = where / rest[0]
+        if Path(word).name != 'git':
+            continue
+        folder, args = where, rest
+        while args and args[0].startswith('-'):
+            if args[0] in ('-C', '-c') and len(args) > 1:
+                folder = folder / args[1] if args[0] == '-C' else folder
+                args = args[1:]
+            args = args[1:]
+        if args[:1] != ['merge'] or {'--abort', '--continue', '--quit', '-h', '--help'} & set(args):
+            continue
+        main = lat_preauth.shared_lat_dir(record['workspace']).parent
+        found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),
+                                               lat_preauth.load_layers(main)[0])
+        current = lat_preauth.git(folder, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+        store = [lat_preauth.git(place, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+                 for place in (folder, main)]
+        # Another repository may have a branch of the same name; its merges are not this round's.
+        if found and current == found[0] and store[0] and store[0] == store[1]:
+            cli = Path(__file__).with_name('lat.py')
+            print(f'Blocked: this merges into the integration branch `{current}` without the merge check. '
+                  'Run it through the check, which records it and refuses when review, QA or the pre-merge '
+                  f'summary is missing:\n  uv run --no-project python {cli} preauth do --action merge '
+                  f'--branch {current} --commit <commit being merged> -- {shlex.join(["git", *rest])}\n'
+                  'If the check refuses, fix what it lists. If no agent can fix a reason, or the user already '
+                  f'agreed to an exception, do not merge another way:\n  uv run --no-project python {cli} '
+                  f"preauth check --action merge --branch {current} --commit <commit> --cannot-fix '<why>'\n"
+                  f"then ask the user with `ask ... --action 'merge {current} <commit>'` and add "
+                  '--question <decision ID> to the first command.', file=sys.stderr)
+            return 2
+    return 0
+
+
 def hook(client):
     payload = json.loads(sys.stdin.buffer.read())
     if payload.get('hook_event_name') != 'Stop':
@@ -608,7 +667,12 @@ def route(client, payload):
             branch_drift(record, payload, path)
         except Exception as error:  # noqa: BLE001 - a reminder never blocks the command
             print(f'LAT branch reminder skipped: {error}', file=sys.stderr)
-        return close_check(record, payload)
+        try:
+            refused = direct_merge(record, payload)
+        except Exception as error:  # noqa: BLE001 - a guard that cannot judge lets the command run
+            print(f'LAT merge guard skipped: {error}', file=sys.stderr)
+            refused = 0
+        return refused or close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
         try:
             reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
@@ -834,6 +898,24 @@ def done_decision_check(record, message):
     return f'{HELP_ASK_HINT} and end this turn with DECIDE: <ID> r<N>.'
 
 
+# The user reads every controller reply, whoever triggered the turn (retro #111: English narration in
+# 12 sessions). Same measure as the board's isEnglish (board/src/lib/board/translate.ts), applied to the
+# text above the label line.
+REPLY_CODE = re.compile(r'^```.*?^```[^\n]*$|``[^\n]+?``|`[^`\n]+`|\bhttps?://\S+|\S*/\S*', re.M | re.S)
+REPLY_CJK = re.compile('[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]')
+
+
+def english_reply(message):
+    """Why a controller's English reply is sent back, or None. Only an active LAT controller reaches this."""
+    body = '\n'.join(line for line in message.rstrip().splitlines()[:-1]  # label lines have their own check
+                     if not re.match(r'(?:DONE|DECIDE|NO REPLY):', line))
+    prose = REPLY_CODE.sub(' ', body)
+    words = len(re.findall(r'(?<![\w-])[A-Za-z]{2,}(?![\w-])', prose))  # test_names and kebab-ids are not prose
+    if words >= 3 and len(REPLY_CJK.findall(prose)) <= words / 2:
+        return ('Rewrite this reply in Traditional Chinese: the user reads every controller reply, whoever '
+                'triggered the turn. Keep code, paths, IDs and the label word (DONE, DECIDE, NO REPLY) as they are.')
+
+
 def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
@@ -857,6 +939,8 @@ def stop_reason(message, record, repeat):
         if not duty_path(record['session_id']).is_file():
             return (f"Register the board duty with session duty --client {record['client']} "
                     f"--workspace {shlex.quote(record['workspace'])} --text TEXT --expected RESULT")
+    if not repeat and (reason := english_reply(message)):
+        return reason
     if tag == 'DECIDE':
         write(session_path(record['client'], record['session_id']), record)
 

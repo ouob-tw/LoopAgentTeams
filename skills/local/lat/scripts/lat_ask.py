@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import sys
 import subprocess
 import tempfile
@@ -920,6 +921,9 @@ def submit(args):
         data = fields(old.read_text()) if old.exists() else {}
         if args.row is None or data.get('session') != sid or data.get('status') != 'withdrawn':
             raise ValueError('--replaces takes a withdrawn question of this session and the --row it blocks')
+    if not card_piped(sys.stdin):
+        raise ValueError("The card comes on standard input and none was piped. Add it to the same command: "
+                         "<<'EOF' on the last line, then the card, then EOF")
     raw = sys.stdin.read()
     if args.as_requested:
         tickets = ticket_numbers(args.ticket)
@@ -1021,6 +1025,18 @@ def submit(args):
                 show_settlement(workspace, sid, key, card, choice, votes)
             except (OSError, ValueError) as error:
                 print(f'{key} is settled but not listed on the board; tell the user: {error}', file=sys.stderr)
+
+
+CARD_WAIT = 5  # seconds; a heredoc or file is readable at once
+
+
+def card_piped(stream):
+    """False for a terminal and for an input nothing arrives on, such as the open socket an agent's
+    shell gives a command without a heredoc: reading it would hang until the tool's time limit."""
+    try:
+        return not stream.isatty() and bool(select.select([stream], [], [], CARD_WAIT)[0])
+    except (OSError, ValueError):  # no real descriptor, as when a test passes a string
+        return True
 
 
 def register(subparsers):

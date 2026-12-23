@@ -107,6 +107,23 @@ fi
         self.report.unlink()
         self.assertIn('evidence', self.run_ledger('check', fail=True))
 
+    def test_controller_reassigns_a_started_row_and_nobody_else_does(self):
+        self.add('--agent', 'first')
+        self.run_ledger('start', '1', '--by', 'first')
+        taken = self.run_ledger('done', '1', '--file', self.report, '--by', 'second', fail=True)
+        self.assertIn('Assigned to first. The controller can hand it over: '
+                      'ledger reassign 1 --to second --reason TEXT', taken)
+        self.assertIn('Only the controller orch', self.run_ledger(
+            'reassign', '1', '--to', 'second', '--reason', 'mine now', '--by', 'second', fail=True))
+        self.run_ledger('reassign', '1', '--to', 'second', '--reason', 'first ran out of quota')
+        row, = self.doc()['items']
+        self.assertEqual((row['agent'], row['status']), ('second', 'in_progress'))
+        self.assertEqual([(h['was'], h['to'], h['reason']) for h in row['history'] if h['action'] == 'reassign'],
+                         [('first', 'second', 'first ran out of quota')])
+        self.run_ledger('done', '1', '--file', self.report, '--by', 'second')
+        self.assertIn('only an open row moves', self.run_ledger(
+            'reassign', '1', '--to', 'third', '--reason', 'late', fail=True))
+
     def test_tracker_and_delivery(self):
         self.add(ticket='#1,#2', fail=True)
         self.issue.write_text('{"body":"none"}')
@@ -164,7 +181,7 @@ fi
         self.add(stage='qa')
         self.run_ledger('start', '1')
         self.run_ledger('problem', '--row', '1', '--finding', '乙:mistake')
-        self.run_ledger('done', '1', '--file', self.report)
+        self.run_ledger('done', '1', '--qa-counts', '1', '0', '0', '--file', self.report)
         for invalid in ('0', '2'):
             error = self.run_ledger('problem-update', invalid, '--withdrawn', 'false alarm', fail=True)
             self.assertIn('existing problem ID', error)
@@ -175,6 +192,44 @@ fi
         self.assertEqual(problem['resolution']['status'], 'withdrawn')
         self.assertEqual(problem['resolution']['reason'], 'false alarm')
         self.assertEqual(problem['resolution']['by'], 'orch')
+
+    def test_qa_counts_block_closing_until_the_user_waives_this_ticket(self):
+        (self.root / 'gh').write_text("""#!/bin/sh
+[ "$*" = 'issue view 1 --json body,state,labels' ] && exec cat issue
+[ "$*" = 'issue view 1 --json body -q .body' ] && { echo '- [x] test'; exit 0; }
+exit 2
+""")
+        self.add(stage='qa')
+        self.run_ledger('start', '1')
+        self.assertIn('ledger done 1 --qa-counts <PASS> <FAIL> <UNPROVEN>',
+                      self.run_ledger('done', '1', '--file', self.report, fail=True))
+        self.run_ledger('done', '1', '--file', self.report, '--qa-counts', '0', '0', '0', fail=True)
+        self.run_ledger('done', '1', '--file', self.report, '--qa-counts', '4', '0', '2')
+        self.assertEqual(self.doc()['items'][0]['qa_counts'], {'pass': 4, 'fail': 0, 'unproven': 2})
+
+        def close(comment=''):
+            data = dict(hook_event_name='PreToolUse', session_id='sid', cwd=str(self.root), tool_name='Bash',
+                        tool_input=dict(command='gh issue close 1' + comment))
+            return subprocess.run([sys.executable, self.entry, 'session', 'hook'], cwd=self.root, env=self.env,
+                                  text=True, input=json.dumps(data), capture_output=True)
+        blocked = close()
+        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+        self.assertIn('QA row 1 for 1 ended with 0 FAIL and 2 UNPROVEN', blocked.stderr)
+        self.assertIn("ledger qa-waive <row> --decision '<ID> r<N>'", blocked.stderr)
+        answer = self.root / '.lat/decisions/D1.md'
+        answer.parent.mkdir(exist_ok=True)
+        answer.write_text('- status: answered\n- version: r1\n要不要關 #11？\n## 答覆\n- 答覆：A\n- 來源：聊天\n')
+        self.assertEqual(close(' -c "per D1 r1"').returncode, 2)  # an answer about #11 does not cover #1
+        self.assertIn('D1 r1 does not mention #1', self.run_ledger('qa-waive', '1', '--decision', 'D1 r1', fail=True))
+        answer.write_text(answer.read_text().replace('#11', '1 號'))  # the user's own way of naming it
+        self.assertEqual(close(' -c "per D1 r1"').returncode, 0)
+        self.assertEqual(close().returncode, 2)
+        self.run_ledger('qa-waive', '1', '--decision', 'D1 r1')
+        self.assertEqual(close().returncode, 0)
+        self.add(stage='qa')
+        self.run_ledger('start', '2')
+        self.run_ledger('done', '2', '--file', self.report, '--qa-counts', '5', '1', '0')
+        self.assertIn('QA row 2 for 1 ended with 1 FAIL', close().stderr)  # the newest QA of a ticket counts
 
     def test_review_limit_blocks_transitive_dependents(self):
         for stage in ('impl', 'spec-review'):
@@ -351,6 +406,17 @@ fi
         self.assertEqual(self.cli('session', 'hook', data=payload), '')
         self.cli('session', 'deactivate')
 
+    def test_only_a_review_of_a_tiny_ticket_is_given_the_confirmation_row(self):
+        self.add(stage='impl')
+        self.add(stage='review')
+        self.run_ledger('cancel', '1', '--reason', 'replaced')
+        self.add('--tiny', stage='impl')
+        self.add('--tiny', stage='other')
+        self.add(stage='review')
+        self.run_ledger('leave-tiny', '3', '--reason', 'grew')
+        self.add(stage='review')
+        self.assertEqual([r.get('tiny_impl') for r in self.doc()['items']], [None, None, None, None, 3, None])
+
     def test_changed_commit_cannot_reuse_tiny_exception(self):
         self.tiny_fixture()
         self.git('commit', '--allow-empty', '-qm', 'later change')
@@ -441,6 +507,135 @@ fi
         self.assertIn('QA', self.run_ledger('check', fail=True))
         self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--tiny-confirm')
 
+    def gate(self, *records):
+        gate = self.root / '.agents/skills/three-tier-testing/scripts/suite-gate.py'
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text("import sys, json\n"
+                        "assert sys.argv[1:4] == ['status', '--json', '--fingerprint']\n"
+                        f"records = {list(records)!r}\n"
+                        "print(json.dumps(dict(records=[r for r in records "
+                        "if r['fingerprint'].startswith(sys.argv[4])])))\n")
+
+    def test_gate_fingerprint_prefix_is_accepted_and_each_refusal_says_why(self):
+        good, bad, old, rerun = 'a' * 64, 'b' * 64, 'c' * 64, 'd' * 64
+        self.gate(dict(fingerprint=good, exit_code=0), dict(fingerprint=bad, exit_code=1),
+                  dict(fingerprint=old, exit_code=0, content_changed=True),
+                  dict(fingerprint=rerun, exit_code=0, rerun_only=True),
+                  dict(fingerprint='e' * 12 + '1' * 52, exit_code=0), dict(fingerprint='e' * 12 + '2' * 52, exit_code=0))
+        self.add('--evidence', 'gate')
+        self.run_ledger('start', '1')
+        for value, reason in ((good[:11], 'give at least its first 12 characters'), ('f' * 12, 'no gate record'),
+                              (bad[:12], 'that run failed with exit code 1'),
+                              (old[:12], 'files changed after that run, run the gate again'),
+                              (rerun[:12], f'ledger review-result --row 1 --rerun-ack {rerun}'),
+                              ('e' * 12, 'several gate records start with it')):
+            with self.subTest(value=value):
+                self.assertIn(reason, self.run_ledger('done', '1', '--gate', value, fail=True))
+        self.run_ledger('done', '1', '--gate', good[:12])
+        self.assertEqual(self.doc()['items'][0]['evidence'], dict(gate=[good]))
+        self.run_ledger('check')
+
+    def test_review_names_its_commit_and_qa_names_the_one_it_tested(self):
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        base = self.git('rev-parse', 'HEAD')
+        self.git('commit', '--allow-empty', '-qm', 'code')
+        code = self.git('rev-parse', 'HEAD')
+        self.add('--agent', 'impl', '--base-commit', base, stage='impl')
+        self.add('--agent', 'tester', stage='qa')
+        self.run_ledger('start', '1', '--by', 'impl')
+        self.run_ledger('start', '2', '--by', 'tester')
+        self.git('commit', '--allow-empty', '-qm', 'screenshots')
+        shots = self.git('rev-parse', 'HEAD')
+        review = ('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--final', '--commit')
+        self.assertIn('is not a commit of this row', self.run_ledger(*review, 'f' * 40, fail=True))
+        self.assertIn('is not newer than the base this row started from', self.run_ledger(*review, base, fail=True))
+        self.run_ledger(*review, code[:10])
+        self.assertEqual(self.doc()['reviews'][-1]['commit'], code)
+        refusal = self.run_ledger('done', '2', '--by', 'tester', '--file', self.report, fail=True)
+        self.assertIn(f'was at {code[:12]} when this row started and is at {shots[:12]} now', refusal)
+        self.assertIn(f'ledger done 2 --commit {code} (you tested the earlier one', refusal)
+        self.assertIn(f'or --commit {shots} (you switched to the candidate', refusal)
+        self.run_ledger('done', '2', '--by', 'tester', '--file', self.report, '--commit', code, '--qa-counts', '1', '0', '0')
+        self.assertEqual(self.doc()['items'][1]['evidence']['commit'], [code])
+
+    def test_commit_is_looked_for_on_the_integration_branch_the_project_names(self):
+        self.git('init', '-q', '-b', 'dev')
+        self.git('commit', '--allow-empty', '-qm', 'merged work')
+        merged = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', '--orphan', 'production')
+        self.git('commit', '--allow-empty', '-qm', 'release')
+        self.add('--evidence', 'commit')
+        self.run_ledger('start', '1')
+        refusal = self.run_ledger('done', '1', '--commit', merged, fail=True)
+        self.assertIn('neither the ledger nor .lat/preauth.toml names an integration branch', refusal)
+        self.assertIn('(production) and is not there', refusal)
+        (self.root / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.run_ledger('done', '1', '--commit', merged)
+        self.run_ledger('check')
+
+    def test_controller_adds_evidence_to_a_done_row_and_the_row_stays_done(self):
+        self.add('--agent', 'worker')
+        self.run_ledger('start', '1', '--by', 'worker')
+        self.run_ledger('done', '1', '--by', 'worker', '--file', self.report)
+        later = self.root / 'room-check.md'
+        later.write_text('checked in the real room')
+        amend = ('amend', '1', '--reason', 'final room check', '--file')
+        self.assertIn('Only the controller orch or the row', self.run_ledger(*amend, later, '--by', 'other', fail=True))
+        self.assertIn('invalid file evidence', self.run_ledger(*amend, 'missing.md', fail=True))
+        self.assertEqual(self.doc()['items'][0]['evidence'], dict(file=[str(self.report)]))
+        self.run_ledger(*amend, later)
+        row, = self.doc()['items']
+        self.assertEqual((row['status'], row['evidence']), ('done', dict(file=[str(self.report), str(later)])))
+        self.assertEqual([(h['action'], h['reason'], h['added']) for h in row['history'] if h['action'] == 'amend'],
+                         [('amend', 'final room check', dict(file=[str(later)]))])
+        self.run_ledger('check')
+        self.add()
+        self.assertIn('Give a done row', self.run_ledger('amend', '2', '--reason', 'x', '--file', later, fail=True))
+
+    def test_missing_evidence_file_of_a_done_row_is_replaced_and_the_session_closes(self):
+        gone, other, later = self.root / 'gone.md', self.root / 'other.md', self.root / 'later.md'
+        for path in (gone, other, later):
+            path.write_text('evidence')
+        self.add('--agent', 'worker')
+        self.run_ledger('start', '1', '--by', 'worker')
+        self.run_ledger('done', '1', '--by', 'worker', '--file', gone, '--file', other)
+        swap = ('amend', '1', '--reason', 'report was moved', '--replace-file')
+        self.assertIn('still exists', self.run_ledger(*swap, gone, later, fail=True))
+        gone.unlink()
+        refusal = self.run_ledger('check', fail=True)
+        self.assertIn(f'ledger amend 1 --replace-file {gone} NEW --reason WHY', refusal)
+        self.cli('session', 'deactivate', fail=True)
+        self.assertIn('Only the controller orch or the row', self.run_ledger(*swap, gone, later, '--by', 'x', fail=True))
+        self.assertIn('not an existing nonempty file', self.run_ledger(*swap, gone, 'missing.md', fail=True))
+        self.assertIn('is not a file entry of row 1', self.run_ledger(*swap, 'never.md', later, fail=True))
+        self.assertEqual(self.doc()['items'][0]['evidence']['file'], [str(gone), str(other)])
+        self.run_ledger(*swap, gone, later)
+        row = self.doc()['items'][0]
+        self.assertEqual((row['status'], row['evidence']['file']), ('done', [str(later), str(other)]))
+        entry = row['history'][-1]
+        self.assertEqual((entry['action'], entry['reason'], entry['replaced']),
+                         ('amend', 'report was moved', [[str(gone), str(later)]]))
+        other.unlink()
+        self.run_ledger('amend', '1', '--reason', 'same content', '--replace-file', other, later, '--by', 'worker')
+        self.assertEqual(self.doc()['items'][0]['evidence']['file'], [str(later)])
+        self.cli('session', 'deactivate')
+
+    def test_only_the_agent_who_did_a_row_adds_a_commit_to_it(self):
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'tested')
+        self.add('--agent', 'tester', stage='qa')
+        self.run_ledger('start', '1', '--by', 'tester')
+        self.run_ledger('done', '1', '--by', 'tester', '--file', self.report, '--qa-counts', '1', '0', '0')
+        self.git('commit', '--allow-empty', '-qm', 'never tested')
+        later = self.git('rev-parse', 'HEAD')
+        refusal = self.run_ledger('amend', '1', '--reason', 'merge needs it', '--commit', later, fail=True)
+        self.assertIn('Only tester, who did row 1, can add a commit to it', refusal)
+        self.assertIn('ledger amend 1 --commit SHA --reason WHY', refusal)
+        self.assertNotIn('commit', self.doc()['items'][0]['evidence'])
+        self.run_ledger('amend', '1', '--reason', 'retested the fix', '--commit', later, '--by', 'tester')
+        self.assertEqual(self.doc()['items'][0]['evidence']['commit'], [later])
+
     def test_reader_and_writer_wait_for_same_lock(self):
         import fcntl
         with self.path.with_suffix('.lock').open('a') as lock:
@@ -505,7 +700,7 @@ fi
         self.run_ledger('done', '1', '--file', self.report)
         self.add(ticket='#1', stage='qa')
         self.run_ledger('start', '2')
-        self.run_ledger('done', '2', '--file', self.report)
+        self.run_ledger('done', '2', '--qa-counts', '1', '0', '0', '--file', self.report)
         self.run_ledger('check')
 
     def test_deactivation_rechecks_after_network_calls(self):
@@ -609,3 +804,21 @@ fi
         question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())
         self.assertEqual(question['id'], key)
         self.assertIn('## Steps', questions.question_details(question))
+
+    def test_estimate_moves_after_start_and_keeps_the_old_one(self):
+        self.add()
+        self.run_ledger('start', '1', '--eta', '+30m')
+        first = self.doc()['items'][0]['estimate']
+        self.assertIn('ledger estimate 1 --eta', self.run_ledger('start', '1', '--eta', '+2h', fail=True))
+        self.run_ledger('estimate', '1', '--eta', '+2h', '--reason', 'queued behind the full suite')
+        row, = self.doc()['items']
+        self.assertGreater(row['estimate'], first)
+        self.assertGreater(row['deadline'], row['estimate'])
+        self.assertEqual([(e['was'], e['reason']) for e in row['estimates']],
+                         [(first, 'queued behind the full suite')])
+        self.assertIn('Assigned to orch', self.run_ledger('estimate', '1', '--eta', '+3h', '--reason', 'x',
+                                                         '--by', 'other', fail=True))
+        self.run_ledger('estimate', '1', '--eta', '+3h', fail=True)
+        self.add(ticket='2')
+        self.assertIn('Start this row first', self.run_ledger('estimate', '2', '--eta', '+1h', '--reason', 'x',
+                                                              fail=True))
