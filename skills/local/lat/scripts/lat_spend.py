@@ -190,10 +190,10 @@ def rewrite(found):
     preauth.write_text_atomic(ledger_path(), ''.join(json.dumps(entry, ensure_ascii=False) + '\n' for entry in found))
 
 
-def add(moment, amount, project, note, by, decision=None):
+def add(moment, amount, project, note, by, decision=None, option=None):
     """Append one booking; the caller holds the ledger lock."""
     entry = dict(id=uuid.uuid4().hex, at=moment.isoformat(), cents=amount, project=project, note=note,
-                 by=by, decision=decision)
+                 by=by, decision=decision, option=option)
     rewrite([*entries(), entry])
     return entry['id']
 
@@ -215,10 +215,10 @@ def book(workspace, cost, note, moment=None):
         return add(moment, cost, project_of(workspace), note, 'advisors'), None
 
 
-def tag(identifier, decision):
-    """Name the question an advisor booking belongs to, once it has its ID."""
+def tag(identifier, decision, option):
+    """Name the question and option an advisor booking belongs to, once the question has its ID."""
     with ledger_lock():
-        rewrite([dict(entry, decision=decision) if entry['id'] == identifier else entry for entry in entries()])
+        rewrite([dict(entry, decision=decision, option=option) if entry['id'] == identifier else entry for entry in entries()])
 
 
 def unbook(identifier):
@@ -227,44 +227,54 @@ def unbook(identifier):
         rewrite([entry for entry in entries() if entry['id'] != identifier])
 
 
-def answered_cost(data, text):
-    """(whether the record's latest answer spends, the cents or None when unknown), read from the
-    option letter it starts with and the cost the card stated for that option."""
-    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1].strip()
-    letter = re.match(r'([A-Z])(?![A-Za-z0-9])', answer)
-    if not letter:
-        return False, None
+def option_cost(data, letter):
+    """(whether that option spends, the cents or None when unknown), from what the card stated."""
     costs = json.loads(data.get('option-costs', '{}'))
-    if letter[1] in costs:
-        stated = costs[letter[1]]
-        if stated == 'unknown':
-            return True, None
-        return cents(stated) > 0, cents(stated)
+    if letter in costs:
+        stated = costs[letter]
+        return (True, None) if stated == 'unknown' else (cents(stated) > 0, cents(stated))
     # No costs stated: only the yes option is known to spend.
-    return data.get('yes-option', '').split(' ', 1)[0] == letter[1], None
+    return data.get('yes-option', '').split(' ', 1)[0] == letter, None
 
 
-def book_user(record, *, force=False, moment=None):
-    """Count a charge the user approved by answering the spend question in `record`, once, over the
-    limits or not. True when this call booked it. `force`: the controller read an answer that does
-    not start with the option's letter as a yes."""
+def spending_letter(kind, letter, data):
+    """The option a yes spends on, or '': a yes naming none is the yes option's, unless several
+    options spend and it could be any of them."""
+    if kind == 'option':
+        return letter
+    paid = [key for key in json.loads(data.get('option-costs', '{}')) if option_cost(data, key)[0]]
+    return data.get('yes-option', '').split(' ', 1)[0] if kind == 'yes' and len(paid) < 2 else ''
+
+
+def book_user(record, *, force=False, option=None, moment=None):
+    """Count a charge the user approved by answering the spend question in `record`, over the limits
+    or not. A booking held for another option is replaced, and stays as released. True when this
+    call changed what counts. `force`: the controller asked, naming the `option` when the answer
+    cannot be read."""
     record = Path(record)
     text = record.read_text(encoding='utf-8')
-    head = text.split('\n## ', 1)[0]
-    data = dict(re.findall(r'^- ([\w -]+): (.+)$', head, re.M))
+    kind, letter, answer, data = preauth.chosen(text, option)
     if data.get('subject') != 'spend' or data.get('status') not in preauth.HUMAN_ANSWERED:
         return False
-    spends, amount = answered_cost(data, text)
+    letter = spending_letter(kind, letter, data)
+    spends, amount = option_cost(data, letter) if letter else (False, None)
     if not spends:
-        if not force:
-            return False
-        # A yes in other words: the option the question offered as the yes.
-        spends, amount = answered_cost(data, f"- 答覆：{data.get('yes-option', '')}")
+        if force and (kind == 'unreadable' or kind == 'yes' and not letter):
+            raise ValueError(f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant')
+        if force:
+            raise ValueError(f'the answer「{answer}」 chooses nothing that spends')
+        return False
     project, key = str(record.parent.parent.resolve()), record.stem
+    moment = moment or now()
     with ledger_lock():
-        if held(entries(), project, key):
-            return False
-        add(moment or now(), amount, project, data.get('question', key), 'user', key)
+        found = entries()
+        old = held(found, project, key)
+        if old:
+            if old.get('option') == letter:
+                return False
+            old['released'] = dict(at=moment.isoformat(), reason=f'使用者改選 {letter}')
+            rewrite(found)
+        add(moment, amount, project, data.get('question', key), 'user', key, letter)
     return True
 
 
@@ -275,11 +285,11 @@ def release(record, reason, moment=None):
     if not reason.strip():
         raise ValueError('--reason is required')
     text = record.read_text(encoding='utf-8')
-    head = text.split('\n## ', 1)[0]
-    data = dict(re.findall(r'^- ([\w -]+): (.+)$', head, re.M))
+    kind, letter, _, data = preauth.chosen(text)
     if 'reopened-at' not in data:
         raise ValueError(f'{record.stem} was not reopened: only an overruled settlement can be released')
-    if data.get('status') != 'pending' and answered_cost(data, text)[0]:
+    letter = spending_letter(kind, letter, data)
+    if data.get('status') != 'pending' and letter and option_cost(data, letter)[0]:
         raise ValueError(f'the user approved the charge of {record.stem} again')
     project = str(record.parent.parent.resolve())
     with ledger_lock():

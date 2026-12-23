@@ -2262,32 +2262,87 @@ def sections(text, heading):
     return found
 
 
-def chosen_option(text):
-    """(answer, the option letter it starts with, that option's label as the user saw it, the
-    record's fields) of the latest answer; letter and label are '' without one."""
-    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1].strip().removeprefix('其他：').strip()
-    data = dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
-    offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
-    letter = re.match(r'(?:選\s*)?([A-Z])(?![A-Za-z])', answer)
-    label = dict(re.findall(r'(?:^| / )([A-Z]) (.*?)(?= / [A-Z] |$)', data.get('options', ''))).get(
-        letter[1], '') if letter else ''
-    return answer, letter[1] if letter else '', label, data
+# The one reading of an answer, for grants, booking, book-spend and the replies the advisors see.
+# Words that put off or refuse, after an option letter or a yes.
+PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同意|暫緩|取消|下個?月|改天|之後再|晚點|別[推併做買上]')
+ASKS_BACK = re.compile(r'[?？]\s*[」』]?\s*$|嗎\s*[。」]?\s*$|會不會|能不能')
+YES_WORDS = re.compile(r'好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
+SEVERAL = re.compile(r'[A-Za-z]\s*(?:[+＋&/、和與]|or\b)\s*[A-Za-z](?![A-Za-z])')
+LETTER = re.compile(r'(?:選\s*)?([A-Za-z])(?![A-Za-z0-9-])')
 
 
-def yes_problems(text):
+def squeezed(text):
+    """An option's words without what differs between a label and the answer repeating it."""
+    return re.sub(r'（建議）|\(建議\)|[\s.、，,。：:)）（(「」]', '', text)
+
+
+def option_labels(data):
+    return dict(re.findall(r'(?:^|[/／]\s*)([A-Z]) (.*?)(?=\s*[/／]\s*[A-Z] |$)', data.get('options', '')))
+
+
+def read_choice(answer, data):
+    """(kind, letter) of one answer to the record whose fields are `data`. Kinds: 'option' (the
+    letter names what they chose), 'yes' (a yes naming no option), 'no' (refused or put off) and
+    'unreadable' (a question, several options, or words that pick nothing)."""
+    answer = answer.strip().removeprefix('其他：').strip().strip('「」').strip()
+    yes = YES_WORDS.match(answer)
+    rest = answer[yes.end():].lstrip(' ，,、:：') if yes else answer
+    found = LETTER.match(rest)
+    letter = found[1].upper() if found else ''
+    label = option_labels(data).get(letter, '')
+    if found:
+        # What the user added: a board answer repeats the option's own words, which may say 不.
+        said, words = squeezed(rest[found.end():]), squeezed(label)
+        added = '' if words.startswith(said) else said.removeprefix(words)
+        # Without the option's words to compare with, only a short remark or its opening counts.
+        put_off = PUT_OFF.search(added) if label or len(added) <= 20 else PUT_OFF.match(added)
+    else:  # Free words: a long instruction that says 不要 somewhere is not a no to the question.
+        put_off = REFUSAL.match(answer) or (PUT_OFF.search(answer) if len(answer) <= 20 else None)
+    if put_off:
+        return 'no', letter
+    if ASKS_BACK.search(answer) or SEVERAL.match(rest):
+        return 'unreadable', ''
+    if found:
+        return ('no' if REFUSAL.match(label) or label.startswith(('做法要改', '要改')) else 'option'), letter
+    return ('yes' if yes else 'unreadable'), ''
+
+
+def latest_answer(text):
+    """(the latest answer of a record, the record's fields)."""
+    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1]
+    return answer, dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
+
+
+def chosen(text, option=None):
+    """read_choice of the latest answer; `option` is the letter the controller gives for an answer
+    that cannot be read."""
+    answer, data = latest_answer(text)
+    kind, letter = read_choice(answer, data)
+    if option:
+        option = option.upper()
+        if kind == 'no' or (letter and letter != option):
+            raise Refused(f'the answer「{answer}」 does not choose option {option}')
+        if kind != 'option':
+            kind, letter = 'option', option
+    return kind, letter, answer, data
+
+
+def yes_problems(text, option=None):
     """Why the record's latest answer is not a yes, which alone may write a setting."""
-    answer, letter, label, data = chosen_option(text)
+    kind, letter, answer, data = chosen(text, option)
     offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
-    said_yes = (letter and (not offered or letter == offered)) or re.match(r'同意|好|可以|允許|(?i:yes|ok)\b', answer)
-    if said_yes and not REFUSAL.match(answer) and not REFUSAL.match(label) and '要改' not in label:
+    if kind == 'yes' or (kind == 'option' and (not offered or letter == offered)):
         return []
+    if kind == 'unreadable':
+        return [f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant']
     return [f'the answer「{answer}」 is not a yes, so it writes nothing']
 
 
-def named_limit_problems(text, amounts):
+def named_limit_problems(text, amounts, option=None):
     """A spending limit needs more than a `- grant:` line, which the controller writes: the option
     the user chose, as they saw it, names each new amount in dollars."""
-    _, _, label, _ = chosen_option(text)
+    kind, letter, _, data = chosen(text, option)
+    label = option_labels(data).get(letter, '') if kind == 'option' else ''
     named = [float(a or b) for a, b in re.findall(r'(?:US\$|\$|USD\s*)\s*(\d+(?:\.\d+)?)|'
                                                   r'(\d+(?:\.\d+)?)\s*(?:美元|美金|USD)', label)]
     problems = []
@@ -2562,9 +2617,10 @@ def grant_locked(args, top, session, target, values):
     source = decision_path(top, record, args.source)
     problems, text = human_answer_problems(source)
     if text:
-        problems += yes_problems(text) + grant_problems(text, args.layer, args.action, values)
+        option = getattr(args, 'option', None)
+        problems += yes_problems(text, option) + grant_problems(text, args.layer, args.action, values)
         if args.action == 'spend':
-            problems += named_limit_problems(text, values)
+            problems += named_limit_problems(text, values, option)
     if problems:
         raise Refused('; '.join(problems))
     amounts = {key: values[key] for key in SPEND_KEYS if key in values}
@@ -2604,7 +2660,7 @@ def cmd_spend(args):
     problems, _ = human_answer_problems(path)
     if problems:
         raise Refused('; '.join(problems))
-    booked = lat_spend.book_user(path, force=True)
+    booked = lat_spend.book_user(path, force=True, option=args.option)
     print(f'booked {args.source}' if booked else f'{args.source} is not a spend question or is already booked')
     return 0
 
@@ -3388,12 +3444,15 @@ def register(subparsers):
     sub.add_argument('--per-month-usd', type=float, help='with --action spend: one Taipei month at most')
     sub.add_argument('--branches', nargs='+', help='branch names')
     sub.add_argument('--source', required=True, help='decision record ID with the answer')
+    sub.add_argument('--option', help='the option the user meant, when their answer cannot be read')
     for name, text in (('book-spend', 'count a charge the user approved, when recording the answer did not'),
                        ('release-spend', 'stop counting an overruled settlement whose charge never happened')):
         sub = commands.add_parser(name, parents=[common], help=text)
         sub.add_argument('--source', required=True, help='decision record ID of the spend question')
         if name == 'release-spend':
             sub.add_argument('--reason', required=True)
+        else:
+            sub.add_argument('--option', help='the option the user meant, when their answer cannot be read')
     commands.add_parser('report', parents=[common, across],
                         help="this round's records, grouped for the delivery report")
     hold = commands.add_parser('hold', help='commits the user chose to merge but not push: '

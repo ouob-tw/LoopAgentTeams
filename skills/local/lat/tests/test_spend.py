@@ -259,9 +259,9 @@ class Spending(unittest.TestCase):
         self.answer('D2', 'B')  # no
         self.assertEqual(self.used(), 30)
         self.buy('2')  # over the month now
-        self.answer('D3', '好，買')
+        self.answer('D3', '就買第一個')
         self.assertEqual(self.used(), 30)
-        self.command('book-spend', '--source', 'D3')
+        self.command('book-spend', '--source', 'D3', '--option', 'A')
         self.assertEqual(self.used(), 32)
 
     def test_an_approved_charge_of_unknown_amount_is_listed_beside_the_total(self):
@@ -389,6 +389,62 @@ class Spending(unittest.TestCase):
         record.write_text(self.D173.format('5', '20'))
         self.grant('D173')
         self.assertEqual(list(lat_spend.limits(self.root).values()), [500, 2000, None])
+
+
+    # Answers as they stand in this host's decision records, and the cases of review round 2.
+    ANSWERS = [
+        ('A. 已完成', 'option', 'A'), ('a', 'option', 'A'), ('C. 1.35', 'option', 'C'),
+        ('C. A 和 B 都做', 'option', 'C'), ('其他：B 給我看DEMO', 'option', 'B'),
+        ('其他：A 然後PREAUTH 可以調整限額 如何', 'option', 'A'), ('好 B 原間距', 'option', 'B'),
+        ('好 a 但也能用b 顯示', 'option', 'A'), ('其他：B，但先買一份', 'option', 'B'),
+        ('「好 都做」', 'yes', ''), ('好修正 必須修  and 5 3 2 也修', 'yes', ''), ('ok accept', 'yes', ''),
+        ('安裝並推送', 'yes', ''), ('沒問題', 'yes', ''), ('對', 'yes', ''), ('行', 'yes', ''), ('就照你說的', 'yes', ''),
+        ('其他：先不動', 'no', ''), ('A 先不要，下個月再買', 'no', 'A'), ('B. 不要', 'no', 'B'),
+        ('其他：get from pd', 'unreadable', ''), ('其他：B + PASSKEY驗證？', 'unreadable', ''),
+        ('其他：C 會不會最簡單?', 'unreadable', ''), ('其他：a＋b or b？', 'unreadable', ''),
+        ('其他：a+C', 'unreadable', ''), ('陰天', 'unreadable', ''), ('移除', 'unreadable', ''),
+        ('DONE', 'unreadable', ''), ('用 B1-1', 'unreadable', ''), ('「直接部署上線」', 'unreadable', ''),
+        ('行不通', 'unreadable', ''),
+    ]
+
+    def test_one_reading_of_an_answer(self):
+        data = {'options': 'A 甲 / B 乙 / C 兩者都做'}
+        for answer, kind, letter in self.ANSWERS:
+            with self.subTest(answer=answer):
+                self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))
+
+    def test_the_total_follows_the_option_the_user_picks_instead(self):
+        self.limits()
+        self.choose(self.two, 'A=4', 'B=2', 'C=0', vote='B')
+        self.cli('ask', '--reopen', 'D1')
+        self.answer('D1', 'A')
+        self.assertEqual(self.used(), 4)
+        self.assertEqual([('released' in e, e['cents']) for e in lat_spend.entries()], [(True, 200), (False, 400)])
+
+    def test_book_spend_asks_for_the_letter_only_when_it_cannot_read_one(self):
+        self.votes('AAA')
+        for _ in range(3):
+            self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                     '--option-cost', 'A=40', '--option-cost', 'B=20', '--option-cost', 'C=0',
+                     card='## 要買哪一個？\n\n- A. 甲\n- B. 乙\n- C. 不買')
+        self.answer('D1', '其他：B，但先買一份')
+        self.assertEqual(self.used(), 20)
+        for key, answer in (('D2', 'C. 不買'), ('D3', '好')):  # free; a yes that could be either paid one
+            self.answer(key, answer)
+        with self.assertRaisesRegex(ValueError, 'nothing that spends'):
+            self.command('book-spend', '--source', 'D2')
+        with self.assertRaisesRegex(ValueError, '--option'):
+            self.command('book-spend', '--source', 'D3')
+        self.command('book-spend', '--source', 'D3', '--option', 'B')
+        self.assertEqual(self.used(), 40)
+
+    def test_a_reply_without_a_readable_time_does_not_count_as_recent_forever(self):
+        self.decisions.mkdir(parents=True)
+        for key, heading, asked in (('D1', '## 答覆（r1，聊天，2026-10-19）', ''),
+                                    ('D2', '## 真人答覆', '- asked-at: 2026-01-01T00:00:00+00:00\n')):
+            (self.decisions / f'{key}.md').write_text(
+                f'# {key}\n\n- status: answered\n{asked}\n{heading}\n\n- 答覆：不要\n')
+        self.assertEqual(ask.recent_user_answers(self.root)[0], [])
 
 
 if __name__ == '__main__':

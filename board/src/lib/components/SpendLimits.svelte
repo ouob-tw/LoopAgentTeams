@@ -64,6 +64,8 @@
 
 <style>
 	details {
+		width: 100%;
+		overflow-wrap: anywhere;
 		font-size: max(1rem, var(--min-font, 0px));
 	}
 	summary {

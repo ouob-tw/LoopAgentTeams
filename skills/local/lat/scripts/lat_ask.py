@@ -1,6 +1,7 @@
 """LAT questions. The panel owns answers, including answers after an override."""
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import fcntl
 import hashlib
 import json
@@ -1053,6 +1054,21 @@ ANSWER_DAYS, ANSWER_BUDGET = 7, 20000
 NO_WORDS = r'不|別|勿|暫緩|先停|取消|維持|拒|否|(?i:\bno\b|\bnot\b|don\'t)'
 
 
+def reply_time(heading, data, path):
+    """When a reply was given: its heading's time or date, else when it was asked, else the file."""
+    for text in (heading, data.get('asked-at', '')):
+        found = re.search(r'\d{4}-\d\d-\d\d(?:T[\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?', text)
+        if not found:
+            continue
+        try:
+            # A date alone counts to the end of that day in Taipei.
+            moment = datetime.fromisoformat(found[0] if 'T' in found[0] else found[0] + 'T23:59:59')
+        except ValueError:
+            continue
+        return moment if moment.tzinfo else moment.replace(tzinfo=ZoneInfo('Asia/Taipei'))
+    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+
+
 def recent_user_answers(workspace):
     """The user's own replies of the last days to questions without an action, verbatim, newest
     answer first: a 「不」there covers the action too, and only the advisors can tell whether it is
@@ -1064,19 +1080,18 @@ def recent_user_answers(workspace):
         data = fields(text)
         if 'action' in data:
             continue
-        options = dict(re.findall(r'(?:^| / )([A-Z]) (.*?)(?= / [A-Z] |$)', data.get('options', '')))
+        options = lat_preauth.option_labels(data)
         for heading in lat_preauth.ANSWER_HEADINGS:
             for section in lat_preauth.sections(text, heading):
-                when = lat_preauth.parse_time(section[0].rstrip('）').rsplit('，', 1)[-1])
+                when = reply_time(section[0], data, path)
                 said = [line.removeprefix('- 答覆：') for line in section if line.startswith('- 答覆：')]
-                if not said or (when and when < since):
+                if not said or when < since:
                     continue
-                letter = re.match(r'([A-Z])(?![A-Za-z0-9])', said[-1])
-                label = options.get(letter[1], '') if letter else ''
+                kind, letter = lat_preauth.read_choice(said[-1], data)
+                label = options.get(letter, '')
                 entry = dict(id=path.stem, question=data.get('question'), options=data.get('options'),
                              answer=said[-1])
-                # A reply whose time cannot be read counts as recent.
-                found.append((when or grants.now(), bool(re.search(NO_WORDS, f'{said[-1]} {label}')), entry))
+                found.append((when, kind == 'no' or bool(re.search(NO_WORDS, f'{said[-1]} {label}')), entry))
     found.sort(key=lambda item: item[0], reverse=True)
     kept, used, lost = [], 0, []
     for when, refused, entry in sorted(found, key=lambda item: not item[1]):
@@ -1313,7 +1328,7 @@ def submit(args):
             key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
                        args.free_text, replaces=args.replaces, action_only=args.action_only)
             if booking:
-                lat_spend.tag(booking, key)
+                lat_spend.tag(booking, key, choice)
         except BaseException:
             if booking:
                 lat_spend.unbook(booking)
