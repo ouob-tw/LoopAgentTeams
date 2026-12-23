@@ -289,20 +289,21 @@ def plain_launch(command, cwd):
 
 
 def not_checked(reason):
-    workspace.say(f"workspace not checked ({reason}); spawn.py and `workspace.py lead` open in "
-                  "the project's workspace by themselves")
+    return (f"{workspace.PREFIX}workspace not checked ({reason}); spawn.py and `workspace.py lead` "
+            "open in the project's workspace by themselves")
 
 
-def wrong_workspace(command, cwd, again=False):
+def wrong_workspace(command, cwd, said, again=False):
     """The refusal of a launch that would open in another project's workspace, or None. Only one
-    plain `hcom` launch is judged; anything else that opens an agent passes with one line."""
+    plain `hcom` launch is judged; anything else that opens an agent passes with one line.
+    Lines for the user are added to said."""
     if (not text_launches(command, opening)
             or re.search(r'HERDR_WORKSPACE_ID="\$\(uv run [^)]*workspace\.py ensure ', command)):
         return None  # nothing opens, or this is the command this check printed
     parsed = plain_launch(command, cwd)
     if not parsed:
         if workspace.inside_herdr(os.environ):
-            not_checked('not one plain hcom command')
+            said.append(not_checked('not one plain hcom command'))
         return None
     start, (cwd, changed, unset, variables, args) = cwd, parsed
     env = {name: value for name, value in os.environ.items() if name not in unset}
@@ -317,11 +318,12 @@ def wrong_workspace(command, cwd, again=False):
         if not folder:
             one['unsure'] = "the session's folder is not known"
     if one['unsure']:
-        not_checked(one['unsure'])
+        said.append(not_checked(one['unsure']))
         return None
     space, root, notes = workspace.target(folder or cwd, env, make=False)
-    for note in notes:
-        workspace.say(note)
+    # Why the agent stays put (home, temporary folder) needs no telling; what went wrong does.
+    said += [workspace.PREFIX + note for note in notes
+             if not note.endswith('staying in the current workspace')]
     current = env.get('HERDR_WORKSPACE_ID')
     if not space or (current and space['workspace_id'] == current):
         return None
@@ -345,8 +347,8 @@ def wrong_workspace(command, cwd, again=False):
     fixed = changed + ' '.join(
         ['env', *(f'-u {shlex.quote(name)}' for name in dropped), f'HERDR_WORKSPACE_ID={where}', *kept,
          shlex.join(['hcom', *args[:at], *terminal, *args[at:]])])
-    if not again and wrong_workspace(fixed, start, True):
-        not_checked('no command to run instead could be written')
+    if not again and wrong_workspace(fixed, start, [], True):
+        said.append(not_checked('no command to run instead could be written'))
         return None
     return (f"Blocked: this agent works on {root}, whose Herdr workspace is {space['label']}"
             f"{'' if space['workspace_id'] else ' (not created yet)'}, but it would open in "
@@ -440,18 +442,20 @@ def main():
               'HCOM_COMPLEX_REASON=modules|interface|unknown-cause. Use spawn.py plan TASK '
               'or --model for a verified user override.', file=sys.stderr)
         return 2
+    said = []
     try:
         text = shlex.join(map(str, command)) if isinstance(command, list) else str(command)
-        refusal = wrong_workspace(text, payload.get('cwd') or os.getcwd())
+        refusal = wrong_workspace(text, payload.get('cwd') or os.getcwd(), said)
+        if not workspace.inside_herdr(os.environ) and text_launches(text, opening):
+            said.append(f'{workspace.PREFIX}not inside Herdr; launching as before')
     except Exception as error:  # the workspace choice never keeps an agent from starting
         refusal = None
-        workspace.say(f'workspace not checked: {error}')
+        said.append(not_checked(error))
     if refusal:
-        print(refusal, file=sys.stderr)
+        print('\n'.join([*said, refusal]), file=sys.stderr)
         return 2
-    if not workspace.inside_herdr(os.environ) and text_launches(text, opening):
-        # stderr of a passing hook is shown to nobody; this field is.
-        print(json.dumps({'systemMessage': f'{workspace.PREFIX}not inside Herdr; launching as before'}))
+    if said:  # stderr of a passing hook is shown to nobody; this field is
+        print(json.dumps({'systemMessage': '\n'.join(said)}))
     started = [launch for launch in found if launch['go']]  # without --go hcom only previews
     if started:
         after_id = latest_event_id()

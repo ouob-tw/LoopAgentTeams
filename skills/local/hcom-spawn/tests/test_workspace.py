@@ -289,6 +289,11 @@ class Hook(Case):
     def launch(self, prefix=''):
         return f'{prefix}HCOM_TASK=mechanical HCOM_USER_MODEL=claude-opus-5-6 hcom 1 claude {self.FLAGS}'
 
+    def seen(self, done):
+        """The lines the user is shown for a launch the hook passed."""
+        self.assertEqual(done.stderr, '')
+        return json.loads(done.stdout)['systemMessage'].splitlines() if done.stdout else []
+
     def printed(self, done):
         return done.stderr.split('Run this instead:\n', 1)[1].strip()
 
@@ -360,7 +365,9 @@ class Hook(Case):
                 self.launch() + ' -p hi', 'hcom 1 gemini --go --headless'):
             done = self.hook(command, HERDR_WORKSPACE_ID='w1')
             self.assertEqual(done.returncode, 0, f'{command}: {done.stderr}')
-            self.assertEqual(done.stderr.count('workspace not checked'), 1, f'{command}: {done.stderr}')
+            said = self.seen(done)
+            self.assertEqual(len(said), 1, f'{command}: {said}')
+            self.assertIn('workspace not checked', said[0])
 
     def test_printed_command_runs_in_the_project_workspace(self):
         go = 'hcom 1 gemini --go'
@@ -435,7 +442,19 @@ class Hook(Case):
         self.herdr([], broken='no server', code=1)
         done = self.hook(self.launch())
         self.assertEqual(done.returncode, 0)
-        self.assertIn('could not be read', done.stderr)
+        said = self.seen(done)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn('could not be read', said[0])
+
+    def test_a_missing_mapped_workspace_is_shown_to_the_user(self):
+        config = self.root / 'config/hcom-spawn'
+        config.mkdir(parents=True)
+        (config / 'workspaces.json').write_text(json.dumps({'Kiosk': 'Nowhere'}))
+        done = self.hook(self.launch(), HERDR_WORKSPACE_ID='w2')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        said = self.seen(done)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn('Nowhere', said[0])
 
 
 if __name__ == '__main__':
