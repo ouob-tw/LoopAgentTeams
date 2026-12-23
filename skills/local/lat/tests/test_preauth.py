@@ -95,7 +95,8 @@ class PreauthCase(unittest.TestCase):
         git(self.repo, 'commit', '-q', '-m', message)
         return git(self.repo, 'rev-parse', 'HEAD')
 
-    def ready_merge(self, *, qa='qa', reviewer='peer', passed=True, problem=False, tiny=False, stale=False):
+    def ready_merge(self, *, qa='qa', reviewer='peer', passed=True, problem=False, tiny=False, stale=False,
+                    mutate=None):
         head = git(self.repo, 'rev-parse', 'HEAD')
         path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
         self.session(ledger=str(path))
@@ -119,6 +120,8 @@ class PreauthCase(unittest.TestCase):
                 'print(json.dumps(s.tiny_check(sys.argv[2],sys.argv[3])))', str(SCRIPTS), str(self.repo), base])
             doc['reviews'][0]['tiny'] = dict(json.loads(check), commit=head)
             doc['reviews'].append(dict(row=1, reviewer='second', final=True, commit=head, findings=[]))
+        if mutate:
+            mutate(doc)
         subprocess.run([sys.executable, '-c',
                         'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
                         'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '
@@ -174,6 +177,64 @@ class LayerTests(PreauthCase):
             head = self.ready_merge(qa='qa-draft', tiny=True)
             verdict = self.check('merge', '--branch', 'dev', '--commit', head)
             self.assertEqual(verdict['verdict'], expected, verdict)
+
+    def leave_tiny(self, row='1', fail=False):
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'lat.py'), 'ledger', 'leave-tiny', row,
+                                 '--reason', 'marked tiny by mistake', '--by', 'orch', '--ledger', str(path)],
+                                capture_output=True, text=True, cwd=self.repo, env=GIT_ENV, timeout=30)
+        self.assertEqual(result.returncode == 0, not fail, result.stderr)
+
+    def test_leaving_the_tiny_lane_ends_its_refusals(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        self.commit('fix #1', 'code.py')
+
+        def reported(doc):
+            # The controller implemented a tiny row itself; a normal row, review and QA followed.
+            doc['orchestrator'] = 'orch'
+            doc['items'][0]['agent'] = 'orch'
+            doc['items'].append(dict(doc['items'][0], id=3, agent='dev', tiny=False))
+            doc['reviews'].append(dict(doc['reviews'][1], row=3))
+        head = self.ready_merge(tiny=True, mutate=reported)
+        args = ('merge', '--branch', 'dev', '--commit', head)
+        before = self.check(*args)
+        self.assertNotEqual(before['verdict'], 'allow')
+        self.assertIn('ledger leave-tiny 1', ' '.join(before['reasons']))
+        self.leave_tiny()
+        after = self.check(*args)
+        self.assertEqual(after['verdict'], 'allow', after)
+
+    def test_a_ticket_that_left_the_tiny_lane_needs_final_review_and_qa(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        self.commit('fix #1', 'readme.md')
+
+        def no_qa(doc):
+            doc['items'].pop()
+            del doc['reviews'][1]  # the only review carries the tiny confirmation
+        for reviewed in (True, False):
+            with self.subTest(reviewed=reviewed):
+                head = self.ready_merge(tiny=True, mutate=lambda doc: (
+                    no_qa(doc), reviewed or doc['reviews'].clear()))
+                args = ('merge', '--branch', 'dev', '--commit', head)
+                self.leave_tiny()
+                reasons = ' '.join(self.check(*args)['reasons'])
+                # A docs-only change needs QA too; its final, independent review still counts.
+                self.assertIn(f'Finish QA for #1 at {head}', reasons)
+                self.assertEqual('independent final review' in reasons, not reviewed)
+                self.assertNotIn('tiny', reasons)
+
+    def test_cancelled_tiny_rows_do_not_count_at_merge(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        self.commit('fix #1', 'code.py')
+
+        def cancelled(doc):
+            doc['orchestrator'] = 'orch'
+            # Its base cannot be read and the orchestrator owns it, were it counted.
+            doc['items'].insert(0, dict(doc['items'][0], id=3, agent='orch', status='cancelled',
+                                        base_commit='0' * 40))
+        head = self.ready_merge(tiny=True, mutate=lambda doc: (cancelled(doc), doc['items'][1].update(tiny=False)))
+        verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+        self.assertEqual(verdict['verdict'], 'allow', verdict)
 
     def test_no_settings_anywhere_asks_every_action(self):
         for action, extra in (('merge', ['--branch', 'dev']), ('push', ['--branch', 'dev']),

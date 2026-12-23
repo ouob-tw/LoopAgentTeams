@@ -154,6 +154,13 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.run_cli('ledger', 'cancel', '1', '--reason', 'replaced')
         self.dispatch('--files', 'a.py', stage='impl')
 
+    def test_tiny_dispatch_of_a_normal_flow_ticket_leaves_nothing_behind(self):
+        self.dispatch()
+        runs = self.work / '.lat/runs/issue-897'
+        before = json.loads(self.path.read_text()), sorted(runs.iterdir())
+        self.assertIn('without --tiny', self.dispatch('--tiny', stage='impl', fail=True))
+        self.assertEqual((json.loads(self.path.read_text()), sorted(runs.iterdir())), before)
+
     def test_large_impl_ticket_warns_and_complex_needs_reason(self):
         def run(*args, stage='impl'):
             return subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897',

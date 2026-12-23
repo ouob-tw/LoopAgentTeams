@@ -360,6 +360,56 @@ fi
         self.run_ledger(*done)
         self.assertIn('QA', self.run_ledger('check', fail=True))
 
+    def test_leave_tiny_converts_the_ticket_and_keeps_history(self):
+        (self.root / 'docs/agents').mkdir(parents=True)
+        (self.root / 'docs/agents/issue-tracker.md').write_text('gh issue view -R owner/private\n')
+        self.add('--tiny', ticket='#1', stage='impl')
+        self.add('--tiny', ticket='owner/private#1', stage='impl')
+        self.add('--tiny', ticket='2', stage='impl')
+        self.add(ticket='1', stage='review')
+        before = self.doc()
+        for args in (('1',), ('1', '--reason', ' '), ('9', '--reason', 'why')):
+            self.run_ledger('leave-tiny', *args, fail=True)
+        self.add(ticket='3')
+        untouched = self.doc()
+        self.assertIn('no tiny row', self.run_ledger('leave-tiny', '5', '--reason', 'why', fail=True))
+        self.assertEqual(self.doc(), untouched)
+        self.assertEqual(before['items'], self.doc()['items'][:4])
+        self.run_ledger('leave-tiny', '4', '--reason', 'wrong lane')
+        items = self.doc()['items']
+        self.assertEqual([row['tiny'] for row in items[:3]], [False, False, True])
+        for row in items[:2]:
+            entry = row['history'][-1]
+            self.assertEqual((entry['action'], entry['by'], entry['reason']), ('leave-tiny', 'orch', 'wrong lane'))
+            self.assertTrue(entry['at'])
+        self.assertEqual(items[2:4], before['items'][2:4])
+
+    def test_cancelled_tiny_rows_are_not_left(self):
+        self.add('--tiny', ticket='1', stage='impl')
+        self.run_ledger('cancel', '1', '--reason', 'dropped')
+        self.add(ticket='1', stage='review')
+        before = self.doc()
+        self.assertIn('no tiny row', self.run_ledger('leave-tiny', '2', '--reason', 'why', fail=True))
+        self.assertEqual(self.doc(), before)
+        self.add('--tiny', ticket='1', stage='impl')
+        self.run_ledger('leave-tiny', '2', '--reason', 'why')
+        self.assertEqual([row['tiny'] for row in self.doc()['items']], [True, False, False])
+
+    def test_tiny_is_refused_once_a_ticket_is_on_the_normal_flow(self):
+        for number, stage in enumerate(('impl', 'qa', 'qa-draft'), 1):
+            with self.subTest(stage):
+                self.add(ticket=f'#{number}', stage=stage)
+                before = self.doc()
+                error = self.add('--tiny', ticket=str(number), stage='impl', fail=True)
+                self.assertIn('without --tiny', error)
+                self.assertEqual(self.doc(), before)
+        self.add(ticket='4', stage='review')
+        self.add('--tiny', ticket='4', stage='impl')
+        self.add('--tiny', ticket='4', stage='impl')  # tiny rework
+        self.add(ticket='5', stage='impl')
+        self.run_ledger('cancel', str(self.doc()['items'][-1]['id']), '--reason', 'dropped')
+        self.add('--tiny', ticket='5', stage='impl')
+
     def git(self, *args):
         return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
                                         *args], env=self.env, cwd=self.root, text=True).strip()

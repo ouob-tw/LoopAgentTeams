@@ -159,6 +159,34 @@ def ticket_ref(workspace, ticket):
     return (repo or tracker_repo(workspace) or '').lower(), number
 
 
+def ticket_keys(ticket, own):
+    """The (repo, number) keys a ledger row's ticket text names; a bare number is `own`."""
+    return {((repo or own).lower(), number) for repo, number in re.findall(
+        r'(?<![\w&/])(?:([\w.-]+/[\w.-]+))?#?(\d+)\b', str(ticket))}
+
+
+def same_ticket(doc, ticket):
+    """Every row of the ticket(s), grouped the way the merge check groups them."""
+    from lat_preauth import own_tracker
+    own = own_tracker(Path(doc['workspace'])) or ''
+    keys = ticket_keys(ticket, own)
+    return [row for row in doc['items'] if keys & ticket_keys(row['ticket'], own)]
+
+
+def leave_tiny(doc, number, reason, by):
+    if not 1 <= number <= len(doc['items']):
+        raise ValueError('Choose an existing row')
+    if not reason.strip():
+        raise ValueError('Give --reason TEXT')
+    rows = [row for row in same_ticket(doc, doc['items'][number - 1]['ticket'])
+            if row.get('tiny') and row['status'] != 'cancelled']
+    if not rows:
+        raise ValueError(f'The ticket of row {number} has no tiny row')
+    for row in rows:
+        row['tiny'] = False
+        row.setdefault('history', []).append(dict(at=now(), action='leave-tiny', by=by, reason=reason.strip()))
+
+
 def issue(workspace, ticket):
     repo, number = ticket_ref(workspace, ticket)
     try:
@@ -191,6 +219,12 @@ def add(doc, args, split_at=None):
               'Consider splitting it into smaller tickets before implementation.', file=sys.stderr)
     if any(dep < 1 or dep >= doc['next_id'] for dep in args.depends):
         raise ValueError('Choose existing dependency IDs')
+    if args.tiny and getattr(args, 'recover', None) is None:
+        normal = [row['id'] for row in same_ticket(doc, args.ticket) if row['status'] != 'cancelled'
+                  and not row.get('tiny') and row['stage'] in ('impl', 'qa', 'qa-draft')]
+        if normal:
+            raise ValueError(f'{args.ticket} is already on the normal flow (rows {normal}): '
+                             'add this row without --tiny, then have it reviewed and QA\'d')
     fields = {key.replace('-', '_'): getattr(args, key.replace('-', '_')) for key in CARD}
     row = dict(id=doc['next_id'], ticket=args.ticket, agent=args.agent, stage=args.stage,
                status='assigned' if args.agent else 'unassigned', assigned_at=now(),
@@ -587,6 +621,8 @@ def command(args):
             return check(doc)
         if args.action == 'add':
             add(doc, args)
+        elif args.action == 'leave-tiny':
+            leave_tiny(doc, args.row, args.reason, args.by)
         elif args.action == 'problem-update':
             if not 1 <= args.id <= len(doc['problems']) or not (args.withdrawn or args.superseded or '').strip():
                 raise ValueError('Give an existing problem ID and a reason')
@@ -633,6 +669,9 @@ def register(groups):
         if name == 'done':
             for kind in KINDS:
                 action.add_argument('--' + kind, action='append')
+    leave = actions.add_parser('leave-tiny', help="Move a tiny row's whole ticket to the normal flow")
+    leave.add_argument('row', type=int)
+    leave.add_argument('--reason', required=True)
     update = actions.add_parser('problem-update')
     update.add_argument('id', type=int)
     resolution = update.add_mutually_exclusive_group(required=True)

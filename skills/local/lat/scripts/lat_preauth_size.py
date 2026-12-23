@@ -12,7 +12,6 @@ TINY_CODE_LINES = 30
 # .suite-gate.json replaces these.
 DEFAULT_FORMAT_PATTERNS = ('*migrations/*', '*migration/*', '*schema*', '*.sql')
 FEAT = re.compile(r'feat(\([^)]*\))?!?:')
-NORMAL_FLOW = 'return to the normal flow and dispatch with QA'
 
 
 def kind(path):
@@ -105,6 +104,11 @@ def tiny_check(repo, base, head='HEAD', integration=None):
     content = hashlib.sha256(own).hexdigest()
     return {'base': base, 'head': head, 'code_added': code_added, 'files': files,
             'problems': problems, 'hints': hints, 'content': content}
+
+
+def normal_flow(row_id):
+    return (f'return to the normal flow: run `lat.py ledger leave-tiny {row_id} --reason "<why>"` '
+            'and dispatch with QA')
 
 
 def orchestrator_problems(rows, *orchestrators):
