@@ -995,12 +995,13 @@
 {/snippet}
 
 <div class="page" class:previewing={data.preview !== null} class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
-	{#if data.preview}<PreviewBand />{/if}
 	{#if testDevice.view}
 		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
 		</div>
 	{/if}
+	<!-- After the test device's band, so both stay in sight. -->
+	{#if data.preview}<PreviewBand />{/if}
 	<div class="shell" class:viewing={view !== null}>
 		<nav class="roster">
 			<div class="folded">
