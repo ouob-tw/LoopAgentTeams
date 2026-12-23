@@ -644,7 +644,7 @@ def direct_merge(record, payload):
                   'If the check refuses, fix what it lists. If no agent can fix a reason, or the user already '
                   f'agreed to an exception, do not merge another way:\n  uv run --no-project python {cli} '
                   f"preauth check --action merge --branch {current} --commit <commit> --cannot-fix '<why>'\n"
-                  f"then ask the user with `ask ... --action 'merge {current} <commit>' --confirm-option <LETTER>` and add "
+                  f"then ask the user with {lat_preauth.ask_again(f'merge {current} <commit>', client=record['client'])}, and add "
                   '--question <decision ID> to the first command.' + tracking, file=sys.stderr)
             return 2
     return 0

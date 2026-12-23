@@ -535,6 +535,17 @@ class WriteCase(PreauthCase):
         text += '\n## 核准範圍（主控判斷）\n使用者同意。\n' + ''.join(f'{g}\n' for g in grants)
         self.write(self.decisions / f'{identifier}.md', text)
 
+    def approval(self, identifier, commit, *check, branch=None, **kwargs):
+        """A record answered yes on a question `ask --action` made: it carries what the check held."""
+        self.decision(identifier)
+        action = check[0]
+        reasons = self.check(*check, **kwargs)['reasons']
+        path = self.decisions / f'{identifier}.md'
+        line = ' '.join(filter(None, (action, branch, commit)))
+        path.write_text(path.read_text().replace('- status:', (
+            f'- action: {line}\n- confirm-option: A 可以\n- action-reasons: {json.dumps(reasons, ensure_ascii=False)}\n'
+            '- offer-revision: r1\n- status:'), 1))
+
     def grant(self, *args):
         return self.run_tool('grant', *args)
 
@@ -764,7 +775,7 @@ class DoTests(WriteCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertFalse((self.repo / 'ran').exists())
             self.assertEqual(self.records(), [])
-        self.decision('D1')
+        self.approval('D1', flags[-1], 'merge', '--branch', 'dev', '--commit', flags[-1], branch='dev')
         result = self.run_tool(*flags, '--question', 'D1', *run)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
@@ -830,7 +841,8 @@ class DoTests(WriteCase):
         denied = self.run_tool(*flags, cwd=linked)
         self.assertEqual(denied.returncode, 1, denied.stderr)
         self.assertEqual(self.records(), [])
-        self.decision('D1')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.approval('D1', head, 'push', '--branch', 'dev', '--commit', head, branch='dev', cwd=linked)
         result = self.run_tool(*flags, cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -928,13 +940,13 @@ class AutomaticDeploy(WriteCase):
         self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
 
     def test_manual_partial_deploy_across_projects(self):
-        self.decision('D1')
         target = self.root / 'other'
         git(self.root, 'clone', '-q', str(self.repo), str(target))
         self.write(target / '.lat/preauth.toml', '[actions.deploy-test]\ntarget="staging"\n')
         # Its full suite passed (fake gate), so no agent-fixable reason remains under the answer.
         self.write(target / '.suite-gate.json', '{"full_suites":[{"cwd":".","command":"test"}]}')
         commit = git(target, 'rev-parse', 'HEAD')
+        self.approval('D1', commit, 'deploy-test', '--commit', commit, '--workspace', str(target))
         result = self.run_tool('do', '--action', 'deploy-test', '--partial', '--workspace', str(target),
                                '--controller-workspace', str(self.repo), '--question', 'D1',
                                '--commit', commit[:9], '--', sys.executable, '-c', 'pass', cwd=target)

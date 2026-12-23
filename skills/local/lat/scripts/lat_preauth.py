@@ -1549,6 +1549,10 @@ def cmd_check(args):
             print(line)
         if 'next_steps' in result:
             print('Next steps: ' + result['next_steps'])
+        if args.cannot_fix and result['verdict'] != 'allow' and args.action not in ALWAYS_ASK:
+            line = ' '.join(filter(None, (args.action, args.branch, args.commit)))
+            print('Then ask the user with ' + ask_again(line, workspace=args.workspace,
+                                                        sid=session_of(args)))
     return 0 if result['verdict'] == 'allow' else 1
 
 
@@ -1660,51 +1664,119 @@ def restore(path, original, written):
         write_text_atomic(path, original.decode('utf-8'), expected=written)
 
 
+def reason_keys(reason):
+    """What makes a reason the same one later: the text, but without the clock of an hours window and
+    the counts of a failed QA, and one key per held commit. Stored by `ask`, compared by `do`."""
+    text = ' '.join(reason.split())
+    if found := re.match(r'now \d\d:\d\d is outside (.*)', text):
+        return [f'outside hours {found[1]}']
+    if found := re.match(r'QA row (\d+) for (.+?) ended with \d+ FAIL', text):
+        return [f'qa fail: row {found[1]} of {found[2]}']
+    if found := re.match(r'held commits .*?releases them: (.*)', text):
+        return [f'held {sha}' for sha in re.findall(r'\b[0-9a-f]{12}\b', found[1])]
+    return [text]
+
+
 def open_reasons(action_line, workspace, sid):
-    """What the check holds against `merge|push <branch> [commit]` or `deploy-* [commit]` now:
-    every reason, fixable or not, and the declared --cannot-fix text. For the question card."""
+    """For the question card of `merge|push <branch> [commit]` or `deploy-* [commit]`: the action
+    line with its commit pinned to a full SHA, every reason the check holds against it now, fixable
+    or not, and the declared --cannot-fix text."""
     words = action_line.split() + [None, None]
     action = words[0]
     if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
-        return [], None
+        return action_line, [], None
     branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
     try:
+        top = git(workspace, 'rev-parse', '--show-toplevel')
+        if top:  # a yes to a name that moves would cover commits the user never saw
+            ref = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
+            commit = resolve_version(Path(top), ref) or commit
         result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
     except DO_ERRORS as error:
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
-    return [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix')
+    return (' '.join(filter(None, (action, branch, commit))),
+            [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'))
 
 
 def read_offer(path):
-    """(letter, label, reasons shown) that `ask --action` stored in the record's header, else None."""
+    """What `ask --action` stored in the record's header, else None."""
     try:
         header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
         letter, label = re.search(r'^- confirm-option: ([A-Z]) (.*)$', header, re.M).groups()
-        return letter, label.strip(), json.loads(re.search(r'^- action-reasons: (.*)$', header, re.M)[1])
+        return dict(letter=letter, label=label.strip(),
+                    reasons=set(json.loads(re.search(r'^- action-reasons: (.*)$', header, re.M)[1])),
+                    revision=re.search(r'^- offer-revision: (r\d+)$', header, re.M)[1],
+                    version=re.search(r'^- version: (r\d+)$', header, re.M)[1])
     except (OSError, UnicodeDecodeError, AttributeError, TypeError, ValueError):
         return None
 
 
+def plain_option(text):
+    """An option label or an answer without what varies between how they are written."""
+    return ' '.join(re.sub(r'（建議）|\(建議\)', '', text).split()).rstrip('。. ')
+
+
 def require_yes(path, offer):
-    """Refuse unless the latest recorded answer is the option that means yes, and nothing else."""
-    letter, label, _ = offer
+    """Refuse unless the latest answer is to the offered revision and is the option that means yes,
+    and nothing else. Returns the note that came with it, or ''."""
+    letter, label = offer['letter'], plain_option(offer['label'])
     lines = sections(path.read_text(encoding='utf-8'), '答覆')[-1]
-    start = next((i for i, line in enumerate(lines) if line.startswith('- 答覆：')), None)
-    answer = '' if start is None else lines[start].removeprefix('- 答覆：')
-    for line in lines[start + 1 if start is not None else len(lines):]:
-        if not line.startswith('  '):
-            break
-        answer += '\n' + line[2:]
-    said = re.sub(r'（建議）|\(建議\)', '', answer).strip().rstrip('。.').strip()
-    yes = rf'(?:(?i:{letter})(?:\s*[.、：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
-    if not re.fullmatch(yes, said):
+    revision = re.match(r'## 答覆（(r\d+)，', lines[0])
+    if offer['version'] != offer['revision'] or not revision or revision[1] != offer['revision']:
+        raise Refused(f'{path.stem} offered its reasons and yes option at revision {offer["revision"]}; the '
+                      'question or its answer is at another revision. Ask again')
+
+    def item(prefix):
+        for at, line in enumerate(lines):
+            if line.startswith(prefix):
+                value = [line.removeprefix(prefix)]
+                for more in lines[at + 1:]:
+                    if not more.startswith('  '):
+                        break
+                    value.append(more[2:])
+                return '\n'.join(value)
+        return ''
+
+    answer = item('- 答覆：')
+    yes = rf'(?:(?:選\s*)?(?i:{letter})(?:\s*[.、，,：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
+    if not re.fullmatch(yes, plain_option(answer)):
         raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
                       f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
+    return item('- 備註：').strip()
 
 
-def ask_again(action_line):
-    return (f"`uv run --no-project python {Path(__file__).with_name('lat.py').resolve()} ask --category other "
-            f"--subject none --action '{action_line}' --confirm-option <LETTER>` with the card on stdin")
+def repo_flags(workspace, controller):
+    return ''.join(f' {flag} {shlex.quote(str(value))}' for flag, value in
+                   (('--workspace', workspace), ('--controller-workspace', controller)) if value)
+
+
+def lat_command():
+    return f"uv run --no-project python {shlex.quote(str(Path(__file__).with_name('lat.py').resolve()))}"
+
+
+def declare_command(action, branch, commit, workspace=None):
+    return (f'`{lat_command()} preauth check --action {action}'
+            + (f' --branch {shlex.quote(branch)}' if branch else '')
+            + (f' --commit {shlex.quote(commit)}' if commit else '')
+            + f" --cannot-fix 'WHY'{repo_flags(workspace, None)}`")
+
+
+def approved_do_command(action_line, key, workspace=None, controller=None):
+    words = action_line.split()
+    flags = ['--action', words[0], *(['--branch', words[1]] if words[0] in BRANCH_ACTIONS else []),
+             '--commit', words[-1]]
+    return (f'`{lat_command()} preauth do {shlex.join(flags)} --question {key}'
+            f'{repo_flags(workspace, controller)} -- <command>`')
+
+
+def ask_again(action_line, *, workspace=None, controller=None, client=None, sid=None):
+    """The whole `ask` command for an exception on this action, for the client of this session."""
+    from lat_session import CLIENTS
+    client = client or next((name for name, key in CLIENTS.items() if os.environ.get(key) == sid), None) or next(
+        (name for name, key in CLIENTS.items() if os.environ.get(key)), 'codex')
+    return (f"`{lat_command()} ask --client {client} --category other --subject none --action "
+            f"{shlex.quote(action_line)} --confirm-option <LETTER>{repo_flags(workspace, controller)}` "
+            'with the card on stdin')
 
 
 def decision_path(top, record, decision):
@@ -2247,51 +2319,69 @@ def cmd_do(args):
 
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
+    target = ' '.join(filter(None, (action, args.branch, args.commit)))
+    where = dict(workspace=args.workspace, controller=args.controller_workspace, sid=sid)
+
+    def again():
+        return ask_again(target, **where)
+
+    def declare():
+        return declare_command(action, args.branch, args.commit, args.workspace)
+
+    if args.question:
+        path = decision_path(top, record, args.question)
+        offer = read_offer(path)
+        try:
+            named = read_decision_action(path)
+        except (OSError, UnicodeDecodeError):
+            named = None
+        given = resolve_version(repo_top(args.workspace), args.commit) or args.commit
+        if (offer or named) and not asks_about(path, action, args.branch, given):
+            asked = ' '.join(filter(None, named or ()))
+            raise Refused(f'{args.question} asks about `{asked}`, not `{target}`, so its answer does not cover '
+                          f'this. Ask again with {again()}')
     if args.question and any(result['reason_fixes']) and not (answered_after(
-            decision_path(top, record, args.question), result.get('escalated_at'))
-            and asks_about(decision_path(top, record, args.question), action, args.branch,
-                           args.commit)):
+            path, result.get('escalated_at'))
+            and asks_about(path, action, args.branch, given)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
-        target = ' '.join(filter(None, (action, args.branch, args.commit)))
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
                       f'command runs: {verdict_line(result)}. An answer waives them only after '
                       'the user was shown every reason. If no agent can fix one (a row wrongly marked '
                       '--tiny is fixed with `lat.py ledger leave-tiny ROW --reason WHY`), or the user '
-                      'already agreed to an exception, run `lat.py preauth check --action '
-                      f'{action}' + (f' --branch {args.branch}' if args.branch else '')
-                      + (f' --commit {args.commit}' if args.commit else '')
-                      + " --cannot-fix 'WHY'`, ask again with `lat.py ask ... --action "
-                      f"'{target}' --confirm-option <LETTER>` and pass that question here. "
-                      + ' '.join(check_lines(result)))
+                      f'already agreed to an exception, run {declare()}, ask again with {again()} and '
+                      'run this command with that question. ' + ' '.join(check_lines(result)))
     if args.question:
-        path = decision_path(top, record, args.question)
-        offer = read_offer(path)
-        waived = [' '.join(reason.split()) for reason, fix in zip(result['reasons'], result['reason_fixes']) if fix]
-        target = ' '.join(filter(None, (action, args.branch, args.commit)))
-        if waived and not offer:
-            raise Refused(f'{args.question} was made before questions listed the reasons, so its answer waives '
-                          f'no agent fix. Ask again with {ask_again(target)}')
-        if waived and (unseen := [reason for reason in waived if reason not in offer[2]]):
+        if not offer:  # without the yes option the tool cannot tell a yes from a no
+            require_human_answer(top, record, args.question)
+            raise Refused(f'{args.question} was made before questions listed the reasons and named the option '
+                          f'that means yes, so it approves nothing. Ask again with {again()}')
+        if (unseen := [reason for reason in result['reasons']
+                                 if set(reason_keys(reason)) - offer['reasons']]):
             raise Refused(f'these reasons were not shown on {args.question}: {"; ".join(unseen)}. Ask again '
-                          f'with {ask_again(target)}')
+                          f'with {again()}')
         require_human_answer(top, record, args.question)
-        if offer:
-            require_yes(path, offer)
+        if note := require_yes(path, offer):
+            if not args.note_read:
+                raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a condition. '
+                              "Meet it, then run the same command with --note-read '<how the note was met>'")
+            entry.update(note=note, note_read=args.note_read)
         entry.update(kind='manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
     elif result['verdict'] == 'fix':
         raise Refused(f'check sent {action} back to the agent, so the command was not run: '
                       f'{verdict_line(result)}. Fix each reason, then check again; do not ask '
-                      'the user. ' + ' '.join(check_lines(result)))
+                      f'the user. If no agent can fix one, run {declare()}. ' + ' '.join(check_lines(result)))
     elif result['verdict'] == 'escalate':
         raise Refused(f'{action} was not run: {verdict_line(result)}. Get it fixed, or ask the '
-                      'user and add --question <ID> after their answer. '
+                      f'user and add --question <ID> after their answer; ask with {again()}. '
                       + ' '.join(check_lines(result)))
     else:
         step = ('Resolve the install conditions first' if action == 'install-host'
-                else 'After human approval add --question <ID>')
+                else f'After human approval add --question <ID>; ask with {again()}')
+        if any(result['reason_fixes']):
+            step += f'. If no agent can fix an agent reason, first run {declare()}'
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
     if repo:
@@ -2646,7 +2736,9 @@ def recheck(path, workspace, sid, sent):
         action, branch, commit = found
         if action in BRANCH_ACTIONS and not branch:
             return f'- action: {action} <分支> [版本]', None
-        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+        elsewhere = re.search(r'^- action-workspace: (.+)$', Path(path).read_text().split('\n## ', 1)[0], re.M)
+        result = evaluate(action, branch=branch, commit=commit,
+                          workspace=elsewhere[1] if elsewhere else workspace, session=sid)
     except DO_ERRORS as error:
         return None, f'LAT 預先授權重查失敗：{error}'
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
@@ -2720,6 +2812,7 @@ def register(subparsers):
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--branch', help='target branch for merge or push')
     sub.add_argument('--question', help='ID of a human approval decision')
+    sub.add_argument('--note-read', help='how the note on the yes answer was met')
     sub.add_argument('--source', help="bug-intake, appearance-intake: where the user's own "
                                       'message is')
     sub.add_argument('--issue', help='bug-intake, appearance-intake: the tracker issue opened')

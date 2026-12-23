@@ -502,7 +502,7 @@ class Questions(unittest.TestCase):
     def test_direct_ticket_cannot_authorize_an_action(self):
         self.votes([self.approval] * 2)
         with patch('lat_preauth.recheck', return_value=(None, None)), \
-                patch('lat_preauth.open_reasons', return_value=([], None)):
+                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)):
             result = self.cli(*self.direct_args, '--authority', self.direct_source,
                               '--action', 'merge dev abcdef123', card=self.direct_card)
         self.assertIn('DECIDE:', result)

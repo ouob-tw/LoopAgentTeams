@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,9 +62,10 @@ def sections(card):
             raise ValueError('Use one 【詳細資訊】 and 【詳細資訊結束】 pair with nonempty details')
         main = '\n\n'.join(filter(None, (parts[0].rstrip('\n'), parts[4].lstrip('\n'))))
         details = parts[2].strip('\n')
-    written = re.sub(rf'^(?:- )?{MARK}.*\n?', '', main, flags=re.M)  # the tool's own reason lines
-    if len(title) > 40 or len(written) > 800 or len(details) > 1500:
-        raise ValueError(f'title {len(title)}/40, body {len(written)}/800, details {len(details)}/1500')
+    written, noted = (re.sub(rf'^(?:- )?{MARK}.*\n?', '', part, flags=re.M)  # not the reason lines
+                      for part in (main, details))
+    if len(title) > 40 or len(written) > 800 or len(noted) > 1500:
+        raise ValueError(f'title {len(title)}/40, body {len(written)}/800, details {len(noted)}/1500')
     return title, body, main, details
 
 
@@ -294,17 +296,59 @@ def publish(workspace, sid, key, title, body, owner=None):
             replace(panel, new)
 
 
-def with_open_reasons(card, reasons, cannot_fix):
+def chinese_reasons(args, reasons, cannot_fix):
+    """The controller's one Traditional Chinese line for each reason, in the reasons' order. The
+    user reads the card; `--reason-set` ties the numbers to the reasons they were written for."""
+    import lat_preauth
+    originals = [*reasons, *([' '.join(cannot_fix.split())] if reasons and cannot_fix else [])]
+    if not originals:
+        return []
+    keys = [key for reason in originals for key in lat_preauth.reason_keys(reason)]
+    seen = hashlib.sha256(json.dumps(sorted(keys), ensure_ascii=False).encode()).hexdigest()[:12]
+    given = {}
+    for item in args.reason_zh or []:
+        number, _, text = item.partition('=')
+        if re.search(r'[\u4e00-\u9fff]', text) and number.isdigit():
+            given[int(number)] = ' '.join(text.split())
+    if args.reason_set == seen and set(given) == set(range(1, len(originals) + 1)):
+        return [given[number] for number in sorted(given)]
+    kept, words = [], iter(sys.argv[1:])
+    for word in words:
+        if word in ('--reason-zh', '--reason-set'):
+            next(words, None)
+        elif not word.startswith(('--reason-zh=', '--reason-set=')):
+            kept.append(word)
+    command = shlex.join(['uv', 'run', '--no-project', 'python', str(Path(__file__).with_name('lat.py')), *kept,
+                          '--reason-set', seen, *(part for number in range(1, len(originals) + 1)
+                                                  for part in ('--reason-zh', f'{number}=<中文>'))])
+    changed = 'The reasons changed since that command was printed. ' if args.reason_set not in (None, seen) else ''
+    listed = '\n'.join(f'{number}. {reason}' if number <= len(reasons) else f'{number}. --cannot-fix: {reason}'
+                       for number, reason in enumerate(originals, 1))
+    raise ValueError(f'{changed}The user reads Traditional Chinese: give one plain Chinese line for every reason '
+                     f'with --reason-zh.\n{listed}\nRun with the same card on stdin, each <中文> replaced: `{command}`')
+
+
+def with_open_reasons(card, reasons, cannot_fix, chinese):
     """The card with what the check holds against the action, above its options, so the user's
-    yes is to all of it. These lines do not count against the card's length limit."""
+    yes is to all of it, and the tool's own wording in the details block. Neither counts against the
+    card's length limit."""
     if not reasons:
         return card
-    lines = [f'{MARK}目前沒通過的檢查（原文照列；選同意就是明知這些仍要執行）：', *(f'- {MARK}{x}' for x in reasons)]
+    originals = [*reasons, *([' '.join(cannot_fix.split())] if cannot_fix else [])]
+    lines = [f'{MARK}目前沒通過的檢查（選同意就是明知這些仍要執行；原文在詳細資訊）：',
+             *(f'- {MARK}{x}' for x in chinese[:len(reasons)])]
     if cannot_fix:
-        lines.append(f"- {MARK}主控回報 Agent 無法自行修正：{' '.join(cannot_fix.split())}")
-    option = re.search(SINGLE, card, re.M)
+        lines.append(f'- {MARK}主控回報 Agent 無法自行修正：{chinese[-1]}')
+    # Only the text the user selects from: an "A." line inside the collapsed details is not an option.
+    hidden = re.sub(r'(?s)【詳細資訊】.*?【詳細資訊結束】', lambda m: re.sub(r'[^\n]', ' ', m[0]), card)
+    option = re.search(SINGLE, hidden, re.M)
     at = option.start() if option else len(card)
     result = card[:at].rstrip('\n') + '\n\n' + '\n'.join(lines) + '\n\n' + card[at:]
+    original = '\n'.join(f'- {MARK}原文 {number}：{reason}' for number, reason in enumerate(originals, 1))
+    if '【詳細資訊結束】' in result:
+        result = result.replace('【詳細資訊結束】', original + '\n【詳細資訊結束】', 1)
+    else:
+        result = result.rstrip('\n') + f'\n\n【詳細資訊】\n{original}\n【詳細資訊結束】'
     parse(result)
     return result
 
@@ -320,11 +364,12 @@ def with_reasons(card, votes):
     except ValueError:
         start, _, tail = card.partition('【詳細資訊】')
         details, _, after = tail.partition('【詳細資訊結束】')
-        details = details.strip('\n')
+        kept = '\n'.join(x for x in details.splitlines() if x.startswith(f'- {MARK}'))
+        details = '\n'.join(x for x in details.splitlines() if not x.startswith(f'- {MARK}')).strip('\n')
         room = 1500 - len(reasons) - 2
         if len(details) > room:
             details = details[:room - 12] + '…（原文見決策紀錄）'
-        content = (details + '\n\n' if details else '') + reasons
+        content = '\n\n'.join(filter(None, (details, reasons, kept)))
         result = start.rstrip('\n') + '\n\n【詳細資訊】\n' + content + '\n【詳細資訊結束】' + after
         parse(result)
         return result
@@ -964,8 +1009,12 @@ def submit(args):
                              f"{', '.join(options) or 'none: write the options as A. and B.'}). Run again with the "
                              f'same card on stdin: {command}')
         import lat_preauth
-        shown, cannot_fix = lat_preauth.open_reasons(args.action, workspace, sid)
-        card = with_open_reasons(card, shown, cannot_fix)
+        other = Path(args.workspace).resolve() if args.workspace else None
+        if args.controller_workspace and (lat_preauth.shared_lat_dir(Path(args.controller_workspace)).resolve()
+                                          != lat_preauth.shared_lat_dir(workspace).resolve()):
+            raise ValueError(f'--controller-workspace is not the workspace of this session ({workspace})')
+        action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid)
+        card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
@@ -1020,8 +1069,10 @@ def submit(args):
             extra += f"- grant: r{number} v{grant['version']}\n"
         if args.action:
             label = RECOMMENDATION_SUFFIX.sub('', options[args.confirm_option])
-            extra += (f'- action: {args.action}\n- confirm-option: {args.confirm_option} {label}\n'
-                      f'- action-reasons: {json.dumps(shown, ensure_ascii=False)}\n')
+            keys = [key for reason in shown for key in lat_preauth.reason_keys(reason)]
+            extra += (f'- action: {action_line}\n- confirm-option: {args.confirm_option} {label}\n'
+                      f'- action-reasons: {json.dumps(keys, ensure_ascii=False)}\n- offer-revision: r1\n'
+                      + (f'- action-workspace: {other}\n' if other else ''))
         elif routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)
@@ -1051,6 +1102,11 @@ def submit(args):
                    args.free_text, replaces=args.replaces, action_only=args.action_only)
     if status == 'pending':
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
+        if args.action and args.action.split()[0] in ('merge', 'push', 'deploy-test', 'deploy-prod'):
+            print('After the yes, run: ' + lat_preauth.approved_do_command(
+                action_line, key, other, other and (args.controller_workspace or (
+                    workspace if lat_preauth.shared_lat_dir(other).resolve()
+                    != lat_preauth.shared_lat_dir(workspace).resolve() else None))))
     else:
         print(f'{key} {status} {choice}')
         if status == 'advisor-resolved' and category in ON_BEHALF:
@@ -1100,6 +1156,10 @@ def register(subparsers):
     answer.add_argument('--free-text', action='store_true',
                         help='Allow a card without options when the user must type the answer, e.g. an account name')
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
+    ask.add_argument('--workspace', help="with --action: the action's repository, as for preauth do")
+    ask.add_argument('--controller-workspace', help="with --action: the controller's own repo")
+    ask.add_argument('--reason-zh', action='append', help='with --action: N=<one Chinese line> per listed reason')
+    ask.add_argument('--reason-set', help='printed with the reasons that --reason-zh numbers')
     ask.add_argument('--match', action='append', type=line)
     ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))
     ask.add_argument('--revert', type=line)
