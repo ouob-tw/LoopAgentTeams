@@ -174,5 +174,76 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse((self.tmp / 'home/.agents').exists())
 
 
+    def test_the_host_folder_is_a_link_to_versions_and_only_the_previous_is_kept(self):
+        commits = []
+        for text in ('one', 'two', 'three'):
+            commits.append(self.version(text))
+            self.to_main()
+            self.ran('publish')
+        current = self.releases / 'current'
+        self.assertTrue(current.is_symlink())
+        self.assertEqual(current.resolve().name, commits[2])
+        self.assertEqual(sorted(path.name for path in (self.releases / 'versions').iterdir()),
+                         sorted(commits[1:]))
+        self.ran('publish')  # again: the running version stays where it is
+        self.assertEqual(sorted(path.name for path in (self.releases / 'versions').iterdir()),
+                         sorted(commits[1:]))
+
+    def test_the_installers_write_the_fixed_path_not_the_version_behind_it(self):
+        repo = SCRIPT.parents[1]
+        current = self.tmp / 'current'
+        current.symlink_to(repo)
+        code = ("import importlib.util, sys\n"
+                "from pathlib import Path\n"
+                "def load(rel, name):\n"
+                f"    spec = importlib.util.spec_from_file_location(name, Path({str(current)!r}) / rel)\n"
+                "    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)\n"
+                "    return module\n"
+                "gate = load('skills/local/three-tier-testing/scripts/suite-gate.py', 'g')\n"
+                "print(gate.unit_texts(Path('/r'), 'uv')[0])\n"
+                "print(load('scripts/install-agent-restore.py', 'i').SCRIPT)\n"
+                "print(load('board/hooks/board-ask.py', 'b').HOOK_COMMAND['claude'])\n")
+        out = subprocess.run([sys.executable, '-c', code], env=self.env, check=True,
+                             capture_output=True, text=True).stdout
+        for rel in ('skills/local/three-tier-testing/scripts/suite-gate.py',
+                    'scripts/lat-agent-restore', 'board/hooks/board-ask.py'):
+            self.assertIn(str(current / rel), out)
+
+    def installed(self):
+        return self.tmp / 'home/.agents/skills/alpha/SKILL.md'
+
+    def test_a_skill_changed_on_the_host_stops_the_release_until_kept_or_replaced(self):
+        first = self.version('one')
+        self.to_main()
+        self.ran('publish')
+        self.installed().write_text('the user\'s own edit\n')
+        second = self.version('two')
+        self.to_main()
+        for args in (('publish',), ('rollback', '--commit', first)):
+            stopped = self.release(*args)
+            self.assertEqual(stopped.returncode, 1, stopped.stdout)
+            self.assertIn('alpha', stopped.stderr)
+            self.assertEqual((self.installed().read_text(), self.releases.joinpath('current').resolve().name,
+                              (self.repo / 'board/build/index.js').read_text()),
+                             ('the user\'s own edit\n', first, 'one'))
+        self.ran('publish', '--keep-skill', 'alpha')
+        self.assertEqual(self.installed().read_text(), 'the user\'s own edit\n')
+        self.assertEqual(self.releases.joinpath('current').resolve().name, second)
+        self.ran('publish', '--replace-skill', 'alpha')
+        self.assertIn('description: two', self.installed().read_text())
+
+    def test_the_first_release_compares_with_the_last_install_host(self):
+        first = self.version('one')
+        self.installed().parent.mkdir(parents=True)
+        self.installed().write_text((self.repo / 'skills/local/alpha/SKILL.md').read_text())
+        self.write('.lat/v2/preauth-records/s-r1.jsonl', json.dumps(dict(
+            at='2026-12-01T00:00:00+00:00', action='install-host', commit=first,
+            result='succeeded')) + '\n')
+        self.version('two')
+        self.to_main()
+        self.ran('publish')
+        self.assertIn('description: two', self.installed().read_text())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1117,11 +1117,11 @@ uv run --no-project python scripts/release.py publish --commit <提交>    # 依
 uv run --no-project python scripts/release.py rollback --commit <提交>   # 三部分一起退回；開關關閉時只退看板
 ```
 
-任一部分失敗就停下，並印出三部分各自的版本。套件一律依該提交自己的鎖定檔安裝。預覽版只建置、不部署：`LAT_DEPLOY_COMMIT=<提交> LAT_DEPLOY_BUILD_ONLY=<目錄> bash board/scripts/deploy.sh`。
+任一部分失敗就停下，並印出三部分各自的版本。動手前先比對主機上的每個技能與上次發布（或上次 `install-host`）裝的內容；有不一樣的就什麼都不改，列出名稱，問過使用者後加 `--keep-skill 名稱`（保留主機上的）或 `--replace-skill 名稱`（覆蓋）再執行。套件一律依該提交自己的鎖定檔安裝。預覽版只建置、不部署：`LAT_DEPLOY_COMMIT=<提交> LAT_DEPLOY_BUILD_ONLY=<目錄> bash board/scripts/deploy.sh`。
 
 ### 主機檔案
 
-主機直接執行的程式放在固定的發布目錄 `~/.local/share/lat/release/current`，只有 `release.py` 會改它。第一次發布後，把下列項目從主工作區改指到發布目錄（之後不必再改）：
+主機直接執行的程式經固定的連結 `~/.local/share/lat/release/current` 取得：每版放在 `release/versions/<提交>`，發布時一次改名換掉連結，保留上一版、清掉更舊的。只有 `release.py` 會改它。第一次發布後，把下列項目從主工作區改指到發布目錄（之後不必再改）：
 
 | 主機上的項目 | 執行的程式 | 改法 |
 | --- | --- | --- |

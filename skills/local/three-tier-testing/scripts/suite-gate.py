@@ -8116,7 +8116,8 @@ def systemd_word(word):
 
 def unit_texts(root, uv, nightly=False):
     command = ' '.join(systemd_word(w) for w in [uv, 'run', '--no-project', 'python',
-                                                  str(SCRIPT), 'background', '--repo', str(root)])
+                                                  os.path.abspath(__file__), 'background',
+                                                  '--repo', str(root)])
     path = os.environ.get('PATH', '').replace('%', '%%').replace('\\', '\\\\') \
         .replace('"', '\\"')
     head = (UNIT_CREATED + '# Added by suite-gate.py install-background.\n[Unit]\n'

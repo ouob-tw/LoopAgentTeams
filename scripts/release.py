@@ -7,8 +7,12 @@ status    what each of the three parts runs now, and the rollback target
 Run it from the main checkout as the command of `lat.py preauth do --action deploy-prod`. It
 builds from temporary worktrees, so the checkout's branch and files are not touched.
 
-The host files are the programs the host runs directly (docs/lat-board.md lists them). They live
-in one fixed folder, <data>/lat/release/current, which only this script replaces.
+Before anything changes, each installed skill is compared with what the last release or
+install-host put there. One that differs stops the run until --keep-skill or --replace-skill
+names it.
+
+The host files are the programs the host runs directly (docs/lat-board.md lists them). The host reaches them
+through one fixed link, <data>/lat/release/current, which only this script moves.
 
 Settings (environment):
   LAT_RELEASE_DIR      release folder (default: $XDG_DATA_HOME/lat/release)
@@ -70,8 +74,11 @@ def read(path):
 def versions(top):
     """{part: the commit it runs, or what is known of it}."""
     folder = release_dir()
+    skills = read(folder / 'skills-commit')
+    if attempt := read(folder / 'skills-attempt'):
+        skills = f'partly installed: was {skills or "unknown"}, installing {attempt}'
     return {'board': read(top / 'board/build/release-commit') or 'unknown (built before releases)',
-            'skills': read(folder / 'skills-commit') or 'unknown (not installed by a release)',
+            'skills': skills or 'unknown (not installed by a release)',
             'host': read(folder / 'current/COMMIT') or 'not released (the host runs the main checkout)'}
 
 
@@ -120,51 +127,118 @@ def clean_worktree(top, commit):
 
 
 def publish_host(top, commit):
-    """Export the commit into a new folder, then swap it in as `current`. A real folder, not a
-    link: the programs resolve their own path, which must stay the fixed one."""
+    """Export the commit into versions/<commit>, then point the `current` link at it in one
+    rename: hooks of running agents read through it at any moment. The version it pointed at
+    stays, as `previous`; older ones are removed."""
     folder = release_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    new, current, previous = folder / 'next', folder / 'current', folder / 'previous'
-    shutil.rmtree(new, ignore_errors=True)
-    new.mkdir()
-    archive = subprocess.run(['git', 'archive', '--format=tar', commit], cwd=top,
-                             capture_output=True, check=True)
-    subprocess.run(['tar', '-x', '-C', str(new)], input=archive.stdout, check=True)
-    # lat-quota runs the board's source, which needs the commit's own packages.
-    run(os.environ.get('LAT_RELEASE_INSTALL') or 'bun install --frozen-lockfile', shell=True,
-        cwd=new / 'board')
-    (new / 'COMMIT').write_text(commit + '\n')
-    shutil.rmtree(previous, ignore_errors=True)
-    if current.exists():
-        current.rename(previous)
-    new.rename(current)
+    versions_dir, current, previous = folder / 'versions', folder / 'current', folder / 'previous'
+    versions_dir.mkdir(parents=True, exist_ok=True)
+    target = versions_dir / commit
+    live = current.resolve() if current.is_symlink() else None
+    if live is None or live.name != commit:
+        new = versions_dir / f'{commit}.new'
+        shutil.rmtree(new, ignore_errors=True)
+        new.mkdir()
+        archive = subprocess.run(['git', 'archive', '--format=tar', commit], cwd=top,
+                                 capture_output=True, check=True)
+        subprocess.run(['tar', '-x', '-C', str(new)], input=archive.stdout, check=True)
+        # lat-quota runs the board's source, which needs the commit's own packages.
+        run(os.environ.get('LAT_RELEASE_INSTALL') or 'bun install --frozen-lockfile', shell=True,
+            cwd=new / 'board')
+        (new / 'COMMIT').write_text(commit + '\n')
+        shutil.rmtree(target, ignore_errors=True)
+        new.rename(target)
+        point(current, commit)
+        if live:
+            point(previous, live.name)
+    kept = {link.resolve().name for link in (current, previous) if link.is_symlink()}
+    for version in versions_dir.iterdir():
+        if version.name not in kept:
+            shutil.rmtree(version)
     run(os.environ.get('LAT_RELEASE_RESTART')
         or 'systemctl --user try-restart lat-agent-restore.service', shell=True)
 
 
-def publish_skills(top, commit, released):
-    """Install every skill of the commit with this checkout's installer. A commit released
-    before is installed without asking for its suite records again."""
+def point(link, commit):
+    """Make `link` name versions/<commit>, replacing what it named in one step."""
+    new = link.with_name(f'{link.name}.new')
+    new.unlink(missing_ok=True)
+    new.symlink_to(Path('versions') / commit)
+    new.replace(link)
+
+
+def installer_module():
     spec = importlib.util.spec_from_file_location('install_skills', REPO / 'scripts/install-skills.py')
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
-    marker = release_dir() / 'skills-commit'
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    before = read(marker) or 'unknown'
+    return installer
+
+
+def last_install_host(top):
+    """The commit of the last successful install-host of this repository, or None."""
+    done = []
+    for path in (lat_preauth.shared_lat_dir(top) / 'v2/preauth-records').glob('*.jsonl'):
+        for line in path.read_text().splitlines():
+            entry = json.loads(line)
+            if (entry.get('action') == 'install-host' and entry.get('result') == 'succeeded'
+                    and not entry.get('action_repo') and entry.get('commit')):
+                done.append((entry.get('at', ''), entry['commit']))
+    return max(done)[1] if done else None
+
+
+def edited_skills(top, commit):
+    """Skills of `commit` whose copy on the host is not the content of the last release (or
+    install-host), of a release that stopped part way, or of `commit` itself: replacing one
+    would lose a change no commit of ours installed."""
+    installer = installer_module()
+    gate = installer.load_gate()
+    folder = release_dir()
+    known = [commit, read(folder / 'skills-commit'), read(folder / 'skills-attempt'),
+             last_install_host(top)]
+    contents = {}  # skill: the contents a release or install put there
+    for ref in dict.fromkeys(filter(None, known)):
+        folders = gate.skill_folders(top, ref)
+        with tempfile.TemporaryDirectory(prefix='lat-release-') as snapshot:
+            archive = subprocess.run(['git', 'archive', '--format=tar', ref, '--', *folders.values()],
+                                     cwd=top, capture_output=True)
+            if archive.returncode:
+                raise Failed(f'cannot read the skills of {ref}: {archive.stderr.decode().strip()}')
+            subprocess.run(['tar', '-x', '-C', snapshot], input=archive.stdout, check=True)
+            for name, path in folders.items():
+                contents.setdefault(name, []).append(installer.folder_files(Path(snapshot, path)))
+    edited = []
+    for name in sorted(gate.skill_folders(top, commit)):
+        copies = [installer.folder_files(place / name) for place in installer.install_places()]
+        if any(copy is not None and copy not in contents[name] for copy in copies):
+            edited.append(name)
+    return edited
+
+
+def publish_skills(top, commit, released, keep):
+    """Install the commit's skills, but those in `keep`, with this checkout's installer. A commit
+    released before is installed without asking for its suite records again."""
+    installer = installer_module()
+    folder = release_dir()
+    folder.mkdir(parents=True, exist_ok=True)
     with clean_worktree(top, commit) as tree:
         installer.ROOT = tree
         gate = installer.load_gate()
         folders = gate.skill_folders(tree)
-        names = sorted(folders)
-        marker.write_text(f'partly installed: was {before}, installing {commit}\n')
-        if released:
+        names = sorted(set(folders) - set(keep))
+        if keep:
+            print(f'kept as they are on the host: {", ".join(sorted(keep))}')
+        (folder / 'skills-attempt').write_text(commit + '\n')
+        if not names:
+            code = 0
+        elif released:
             code = installer.install(git(tree, 'rev-parse', 'HEAD^{tree}'), names,
                                      [folders[name] for name in names])
         else:
-            code = installer.main([])
+            code = installer.main(['--skill', *names])
     if code:
         raise Failed(f'the skill installer ended with status {code}')
-    marker.write_text(commit + '\n')
+    (folder / 'skills-commit').write_text(commit + '\n')
+    (folder / 'skills-attempt').unlink()
 
 
 def publish_board(top, commit):
@@ -173,10 +247,10 @@ def publish_board(top, commit):
                  LAT_DEPLOY_BOARD_DIR=str(top / 'board')))
 
 
-def release(top, commit, parts, released):
+def release(top, commit, parts, released, keep=()):
     """Publish the parts in order and stop at the first failure, saying what each runs."""
     steps = {'host': lambda: publish_host(top, commit),
-             'skills': lambda: publish_skills(top, commit, released),
+             'skills': lambda: publish_skills(top, commit, released, keep),
              'board': lambda: publish_board(top, commit)}
     for part in parts:
         sys.stdout.flush()
@@ -200,6 +274,9 @@ def main(argv=None):
     parser.add_argument('action', choices=['publish', 'rollback', 'status'])
     parser.add_argument('--commit', help='publish: default the remote production tip; rollback: required')
     parser.add_argument('--workspace', default='.', help='the main checkout (default: here)')
+    for flag, what in (('--keep-skill', 'leave the host copy of a changed skill as it is'),
+                       ('--replace-skill', 'overwrite the host copy of a changed skill')):
+        parser.add_argument(flag, action='append', default=[], metavar='NAME', help=what)
     args = parser.parse_args(argv)
     try:
         top = Path(git(args.workspace, 'rev-parse', '--show-toplevel'))
@@ -219,16 +296,21 @@ def main(argv=None):
             gate, flow, remote = source
             released = gate.remote_tip(top, remote, flow['production'])
         commit = git(top, 'rev-parse', '--verify', f'{args.commit or released}^{{commit}}')
-        if args.action == 'publish':
-            if commit != released:
-                raise Failed(f'{commit[:12]} is not the tip of the remote production branch')
-            return release(top, commit, PARTS, released=False)
+        rollback = args.action == 'rollback'
+        if not rollback and commit != released:
+            raise Failed(f'{commit[:12]} is not the tip of the remote production branch')
         if not source:
             return release(top, commit, ('board',), released=False)
-        if not lat_preauth.is_ancestor(top, commit, released) or not any(
-                lat_preauth.same_commit(done, commit) for done in production_commits(top)):
+        if rollback and (not lat_preauth.is_ancestor(top, commit, released) or not any(
+                lat_preauth.same_commit(done, commit) for done in production_commits(top))):
             raise Failed(f'{commit[:12]} was not released from the production branch before')
-        return release(top, commit, PARTS, released=True)
+        if unnamed := sorted(set(edited_skills(top, commit)) - set(args.keep_skill)
+                             - set(args.replace_skill)):
+            raise Failed('nothing was changed: these installed skills differ from what the last '
+                         f'release or install-host put there: {", ".join(unnamed)}. Ask the user, '
+                         'then give --keep-skill NAME to leave one or --replace-skill NAME to '
+                         'overwrite it')
+        return release(top, commit, PARTS, released=rollback, keep=args.keep_skill)
     except (Failed, OSError, RuntimeError, ValueError) as error:
         print(f'release: {error}', file=sys.stderr)
         return 1
