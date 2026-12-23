@@ -105,6 +105,12 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.run_cli('ledger', 'start', '1', '--ledger', self.path, '--by', 'worker')
         self.assertEqual(json.loads(self.path.read_text())['items'][0]['agent'], 'worker')
 
+    def test_spec_review_keeps_its_own_grades(self):
+        self.dispatch('--vendor', 'claude', stage='spec-review')
+        text = Path(json.loads(self.path.read_text())['items'][-1]['brief']).read_text()
+        self.assertIn('Severity calibration', text)
+        self.assertNotIn('Scope: deliver', text)
+
     def test_an_unreadable_tracker_is_reported_once(self):
         (self.root / 'gh').write_text('#!/bin/sh\nexit 1\n')
         result = subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897', '--stage', 'qa',
@@ -205,7 +211,9 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             self.assertNotIn('.lat', home.parts)
             self.assertIn(str(home), row['temp_paths'])
             text = Path(row['brief']).read_text()
-            self.assertEqual('Severity calibration' in text, vendor == 'claude')
+            self.assertIn('Grades: 甲', text)
+            self.assertNotIn('Severity calibration', text)
+            self.assertIn('Scope: deliver', text)
             self.assertNotIn('product state files', text)
             if vendor == 'claude':
                 self.assertIs(json.loads((home / 'settings.json').read_text())['promptSuggestionEnabled'], False)

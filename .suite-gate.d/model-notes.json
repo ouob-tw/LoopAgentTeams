@@ -1,0 +1,4 @@
+{"map": [
+  {"paths": ["skills/local/hcom-spawn/scripts/model-notes.json"],
+   "tests": ["skills/local/hcom-spawn/tests/test_spawn.py", "skills/local/lat/tests/test_session.py", "skills/local/lat/tests/test_autostart.py"]}
+]}
