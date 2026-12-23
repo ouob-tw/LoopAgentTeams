@@ -72,6 +72,7 @@
     "*svelte-check *"
   ],
   "integration_branch": "dev",
+  "release_flow": {"integration": "dev", "preview": "preview", "production": "main"},
   "time_limit_minutes": { "board": 70 },
   "local_only": {
     "paths": ["board/local-tests/browser/attachment-pdf.test.ts"]
@@ -95,6 +96,16 @@
     {"cwd": "bench/lat-ab", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []}
   ],
   "affected": {
+    "core": [
+      "board/tests/server/login.test.ts",
+      "board/tests/server/roster.test.ts",
+      "board/tests/server/send.test.ts",
+      "board/tests/server/answers.test.ts",
+      "skills/local/lat/tests/test_ask.py",
+      "skills/local/lat/tests/test_ledger.py",
+      "skills/local/lat/tests/test_dispatch.py",
+      "skills/local/lat/tests/test_session.py"
+    ],
     "full_suite_share": 0.5,
     "commands": {
       "board": "if printf '%s\\n' {tests} | grep -qv '^tests/unit/'; then bun run build:test || exit; fi; bun test --timeout 30000 --parallel=6 $(printf './%s\\n' {tests})",

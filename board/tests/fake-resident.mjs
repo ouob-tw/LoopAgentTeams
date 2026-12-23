@@ -1,7 +1,8 @@
 // @ts-nocheck
 // A resident agent that follows status format version 1 (#1009), and the board's systemctl, both
 // kept in the files of one folder a test writes: `<name>.json` the status, `<name>.plan` how the
-// commands behave, `services.json` each user service's state.
+// commands behave, `services.json` each user service's state, `<name>.conversations.json` what the
+// optional conversations command prints and `<name>.sent` each request the send command took, once.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -15,7 +16,20 @@ const fail = (words) => {
 	process.exit(1);
 };
 
-if (kind === 'systemctl') {
+if (kind === 'send') {
+	const [name, ...rest] = args;
+	if (rest.length) fail(`unexpected: send ${args.join(' ')}`);
+	const request = JSON.parse(readFileSync(0, 'utf8'));
+	call(`send ${name} ${request.requestId}`);
+	const plan = read(`${name}.plan`, {}).send ?? {};
+	if (plan.fail) fail(plan.fail);
+	const sent = read(`${name}.sent`, []);
+	const duplicate = sent.some((each) => each.requestId === request.requestId);
+	if (!duplicate) save(`${name}.sent`, [...sent, request]);
+	// Taken, but the answer comes too late or not as agreed.
+	if (plan.sleepMs) await sleep(plan.sleepMs);
+	process.stdout.write(plan.print ?? JSON.stringify({ version: 1, status: duplicate ? 'duplicate' : 'accepted', held: plan.held ?? null }));
+} else if (kind === 'systemctl') {
 	const [user, verb, service, property] = args;
 	if (args.length !== (verb === 'restart' ? 3 : 4) || user !== '--user' || !service?.endsWith('.service')) fail(`unexpected systemctl: ${args.join(' ')}`);
 	const services = read('services.json', {});
@@ -29,14 +43,15 @@ if (kind === 'systemctl') {
 	} else fail(`unexpected systemctl: ${args.join(' ')}`);
 } else {
 	const [name, ...rest] = args;
-	if (rest.length || !['status', 'pause', 'resume'].includes(kind)) fail(`unexpected: ${kind} ${args.join(' ')}`);
+	if (rest.length || !['status', 'pause', 'resume', 'conversations'].includes(kind)) fail(`unexpected: ${kind} ${args.join(' ')}`);
 	call(`${kind} ${name}`);
 	const plan = read(`${name}.plan`, {})[kind] ?? {};
 	// Taken before the wait, as a slow command reports what it saw when it began.
-	const text = kind === 'status' ? (plan.print ?? readFileSync(join(dir, `${name}.json`), 'utf8')) : '';
+	const reports = { status: `${name}.json`, conversations: `${name}.conversations.json` }[kind];
+	const text = reports ? (plan.print ?? readFileSync(join(dir, reports), 'utf8')) : '';
 	if (plan.sleepMs) await sleep(plan.sleepMs);
 	if (plan.fail) fail(plan.fail);
-	if (kind === 'status') process.stdout.write(plan.bytes ? 'x'.repeat(plan.bytes) : text);
+	if (reports) process.stdout.write(plan.bytes ? 'x'.repeat(plan.bytes) : text);
 	else if (!plan.ignore) save(`${name}.json`, { ...read(`${name}.json`, {}), paused: kind === 'pause' });
 	if (plan.exit) process.exit(plan.exit);
 }

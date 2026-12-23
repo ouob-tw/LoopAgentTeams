@@ -17,7 +17,7 @@
 	import { registerSettings } from '#lib/board/settings-link.ts';
 	import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	import DemoShareSettings from './DemoShareSettings.svelte';
-	import MorariPassSettings from './MorariPassSettings.svelte';
+	import PassSettings from './PassSettings.svelte';
 	import PasskeySettings from './PasskeySettings.svelte';
 	import PreauthSettings from './PreauthSettings.svelte';
 	import UnattendedSettings from './UnattendedSettings.svelte';
@@ -65,8 +65,7 @@
 	let preauth = $state() as PreauthSettings;
 	let unattended = $state() as UnattendedSettings;
 	let passkeys = $state() as PasskeySettings;
-	let morariPass = $state() as MorariPassSettings;
-	let linePass = $state() as MorariPassSettings;
+	let passes = $state() as PassSettings;
 	let demoShare = $state() as DemoShareSettings;
 	let push = $state() as PushSettings;
 
@@ -81,8 +80,7 @@
 		void select(start);
 		void unattended.load();
 		void passkeys.load();
-		void morariPass.load();
-		void linePass.load();
+		void passes.load();
 		void demoShare.load();
 		void push.load();
 		void preauth.opened().then(() => {
@@ -259,8 +257,7 @@
 						{:else}
 							<TestDenied />
 							<PasskeySettings bind:this={passkeys} />
-							<MorariPassSettings bind:this={morariPass} />
-							<MorariPassSettings bind:this={linePass} kind="line" />
+							<PassSettings bind:this={passes} />
 							<DemoShareSettings bind:this={demoShare} onopen={() => (dialog.close(), ondemos())} />
 						{/if}
 					</div>

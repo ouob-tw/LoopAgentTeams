@@ -1,19 +1,23 @@
 // The event streams an open page follows: a conversation, for a controller or another agent, and
 // an agent's 終端分頁.
 import type { ScreenUpdate } from '../board/screen.ts';
+import type { TranscriptUpdate } from '../board/transcript.ts';
 import type { Board } from './board.ts';
 import { findDevice } from './devices.ts';
 import { followScreen } from './screen.ts';
 import { followTranscript } from './transcript.ts';
 
-/** `transcript` carries the latest page of the conversation, or why it cannot be read; see `eventStream`. */
+/** `transcript` carries the latest page of the conversation, or why it cannot be read; see
+ *  `eventStream`. The stream ends once `allowed` says no; `shape` is what of
+ *  an update is sent. */
 export function transcriptEvents(
 	board: Board,
 	source: { client: string; sessionId: string },
 	token: string,
-	signal: AbortSignal
+	signal: AbortSignal,
+	{ allowed, shape = (update) => update }: { allowed?: () => boolean; shape?: (update: TranscriptUpdate) => TranscriptUpdate } = {}
 ): Response {
-	return eventStream(board, token, signal, (send) => followTranscript(board, source, (update) => send('transcript', JSON.stringify(update))));
+	return eventStream(board, token, signal, (send) => followTranscript(board, source, (update) => send('transcript', JSON.stringify(shape(update)))), allowed);
 }
 
 /** `screen` carries the agent's screen, or why it cannot be read; see `followScreen` and `eventStream`. */
@@ -23,7 +27,7 @@ export function screenEvents(board: Board, agentId: string, token: string, signa
 
 /** A stream of what `follow` sends, and `ping` to keep the connection alive. A device revoked
  *  meanwhile gets `unpaired` and the stream ends. `follow` returns what stops it. */
-function eventStream(board: Board, token: string, signal: AbortSignal, follow: (send: (event: string, data: string) => void) => () => void): Response {
+function eventStream(board: Board, token: string, signal: AbortSignal, follow: (send: (event: string, data: string) => void) => () => void, allowed: () => boolean = () => true): Response {
 	const encoder = new TextEncoder();
 	let stop = () => {};
 
@@ -36,7 +40,8 @@ function eventStream(board: Board, token: string, signal: AbortSignal, follow: (
 					stop();
 				}
 			};
-			/** Whether the device that opened the stream is still logged in; ends the stream if not. */
+			/** Whether the device that opened the stream is still logged in, and may still read what it
+			 *  follows; ends the stream if not. */
 			const paired = () => {
 				let found = true;
 				try {
@@ -44,8 +49,8 @@ function eventStream(board: Board, token: string, signal: AbortSignal, follow: (
 				} catch {
 					// An unreadable device list must not end the stream; requests still check it.
 				}
-				if (found) return true;
-				send('unpaired', '{}');
+				if (found && allowed()) return true;
+				if (!found) send('unpaired', '{}');
 				stop();
 				try {
 					controller.close();

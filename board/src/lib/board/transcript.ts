@@ -2,6 +2,7 @@
 // and the rules the page applies to them (joining pages, folding operations into one line).
 import type { CurrentSettings } from './models.ts';
 import { askingTexts } from './question-message.ts';
+import type { ResidentNotice } from './resident-chats.ts';
 import type { AskingMessage, InboxQuestion } from './types.ts';
 import type { Usage } from './usage.ts';
 
@@ -139,24 +140,26 @@ export function placesByTime<T extends { createdAt: string }>(items: TranscriptI
 }
 
 /** What is shown between two items of the conversation by its own time. */
-export type Dated<A> = { kind: 'ask'; ask: A } | { kind: 'timed'; questions: InboxQuestion[] };
+export type Dated<A> = { kind: 'ask'; ask: A } | { kind: 'timed'; questions: InboxQuestion[] } | { kind: 'notice'; notice: ResidentNotice };
 
 /**
- * Where the board asks and the questions placed by their time go, by `seq` as in `placesByTime`,
+ * Where the board asks, the questions placed by their time and a resident agent's notices go, by `seq` as in `placesByTime`,
  * newest first. Questions next to each other are one entry, as those of one message are; of
  * several asked at once, the last by ID is on top, whatever order they are given in.
  */
 export function datedPlaces<A extends { createdAt: string }>(
 	items: TranscriptItem[],
 	asks: A[],
-	questions: InboxQuestion[]
+	questions: InboxQuestion[],
+	notices: ResidentNotice[] = []
 ): Map<number | null, Dated<A>[]> {
-	type Entry = { createdAt: string } & ({ kind: 'ask'; ask: A } | { kind: 'question'; question: InboxQuestion });
+	type Entry = { createdAt: string } & ({ kind: 'ask'; ask: A } | { kind: 'question'; question: InboxQuestion } | { kind: 'notice'; notice: ResidentNotice });
 	const entries: Entry[] = [
 		...asks.map((ask): Entry => ({ createdAt: ask.createdAt, kind: 'ask', ask })),
 		...questions
 			.toSorted((a, b) => a.question.id.localeCompare(b.question.id, 'en', { numeric: true }))
-			.map((question): Entry => ({ createdAt: question.time!, kind: 'question', question }))
+			.map((question): Entry => ({ createdAt: question.time!, kind: 'question', question })),
+		...notices.map((notice): Entry => ({ createdAt: notice.at, kind: 'notice', notice }))
 	];
 	entries.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 	const places = new Map<number | null, Dated<A>[]>();
@@ -165,12 +168,19 @@ export function datedPlaces<A extends { createdAt: string }>(
 		for (const entry of placed.toReversed()) {
 			const last = rows.at(-1);
 			if (entry.kind === 'ask') rows.push({ kind: 'ask', ask: entry.ask });
+			else if (entry.kind === 'notice') rows.push({ kind: 'notice', notice: entry.notice });
 			else if (last?.kind === 'timed') last.questions.push(entry.question);
 			else rows.push({ kind: 'timed', questions: [entry.question] });
 		}
 		places.set(seq, rows);
 	}
 	return places;
+}
+
+/** The notices that belong to the part loaded: an older one waits for the earlier page it goes in. */
+export function noticesInView(view: TranscriptView, notices: ResidentNotice[]): ResidentNotice[] {
+	const first = view.before === null ? undefined : view.items.find((item) => item.time)?.time;
+	return first ? notices.filter((notice) => Date.parse(notice.at) >= Date.parse(first)) : notices;
 }
 
 export const toolsSummary =(items: TranscriptTool[]) => `⋯ 做了 ${items.length} 個操作`;

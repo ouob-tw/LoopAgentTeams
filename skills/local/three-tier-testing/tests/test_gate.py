@@ -982,6 +982,130 @@ class NoMapTests(AffectedCase):
         self.assertEqual(self.records(), [])
 
 
+class ReleaseFlowTests(AffectedCase):
+    """With release_flow, affected never runs a full suite: every change that needs tests adds
+    the registered core tests, and a large selection runs only what it selected."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ('tests/test_core.py', 'web/tests/core.test.ts'):
+            self.touch(name, '')
+        self.registry['release_flow'] = {'integration': 'main', 'preview': 'preview',
+                                         'production': 'production'}
+        self.registry['affected']['core'] = ['tests/test_core.py', 'web/tests/core.test.ts']
+        self.registry['affected']['full_suite_share'] = 0.5
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'release flow')
+        self.start_at = rev(self.repo, 'HEAD')
+
+    def affected(self, *extra):
+        return self.gate('affected', '--base', self.start_at, *extra)
+
+    def commit_change(self, *names):
+        for name in names:
+            self.touch(name)
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'change')
+
+    def summary(self):
+        return [r for r in self.records() if r.get('kind') == 'affected-summary'][-1]
+
+    CORE = ['tests/test_core.py', 'web/tests/core.test.ts']
+
+    def covered(self):
+        return sorted(t for g in self.summary()['groups'] for t in g['tests'])
+
+    def test_shared_and_unmapped_files_run_the_core_tests_and_name_the_triggers(self):
+        for trigger in ('deps.lock', 'README.md'):
+            with self.subTest(trigger=trigger):
+                self.start_at = rev(self.repo, 'HEAD')
+                self.commit_change(trigger)
+                for purpose in ('pre-merge', 'post-merge'):
+                    result = self.affected('--purpose', purpose)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f'{trigger}: ', result.stderr)
+                    self.assertEqual(self.summary()['trigger_files'], [trigger])
+                    self.assertEqual(self.covered(), self.CORE)
+        self.assertEqual(self.full_runs(), [])
+
+    def test_a_large_selection_runs_only_the_selected_and_the_core_tests(self):
+        self.commit_change('web/src/page.ts')
+        result = self.affected('--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.full_runs(), [])
+        self.assertEqual(self.ran(), [('.', ['tests/test_core.py']),
+                                      ('web', ['tests/core.test.ts', 'tests/page.test.ts'])])
+        self.assertEqual(self.summary()['trigger_files'], [])
+
+    def test_core_tests_run_on_every_change_and_are_reused_only_on_the_same_content(self):
+        self.touch('src/app.py', 'one')
+        self.assertEqual(self.affected().returncode, 0)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py', 'tests/test_core.py']),
+                                      ('web', ['tests/core.test.ts'])])
+        self.log.unlink()
+        self.assertEqual(self.affected().returncode, 0)
+        self.assertEqual(self.ran(), [], 'same content is reused')
+        self.touch('src/app.py', 'two')
+        self.assertEqual(self.affected().returncode, 0)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py', 'tests/test_core.py']),
+                                      ('web', ['tests/core.test.ts'])])
+
+    def test_a_change_that_needs_no_tests_runs_no_core_tests(self):
+        self.commit_change('docs/guide.md')
+        result = self.affected('--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.ran(), self.full_runs()), ([], []))
+        self.assertTrue(self.summary()['nothing_selected'])
+
+    def test_after_an_unrelated_merge_only_the_core_tests_run_again(self):
+        self.commit_change('src/app.py')
+        self.assertEqual(self.affected('--purpose', 'pre-merge').returncode, 0)
+        self.commit_change('docs/guide.md')
+        self.log.unlink()
+        result = self.affected('--purpose', 'post-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([tests for _, tests in self.ran()],  # in a temporary checkout
+                         [['tests/test_core.py'], ['tests/core.test.ts']])
+        self.assertEqual(self.covered(), sorted([*self.CORE, 'tests/test_app.py']))
+
+    def test_pre_commit_names_a_deleted_core_file_without_a_traceback(self):
+        git(self.repo, 'checkout', '-qB', 'main')
+        git(self.repo, 'rm', '-q', 'tests/test_core.py')
+        self.touch('src/app.py')
+        git(self.repo, 'add', '-A')
+        result = self.gate('pre-commit')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('affected.core entry tests/test_core.py matches no file', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+
+    def test_without_core_tests_it_fails_naming_the_setting(self):
+        for core in (None, [], ['tests/test_gone.py']):
+            with self.subTest(core=core):
+                self.registry['affected'].pop('core', None)
+                if core is not None:
+                    self.registry['affected']['core'] = core
+                self.write_registry()
+                result = self.gate('affected', '--base', self.start_at)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('affected.core', result.stderr)
+                self.assertEqual((self.full_runs(), self.ran()), ([], []))
+
+    def test_without_a_map_it_fails_instead_of_running_the_full_suites(self):
+        del self.registry['affected']
+        self.write_registry()
+        self.commit_change('src/app.py')
+        result = self.affected('--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('affected.core', result.stderr)
+        self.assertEqual(self.full_runs(), [])
+
+    def test_a_reason_still_runs_a_full_suite(self):
+        result = self.gate('run', '--reason', 'asked', '--', self.full('root'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.full_runs(), ['root'])
+
+
 class BackgroundRunTests(PrePushCase):
     def setUp(self):
         super().setUp()
@@ -1001,6 +1125,44 @@ class BackgroundRunTests(PrePushCase):
         result = self.push('main')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('every registered full suite passed', result.stderr)
+
+    def timer(self):
+        preview = self.gate('install-background', '--repo', str(self.repo), '--preview')
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        return [line[1:] for line in preview.stdout.splitlines()
+                if line.startswith(('+OnCalendar=', '+Persistent='))]
+
+    def test_without_a_release_flow_the_timer_is_hourly_and_a_recent_pass_skips(self):
+        self.assertEqual(self.timer(), ['OnCalendar=hourly', 'Persistent=true'])
+        self.assertEqual(self.gate('background', '--repo', str(self.repo)).returncode, 0)
+        self.commit_change()
+        again = self.gate('background', '--repo', str(self.repo))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn('not run, it passed', again.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+
+    def commit_change(self):
+        self.touch('src/app.py', f'{len(self.full_runs())}\n')
+        git(self.repo, 'commit', '-qam', 'new content')
+
+    def release_flow(self):
+        self.registry['release_flow'] = {'integration': 'main', 'preview': 'preview',
+                                         'production': 'production'}
+        self.registry['affected']['core'] = ['tests/test_app.py']
+        self.commit_registry()
+
+    def test_with_a_release_flow_only_passed_content_is_skipped_at_0430_taipei(self):
+        self.release_flow()
+        self.assertEqual(self.timer(),
+                         ['OnCalendar=*-*-* 04:30:00 Asia/Taipei', 'Persistent=false'])
+        self.assertEqual(self.gate('background', '--repo', str(self.repo)).returncode, 0)
+        same = self.gate('background', '--repo', str(self.repo))
+        self.assertEqual(same.stderr.count('not run, this content already passed'), 2, same.stderr)
+        self.commit_change()
+        new = self.gate('background', '--repo', str(self.repo))
+        self.assertEqual(new.returncode, 0, new.stderr)
+        # web has depends_on [], so its content did not change
+        self.assertEqual(sorted(self.full_runs()), ['root', 'root', 'web'])
 
 
 class RemoteMixin:

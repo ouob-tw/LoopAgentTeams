@@ -114,15 +114,14 @@ def owning_checkout(path):
     return str(common.parent if common.name == '.git' else common)
 
 
-def main_checkouts(doc, item):
+def main_checkouts(doc, item, owner):
     """Where a row's commit can still be when its repo is gone: the checkout noted at closing,
     the one holding the gone path (a task worktree under <checkout>/.worktrees, and rows closed
     before the note existed or after the removal), then the ledger's workspace."""
     places = [doc['workspace']]
     if repo := item.get('repo') or item.get('worktree'):
         existing = next((p for p in Path(repo).parents if p.is_dir()), None)
-        places[:0] = [item.get('main_checkout'), owning_checkout(repo),
-                      owning_checkout(existing)]
+        places[:0] = [item.get('main_checkout'), owner(str(repo)), owner(str(existing))]
     return list(dict.fromkeys(place for place in places if place))
 
 
@@ -259,9 +258,13 @@ class Lookups:
             self.answers[key] = compute()
         return self.answers[key]
 
+    def owner(self, path):
+        """The main checkout of the repo `path` is in: most rows share a few paths."""
+        return self.once(('owner', path), lambda: owning_checkout(path))
+
     def places(self, item):
         """Checkouts that may hold the row's commits, its own project's main checkout first."""
-        return self.once(('places', item['id']), lambda: main_checkouts(self.doc, item))
+        return self.once(('places', item['id']), lambda: main_checkouts(self.doc, item, self.owner))
 
     def branches(self, place):
         integration = self.doc.get('integration_branch')

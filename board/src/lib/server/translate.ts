@@ -87,12 +87,14 @@ interface Saved {
 	text: string;
 	/** When it was last asked for, in milliseconds. */
 	used: number;
+	/** Of a conversation that may leave no copy on disk: held in memory only. */
+	unsaved?: true;
 }
 
 export interface Translator {
 	/** Each text's translation, or why there is none, as soon as it is ready. Texts still waiting
 	 *  for a Codex place are dropped once every request that wanted them is aborted. Never rejects. */
-	translate(texts: string[], each: (index: number, outcome: Outcome<string>) => void, signal?: AbortSignal, progress?: (index: number, text: string) => void): Promise<void>;
+	translate(texts: string[], each: (index: number, outcome: Outcome<string>) => void, signal?: AbortSignal, progress?: (index: number, text: string) => void, unsaved?: boolean): Promise<void>;
 }
 
 type Turn = (turn: TextTurn) => Promise<Outcome<string>>;
@@ -109,6 +111,8 @@ interface Job {
 	wanted: number;
 	/** Takes it out of the line for a Codex place; null once it has one. */
 	drop: (() => void) | null;
+	/** Every request for it is of a conversation that may leave no copy on disk. */
+	unsaved: boolean;
 	/** Its complete sentences as Codex wrote them so far, and as shown: markers put back. */
 	sentences: string;
 	partial: string;
@@ -139,7 +143,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 
 	function save(): void {
 		try {
-			writeJson(file, { translations: Object.fromEntries(saved) });
+			writeJson(file, { translations: Object.fromEntries([...saved].filter(([, entry]) => !entry.unsaved)) });
 		} catch (error) {
 			console.error(`[translate] saving translations failed: ${(error as Error).message}`);
 		}
@@ -179,7 +183,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 				finish(job, { ok: false, reason: '譯文少了原文的程式碼、網址或路徑' });
 				return;
 			}
-			saved.set(job.key, { text: restored, used: config.now() });
+			saved.set(job.key, { text: restored, used: config.now(), ...(job.unsaved && { unsaved: true as const }) });
 			finish(job, { ok: true, value: restored });
 		};
 		/** Each numbered reply Codex has closed in the text, by its number. */
@@ -285,13 +289,16 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	}
 
 	/** The job for the text, a new one unless it is already being translated. */
-	function jobFor(key: string, text: string): Job {
+	function jobFor(key: string, text: string, unsaved: boolean): Job {
 		const current = running.get(key);
-		if (current) return current;
+		if (current) {
+			current.unsaved &&= unsaved;
+			return current;
+		}
 		const { text: masked, kept } = protect(text);
 		let answer!: Job['finish'];
 		const outcome = new Promise<Outcome<string>>((resolve) => (answer = resolve));
-		const job: Job = { key, text, masked, kept, outcome, finish: answer, wanted: 0, drop: null, sentences: '', partial: '', watchers: new Set() };
+		const job: Job = { key, text, masked, kept, outcome, finish: answer, wanted: 0, drop: null, unsaved, sentences: '', partial: '', watchers: new Set() };
 		job.drop = () => {
 			line.splice(line.indexOf(job), 1);
 			job.drop = null;
@@ -334,7 +341,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	}
 
 	return {
-		async translate(texts, each, signal, progress) {
+		async translate(texts, each, signal, progress, unsaved = false) {
 			try {
 				const now = config.now();
 				let changed = expire(now);
@@ -343,6 +350,10 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 					const key = createHash('sha256').update(text).digest('hex');
 					const entry = saved.get(key);
 					if (entry) {
+						if (entry.unsaved && !unsaved) {
+							delete entry.unsaved;
+							changed = true;
+						}
 						if (now - entry.used > USE_PRECISION_MS) {
 							entry.used = now;
 							changed = true;
@@ -353,7 +364,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 					if (failure) return each(index, { ok: false, reason: failure.reason });
 					// Gone before it asked: nothing new is started for it.
 					if (signal?.aborted) return;
-					waits.push(share(jobFor(key, text), key, signal, (outcome) => each(index, outcome), progress && ((partial) => progress(index, partial))));
+					waits.push(share(jobFor(key, text, unsaved), key, signal, (outcome) => each(index, outcome), progress && ((partial) => progress(index, partial))));
 				});
 				if (changed) save();
 				await Promise.all(waits);
@@ -367,8 +378,8 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 /** The answer to one translation request: one JSON line per text as it is ready, by its place in
  *  the request, after any number of `partial` lines with its complete sentences so far; a text too long to translate at once is failed at once, and one the translator
  *  never answered is failed when it is done. `signal` ends with the request: what nobody else
- *  wants and has not started is dropped. */
-export function translationStream(translator: Translator, texts: string[], signal: AbortSignal): ReadableStream<Uint8Array> {
+ *  wants and has not started is dropped. With `unsaved`, no translation is kept on disk. */
+export function translationStream(translator: Translator, texts: string[], signal: AbortSignal, unsaved = false): ReadableStream<Uint8Array> {
 	const gone = new AbortController();
 	const encoder = new TextEncoder();
 	let open = true;
@@ -407,7 +418,8 @@ export function translationStream(translator: Translator, texts: string[], signa
 						fitting.map((index) => texts[index]),
 						(at, outcome) => send(fitting[at], outcome),
 						gone.signal,
-						(at, partial) => tell(fitting[at], partial)
+						(at, partial) => tell(fitting[at], partial),
+						unsaved
 					)
 				)
 				.catch((error: unknown) => console.error(`[translate] translating failed: ${kindOf(error)}`))

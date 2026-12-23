@@ -10,6 +10,8 @@ import tempfile
 from lat_session import serialize, write
 
 ZERO = dict(seq=0, hash='0' * 64)
+# A full check saves its progress this often, so a reader ended at a time limit is resumed.
+CHECKPOINT_BYTES = 4 * 1024 * 1024
 
 
 def encode(value):
@@ -45,15 +47,48 @@ def append(path, tip, doc, action):
     write(path, doc)
 
 
+def resume(path, raw, tip):
+    """(last, doc, offset, SHA-256 so far) of the checked prefix the checkpoint names, else of none.
+
+    The checkpoint only spares checking the same bytes again: it counts when the raw prefix still
+    has the recorded digest. A tip inside the prefix must be compared with its own line, so that
+    also takes the full check.
+    """
+    try:
+        saved = json.loads(path.with_suffix('.checkpoint').read_bytes())
+        size = saved['size']
+        seen = hashlib.sha256(memoryview(raw)[:size])
+        if seen.hexdigest() == saved['sha256']:
+            entry = json.loads(raw[raw.rfind(b'\n', 0, size - 1) + 1:size])
+            last = dict(seq=entry['seq'], hash=entry['hash'])
+            if (last == dict(seq=saved['seq'], hash=saved['hash'])
+                    and (last['seq'] < tip['seq'] or last == tip)):
+                return last, entry['doc'], size, seen
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return ZERO, None, 0, hashlib.sha256()
+
+
+def save_checkpoint(path, last, size, seen):
+    """Disposable, so not synced and never a reason to fail the read."""
+    draft = path.with_suffix('.checkpoint.tmp')
+    try:
+        draft.write_bytes(encode(dict(last, size=size, sha256=seen.hexdigest())))
+        os.replace(draft, path.with_suffix('.checkpoint'))
+    except OSError:
+        pass
+
+
 def load(path):
     """Caller holds the lock through any subsequent append."""
     log = path.with_suffix('.jsonl')
     anchor = path.with_suffix('.tip')
     tip = json.loads(anchor.read_text()) if anchor.exists() else ZERO
     raw = log.read_bytes() if log.exists() else b''
-    lines = raw.splitlines(keepends=True)
-    last, doc, offset = ZERO, None, 0
-    for index, line in enumerate(lines, 1):
+    last, doc, offset, seen = resume(path, raw, tip)
+    checked, saved = last['seq'], offset
+    lines = raw[offset:].splitlines(keepends=True)
+    for index, line in enumerate(lines, checked + 1):
         if not line.endswith(b'\n') and last == tip:
             print(f'Discarding partial line {index}', file=sys.stderr)
             with log.open('r+b') as stream:
@@ -75,7 +110,13 @@ def load(path):
             break
         last = dict(seq=index, hash=fingerprint)
         offset += len(line)
-    invalid = lines[last['seq']:]
+        seen.update(line)
+        if offset - saved >= CHECKPOINT_BYTES:
+            save_checkpoint(path, last, offset, seen)
+            saved = offset
+    if offset > saved:
+        save_checkpoint(path, last, offset, seen)
+    invalid = lines[last['seq'] - checked:]
     recovery = path.with_suffix('.recovery')
     if invalid or last['seq'] < tip['seq']:
         if not recovery.exists():

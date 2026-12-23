@@ -62,7 +62,8 @@ class PreauthCase(unittest.TestCase):
         self.sessions = self.root / 'state/lat2/sessions'
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('hcom', 'gh', 'agy'):
+        # The advisor CLIs are stubbed too: an ask may now call them.
+        for name in ('hcom', 'gh', 'agy', 'codex', 'claude'):
             self.write(self.bin / name, '#!/bin/sh\nexit 99\n')
             (self.bin / name).chmod(0o755)
 
@@ -957,6 +958,46 @@ class AutomaticDeploy(WriteCase):
                          ('staging', commit, 'manual', 'D1'))
         self.assertEqual(self.records()[0]['action_repo'], str(target))
         self.assertFalse((self.repo / '.lat/deploy-history.jsonl').exists())
+
+    def test_advisors_redeploy_production_only_to_a_commit_already_deployed_there(self):
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-prod]\nallow=false\n')
+        commit = git(self.repo, 'rev-parse', 'HEAD')
+        self.approval('D1', commit, 'deploy-prod', '--commit', commit)
+        path = self.decisions / 'D1.md'
+        path.write_text(path.read_text().replace('- status: answered', '- status: advisor-resolved\n- choice: A 可以'))
+        flags = ('do', '--action', 'deploy-prod', '--commit', commit, '--question', 'D1', '--',
+                 sys.executable, '-c', 'open("ran", "w").close()')
+        history = self.repo / '.lat/deploy-history.jsonl'
+        other = dict(action='deploy-prod', target=None, commit=commit)
+        for text in ('', json.dumps(dict(other, result='failed')), json.dumps(dict(other, action='deploy-test',
+                                                                                    result='succeeded')),
+                     json.dumps(dict(other, target='another-site', result='succeeded'))):
+            with self.subTest(history=text):
+                self.write(history, text + '\n' if text else '')
+                result = self.run_tool(*flags)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('first production deploy', result.stderr)
+                self.assertFalse((self.repo / 'ran').exists())
+        self.write(history, json.dumps(dict(other, result='succeeded')) + '\n')
+        result = self.run_tool(*flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        last = json.loads(history.read_text().splitlines()[-1])
+        self.assertEqual((last['approval'], last['question']), ('advisor', 'D1'))
+
+    def test_advisors_roll_production_back_to_an_older_deployed_commit(self):
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-prod]\nallow=false\n')
+        old = git(self.repo, 'rev-parse', 'HEAD')
+        self.commit('newer')
+        git(self.repo, 'checkout', '-q', old)
+        history = self.repo / '.lat/deploy-history.jsonl'
+        self.write(history, json.dumps(dict(action='deploy-prod', target=None, commit=old, result='succeeded')) + '\n')
+        self.approval('D1', old, 'deploy-prod', '--commit', old)
+        path = self.decisions / 'D1.md'
+        path.write_text(path.read_text().replace('- status: answered', '- status: advisor-resolved\n- choice: A 可以'))
+        result = self.run_tool('do', '--action', 'deploy-prod', '--commit', old, '--question', 'D1', '--',
+                               sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
 
     def test_each_requested_deploy_commit_has_its_own_count(self):
         commits = [self.commit(f'c{n}', f'c{n}.txt') for n in range(4)]

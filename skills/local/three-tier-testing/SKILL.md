@@ -48,6 +48,13 @@ Gate commands are `suite-gate.py` subcommands.
 
 Report the passing affected-summary run ID and the fingerprints of the groups it ran. Passed content is reused; do not rerun it. Keep missing real-service evidence explicit even when fixtures pass.
 
+## Release flow
+
+A registry with `"release_flow": {"integration": "dev", "preview": "preview", "production": "main"}` (`integration` equals `integration_branch`) changes these rules:
+
+- `affected` never starts a full suite. Every run that selects tests, or finds a shared or unmapped file, also runs the files in `affected.core` (paths or globs); only identical content reuses their pass. A change that needs no tests runs nothing. Shared and unmapped files are listed in the summary's `trigger_files`. `affected` fails without `affected.map` and `affected.core`.
+- `install-background` sets the timer to 04:30 Asia/Taipei daily with no catch-up, and `background` skips a suite only when the same content already passed. Run `install-background` again after adding or removing `release_flow`.
+
 ## Offloaded test environments
 
 When a project needs a repeatable environment on other hosts, put a Dockerfile and `inputs.txt` in `.suite-gate/env/`. The gate builds on the receiving host using that directory as the build context. In `inputs.txt`, list one repository-relative regular file per line, in hash order. Blank lines and lines starting with `#` are skipped. Use `COPY inputs/<repo-relative-path> …` for listed files. The gate hashes the Dockerfile, the list itself and the listed files in order to select the image. Include build dependencies in these hash inputs.

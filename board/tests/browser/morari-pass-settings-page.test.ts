@@ -1,5 +1,5 @@
 // The Morari pass (#872) and the LINE agent pass (ouob-tw/LoopAgentTeams-work#1015) in the settings
-// dialog, each a block of its own, in a real browser, wide and at a phone's width: no
+// dialog, a row each of the one section 通行證, in a real browser, wide and at a phone's width: no
 // pass, then one made and shown once, its last use after the assistant read the board, replacing and
 // disabling after a confirmation. Nothing is cut or outside the window, and no wrapped line leaves a
 // wide gap at its end (the pass broken at its hyphen, a use line broken early, were both seen).
@@ -11,15 +11,15 @@ import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.t
 
 const SIZES = [
 	{ width: 1280, height: 800 },
-	{ width: 375, height: 812 }
+	{ width: 390, height: 844 }
 ];
-/** Each pass's block, the reader that fails under it and what its last use then says, and its words. */
+/** Each pass's row, the reader that fails under it and what its last use then says, and its words. */
 const KINDS = [
-	{ name: 'pass', title: 'Morari 通行證', kind: MORARI_PASS, api: '/api/morari-pass', read: '/api/ledger/rounds?controller=gone', use: '讀任務總表・失敗（404）', fill: '只顯示這一次，請現在填進 Morari。', replace: '舊通行證會立刻失效，Morari 要改填新的。', disable: '停用後助理不能再操作看板。' },
-	{ name: 'line-pass', title: 'LINE agent 通行證', kind: LINE_PASS, api: '/api/line-agent-pass', read: '/api/messages', use: '讀傳話紀錄・失敗（400）', fill: '只顯示這一次，請現在填進 LINE agent。', replace: '舊通行證會立刻失效，LINE agent 要改填新的。', disable: '停用後 LINE agent 不能再操作看板。' }
+	{ name: 'pass', title: 'Morari 通行證', kind: MORARI_PASS, api: '/api/morari-pass', may: '操作看板，不含登入與 passkey 核准', read: '/api/ledger/rounds?controller=gone', use: '讀任務總表・失敗（404）', fill: '只顯示這一次，請現在填進 Morari。', replace: '舊通行證會立刻失效，Morari 要改填新的。', disable: '停用後助理不能再操作看板。' },
+	{ name: 'line-pass', title: 'LINE agent 通行證', kind: LINE_PASS, api: '/api/line-agent-pass', may: '看狀態、傳話、開主控、回答待決題', read: '/api/messages', use: '讀傳話紀錄・失敗（400）', fill: '只顯示這一次，請現在填進 LINE agent。', replace: '舊通行證會立刻失效，LINE agent 要改填新的。', disable: '停用後 LINE agent 不能再操作看板。' }
 ];
 let SECTION = '';
-const sectionOf = (title: string) => `document.querySelector('dialog[open] section.pass[aria-label="${title}"]')`;
+const sectionOf = (title: string) => `document.querySelector('dialog[open] section.passes [role="group"][aria-label="${title}"]')`;
 const button = (text: string) => `[...${SECTION}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)})`;
 
 let fixture: Fixture;
@@ -103,13 +103,16 @@ for (const size of SIZES) for (const which of KINDS) {
 		await openSettings(cookie);
 		expect(await tab.eval(`${button('產生通行證')} != null`)).toBe(true);
 		expect(await tab.eval(layoutProblems())).toEqual([]);
+		// One section holds a row for each pass.
+		expect(await tab.eval(`[...document.querySelectorAll('dialog[open] section.passes h5')].map((one) => one.textContent)`)).toEqual(['Morari', 'LINE agent']);
+		expect(await texts()).toEqual([which.may]);
 		await shot(tab, `${which.name}-${size.width}-1-none`);
 
 		await click('產生通行證');
 		await tab.until(`${SECTION}.querySelector('[data-pass-secret]') != null`, 'the new pass');
 		const pass = await tab.eval<string>(`${SECTION}.querySelector('[data-pass-secret]').textContent`);
 		expect(pass.startsWith(which.kind.prefix)).toBe(true);
-		expect(await texts()).toEqual(['啟用中', expect.stringMatching(/^產生 \d+\/\d+ \d\d:\d\d$/), '還沒用過', which.fill]);
+		expect(await texts()).toEqual(['啟用中', which.may, expect.stringMatching(/^產生 \d+\/\d+ \d\d:\d\d$/), '還沒用過', which.fill]);
 		expect(await tab.eval(layoutProblems())).toEqual([]);
 		await shot(tab, `${which.name}-${size.width}-2-made`);
 
@@ -121,13 +124,13 @@ for (const size of SIZES) for (const which of KINDS) {
 		await tab.until(`${SECTION}.querySelector('[data-pass-use]') != null`, 'the last use');
 		expect(await tab.eval(`${SECTION}.querySelector('[data-pass-secret]')`)).toBeNull();
 		expect(await tab.eval(layoutProblems())).toEqual([]);
-		expect(await texts()).toEqual(['啟用中', expect.stringMatching(/^產生 /), expect.stringMatching(/^最近使用 \d+\/\d+ \d\d:\d\d$/), which.use]);
+		expect(await texts()).toEqual(['啟用中', which.may, expect.stringMatching(/^產生 /), expect.stringMatching(/^最近使用 \d+\/\d+ \d\d:\d\d$/), which.use]);
 		await shot(tab, `${which.name}-${size.width}-3-used`);
-		// Both blocks together, in each theme.
+		// Both rows together, in each theme.
 		if (which.kind === LINE_PASS) {
 			for (const theme of ['light', 'dark']) {
 				await tab.eval(`document.documentElement.dataset.theme = '${theme}'`);
-				await tab.eval(`${sectionOf(other.title)}.scrollIntoView({ block: 'start', behavior: 'instant' })`);
+				await tab.eval(`document.querySelector('dialog[open] section.passes').scrollIntoView({ block: 'start', behavior: 'instant' })`);
 				expect([theme, await tab.eval(layoutProblems())]).toEqual([theme, []]);
 				await shot(tab, `passes-${size.width}-${theme}`);
 			}
@@ -150,7 +153,7 @@ for (const size of SIZES) for (const which of KINDS) {
 		expect(await tab.eval(`${button('產生新通行證')} != null`)).toBe(true);
 		expect(await tab.eval(layoutProblems())).toEqual([]);
 		await shot(tab, `${which.name}-${size.width}-5-disabled`);
-		// The other pass's block was not touched by any of it.
+		// The other pass's row was not touched by any of it.
 		expect(await (await fixture.fetch(other.api, { cookie })).text()).toBe(otherBefore);
 	}, 60_000);
 }
