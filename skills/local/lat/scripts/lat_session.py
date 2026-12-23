@@ -292,6 +292,65 @@ def user_close(path, record):
     return True
 
 
+def transcript_model(sid):
+    """The model of the latest reply in this Claude session's transcript, sub-agents aside."""
+    root = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+    for path in root.glob(f'projects/*/{sid}.jsonl'):
+        with path.open('rb') as stream:
+            stream.seek(max(0, path.stat().st_size - 2_000_000))
+            lines = stream.read().splitlines()
+        for raw in reversed(lines):
+            try:
+                record = json.loads(raw)
+                model = record['type'] == 'assistant' and not record.get('isSidechain') and record['message']['model']
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue  # A cut or unrelated line.
+            if model and model != '<synthetic>':
+                return model
+
+
+def process_model():
+    """--model of the nearest claude process this command runs under."""
+    pid = os.getppid()
+    while pid > 1:
+        head, _, rest = Path(f'/proc/{pid}/stat').read_text().rpartition(')')
+        if head.partition('(')[2] == 'claude':
+            words = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0')
+            for index, word in enumerate(words):
+                if word.startswith('--model='):
+                    return word.partition('=')[2]
+                if word == '--model':
+                    return words[index + 1]
+            return
+        pid = int(rest.split()[1])
+
+
+def settings_model(workspace):
+    if model := os.environ.get('ANTHROPIC_MODEL'):
+        return model
+    user = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+    for path in (workspace / '.claude/settings.local.json', workspace / '.claude/settings.json',
+                 user / 'settings.json'):
+        if path.is_file() and (model := json.loads(path.read_text()).get('model')):
+            return model
+
+
+def controller_note(client, sid, workspace):
+    """The note for the model this controller runs on, or None: it never stops an activation."""
+    if client != 'claude':
+        return None
+    spawn = Path(__file__).resolve().parents[2] / 'hcom-spawn/scripts'
+    try:
+        model = transcript_model(sid) or process_model() or settings_model(workspace)
+        if not model:
+            return None
+        model = model.split('[')[0]
+        aliases = json.loads((spawn / 'models.json').read_text())['models']
+        return json.loads((spawn / 'model-notes.json').read_text()).get(aliases.get(model, model))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
 def session(args):
     if args.action == 'setup-project':
         return project_setup(args.workspace.resolve(strict=True))
@@ -363,6 +422,8 @@ def session_change(args, sid, path):
             print(f'Register board duty with session duty --client {args.client} --workspace '
                   f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
         start_grant(record, duty)
+        if note := controller_note(args.client, sid, workspace):
+            print(note)
         if os.environ.get('HCOM_INSTANCE_NAME') and (args.client == 'agy' or os.environ.get('HERDR_PANE_ID')):
             # Only the watcher can wake an idle agy for an answer, and it follows any client's Herdr pane.
             import lat_watch

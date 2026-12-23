@@ -1,0 +1,6 @@
+{
+  "claude-opus-5-6": "Check another agent's warning against the code or docs before treating it as a rule. Report a minor side effect and carry on instead of stopping.",
+  "claude-sonnet-5-6": "Make the smallest change that fully does the job. In your report, list every change you made and everything you did not test.",
+  "claude-fable-5-2": "Finish the whole task before you stop, and work through ordinary errors yourself.",
+  "claude-opus-5-5": "List only the acceptance criteria and tests the request needs."
+}

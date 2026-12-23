@@ -82,6 +82,44 @@ class Session(unittest.TestCase):
         self.cli('deactivate')
         self.assertEqual(self.stop('hello'), '')
 
+    def activate_under_claude(self, *flags):
+        """What `session activate` prints below a client process named claude, started with `flags`."""
+        fake = self.home / 'bin/claude'
+        if not fake.exists():
+            fake.parent.mkdir()
+            shutil.copy(shutil.which('bash'), fake)
+        script = shlex.join([sys.executable, str(CLI), 'session', 'activate', '--client', 'claude']) + '; true'
+        return subprocess.run([fake, '-c', script, 'claude', *flags], env=self.env, cwd=self.home,
+                              text=True, capture_output=True, check=True).stdout
+
+    def test_activation_prints_the_controllers_model_note(self):
+        notes = json.loads((SKILL.parent / 'hcom-spawn/scripts/model-notes.json').read_text())
+        settings = self.home / '.claude/settings.json'
+        settings.parent.mkdir()
+        transcript = self.home / '.claude/projects/p/session1.jsonl'
+        transcript.parent.mkdir(parents=True)
+
+        def reply(model, **extra):
+            return json.dumps(dict(type='assistant', message=dict(model=model), **extra)) + '\n'
+
+        def printed(*flags):
+            output = self.activate_under_claude(*flags)
+            self.assertIn('codex' if 'codex' in flags else 'claude-session1.json', output)  # Activated.
+            return [name for name, note in notes.items() if note in output]
+
+        self.assertEqual(printed(), [])
+        settings.write_text(json.dumps(dict(model='opus[1m]')))
+        self.assertEqual(printed(), ['claude-opus-5-6'])
+        self.assertEqual(printed('--model', 'claude-sonnet-5-6[1m]'), ['claude-sonnet-5-6'])
+        self.assertEqual(printed('--model=claude-haiku-5-5'), [])  # Known best evidence, no note.
+        transcript.write_text(reply('claude-opus-5-6') + reply('claude-sonnet-5-6')
+                              + reply('claude-opus-5-6', isSidechain=True) + reply('<synthetic>') + '{cut')
+        self.assertEqual(printed('--model', 'claude-opus-5-6'), ['claude-sonnet-5-6'])
+        transcript.unlink()
+        settings.write_text('{')
+        self.assertEqual(printed(), [])
+        self.cli('deactivate', '--client', 'claude', '--force-unfinished', '--reason', 't')
+
     def test_stop_hook_does_not_require_settlement_list(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         decisions = self.home / '.lat/decisions'

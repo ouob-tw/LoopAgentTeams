@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +63,19 @@ class Autostart(unittest.TestCase):
 
     def tool(self, client, name, sid='s1', env=None, **given):
         return self.hook(client, 'PreToolUse', sid=sid, env=env, tool_name=name, tool_input=given)
+
+    def test_lat_command_delivers_the_model_note_before_any_reply(self):
+        notes = json.loads((SKILL.parent / 'hcom-spawn/scripts/model-notes.json').read_text())
+        fake = self.home / 'claude'
+        shutil.copy(shutil.which('bash'), fake)
+        data = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='s1', cwd=str(self.sub), prompt='/lat'))
+        script = shlex.join([sys.executable, str(CLI), 'session', 'hook', '--client', 'claude']) + '; true'
+        result = subprocess.run([fake, '-c', script, 'claude', '--model', 'claude-opus-5-6'],
+                                env=dict(PATH=os.environ['PATH'], HOME=str(self.home),
+                                         XDG_STATE_HOME=str(self.home)),
+                                input=data, text=True, capture_output=True, check=True)
+        self.assertIn(notes['claude-opus-5-6'],
+                      json.loads(result.stdout)['hookSpecificOutput']['additionalContext'])
 
     def test_lat_command_activates_in_the_hook(self):
         for client, sid, prompt in [
