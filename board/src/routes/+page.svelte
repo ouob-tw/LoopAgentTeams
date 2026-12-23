@@ -837,10 +837,10 @@
 	const middleTabs = [
 		{ id: 'inbox', label: '待辦' },
 		{ id: 'agents', label: 'Herdr' },
+		{ id: 'residents', label: '常駐 Agent' },
 		{ id: 'quota', label: '額度' },
 		{ id: 'automation', label: '週期任務' },
 		{ id: 'events', label: '事件任務' },
-		{ id: 'residents', label: '常駐 Agent' },
 		{ id: 'resource', label: '資源' },
 		{ id: 'demos', label: '示意頁' }
 	] as const;
@@ -868,9 +868,10 @@
 		void document.fonts?.ready.then(measureTabs);
 		return () => observer.disconnect();
 	});
-	// The Herdr count widens its button.
+	// The counts of Herdr and 常駐 Agent widen their buttons, two of the first three.
 	$effect(() => {
 		void agents.length;
+		void residentsWanting;
 		void middle;
 		untrack(() => tick().then(measureTabs));
 	});
