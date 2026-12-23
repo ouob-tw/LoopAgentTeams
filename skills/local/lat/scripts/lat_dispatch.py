@@ -17,6 +17,14 @@ HERE = Path(__file__).resolve().parent
 SPAWN = HERE.parents[1] / 'hcom-spawn/scripts/spawn.py'
 OPTIONS = ('vendor', 'model', 'skill-model', 'effort', 'cap', 'qa', 'complex-reason')
 SPLIT_AT = 6  # normal tickets carry 4-5 acceptance items; #903 had 8 and #908 had 11
+SHARED = ('Scope: deliver what the ticket asks for and what it cannot work without. Report any other risk you notice '
+          'in one line instead of building for it. Check each criterion once, at the cheapest level that would catch it '
+          'failing. Exception: when the work touches security, data deletion or login, test it thoroughly, variant forms '
+          'included.\n')
+REVIEW_GRADES = ('Grades: 甲 breaks ordinary use, 乙 loses or leaks data, 丙 is everything else. For each 甲 or 乙 state '
+                 'how ordinary use reaches it, the file:line and the wrong result; without that it is 丙, one line. In '
+                 'security, data deletion and login work, a variant form someone could plausibly write counts as '
+                 'ordinary use.\n')
 
 
 def before_spawn(name):
@@ -128,7 +136,11 @@ When waiting, replace TARGET and the reason or set an alarm in minutes:
                  '--qa-counts <PASS> <FAIL> <UNPROVEN> --file <result list>\n')
     if row['stage'] in ('qa', 'qa-draft'):
         text += 'Unless the ticket requires it, do not change product state files to simulate scenarios.\n'
-    if row['stage'] in ('review', 'spec-review') and row['client'] == 'claude':
+    if row['stage'] in ('impl', 'review', 'qa', 'qa-draft'):
+        text += SHARED
+    if row['stage'] == 'review':
+        text += REVIEW_GRADES
+    if row['stage'] == 'spec-review' and row['client'] == 'claude':
         text += ('Severity calibration: 甲 breaks ordinary use, 乙 loses or leaks data, '
                  '丙 requires rare timing or deliberate action. For 甲/乙 give the ordinary action, '
                  'file:line and wrong result. Without that trigger grade it 丙.\n')

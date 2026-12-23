@@ -61,6 +61,15 @@ def quota_way_out(args, brief, left):
     return f'Claude has {left:g}% left: run `{shlex.join(command)}`. '
 
 
+def model_note(model):
+    """The note for this model, with a leading space, or nothing: a launch never fails over it."""
+    try:
+        notes = json.loads(Path(__file__).with_name('model-notes.json').read_text())
+        return ' ' + notes[model.split('[')[0]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+
+
 def resume(target, name):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', target):
         raise ValueError('Specify a stopped agent name or session ID')
@@ -152,7 +161,8 @@ def main():
             permission = []
             print(f'Launching agy with approvals on: {guard.AGY_UNGUARDED}', file=sys.stderr)
         args = ['--tag', a.tag, '--go', '--name', a.name, '--model', model, *flags,
-                *permission, '--hcom-prompt', f'Your task from {a.name} is in {brief}. Read that file and follow it.']
+                *permission, '--hcom-prompt',
+                f'Your task from {a.name} is in {brief}. Read that file and follow it.{model_note(model)}']
         return launch(['hcom', '1', tool, *args], tool=tool, tag=a.tag, event_id=guard.latest_event_id,
                       start_watch=lambda after: guard.start_watch(guard.read_launch(tool, args), after))
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:

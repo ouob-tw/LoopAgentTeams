@@ -23,6 +23,9 @@ export interface Registration {
 	statusCommand: string[];
 	pauseCommand: string[];
 	resumeCommand: string[];
+	/** Lists its conversations, and takes what the user says to it (#1034); without them the page has neither. */
+	conversationsCommand?: string[];
+	sendCommand?: string[];
 }
 
 export const residentsDir = (stateDir: string) => join(stateDir, 'residents');
@@ -43,13 +46,24 @@ export function parseRegistration(value: unknown): Registration {
 		if (!isAbsolute(argv[0] as string)) throw new Error(`${key} 的執行檔要寫完整路徑`);
 		return argv as string[];
 	};
-	return { id, name: name.trim(), service, statusCommand: command('statusCommand'), pauseCommand: command('pauseCommand'), resumeCommand: command('resumeCommand') };
+	const optional = (key: 'conversationsCommand' | 'sendCommand') => (data[key] === undefined ? {} : { [key]: command(key) });
+	return {
+		id,
+		name: name.trim(),
+		service,
+		statusCommand: command('statusCommand'),
+		pauseCommand: command('pauseCommand'),
+		resumeCommand: command('resumeCommand'),
+		...optional('conversationsCommand'),
+		...optional('sendCommand')
+	};
 }
 
 /** The host command's add: the fields, that each program can be run and that systemd knows the user service. */
 export async function addResident(stateDir: string, systemctl: string[], value: unknown): Promise<Registration> {
 	const entry = parseRegistration(value);
-	for (const argv of [entry.statusCommand, entry.pauseCommand, entry.resumeCommand]) {
+	for (const argv of [entry.statusCommand, entry.pauseCommand, entry.resumeCommand, entry.conversationsCommand, entry.sendCommand]) {
+		if (!argv) continue;
 		try {
 			accessSync(argv[0], constants.X_OK);
 			if (!statSync(argv[0]).isFile()) throw new Error('not a file');
@@ -187,6 +201,17 @@ interface Checked {
 	checkedMs: number;
 }
 
+/** One line of the record of what was done to resident agents, and by whom. */
+export function noteResidentAction(stateDir: string, entry: { time: string; resident: string; action: string; ok: boolean; reason: string | null; source: string }) {
+	log('INFO', 'board.residents', 'resident_action', entry);
+	try {
+		ensureStateDir(stateDir);
+		appendFileSync(actionsFile(stateDir), JSON.stringify(entry) + '\n', { mode: 0o600 });
+	} catch (error) {
+		log('ERROR', 'board.residents', 'action_unsaved', exceptionFields(error));
+	}
+}
+
 export interface Residents {
 	/** What is known now; no check is made. */
 	snapshot(): ResidentsSnapshot;
@@ -234,7 +259,9 @@ export function createResidents(options: {
 				status: data?.status ?? null,
 				statusAt: data?.statusAt ?? null,
 				checkedAt: data?.checkedAt ?? null,
-				busy: busy.get(id) ?? null
+				busy: busy.get(id) ?? null,
+				chats: !!entry?.conversationsCommand,
+				sends: !!entry?.sendCommand
 			};
 		});
 		return { revision: ++revision, residents };
@@ -310,16 +337,6 @@ export function createResidents(options: {
 		if (!listed.some(({ entry }) => entry)) publish();
 	}, intervalMs);
 
-	function note(entry: { time: string; resident: string; action: string; ok: boolean; reason: string | null; source: string }) {
-		log('INFO', 'board.residents', 'resident_action', entry);
-		try {
-			ensureStateDir(stateDir);
-			appendFileSync(actionsFile(stateDir), JSON.stringify(entry) + '\n', { mode: 0o600 });
-		} catch (error) {
-			log('ERROR', 'board.residents', 'action_unsaved', exceptionFields(error));
-		}
-	}
-
 	return {
 		snapshot,
 		read,
@@ -360,7 +377,7 @@ export function createResidents(options: {
 				busy.delete(id);
 				publish();
 			}
-			note({ time: new Date(now()).toISOString(), resident: id, action: name, ok: !reason, reason, source });
+			noteResidentAction(stateDir, { time: new Date(now()).toISOString(), resident: id, action: name, ok: !reason, reason, source });
 			if (reason) throw new ResidentError(502, `${name}失敗：${reason}`);
 			return snapshot();
 		},

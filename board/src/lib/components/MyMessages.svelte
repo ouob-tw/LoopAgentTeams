@@ -10,7 +10,7 @@
 	// scrolls to it, loading earlier parts first when it is not there yet.
 	import { createRequest } from '#lib/board/api.ts';
 	import type { MyMessage, MyMessagesUpdate } from '#lib/board/my-messages.ts';
-	import type { TranscriptFeed } from '#lib/board/earlier.ts';
+	import { transcriptUrl, type TranscriptFeed } from '#lib/board/earlier.ts';
 	import GripVertical from '@lucide/svelte/icons/grip-vertical';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { untrack } from 'svelte';
@@ -130,7 +130,7 @@
 		const mine = ++reads;
 		const forRevision = revision;
 		// Closed, only as much of the newest part is read as it takes to fill the bar: it needs a count, not all of it.
-		const path = (feed === 'agent' ? `/api/agents/transcript/mine?session=${encodeURIComponent(forId)}` : `/api/transcript/mine?controller=${encodeURIComponent(forId)}`) + (open ? '' : `&newest=${FIT}`);
+		const path = transcriptUrl(feed, forId, 'mine') + (open ? '' : `&newest=${FIT}`);
 		const result = await request<MyMessagesUpdate>(path);
 		if (mine !== reads) return;
 		if (result.ok && result.value.ok && result.value.revision !== forRevision) {

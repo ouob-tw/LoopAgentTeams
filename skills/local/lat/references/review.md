@@ -4,7 +4,7 @@
 
 Every finding carries one grade:
 
-- 甲: happens in normal use, such as lost keystrokes, blocked input or a feature that does not work.
+- 甲: happens in ordinary use, such as lost keystrokes, blocked input or a feature that does not work. In security, data deletion and login work, a variant form someone could plausibly write counts as ordinary use.
 - 乙: loses or leaks data.
 - 丙: needs rare timing or a deliberate action.
 
@@ -13,7 +13,7 @@ A 甲 or 乙 finding states the ordinary user action, the file:line it reaches a
 ## Code review
 
 - Review covers the whole change. Commit first if the reviewer compares against HEAD. Later rounds review only the fix diff; merge commits are not reviewed.
-- Findings before the implementer declares a final candidate are fixed as usual. After that, only 甲 or 乙 reopen the candidate; 丙 goes to the ticket as a known limitation.
+- Only 甲 and 乙 are fixed; 丙 goes to the ticket as a known limitation.
 - Record every round on the implementation row while it is still open (the implementer cannot mark it done without one): `ledger review-result --row <impl row> --reviewer NAME`, adding `--final` for a final candidate and one `--finding '<grade>:<text>'` per finding (or `--clean`). Three distinct final commits with 甲 or 乙 block the row and trigger a user question. Record each review while the reviewed commit is checked out.
 - Problems found by QA, after merge, by a suite or after deploy: `ledger problem --row <an open row> --finding '<grade>:<ticket that caused it, stage, one line>'` on the QA row before it is done, or on the row opened for the fix.
 - After a correction or retraction, use `ledger problem-update ID --superseded REPLACEMENT` or `--withdrawn REASON`, even after the row closes. The original stays on record.

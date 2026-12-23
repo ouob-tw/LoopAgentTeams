@@ -212,6 +212,9 @@ function problemFrom(value: unknown): LedgerProblem[] {
 	];
 }
 
+/** Evidence values, each once in the order first named: the page keys its lists by them. */
+const once = (value: unknown) => [...new Set(strings(value))];
+
 function rowFrom(value: unknown): LedgerRow | null {
 	if (typeof value !== 'object' || value === null) return null;
 	const item = value as Record<string, unknown>;
@@ -244,9 +247,9 @@ function rowFrom(value: unknown): LedgerRow | null {
 		tests: typeof tests.seconds === 'number' ? { seconds: tests.seconds, runs: count(tests.runs), reuses: count(tests.reuses) } : null,
 		repo: text(item.repo),
 		evidence: {
-			commits: strings(evidence.commit).map((sha) => ({ text: sha, href: null })),
-			files: strings(evidence.file).map((path) => ({ text: path, href: null })),
-			gates: strings(evidence.gate)
+			commits: once(evidence.commit).map((sha) => ({ text: sha, href: null })),
+			files: once(evidence.file).map((path) => ({ text: path, href: null })),
+			gates: once(evidence.gate)
 		},
 		updatedAt: text(history.at(-1)?.at)
 	};

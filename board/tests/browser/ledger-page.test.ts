@@ -18,11 +18,18 @@ let browser: Browser | undefined;
 const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 
+/** The ledger with every evidence value of its rows named twice, and the first a third time (#1051). */
+function repeatedEvidence(ledger: ReturnType<typeof ticketLedger>) {
+	for (const row of ledger.items) for (const [kind, values] of Object.entries(row.evidence)) row.evidence[kind] = [...values, ...values, values[0]];
+	return ledger;
+}
+
 beforeAll(async () => {
 	if (!CHROME) return;
 	fixture = await startFixture();
 	const luna = fixture.bound('alpha', 'luna');
 	const nova = fixture.bound('beta', 'nova');
+	const vega = fixture.bound('gamma', 'vega');
 	// The ledger's workspace is a GitHub project with the report its deployed ticket names.
 	spawnSync('git', ['init', '-q', luna.workspace]);
 	spawnSync('git', ['-C', luna.workspace, 'remote', 'add', 'origin', 'git@github.com:ouob-tw/LoopAgentTeams.git']);
@@ -31,10 +38,11 @@ beforeAll(async () => {
 	mkdirSync(join(luna.workspace, '.lat/runs/issue-534'), { recursive: true });
 	writeFileSync(report, '# #534 report\n');
 	fixture.setHelper({
-		output: { controllers: [luna, nova] },
+		output: { controllers: [luna, nova, vega] },
 		ledgers: {
 			[luna.session_id]: { status: 'ok', ledger: ticketLedger(luna.workspace, report) },
-			[nova.session_id]: { status: 'ok', ledger: fiveStepLedger(nova.workspace) }
+			[nova.session_id]: { status: 'ok', ledger: fiveStepLedger(nova.workspace) },
+			[vega.session_id]: { status: 'ok', ledger: repeatedEvidence(ticketLedger(vega.workspace, '/w/report.md')) }
 		}
 	});
 	const cookie = await fixture.login('ledger-page');
@@ -150,6 +158,15 @@ test.skipIf(!CHROME)('each ticket is one line with its link, title, steps, now, 
 	expect(await tab.eval(flat(`${evidence}.querySelector('code')`))).toBe('測試 e52bc2ca');
 	await capture(tab, 'ledger-desktop-open');
 	expect(await tab.eval(`document.documentElement.scrollWidth <= window.innerWidth`)).toBe(true);
+}, 60_000);
+
+test.skipIf(!CHROME)('a row naming the same evidence more than once shows on the page with each value once', async () => {
+	const tab = browser!.tab;
+	const [, , vega] = fixture.listed();
+	await openLedger(tab, vega.session_id, DESKTOP);
+	await toggle(tab, '#534');
+	expect(await opened(tab, '#534')).toBe(true);
+	expect(await tab.eval(`[...${lineOf('#534')}.querySelector('.row .evidence').children].map((el) => el.title)`)).toEqual(['42f5bed0c0ffee12345678901234567890abcdef', '/w/report.md', '測試紀錄 e52bc2cab9bcd01cb8fa06eccfb0618d']);
 }, 60_000);
 
 test.skipIf(!CHROME)('each line counts problems per stage, 甲 and 乙 standing out; an opened line lists them; the bottom sums each stage', async () => {

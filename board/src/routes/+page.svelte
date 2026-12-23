@@ -79,6 +79,7 @@
 	import { demoPages } from '#lib/board/demo-pages.svelte.ts';
 	import DemoList from '#lib/components/DemoList.svelte';
 	import ResidentList from '#lib/components/ResidentList.svelte';
+	import ResidentLine from '#lib/components/ResidentLine.svelte';
 	import ResidentPage from '#lib/components/ResidentPage.svelte';
 	import { wantsYou } from '#lib/board/residents.ts';
 	import DemoDetail from '#lib/components/DemoDetail.svelte';
@@ -804,6 +805,8 @@
 
 	const residentId = $derived(view?.kind === 'resident' ? view.id : null);
 	const residentShown = $derived(board.residents.residents.find((candidate) => candidate.id === residentId));
+	/** The shown one has a conversation page: its own message box takes the command line's place. */
+	const residentTalking = $derived(residentShown && !residentShown.broken && residentShown.chats ? residentShown : undefined);
 	const residentsWanting = $derived(board.residents.residents.filter(wantsYou).length);
 	const openResident = (id: string) => navigation.go({ kind: 'resident', id }, true);
 
@@ -1403,9 +1406,10 @@
 					closed={lineClosed}
 					agents={board.snapshot.agents}
 					adopt={agentController?.id}
-					away={lineAway}
+					away={lineAway || residentTalking !== undefined}
 				/>
 			</DockKeys>
+			{#if residentTalking}<ResidentLine view={residentTalking} away={lineAway} />{/if}
 		</div>
 	</div>
 </div>

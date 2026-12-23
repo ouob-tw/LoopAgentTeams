@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -502,7 +503,8 @@ class Questions(unittest.TestCase):
     def test_direct_ticket_cannot_authorize_an_action(self):
         self.votes([self.approval] * 2)
         with patch('lat_preauth.recheck', return_value=(None, None)), \
-                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)):
+                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)), \
+                patch('lat_preauth.advisor_blocker', return_value='a condition'):
             result = self.cli(*self.direct_args, '--authority', self.direct_source,
                               '--action', 'merge dev abcdef123', card=self.direct_card)
         self.assertIn('DECIDE:', result)
@@ -612,7 +614,7 @@ class Questions(unittest.TestCase):
 
     def test_no_majority_or_one_mandatory_item_still_asks_the_user(self):
         for category, flags in self.on_behalf().items():
-            for item in ('spend', 'delete-user-data', 'account-quota', 'publish'):
+            for item in ('spend', 'delete-user-data', 'account-quota', 'launch-experience'):
                 with self.subTest(category=category, declared=item):
                     calls = self.votes('A')
                     self.assertIn('DECIDE:', self.cli('ask', '--subject', item, '--category', category, *flags,
@@ -628,6 +630,38 @@ class Questions(unittest.TestCase):
                     self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', category, *flags,
                                                       card=self.confirm_card))
         self.assertEqual(self.answered_on_board(), {})
+
+    def test_one_advisor_cannot_hold_back_two_matching_votes_on_a_publish_question(self):
+        mark = dict(vote='A', reason='goes public', must_ask='publish')
+        for n, (category, flags) in enumerate([*self.on_behalf().items(), ('other', ())], 1):
+            with self.subTest(category=category):
+                calls = self.votes('A', agy=[mark])
+                self.assertEqual(self.cli('ask', '--subject', 'publish', '--category', category, *flags,
+                                          card=self.confirm_card), f'D{n} advisor-resolved A\n')
+                self.assertEqual(len(calls), 3)
+                shown = self.answered_on_board()[f'D{n}']
+                self.assertEqual(shown['answer'], '參謀 3:0 定案：A. 照規格做')
+                self.assertIn('不是你的答覆', shown['context'])
+                self.assertFalse(ask.answered(self.root, 'sid', f'D{n}'))
+
+    def test_two_advisors_saying_ask_the_user_sends_it_to_the_user(self):
+        mark = dict(vote='A', reason='goes public', must_ask='publish')
+        for votes in (dict(codex=['human'], claude=['human'], agy='A'), dict(codex=[mark], claude=[mark], agy='A'),
+                      dict(codex=['human'], claude=[mark], agy='A')):
+            with self.subTest(votes=votes):
+                self.votes(**votes)
+                self.assertIn('DECIDE:', self.cli('ask', '--subject', 'publish', '--category', 'requirement',
+                                                  card=self.confirm_card))
+
+    def test_advisors_are_told_to_choose_and_to_name_what_only_the_user_knows(self):
+        calls = self.votes('A')
+        self.cli('ask', '--subject', 'publish', '--category', 'other')
+        prompt = calls[0][1]
+        self.assertIn('name the missing information', prompt)
+        self.assertNotIn('cite existing authority', prompt)
+        self.assertIn('later steps have their own check and are not launch-experience', prompt)
+        items = json.loads(re.search(r'The mandatory items are (\[.*?\])\.', prompt)[1])
+        self.assertEqual(items, ['spend', 'delete-user-data', 'account-quota', 'launch-experience'])
 
     def test_sensitive_consensus_skips_the_vote(self):
         flags = self.on_behalf()['spec-confirmation']
@@ -920,7 +954,7 @@ class Questions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '--subject.*spend.*delete-user-data.*custom'):
                 self.cli('ask', '--category', 'technical', *flags)
         self.assertFalse(self.decisions.exists())
-        for subject in ('spend', 'account-quota', 'publish', 'custom'):
+        for subject in ('spend', 'account-quota', 'launch-experience', 'custom'):
             self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical'))
         self.assertFalse(calls)
         self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
@@ -936,20 +970,58 @@ class Questions(unittest.TestCase):
             self.assertRegex(text, rf'{tool} .*must_ask=spend')
             self.assertIn(f'{tool}：policy', self.stored_card(f'D{i}'))
 
-    def test_invalid_mandatory_field_preserves_the_human_review(self):
-        for i, flag in enumerate(('delete-user-data', None, '', False, ['none'], 'typo', 'missing', 'duplicate'), 1):
-            reply = dict(vote='A', reason='check')
-            if flag != 'missing':
-                reply['must_ask'] = flag
-            if flag == 'duplicate':
-                reply = b'{"vote":"A","reason":"ok","must_ask":"spend","must_ask":"none"}'
-            calls = self.votes('A', claude=[reply])
-            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', '--subject', 'none'))
-            self.assertEqual(len(calls), 3)
-            text = (self.decisions / f'D{i}.md').read_text()
-            expected = 'delete-user-data' if i == 1 else 'invalid-declared' if flag == 'duplicate' else 'invalid'
-            self.assertRegex(text, rf'claude .*must_ask={expected}')
-            self.assertIn('- subject: none', text)
+    def test_a_malformed_ballot_is_a_failed_vote_not_a_veto(self):
+        ok = dict(vote='A', reason='policy', must_ask='none')
+        broken = [dict(vote='human', reason='unsure'), dict(ok, must_ask='typo'), dict(ok, must_ask=None),
+                  dict(vote='human', reason='', must_ask='none'), dict(ok, must_ask=['none']),
+                  b'{"vote": "human", oops', dict(vote='Z', reason='x', must_ask='launch-experience')]
+        for number, reply in enumerate(broken, 1):
+            with self.subTest(reply=reply):
+                calls = self.votes('A', agy=[reply, reply])
+                self.assertIn(f'D{number} advisor-resolved A',
+                              self.cli('ask', '--subject', 'none', '--category', 'technical'))
+                self.assertEqual(len(calls), 4)  # one retry
+        # Never support either: a lone readable A beside two broken ballots is no majority.
+        self.votes(codex='A', claude=[broken[1]] * 2, agy=[broken[1]] * 2)
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+
+    def test_a_ballot_still_broken_after_its_retry_that_names_a_held_item_asks_the_user(self):
+        ok = dict(vote='A', reason='fine', must_ask='none')
+        for item in ('spend', 'account-quota', 'delete-user-data'):
+            named = f'{{"vote": "A", "must_ask": "{item}", oops}}'.encode()
+            with self.subTest(item):
+                self.votes('A', agy=[named, named])
+                self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+                self.votes('A', agy=[named, ok])
+                self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+
+    def test_a_broken_ballot_naming_the_users_own_spending_rule_asks_the_user(self):
+        policy = self.root / 'lat/preauth.toml'
+        policy.parent.mkdir()
+        policy.write_text('[advisor]\nmust_ask=["花錢、動帳號或額度"]\n')
+        named = '{"vote": "A", "must_ask": "花錢、動帳號或額度", oops}'.encode()
+        self.votes('A', agy=[named, named])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+
+    def test_a_mislabelled_release_or_payment_card_goes_to_the_user(self):
+        calls = self.votes('A')
+        for title in ('要推上 main 並部署正式站嗎', '要急修上線嗎', '要綁定信用卡嗎', '要升級到 Pro 方案嗎', '要切換到備用帳號嗎'):
+            with self.subTest(title):
+                self.assertIn('DECIDE:', self.cli('ask', '--subject', 'publish', '--category', 'other',
+                                                  card=f'## {title}？\n背景。\nA. 好\nB. 不要'))
+        self.assertEqual(calls, [])
+
+    def test_passing_words_in_a_card_do_not_send_it_to_the_user(self):
+        calls = self.votes('AAA')
+        body = '## 文案用哪個？\n這一版部署到正式站後會看到；推 main 前先檢查；設定頁可切換 Codex 帳號。\nA. 短\nB. 長'
+        self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'other', card=body))
+        spec = self.on_behalf()['spec-confirmation']
+        for category, flags in (('spec-confirmation', spec), ('ticket-confirmation', ())):
+            with self.subTest(category):
+                self.assertIn('advisor-resolved', self.cli(
+                    'ask', '--subject', 'none', '--category', category, *flags,
+                    card='## 推上 main 前先檢查票號，照做嗎？\nA. 照做\nB. 要調整'))
+        self.assertEqual(len(calls), 9)
 
     def test_debate_flag_overrides_majority(self):
         reply = dict(vote='A', reason='policy', must_ask='spend')
@@ -974,13 +1046,6 @@ class Questions(unittest.TestCase):
         self.assertIn('advisor-resolved A', self.cli('ask', '--subject', 'none', '--category', 'technical'))
         self.assertEqual(Counter(tool for tool, _ in calls), dict(codex=1, claude=2, agy=1))
         self.assertEqual(len({prompt for _, prompt in calls}), 1)
-
-    def test_unreadable_veto_stops_without_retry(self):
-        for i, reply in enumerate((b'{"vote": "A", "must_ask": "spend", oops}', b'{"vote": "human", oops'), 1):
-            calls = self.votes('A', claude=[reply])
-            self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
-            self.assertEqual(len(calls), 3)
-            self.assertRegex((self.decisions / f'D{i}.md').read_text(), r'claude .*must_ask=invalid-declared')
 
     def test_missing_voter_requires_the_other_two_to_agree(self):
         quota = subprocess.CalledProcessError(1, 'agy', stderr='quota exhausted')
@@ -1080,7 +1145,7 @@ class Questions(unittest.TestCase):
                      card='## 選哪個？\n\n- A. 甲\n- B. 乙')
 
     def test_help_value_request_uses_free_text(self):
-        args = ('ask', '--subject', 'publish', '--category', 'help', '--tried', '已檢查設定')
+        args = ('ask', '--subject', 'spend', '--category', 'help', '--tried', '已檢查設定')
         card = '## 測試站帳號叫什麼？\n請輸入測試站帳號名稱。'
         with self.assertRaisesRegex(ValueError, 'type a value.*--free-text'):
             self.cli(*args, card=card)

@@ -126,7 +126,7 @@ test('questions placed by their time go between the items around it, at either e
 		at('LAST', '2026-10-17T11:00:00Z')
 	];
 	const placed = (list: InboxQuestion[]): unknown =>
-		Object.fromEntries([...datedPlaces(items, [ask], list)].map(([seq, rows]) => [seq, rows.map((row) => (row.kind === 'ask' ? row.ask.id : ids(row.questions)))]));
+		Object.fromEntries([...datedPlaces(items, [ask], list)].map(([seq, rows]) => [seq, rows.map((row) => (row.kind === 'ask' ? row.ask.id : row.kind === 'timed' ? ids(row.questions) : row.notice.id))]));
 	// Newest first, as the conversation is; a board ask falls among them by its own time.
 	const expected = { 1: [['FIRST']], 2: [['Q-10', 'Q-2'], 'p', ['Q-1']], null: [['LAST']] };
 	expect(placed(questions)).toEqual(expected);

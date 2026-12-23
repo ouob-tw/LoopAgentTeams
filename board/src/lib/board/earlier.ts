@@ -3,13 +3,15 @@
 import { createRequest, type Request } from './api.ts';
 import type { TranscriptUpdate } from './transcript.ts';
 
-/** Whose conversation: a controller's on its information page, or an agent's on the Herdr 分頁. */
-export type TranscriptFeed = 'controller' | 'agent';
+/** Whose conversation: a controller's on its information page, an agent's on the Herdr 分頁, or one
+ *  of the resident agent named after the colon. */
+export type TranscriptFeed = 'controller' | 'agent' | `resident:${string}`;
 
-/** Where a conversation's pages are read, or with `events` its live feed. */
-export function transcriptUrl(feed: TranscriptFeed, id: string, events = false): string {
-	const path = feed === 'agent' ? '/api/agents/transcript' : '/api/transcript';
-	return `${path}${events ? '/events' : ''}?${feed === 'agent' ? 'session' : 'controller'}=${encodeURIComponent(id)}`;
+/** Where a conversation's pages are read, its live feed, or what the user said in all of it. */
+export function transcriptUrl(feed: TranscriptFeed, id: string, part: 'page' | 'events' | 'mine' = 'page'): string {
+	const resident = feed.startsWith('resident:') ? feed.slice('resident:'.length) : null;
+	const path = resident !== null ? `/api/residents/${encodeURIComponent(resident)}/transcript` : feed === 'agent' ? '/api/agents/transcript' : '/api/transcript';
+	return `${path}${part === 'page' ? '' : `/${part}`}?${feed === 'controller' ? 'controller' : 'session'}=${encodeURIComponent(id)}`;
 }
 
 export type EarlierRead =
