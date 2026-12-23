@@ -1,9 +1,14 @@
 """Ask reasons the agent can fix go back to the agent (verdict `fix`), never to the user (#937)."""
 import json
+import os
+import re
+import shlex
 import subprocess
 import sys
 import unittest
 
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "scripts"))
+import lat_preauth
 from test_preauth import SCRIPTS, SESSION, WriteCase, git
 
 MERGE = '[actions.merge]\nallow = true\nbranches = ["dev"]\n'
@@ -118,12 +123,314 @@ class Routing(WriteCase):
         verdict = json.loads(self.run_tool('check', '--action', 'merg', '--json').stdout)
         self.assertEqual(verdict['verdict'], 'fix')
 
+    CARD = '## 要照樣併進 dev 嗎？\n這次缺獨立審查，沒有人能補。\n\n- A. 照樣合併\n- B. 不要合併\n\n➡️ B：先補審查。'
+
+    def run_cli(self, *args, script=SCRIPTS / 'lat.py', stdin=''):
+        env = dict(HOME=str(self.root / 'home'), XDG_CONFIG_HOME=str(self.config), XDG_STATE_HOME=str(self.root / 'state'),
+                   CLAUDE_CODE_SESSION_ID=SESSION, SUITE_GATE_STATE_DIR=str(self.gate_state), GIT_CONFIG_NOSYSTEM='1',
+                   GIT_CONFIG_GLOBAL=os.devnull, PATH=f'{self.bin}:{os.environ["PATH"]}')
+        return subprocess.run([sys.executable, str(script), *args], cwd=self.repo, env=env, input=stdin,
+                              capture_output=True, text=True, timeout=60)
+
+    def cli(self, *args, script=SCRIPTS / 'lat.py', stdin='', fail=False):
+        result = self.run_cli(*args, script=script, stdin=stdin)
+        self.assertEqual(result.returncode != 0, fail, (args, result.stdout, result.stderr))
+        return result.stdout + result.stderr
+
+    def ask(self, action, *extra, fail=False):
+        args = ('ask', '--client', 'claude', '--category', 'other', '--subject', 'publish', '--action', action, *extra)
+        if fail:
+            return self.cli(*args, stdin=self.CARD, fail=True)
+        return self.translated(args)
+
+    def translated(self, args):
+        first = self.run_cli(*args, stdin=self.CARD)
+        if not first.returncode:
+            return first.stdout
+        command = shlex.split(re.search(r'`(uv run [^`]+)`', first.stderr)[1])[5:]
+        command = [re.sub(r'^(\d+)=<中文>$', r'\1=第 \1 項檢查沒通過', word) for word in command]
+        return self.cli(*command, stdin=self.CARD)
+
+    def answer(self, key, text):
+        self.cli('question', 'record-chat', '--questions',
+                 str(self.repo / '.lat/questions/orch.md'), '--decisions', str(self.decisions), '--id', key,
+                 '--text', text, '--source', 'chat 1', script=SCRIPTS.parent / 'herdr-panel/lat_panel.py')
+
+    def exception(self):
+        """A merge nobody can fix: allow=false for the user, no review for the agent."""
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
+                      'no reviewer is available', moment='2020-01-01T00:00:00+08:00')  # well before any answer
+        flags = ('preauth', 'do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question')
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        return head, lambda key, fail=False: self.cli(*flags, key, *run, fail=fail)
+
+    def test_the_question_shows_every_reason_and_only_its_yes_runs_the_action(self):
+        head, do = self.exception()
+        refused = self.ask(f'merge dev {head}', fail=True)
+        self.assertIn('--confirm-option', refused)
+        self.assertIn(f"--action 'merge dev {head}' --confirm-option <LETTER>", refused)
+        self.assertIn('--confirm-option', self.ask(f'merge dev {head}', '--confirm-option', 'C', fail=True))
+        self.assertIn('D1', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+        record = (self.decisions / 'D1.md').read_text()
+        card = json.loads(record.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        shown = card.split('【詳細資訊】')[0]
+        for text in ('第 1 項檢查沒通過', '第 2 項檢查沒通過', '主控回報 Agent 無法自行修正：第 3 項檢查沒通過'):
+            self.assertIn(text, shown)
+        self.assertNotIn('confirm', card)
+        self.assertIn('- confirm-option: A 照樣合併\n', record)
+        self.assertLess(shown.index('第 2 項'), shown.index('A. 照樣合併'))
+        for number, (text, ran) in enumerate((('B 不要合併', False), ('好啊', False), ('不要 A', False),
+                                              ('A. 照樣合併', True)), 1):
+            with self.subTest(text):
+                if number > 1:
+                    self.ask(f'merge dev {head}', '--confirm-option', 'A')
+                self.answer(f'D{number}', text)
+                result = do(f'D{number}', fail=not ran)
+                if not ran:
+                    self.assertIn(f'「{text}」', result)
+                self.assertEqual((self.repo / 'ran').exists(), ran)
+
+    def test_the_card_speaks_chinese_and_keeps_the_original_in_the_details(self):
+        head, _ = self.exception()
+        args = ('ask', '--client', 'claude', '--category', 'other', '--subject', 'publish', '--action',
+                f'merge dev {head}', '--confirm-option', 'A')
+        first = self.cli(*args, stdin=self.CARD, fail=True)
+        self.assertIn('1. actions.merge.allow=false', first)
+        self.assertIn('3. --cannot-fix: no reviewer is available', first)
+        command = shlex.split(re.search(r'`(uv run [^`]+)`', first)[1])[5:]
+        lines = {'1=<中文>': '1=設定不允許合併', '2=<中文>': '2=缺少獨立審查', '3=<中文>': '3=沒有審查者可以找'}
+        good = [lines.get(word, word) for word in command]
+        missing = good.index('2=缺少獨立審查')
+        for bad in (good[:missing - 1] + good[missing + 1:],
+                    ['2=no Chinese here' if w == '2=缺少獨立審查' else w for w in good]):
+            self.assertIn('--reason-zh', self.cli(*bad, stdin=self.CARD, fail=True))
+        self.write(self.gate_state / 'ledger.jsonl', '')  # another reason appears between the two runs
+        self.assertIn('changed', self.cli(*good, stdin=self.CARD, fail=True))
+        self.assertFalse(list(self.decisions.glob('D*.md')))
+        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(kind='affected-summary', purpose='pre-merge',
+                                                                     commit=head, passed=True)) + '\n')
+        self.cli(*good, stdin=self.CARD.replace('- A.', '【詳細資訊】\n先前的討論。\n【詳細資訊結束】\n\n- A.'))
+        record = (self.decisions / 'D1.md').read_text()
+        card = json.loads(record.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        main, details = re.sub(r'(?s)【詳細資訊】.*?【詳細資訊結束】', '', card), card.split('【詳細資訊】')[1].split('【詳細資訊結束】')[0]
+        for line in ('設定不允許合併', '缺少獨立審查', '主控回報 Agent 無法自行修正：沒有審查者可以找'):
+            self.assertIn(line, main)
+        self.assertNotIn('allow=false', main)
+        for line in ('先前的討論。', 'actions.merge.allow=false', 'independent final review', 'no reviewer is available'):
+            self.assertIn(line, details)
+        self.assertIn('"actions.merge.allow=false from project"', record)
+
+    def test_a_reason_the_question_did_not_show_needs_a_new_question(self):
+        head, do = self.exception()
+        self.ask(f'merge dev {head}', '--confirm-option', 'A')
+        self.answer('D1', 'A')
+        self.gate_state.joinpath('ledger.jsonl').unlink()  # the pre-merge summary is gone now
+        refused = do('D1', fail=True)
+        self.assertIn('not shown on D1', refused)
+        self.assertIn(f"--category other --subject none --action 'merge dev {head}' --confirm-option", refused)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_an_older_record_answers_the_user_reasons_but_waives_no_agent_fix(self):
+        head, do = self.exception()
+        self.decision('D1')
+        path = self.decisions / 'D1.md'
+        path.write_text(path.read_text().replace('2026-10-25', '2099-10-25').replace(
+            '- status:', f'- action: merge dev {head}\n- status:', 1))
+        self.assertIn('was made before questions listed the reasons', do('D1', fail=True))
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_an_older_record_runs_nothing_whatever_it_says(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge()  # only the user's own reason is left
+        self.decision('D1')
+        self.edit_record('- 答覆：A. 可以', '- 答覆：B 不要合併')
+        refused = self.do(head, fail=True)
+        self.assertIn('was made before questions listed the reasons', refused)
+        self.assertIn('--confirm-option <LETTER>', refused)
+
+    def offered(self, head):
+        """The header `ask --action` writes for the reasons these fixtures meet."""
+        check = json.loads(self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head,
+                                         '--json', moment='2026-11-03T00:00:00+08:00').stdout)
+        return (f'- action: merge dev {head}\n- confirm-option: A 可以\n'
+                f'- action-reasons: {json.dumps(check["reasons"], ensure_ascii=False)}\n- offer-revision: r1\n- status:')
+
+    def user_only(self, extra='', card=None):
+        """A finished merge the user alone stops: allow=false."""
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n' + extra)
+        head = self.ready_merge()
+        if card:
+            self.CARD = card
+        self.ask(f'merge dev {head[:10]}', '--confirm-option', 'A')
+        return head
+
+    def do(self, head, *extra, key='D1', fail=False, action='merge', moment=''):
+        result = self.run_tool('do', '--action', action, '--branch', 'dev', '--commit', head, '--question', key,
+                               *extra, '--', sys.executable, '-c', 'open("ran", "w").close()', moment=moment)
+        self.assertEqual(result.returncode != 0, fail, result.stdout + result.stderr)
+        self.assertEqual((self.repo / 'ran').exists(), not fail)
+        return result.stderr
+
+    def edit_record(self, old, new, key='D1'):
+        path = self.decisions / f'{key}.md'
+        text = path.read_text()
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new))
+
+    def test_a_yes_covers_only_the_action_and_commit_it_named(self):
+        head = self.user_only()
+        self.answer('D1', 'A')
+        self.assertIn(f'asks about `merge dev {head}`', self.do(head, action='push', fail=True))
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'another')
+        other = self.ready_merge()
+        self.assertIn(f'asks about `merge dev {head}`', self.do(other, fail=True))
+        # An older record with an action line is held to it too.
+        self.decision('D2')
+        self.edit_record('- status:', f'- action: merge dev {head}\n- status:', 'D2')
+        self.assertIn(f'asks about `merge dev {head}`', self.do(other, key='D2', fail=True))
+
+    def test_a_reason_that_appeared_after_the_yes_refuses_even_a_users_own(self):
+        head = self.user_only()
+        self.answer('D1', 'A')
+        self.write(self.global_file, MERGE.replace('["dev"]', '["main"]'))
+        self.assertIn('not shown on D1: branch `dev` is not in', self.do(head, fail=True))
+        self.write(self.global_file, MERGE)
+        self.do(head)
+
+    def test_the_clock_and_qa_counts_do_not_make_a_reason_new(self):
+        self.assertEqual(*(lat_preauth.reason_keys(f'now {at} is outside actions.push.hours 1-2') for at in ('09:41', '09:42')))
+        self.assertEqual(*(lat_preauth.reason_keys(f'QA row 2 for #1 ended with {n} FAIL and 0 UNPROVEN; fix it')
+                           for n in (1, 3)))
+        held = 'held commits the user chose not to push or deploy; only a human-answered decision releases them: '
+        both = lat_preauth.reason_keys(held + 'aaaaaaaaaaaa (decision D1), bbbbbbbbbbbb (decision D2)')
+        self.assertEqual(len(both), 2)
+        self.assertLess(set(lat_preauth.reason_keys(held + 'bbbbbbbbbbbb (decision D2)')), set(both))
+        head = self.user_only('hours = "00:00-00:01"\ntimezone = "UTC"\n')
+        self.answer('D1', 'A')
+        self.do(head, moment='2099-01-01T12:34:00+00:00')
+
+    def test_an_option_ending_in_a_full_stop_and_chat_forms_of_yes_are_accepted(self):
+        head = self.user_only(card=self.CARD.replace('A. 照樣合併', 'A. 照樣合併。'))
+        for number, text in enumerate(('A. 照樣合併。', '選A', 'A，照樣合併'), 1):
+            with self.subTest(text):
+                if number > 1:
+                    self.ask(f'merge dev {head}', '--confirm-option', 'A')
+                self.answer(f'D{number}', text)
+                self.do(head, key=f'D{number}')
+                (self.repo / 'ran').unlink()
+
+    def test_reasons_never_land_inside_the_details_block(self):
+        card = self.CARD.replace('- A. 照樣合併', '【詳細資訊】\n- A. 舊方案\n【詳細資訊結束】\n\n- A. 照樣合併')
+        self.user_only(card=card)
+        stored = json.loads((self.decisions / 'D1.md').read_text().split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        details = stored.split('【詳細資訊】')[1].split('【詳細資訊結束】')[0]
+        self.assertNotIn('第 1 項檢查', details)
+        self.assertIn('第 1 項檢查', re.sub(r'(?s)【詳細資訊】.*?【詳細資訊結束】', '', stored))
+
+    def test_a_note_on_the_yes_is_shown_and_must_be_answered_for(self):
+        head = self.user_only()
+        self.answer('D1', 'A')
+        self.edit_record('- 答覆：A', '- 答覆：A\n- 備註：等我手機測完再合')
+        refused = self.do(head, fail=True)
+        self.assertIn('「等我手機測完再合」', refused)
+        self.assertIn('--note-read', refused)
+        self.do(head, '--note-read', 'the user confirmed the phone test')
+        self.assertEqual(self.records()[0]['note_read'], 'the user confirmed the phone test')
+
+    def test_an_answer_to_another_revision_of_the_question_is_refused(self):
+        head = self.user_only()
+        self.answer('D1', 'A')
+        self.edit_record('- version: r1', '- version: r2')
+        self.edit_record('## 答覆（r1', '## 答覆（r2')
+        self.assertIn('revision', self.do(head, fail=True))
+
+    def test_an_exception_in_another_repository_runs_by_the_printed_commands(self):
+        self.write(self.global_file, MERGE)
+        other = self.root / 'other'
+        other.mkdir()
+        git(other, 'init', '-q', '-b', 'dev')
+        git(other, 'commit', '-q', '--allow-empty', '-m', 'first')
+        self.write(other / '.lat/preauth.toml', '[actions.merge]\nallow = false\n')
+        head = git(other, 'rev-parse', 'HEAD')
+        self.session()
+        where = ('--workspace', str(other), '--controller-workspace', str(self.repo))
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head, *where)
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+
+        def printed(text, verb):
+            command = re.search(rf'`(uv run --no-project python \S+ {verb} [^`]+)`', text)
+            self.assertIsNotNone(command, text)
+            return shlex.split(command[1])[5:]
+
+        self.decision('D1')
+        refused = self.run_tool(*flags, '--question', 'D1', *run).stderr
+        self.assertIn('the agent must fix', refused)
+        declare = printed(refused, r'preauth check')
+        declare[declare.index('WHY')] = 'nobody can'
+        self.assertIn('declared that no agent can fix', self.cli(*declare, fail=True))
+        ask = [word for word in printed(refused, 'ask') if word not in ('--confirm-option', '<LETTER>')]
+        ask[ask.index('none')] = 'publish'  # the tests have no advisors
+        self.translated([*ask, '--confirm-option', 'A'])
+        card = (self.decisions / 'D2.md').read_text()
+        self.assertNotIn('no layer sets actions.merge.allow', card)
+        self.answer('D2', 'A')
+        result = self.run_tool(*flags, '--question', 'D2', *run, moment='2099-01-01T00:00:00+00:00')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists() or (other / 'ran').exists())
+
     def test_an_unknown_integration_branch_needs_the_user(self):
         self.write(self.project_file, '[actions.install-host]\nallow = true\n')
         verdict = self.check('install-host')
         reason = next(i for i, r in enumerate(verdict['reasons']) if 'integration branch unknown' in r)
         self.assertIsNone(verdict['reason_fixes'][reason])
         self.assertEqual(verdict['verdict'], 'ask')
+
+    def test_an_answer_in_the_second_of_the_escalation_counts_as_after_it(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
+                      'no reviewer is available', moment='2026-11-02T09:00:00.500000+08:00')
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        text = path.read_text().replace('- status:', self.offered(head), 1)
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question', 'D2',
+                 '--', sys.executable, '-c', 'open("ran", "w").close()')
+        for answered, code in (('08:59:59', 1), ('09:00:00.400000', 1), ('09:00:00', 0)):
+            with self.subTest(answered):
+                path.write_text(text.replace('2026-10-25T00:30:34', f'2026-11-02T{answered}'))
+                result = self.run_tool(*flags, moment='2026-11-03T00:00:00+08:00')
+                self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_the_printed_placeholder_is_not_a_chinese_line(self):
+        head, _ = self.exception()
+        args = ('ask', '--client', 'claude', '--category', 'other', '--subject', 'publish', '--action',
+                f'merge dev {head}', '--confirm-option', 'A')
+        first = self.cli(*args, stdin=self.CARD, fail=True)
+        command = shlex.split(re.search(r'`(uv run [^`]+)`', first)[1])[5:]
+        self.assertIn('--reason-zh', self.cli(*command, stdin=self.CARD, fail=True))
+        half = [word.replace('=<中文>', '=原因是<中文>') for word in command]
+        self.assertIn('--reason-zh', self.cli(*half, stdin=self.CARD, fail=True))
+        self.assertFalse(list(self.decisions.glob('D*.md')))
+
+    def test_install_host_is_never_asked_as_an_exception(self):
+        self.write(self.project_file, '[actions.install-host]\nallow = false\n')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        refused = self.run_tool('do', '--action', 'install-host', '--commit', head, '--', sys.executable, '-c', 'pass')
+        self.assertEqual(refused.returncode, 1)
+        declared = self.run_tool('check', '--action', 'install-host', '--commit', head, '--cannot-fix', 'nobody can')
+        for text in (refused.stderr, declared.stdout):
+            self.assertNotIn(' ask --', text)
+        self.assertNotIn('--cannot-fix', refused.stderr)
+        asked = self.ask(f'install-host {head}', '--confirm-option', 'A', fail=True)
+        self.assertIn('install-host never takes --question', asked)
+        self.assertIn('ask the user to allow it', asked)
+        self.assertFalse(list(self.decisions.glob('D*.md')))
 
     def test_an_approved_mixed_ask_still_needs_the_agent_fixes(self):
         self.write(self.global_file, MERGE)
@@ -137,7 +444,10 @@ class Routing(WriteCase):
         self.assertIn('the agent must fix before the approved command runs', result.stderr)
         self.assertIn('independent final review', result.stderr)
         self.assertFalse((self.repo / 'ran').exists())
-        result = self.run_tool(*flags[:-3], self.ready_merge(), *flags[-2:], *run)
+        head = self.ready_merge()
+        self.ask(f'merge dev {head}', '--confirm-option', 'A')  # D2: only the user's own reason is left
+        self.answer('D2', 'A')
+        result = self.run_tool(*flags[:-3], head, '--question', 'D2', *run)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
 
@@ -167,7 +477,35 @@ class Routing(WriteCase):
         path.write_text(text.replace('- status:', '- action: merge dev 1234567\n- status:', 1))
         other = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
         self.assertEqual(other.returncode, 1)  # an answer about another commit waives nothing
-        path.write_text(text.replace('- status:', f'- action: merge dev {head}\n- status:', 1))
+        path.write_text(text.replace('- status:', self.offered(head), 1))
+        result = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+        self.assertEqual(self.records()[0]['question'], 'D2')
+
+    def test_declaring_a_reason_unfixable_escalates_in_one_call_and_the_answer_then_runs(self):
+        self.write(self.global_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        self.decision('D1')  # the user agreed in a card without an action line
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        at = '2026-11-01T00:00:00+08:00'
+        refused = self.run_tool(*flags, '--question', 'D1', *run, moment=at)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"preauth check --action merge --branch dev --commit {head} --cannot-fix 'WHY'",
+                      refused.stderr)
+        self.assertIn(f"--action 'merge dev {head}'", refused.stderr)
+        self.assertIn('ledger leave-tiny ROW --reason WHY', refused.stderr)
+        declared = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head,
+                                 '--cannot-fix', 'the reviewer left; the user accepts the risk', moment=at)
+        self.assertIn('escalate merge dev', declared.stdout + declared.stderr)
+        self.assertIn('declared that no agent can fix', declared.stdout + declared.stderr)
+        self.assertIn('the user accepts the risk', declared.stdout + declared.stderr)
+        self.assertEqual(self.run_tool(*flags, '--question', 'D1', *run, moment=at).returncode, 1)
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        text = path.read_text().replace('2026-10-25T00:30:34', '2026-11-02T09:00:00')
+        path.write_text(text.replace('- status:', self.offered(head), 1))
         result = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())

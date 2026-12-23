@@ -275,8 +275,9 @@ def turn(info, offset=None):
     return finished, echo
 
 
-def stalled(root, owner, agent, agents, state, status, empty, now):
+def stalled(root, owner, agent, agents, state, status, empty, now, term=None, unread=0):
     age = now - state['since']
+    term = term or {}
     if 'nudged' in state:
         if now - state['nudged'] >= 600 and 'reported' not in state:
             notify(agents, owner, agent, 'No progress ten minutes after nudge')
@@ -288,13 +289,39 @@ def stalled(root, owner, agent, agents, state, status, empty, now):
         if age >= (600 if status == 'blocked' else 1200) and 'reported' not in state:
             notify(agents, owner, agent, 'Waiting for approval' if status == 'blocked' else 'Command still running')
             state['reported'] = now
-    elif empty and age >= (600 if status == 'listening' else 1200):
+    elif (agents[agent]['tool'] in ('claude', 'codex', 'agy') and term.get('lines')
+          and term.get('prompt_empty') is not True and not term.get('input_text')
+          and not classifier().working(term)):
+        # The composer is covered or gone: a menu or notice no rule recognizes. Nothing can be typed
+        # for the agent, so the controller sees what it shows. An empty composer that only reads as
+        # not ready (a Claude prompt with a background shell), a client whose composer hcom does not
+        # parse and a screen that could not be read are left alone.
+        if age >= 600 and 'reported' not in state:
+            shown = [line.strip() for line in term.get('lines') or [] if isinstance(line, str) and line.strip()]
+            notify(agents, owner, agent, 'Not ready on an unrecognized screen: ' + ' | '.join(shown[-6:])[-400:])
+            state['reported'] = now
+    elif empty and age >= (600 if status == 'listening' or unread else 1200):
         inject(root, caller(agents, owner), agent, agents[agent], now, 'nudge', '[lat-watch] Read unread HCOM messages and finish unblocked work.')
         state['nudged'] = now
 
 
-def ledger_due(agents, owner, agent, rows, saved, now):
-    """Escalate deadlines even when the terminal is busy or unavailable."""
+def waits_on_others(root, state):
+    """True while the agent holds a wait on an agent or a decision. An alarm is its own work."""
+    wait = read(root / 'waits' / state['wait_file']) if state.get('wait_file') else {}
+    return (wait.get('active') is True and wait.get('ledger') == state.get('ledger')
+            and wait.get('kind') in ('agent', 'decision'))
+
+
+def asked(root, sid, now):
+    """True while the user still owes this controller an answer. A question untouched for longer
+    than the longest wait (12 hours) is taken as forgotten and no longer counts."""
+    return any(v.get('session') == sid and v.get('status') == 'pending' and now - v['changed'] < 43200
+               for v in decisions(root).values())
+
+
+def ledger_due(agents, owner, agent, rows, saved, now, waiting=False):
+    """Escalate deadlines even when the terminal is busy or unavailable, except for a row
+    whose agent waits on someone else: that delay is not the agent's."""
     sent = saved.setdefault('sent', {})
     pending = []
     for row in rows:
@@ -307,6 +334,8 @@ def ledger_due(agents, owner, agent, rows, saved, now):
             if now < due:
                 continue
             key = f'{index}:{field}:{value}'
+            if field == 'deadline' and waiting:
+                continue
             if field == 'deadline':
                 text = f"Row {index} ({row['status']}) deadline passed {int(now - due)}s ago"
                 if key not in sent:
@@ -343,7 +372,7 @@ def capacity(root, me, info, state, now, term):
 
 def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
     info, me = agents.get(agent), caller(agents, owner)
-    pending = ledger_due(agents, owner, agent, rows, state, now)
+    pending = ledger_due(agents, owner, agent, rows, state, now, waits_on_others(root, state))
     if info:
         term, issue = terminal(me, info)
     else:
@@ -369,6 +398,8 @@ def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
         state.update(marker=marker, stall=dict(since=now))
     stall = state['stall']
     usable = empty and (status == 'listening' or status == 'active' and finished is True)
+    if agent == owner and usable and not info.get('unread_count') and asked(root, info['session_id'], now):
+        state['stall'] = stall = dict(since=now)  # DECIDE ended the turn: the user's answer comes next.
     state.update(status=status, busy=not empty and status == 'active')
     if issue:
         check_wait(root, owner, agent, agents, state, now, False)
@@ -399,7 +430,7 @@ def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
         state['sent'][key] = now
         stall['nudged'] = now
     elif status in ('listening', 'active', 'blocked') and not quiet:
-        stalled(root, owner, agent, agents, stall, status, empty, now)
+        stalled(root, owner, agent, agents, stall, status, empty, now, term, info.get('unread_count') or 0)
 
 
 @cache
@@ -568,7 +599,8 @@ def decisions(root):
     shared = ask.shared(root.parents[2]) if ask else root.parents[1]
     for path in (shared / 'decisions').glob('*.md'):
         header = path.read_text().split('\n## ', 1)[0]
-        result[path.stem] = dict(re.findall(r'^- (status|session): (.+)$', header, re.M))
+        result[path.stem] = dict(re.findall(r'^- (status|session): (.+)$', header, re.M),
+                                 changed=path.stat().st_mtime)
     return result
 
 
@@ -692,7 +724,8 @@ def release(wait, agents, owner, root, now):
         if event['id'] <= wait['cursor'] or not names.intersection(data.get('delivered_to', [])):
             continue
         sender = data.get('from')
-        if not sender or sender in ('lat-watch', '[hcom-events]') or sender in wait.get('answered', []):
+        # Bracketed senders are HCOM's own notices ([hcom-launcher], [hcom-events]): nobody answered.
+        if not sender or sender == 'lat-watch' or sender.startswith('[') or sender in wait.get('answered', []):
             continue
         for entry in wait['targets']:
             info = agents.get(entry['target'], {})

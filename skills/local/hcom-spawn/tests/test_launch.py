@@ -80,7 +80,7 @@ class Retry(unittest.TestCase):
         for name, text in (('hcom', FAKE), ('herdr', HERDR)):
             (self.root / name).write_text(text)
             (self.root / name).chmod(0o700)
-        (self.root / 'job.md').touch()
+        (self.root / 'job.md').write_text('task\n')
         # The real spawn.py with short waits; the watcher is only noted.
         (self.root / 'run.py').write_text(f'''
 import sys

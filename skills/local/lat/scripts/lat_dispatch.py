@@ -70,13 +70,29 @@ def plan(args):
     return flags, route, client(route[0][0], args.vendor)
 
 
+CHECKBOX = re.compile(r'^[ \t]*- \[[ xX]\][ \t]+(\S.*?)[ \t]*$', re.M)
+ACCEPTANCE = re.compile(r'^#+[^\n]*(?:驗收|完成條件|[Aa]cceptance)[^\n]*\n(.*?)(?=^#+ |\Z)', re.M | re.S)
+
+
+def criteria(body):
+    """The ticket's acceptance checkboxes, word for word: those under an acceptance heading when
+    the ticket has one (to-do lists use checkboxes too), else every checkbox (retro B01, B03)."""
+    parts = ACCEPTANCE.findall(body or '')
+    return CHECKBOX.findall('\n'.join(parts) if parts else body or '')
+
+
 def brief(row, record):
     cli = shlex.join(['uv', 'run', '--no-project', 'python', str(HERE / 'lat.py')])
     workspace = shlex.quote(record['workspace'])
     owner = record['agent']
     target = shlex.quote(record['ledger'])
     report = shlex.quote(row['brief'] + '.report.md')
+    # hcom-spawn is installed apart from this skill: without its sender the plain command still works.
+    sender = SPAWN.with_name('send.py')
+    send = shlex.join(['uv', 'run', '--no-project', 'python', str(sender)]) if sender.is_file() else 'hcom send'
+    retries = " (this sender tries again when HCOM's database is locked)" if sender.is_file() else ''
     fields = '\n'.join(f"- {key}: {row[key.replace('-', '_')] or 'none'}" for key in ledger.CARD)
+    headings = ledger.REPORT_HEADINGS if row['stage'] in ledger.SPLIT_REPORT_STAGES else ''
     text = f"""# {row['ticket']} / {row['stage']} / row {row['id']}
 {row['goal']}
 
@@ -85,25 +101,45 @@ Skills to load: {', '.join(row['skills'])}
 - Expected files: {', '.join(row['files']) or 'none'}
 - Required evidence: {', '.join(row['evidence_kinds'])}
 
-Start before work. Work in the listed worktree. Check preflight and stop and report unmet conditions or exhausted live actions.
+Start before work. Work in the listed worktree. Run the preflight check before the first live action and put its result in the report; a failed setup attempt counts as a live action. Stop and report unmet conditions or exhausted live actions.
 {cli} ledger start {row['id']} --ledger {target} --by "$HCOM_INSTANCE_NAME" --eta +30m
 Use your own estimate. Record evidence with ledger done on this same row and ledger.
 Use secrets only through pd run or uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py.
 Never read secret files or print secret values.
 Use English for all agent communication. Report blockers and results to @{owner}, no start acknowledgement.
 After three failed fix-and-verify rounds on one target report evidence and the next hypothesis immediately.
-Write your full report to {report} before sending a summary and path:
-hcom send @{owner} --intent inform --name "$HCOM_INSTANCE_NAME" -- 'Summary and report path'
+Write your full report to {report} before sending a summary and path{headings}{retries}:
+{send} @{owner} --intent inform --name "$HCOM_INSTANCE_NAME" -- 'Summary and report path'
 When waiting, replace TARGET and the reason or set an alarm in minutes:
 {cli} watch wait --workspace {workspace} --agent "$HCOM_INSTANCE_NAME" --for TARGET --reason 'Waiting for reply'
 {cli} watch alarm --workspace {workspace} --agent "$HCOM_INSTANCE_NAME" --after 30 --reason 'Resume work'
 """
+    if row.get('client_home'):
+        key = 'CLAUDE_CONFIG_DIR' if row['client'] == 'claude' else 'CODEX_HOME'
+        text += (f"Clean client home for the test clients you start: {key}={shlex.quote(row['client_home'])}. "
+                 'Set it on their command only. Your own session keeps its login.\n')
+    if row.get('criteria'):
+        text += ('\nAcceptance criteria, copied from the ticket when this row was dispatched. The ticket '
+                 'decides: anything above that asks for more or less is an observation to report, not a '
+                 'pass or fail.\n' + ''.join(f'{n}. {item}\n' for n, item in enumerate(row['criteria'], 1)))
+    if row['stage'] == 'qa':
+        text += ('Finish with the counts of your result list; NOT_EXECUTED counts as unproven:\n'
+                 f"{cli} ledger done {row['id']} --ledger {target} --by \"$HCOM_INSTANCE_NAME\" "
+                 '--qa-counts <PASS> <FAIL> <UNPROVEN> --file <result list>\n')
     if row['stage'] in ('qa', 'qa-draft'):
         text += 'Unless the ticket requires it, do not change product state files to simulate scenarios.\n'
     if row['stage'] in ('review', 'spec-review') and row['client'] == 'claude':
         text += ('Severity calibration: 甲 breaks ordinary use, 乙 loses or leaks data, '
                  '丙 requires rare timing or deliberate action. For 甲/乙 give the ordinary action, '
                  'file:line and wrong result. Without that trigger grade it 丙.\n')
+    if confirms := row.get('tiny_impl') or row['tiny'] and row['stage'] == 'impl' and row['id']:
+        text += (f'Tiny lane: the merge of {row["ticket"]} is refused until an independent reviewer has '
+                 'looked at the final commit and confirmed the four limits (one ticket, a few added code '
+                 'lines, no new feature, no data or storage format change) with exactly:\n'
+                 f'{cli} ledger review-result --row {confirms} --ledger {target} '
+                 '--reviewer "$HCOM_INSTANCE_NAME" --clean --tiny-confirm\n'
+                 'If that command lists hints, repeat it with --tiny-hints \'how each was checked\'. '
+                 f'A change outside the limits: report it; the controller runs ledger leave-tiny {confirms} --ledger {target} --reason WHY.\n')
     return text
 
 
@@ -133,6 +169,21 @@ def suggest(worktree, base):
     print(f'Recommended reviewers: {who}, {lines} changed code lines')
 
 
+# Files whose change the user sees. A row that lists one needs visual acceptance (retro #257: the
+# card said none, a clipped panel passed review and the controller found it by chance).
+UI_FILE = re.compile(r'\.(?:svelte|vue|tsx|jsx|css|scss|html)$|(?:^|/)res/(?:layout|drawable)[^/]*/', re.I)
+
+
+def visual_gap(args):
+    seen = [name for name in args.files if UI_FILE.search(name)]
+    if (seen and args.stage in ('impl', 'qa')
+            and (args.visual_acceptance or 'none').strip().lower() in ('none', '無')):
+        raise ValueError(
+            f"{', '.join(seen[:3])} is something the user sees. Add --visual-acceptance "
+            "'<what to look at>; <what to compare against>; <what counts as wrong>' "
+            "(references/visual-acceptance.md), or --visual-acceptance 'unchanged: <why nothing visible changes>'")
+
+
 def isolate(row):
     root = Path(tempfile.gettempdir()).resolve()
     if '.lat' in root.parts:
@@ -142,13 +193,48 @@ def isolate(row):
         session.write(home / 'settings.json', {'promptSuggestionEnabled': False})
     row['client_home'] = str(home)
     row['temp_paths'] = f"{row['temp_paths'] or ''} {home} (secret: shred -u)".strip()
-    key = 'CLAUDE_CONFIG_DIR' if row['client'] == 'claude' else 'CODEX_HOME'
-    return f'{key}={shlex.quote(str(home))} '
+
+
+def port_problem(text):
+    """Why a port named in --owned-resources cannot be relied on, or None; a port already in use
+    only warns, since a QA row may reuse the stack its implementer left running. Only numbers
+    written after the word port count (`ports 18100-18109`, `port 7120`)."""
+    try:
+        low, high = map(int, Path('/proc/sys/net/ipv4/ip_local_port_range').read_text().split())
+        taken = set()
+        for table in ('tcp', 'tcp6'):
+            for line in Path('/proc/net', table).read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == '0A':  # listening
+                    taken.add(int(fields[1].rsplit(':', 1)[1], 16))
+    except (OSError, ValueError, IndexError):
+        return None  # not Linux, or unreadable: nothing to compare with
+    hint = f"choose ports below {low} that `ss -ltn` does not list, e.g. --owned-resources 'ports 18100-18109'"
+    for first, last in re.findall(r'\bports?\b[\s:=]*(\d{2,5})(?:\s*[-–]\s*(\d{2,5}))?', text or '', re.I):
+        start, end = int(first), int(last or first)
+        name = first if end == start else f'{start}-{end}'
+        if end < start or end > 65535:
+            return f'Port range {name} is not a range; {hint}'
+        if start <= high and end >= low:
+            return (f'Port {name} lies in {low}-{high}, which the system hands to any program that asks, '
+                    f'so it can be taken mid-test; {hint}')
+        if used := sorted(taken.intersection(range(start, end + 1))):
+            print(f"Warning: port {', '.join(map(str, used))} in {name} is already listening on this host. "
+                  'Unless that is the stack this row reuses, cancel the row and dispatch again with free ports.',
+                  file=sys.stderr)
 
 
 def dispatch(args):
     if args.tag is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.tag):
         raise ValueError('Use letters, numbers, underscores and hyphens for --tag')
+    if args.stage == 'impl' and args.branch and not args.worktree:
+        raise ValueError(f'An impl row on branch {args.branch} needs its own checkout; without --worktree the '
+                         'worker switches the main checkout every controller shares. Run '
+                         f'`git worktree add PATH {args.branch}` (add -b for a new branch) and pass --worktree PATH, '
+                         'or pass the main checkout itself as --worktree if nobody else uses it')
+    if problem := port_problem(args.owned_resources):
+        raise ValueError(problem)
+    visual_gap(args)
     flags, route, client = plan(args)
     args.model, effort = route[0]
     record = controller(args.client)
@@ -167,23 +253,25 @@ def dispatch(args):
         if pending:
             raise ValueError('Unverified ledger. Use ledger show and confirm each row.')
         args.tag = args.tag or f"{record['agent']}-r{record['round']}-{doc['next_id']}"
-        ledger.add(doc, args, split_at=SPLIT_AT if args.stage == 'impl' else None)
+        ticket = ledger.add(doc, args, split_at=SPLIT_AT if args.stage == 'impl' else None, announce=False)
         row = doc['items'][-1]
         if row['status'] == 'blocked' or any(doc['items'][i - 1]['status'] != 'done' for i in args.depends):
             raise ValueError('Finish dependencies before dispatch')
         ledger.check_overlap(doc, row, dispatch=True)
+        print(row['id'])  # only now: a refused dispatch must not end on a row number
         runs.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile('w', dir=runs, prefix=f"row-{row['id']}-",
                                          suffix='.brief.md', delete=False) as output:
             row.update(brief=output.name, skills=args.skills, goal=args.goal, route=route,
                        client=client, effort=effort)
-            prefix = isolate(row) if args.isolate_home else ''
-            output.write(brief(row, record))
+            if args.isolate_home:
+                isolate(row)
+            output.write(brief(dict(row, criteria=criteria(ticket['body']) if ticket else []), record))
         doc['updated_at'] = ledger.now()
         _journal.append(path, tip, doc, 'dispatch')
     prompt = f"Your task from {record['agent']} is in {row['brief']}. Read that file and follow it."
     print('--hcom-prompt', shlex.quote(prompt), flush=True)
-    print('cd ' + shlex.quote(args.worktree) + ' && ' + prefix + shlex.join(['uv', 'run', '--no-project', 'python', str(SPAWN), 'spawn',
+    print('cd ' + shlex.quote(args.worktree) + ' && ' + shlex.join(['uv', 'run', '--no-project', 'python', str(SPAWN), 'spawn',
                                *flags, '--name', record['agent'], '--tag', args.tag, '--brief', row['brief']]))
 
 
@@ -196,7 +284,9 @@ def register(groups):
     p.add_argument('--goal', required=True, help='Task, scope, collaborators and acceptance criteria')
     p.add_argument('--skills', required=True, nargs='+')
     p.add_argument('--task', help='hcom-spawn route (defaults from stage)')
-    p.add_argument('--isolate-home', action='store_true', help='Create a clean client home for testing')
+    p.add_argument('--isolate-home', action='store_true',
+                   help='Create a clean client home and name it in the brief for the test clients '
+                        'the worker starts; the worker itself stays logged in')
     p.add_argument('--depends', type=int, nargs='+', default=[])
     p.add_argument('--files', nargs='+', default=[])
     p.add_argument('--tiny', action='store_true')

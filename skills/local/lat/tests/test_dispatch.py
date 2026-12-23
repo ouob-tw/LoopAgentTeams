@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -80,10 +81,22 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.assertFalse((self.root / 'launch').exists())
         text = brief.read_text()
         for token in ('Check delivery', 'One run', 'Check log', 'mobile', 'lat',
-                      'load-env.py', 'pd run', 'English', 'hcom send @boss',
+                      'load-env.py', 'pd run', 'English', '@boss --intent inform',
                       'three failed', row['runs'], 'product state files'):
             self.assertIn(token, text)
         self.assertNotIn('only read', text.lower())
+        # Counted attempts were spent on setup faults (retro #17, #417): the check comes first and failures count.
+        self.assertIn('Run the preflight check before the first live action', text)
+        self.assertIn('a failed setup attempt counts as a live action', text)
+        line, = [x for x in text.splitlines() if 'send.py' in x]
+        self.assertEqual(shlex.split(line)[4], str(self.root / 'hcom-spawn/scripts/send.py'))
+        self.assertTrue(Path(shlex.split(line)[4]).is_file())
+        self.assertIn("path (this sender tries again when HCOM's database is locked):", text)
+        (self.root / 'hcom-spawn/scripts/send.py').unlink()  # hcom-spawn not updated yet on this host
+        self.dispatch()
+        text = Path(json.loads(self.path.read_text())['items'][-1]['brief']).read_text()
+        self.assertIn("summary and path:\nhcom send @boss --intent inform", text)
+        self.assertNotIn('send.py', text)
         for action in ('wait', 'alarm'):
             line, = [x for x in text.splitlines() if f'watch {action}' in x]
             words = shlex.split(line)
@@ -91,6 +104,47 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             self.assertEqual(words[words.index('--workspace') + 1], str(self.work))
         self.run_cli('ledger', 'start', '1', '--ledger', self.path, '--by', 'worker')
         self.assertEqual(json.loads(self.path.read_text())['items'][0]['agent'], 'worker')
+
+    def test_an_unreadable_tracker_is_reported_once(self):
+        (self.root / 'gh').write_text('#!/bin/sh\nexit 1\n')
+        result = subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897', '--stage', 'qa',
+                                 '--goal', 'Check delivery', '--skills', 'lat'],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('tracker unavailable'), 1, result.stderr)
+
+    def test_the_brief_carries_the_ticket_acceptance_criteria_word_for_word(self):
+        body = ('## 要做的\n- [ ] add the field\n\n## 驗收條件\n- [ ] updates within 2 seconds\n'
+                '- [x] keeps the draft\n\n## 不做\n- [ ] no migration\n')
+        (self.root / 'issue').write_text(json.dumps({'body': body}))
+        self.dispatch(stage='impl')
+        self.dispatch(stage='qa')
+        for row in json.loads(self.path.read_text())['items']:
+            text = Path(row['brief']).read_text()
+            self.assertIn('The ticket decides', text)
+            self.assertIn('\n1. updates within 2 seconds\n2. keeps the draft\n', text)
+            self.assertNotIn('add the field', text)
+            self.assertNotIn('no migration', text)
+            self.assertNotIn('criteria', row)
+        # A ticket without an acceptance heading: every checkbox counts.
+        (self.root / 'issue').write_text(json.dumps({'body': '- [ ] one\n- [ ] two'}))
+        self.dispatch(stage='review')
+        self.assertIn('\n1. one\n2. two\n', Path(json.loads(self.path.read_text())['items'][-1]['brief']).read_text())
+
+    def test_ui_files_need_visual_acceptance(self):
+        for extra in ((), ('--visual-acceptance', 'none'), ('--visual-acceptance', '無')):
+            with self.subTest(extra=extra):
+                error = self.dispatch('--files', 'board/src/Panel.svelte', 'a.py', *extra, stage='impl', fail=True)
+                self.assertIn('Panel.svelte is something the user sees', error)
+                self.assertIn("--visual-acceptance '<what to look at>", error)
+        self.assertFalse(self.path.exists() and json.loads(self.path.read_text())['items'])
+        self.dispatch('--files', 'board/src/Panel.svelte', '--visual-acceptance',
+                      '看面板文字列；對照 before.png；底部被切掉算錯', stage='impl')
+        self.dispatch('--files', 'app/src/main/res/layout/panel.xml', '--visual-acceptance',
+                      'unchanged: only an id attribute is renamed', stage='impl')
+        # Reviewers read code; rows without UI files keep the default.
+        self.dispatch('--files', 'board/src/Other.svelte', stage='review')
+        self.dispatch('--files', 'server.py', stage='impl')
 
     def test_reactivate_in_original_workspace_and_restore_stop(self):
         self.run_cli('session', 'deactivate')
@@ -108,6 +162,28 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.assertEqual((self.path.parents[3] / 'watch').read_text(), str(new))
         self.assertEqual(json.loads(self.record.read_text())['status'], 'active')
         self.assertEqual(json.loads(self.path.read_text())['items'], [])
+
+    def test_report_separates_observed_from_inferred(self):
+        self.dispatch('--files', 'a.py', '--task', 'backend', stage='research')
+        self.dispatch('--files', 'b.py', stage='qa')
+        row, qa = json.loads(self.path.read_text())['items']
+        self.assertIn('`## Observed`', Path(row['brief']).read_text())
+        self.assertNotIn('## Observed', Path(qa['brief']).read_text())  # QA reports per requirement instead
+        report = Path(row['brief'] + '.report.md')
+        done = ('ledger', 'done', '1', '--ledger', self.path, '--by', 'worker', '--file', report)
+        self.run_cli('ledger', 'start', '1', '--ledger', self.path, '--by', 'worker')
+        report.write_text('The cache is stale, so the page is old.\n')
+        self.assertIn("Add a '## Observed' heading", self.run_cli(*done, fail=True))
+        report.write_text('## Observed\n- `curl -I /app.js`: 200, no cache header\n')
+        self.assertIn("Add a '## Inferred' heading", self.run_cli(*done, fail=True))
+        report.write_text('## Observed\n- `curl -I /app.js`: 200, no cache header\n\n## Inferred\nnone\n')
+        self.run_cli(*done)
+        self.assertEqual(json.loads(self.path.read_text())['items'][0]['status'], 'done')
+        results = Path(qa['brief'] + '.report.md')
+        results.write_text('| 1 | PASS | screenshot |\n')
+        self.run_cli('ledger', 'start', '2', '--ledger', self.path, '--by', 'tester')
+        self.run_cli('ledger', 'done', '2', '--ledger', self.path, '--by', 'tester', '--file', results,
+                     '--qa-counts', '1', '0', '0')
 
     def test_direct_spawn_reactivates_but_plan_does_not(self):
         self.run_cli('session', 'deactivate')
@@ -137,14 +213,47 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             words = shlex.split(line)
             self.assertEqual(words[:3], ['cd', str(self.work), '&&'])
             words = words[3:]
-            self.assertEqual(words[0], f'{tool}={home}')
-            subprocess.run([sys.executable, *words[5:]], cwd=self.work, check=True,
-                           env={**self.env, tool: str(home)}, capture_output=True)
-            self.assertEqual((self.root / 'home').read_text().strip(), str(home))
+            # The worker keeps its own login: the clean home is named in the brief for its test clients.
+            self.assertEqual(words[:4], ['uv', 'run', '--no-project', 'python'])
+            self.assertIn(f'test clients you start: {tool}={home}. Set it on their command only', text)
+            subprocess.run([sys.executable, *words[4:]], cwd=self.work, check=True,
+                           env=self.env, capture_output=True)
+            self.assertEqual((self.root / 'home').read_text().strip(), '')
             launch = (self.root / 'launch').read_text().splitlines()
             self.assertEqual(launch[1], vendor)
             self.assertEqual(launch[8], row['model'])
             self.assertIn(row['brief'], launch[-1])
+
+    def test_impl_on_a_branch_needs_its_own_worktree(self):
+        refusal = self.dispatch('--branch', 'feature/x', stage='impl', fail=True)
+        self.assertIn('`git worktree add PATH feature/x`', refusal)
+        self.assertIn('pass --worktree PATH', refusal)
+        self.assertIn('or pass the main checkout itself as --worktree', refusal)
+        self.assertEqual(json.loads(self.path.read_text())['items'], [])
+        self.dispatch('--branch', 'feature/x', '--worktree', self.work, stage='impl')
+        self.dispatch('--branch', 'feature/x', stage='qa')
+
+    def test_ports_the_system_hands_out_are_refused_and_ports_in_use_warn(self):
+        import socket
+        low = int(Path('/proc/sys/net/ipv4/ip_local_port_range').read_text().split()[0])
+        refusal = self.dispatch('--owned-resources', f'Compose project x, ports {low + 10}-{low + 19}', fail=True)
+        self.assertIn(f'Port {low + 10}-{low + 19} lies in {low}-', refusal)
+        self.assertIn("--owned-resources 'ports 18100-18109'", refusal)
+        self.assertEqual(json.loads(self.path.read_text())['items'], [])
+        with socket.socket() as probe:
+            port = next(p for p in range(low - 200, low) if probe.connect_ex(('127.0.0.1', p)))
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(('127.0.0.1', port))
+            server.listen()
+            environment = self.env
+            result = subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897', '--stage', 'qa',
+                                     '--goal', 'Check', '--skills', 'lat', '--owned-resources',
+                                     f'ticket #{low + 5}, port {port - 1}-{port + 1}'],
+                                    cwd=self.work, env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'Warning: port {port} in {port - 1}-{port + 1} is already listening', result.stderr)
+        self.assertEqual(len(json.loads(self.path.read_text())['items']), 1)
 
     def test_dispatch_reserves_before_launch_and_skips_impl_sizing(self):
         out = self.dispatch('--files', 'a.py', '--base-commit', 'HEAD', stage='impl')
@@ -160,6 +269,44 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         before = json.loads(self.path.read_text()), sorted(runs.iterdir())
         self.assertIn('without --tiny', self.dispatch('--tiny', stage='impl', fail=True))
         self.assertEqual((json.loads(self.path.read_text()), sorted(runs.iterdir())), before)
+
+
+    def test_refused_dispatch_prints_no_row_number(self):
+        self.dispatch('--files', 'a.py', stage='impl')
+        result = subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897', '--stage', 'impl',
+                                 '--goal', 'Second', '--skills', 'lat', '--files', 'a.py'],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Overlapping', result.stderr)
+        self.assertNotRegex(result.stdout, r'(?m)^\d+$')
+        self.assertRegex(self.dispatch('--files', 'b.py', stage='impl'), r'(?m)^2$')
+
+    def test_quota_refusal_of_a_row_prints_a_way_out_that_works(self):
+        quota = dict(stale=False, codex=dict(accounts=[dict(windows=[dict(remainingPercent=0)])]),
+                     claude=dict(accounts=[dict(windows=[dict(remainingPercent=80)])]))
+        (self.root / 'lat-quota').write_text(f"#!/bin/sh\nprintf '%s' '{json.dumps(quota)}'\n")
+        (self.root / 'lat-quota').chmod(0o755)
+
+        def run(command):
+            words = shlex.split(command)
+            self.assertEqual(words[:4], ['uv', 'run', '--no-project', 'python'])
+            return subprocess.run([sys.executable, *words[4:]], cwd=self.work, env=self.env,
+                                  capture_output=True, text=True)
+
+        def spawn_line(out):
+            return out.strip().splitlines()[-1].split(' && ', 1)[1]
+
+        args = ('--files', 'a.py')
+        refused = run(spawn_line(self.dispatch(*args, '--model', 'gpt-6.3-astra', stage='impl')))
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('dispatch command again with --vendor claude and without --model, --skill-model or --effort', refused.stderr)
+        cancelled = run(re.search(r'`([^`]+ ledger cancel [^`]+)`', refused.stderr)[1])
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        again = run(spawn_line(self.dispatch(*args, '--vendor', 'claude', stage='impl')))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        first, second = json.loads(self.path.read_text())['items']
+        self.assertEqual((first['status'], second['client']), ('cancelled', 'claude'))
+        self.assertTrue(second['model'].startswith('claude-'))
 
     def test_large_impl_ticket_warns_and_complex_needs_reason(self):
         def run(*args, stage='impl'):
@@ -206,6 +353,19 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         doc = json.loads(self.path.with_name('sid-r2.json').read_text())
         self.assertEqual(doc['integration_branch'], 'main')
         self.assertEqual(doc['items'][0]['ticket'], '897')
+
+    def test_tiny_briefs_print_the_confirmation_line_and_normal_briefs_do_not(self):
+        self.dispatch('--files', 'a.py', stage='impl')
+        self.run_cli('ledger', 'cancel', '1', '--reason', 'replaced')
+        self.dispatch(stage='review')
+        self.dispatch('--tiny', '--files', 'a.py', stage='impl')
+        self.dispatch(stage='review')
+        rows = json.loads(self.path.read_text())['items']
+        line = (f'ledger review-result --row 3 --ledger {shlex.quote(str(self.path))} '
+                '--reviewer "$HCOM_INSTANCE_NAME" --clean --tiny-confirm\n')
+        briefs = [Path(row['brief']).read_text() for row in rows]
+        self.assertEqual([line in text for text in briefs], [False, False, True, True])
+        self.assertIn(f'the controller runs ledger leave-tiny 3 --ledger {shlex.quote(str(self.path))} --reason WHY', briefs[3])
 
     def test_explicit_ledger_does_not_reactivate(self):
         self.run_cli('session', 'deactivate')

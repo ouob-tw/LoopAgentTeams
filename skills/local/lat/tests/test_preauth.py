@@ -1,6 +1,8 @@
 """Public preauth CLI with temporary controller, config, Git and HCOM state."""
 import json
 import os
+import shlex
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -96,13 +98,13 @@ class PreauthCase(unittest.TestCase):
         return git(self.repo, 'rev-parse', 'HEAD')
 
     def ready_merge(self, *, qa='qa', reviewer='peer', passed=True, problem=False, tiny=False, stale=False,
-                    mutate=None):
+                    mutate=None, **qa_fields):
         head = git(self.repo, 'rev-parse', 'HEAD')
         path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
         self.session(ledger=str(path))
         impl = dict(id=1, agent='dev', stage='impl', ticket='#1', status='done', tiny=False,
                     evidence={'commit': [head[:10]]})
-        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester', ticket='1')],
+        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester', ticket='1', **qa_fields)],
                    reviews=[dict(row=1, reviewer=reviewer, final=True, commit=head, findings=[])],
                    problems=[dict(id=1, row=2, level='甲', resolution=None)] if problem else [])
         if qa is None:
@@ -134,6 +136,68 @@ class PreauthCase(unittest.TestCase):
 
 
 class LayerTests(PreauthCase):
+    def ledger(self, *args, fail=False):
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'lat.py'), 'ledger', *args, '--ledger', str(path)],
+                                cwd=self.repo, capture_output=True, text=True,
+                                env=dict(HOME=str(self.root / 'home'), XDG_CONFIG_HOME=str(self.config),
+                                         PATH=f'{self.bin}:{os.environ["PATH"]}',
+                                         GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull))
+        self.assertEqual(result.returncode != 0, fail, (args, result.stdout, result.stderr))
+        return result.stderr if fail else result.stdout
+
+    def amendable(self, mutate=lambda doc: None):
+        """A mergeable ledger that the ledger commands can also write to."""
+        def complete(doc):
+            doc.update(orchestrator='boss', next_id=len(doc['items']) + 1, session_id=SESSION)
+            for row in doc['items']:
+                row.update(history=[], evidence_kinds=['commit'], worktree=None, branch=None,
+                           base_commit=None, files=[], depends_on=[])
+            mutate(doc)
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        self.write(self.bin / 'gh', '#!/bin/sh\nexit 1\n')
+        (self.bin / 'gh').chmod(0o755)
+        return self.ready_merge(mutate=complete)
+
+    def later_commit(self, head):
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'late fix')
+        fix = git(self.repo, 'rev-parse', 'HEAD')
+        self.write(self.gate_state / 'ledger.jsonl', ''.join(json.dumps(dict(
+            kind='affected-summary', purpose='pre-merge', commit=sha, passed=True)) + '\n' for sha in (head, fix)))
+        return fix
+
+    def test_the_route_for_a_late_fix_reaches_an_allowed_merge(self):
+        head = self.amendable()
+        fix = self.later_commit(head)
+        refusal = self.ledger('amend', '1', '--reason', 'late fix', '--commit', fix, '--by', 'dev', fail=True)
+        route = shlex.split(re.search(r'`ledger (add [^`]+)`', refusal)[1])
+        self.ledger(*route, '--by', 'boss')
+        self.ledger('start', '3', '--by', 'dev')
+        self.ledger('review-result', '--row', '3', '--reviewer', 'peer', '--clean', '--final', '--by', 'peer')
+        self.ledger('done', '3', '--by', 'dev', '--commit', fix)
+        self.ledger('add', '--ticket', '#1', '--stage', 'qa', '--agent', 'tester', '--by', 'boss')
+        self.ledger('start', '4', '--by', 'tester')
+        report = self.repo / 'qa.md'
+        report.write_text('passed')
+        self.ledger('done', '4', '--by', 'tester', '--file', str(report), '--commit', fix, '--qa-counts', '1', '0', '0')
+        verdict = self.check('merge', '--branch', 'dev', '--commit', fix)
+        self.assertEqual(verdict['verdict'], 'allow', verdict['reasons'])
+
+    def test_a_first_commit_added_to_a_row_keeps_the_one_it_was_closed_on(self):
+        report = self.repo / 'qa.md'
+
+        def closed_without_commit(doc):
+            report.write_text('passed')
+            doc['items'][1].update(candidate=git(self.repo, 'rev-parse', 'HEAD'),
+                                   evidence={'file': [str(report)]}, evidence_kinds=['file'])
+        head = self.amendable(closed_without_commit)
+        fix = self.later_commit(head)
+        self.ledger('amend', '2', '--reason', 'retested', '--commit', fix, '--by', 'tester')
+        for commit in (head, fix):
+            with self.subTest(commit=commit):
+                reasons = self.check('merge', '--branch', 'dev', '--commit', commit)['reasons']
+                self.assertFalse([r for r in reasons if 'Finish QA' in r], reasons)
+
     def test_merge_requires_current_review_completed_qa_and_passing_summary(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
         args = ('merge', '--branch', 'dev')
@@ -147,6 +211,32 @@ class LayerTests(PreauthCase):
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
         self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'fix')
+
+    def test_production_and_release_ask_about_failed_qa_of_shipped_tickets_and_list_unproven(self):
+        failed = dict(qa_counts={'pass': 3, 'fail': 1, 'unproven': 1})
+        text = 'QA row 2 for 1 ended with 1 FAIL and 1 UNPROVEN'
+        self.ready_merge(**failed)
+        # No shipped commit cites #1 yet: the result is another ticket's business.
+        self.assertNotIn(text, json.dumps(self.check('deploy-prod'), ensure_ascii=False))
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit',
+                        '--allow-empty', '--no-verify', '-qm', 'fix: faster list (#1)'], check=True, env=GIT_ENV)
+        self.ready_merge(**failed)
+        for action, extra in (('deploy-prod', ()), ('push', ('--branch', 'main'))):
+            verdict = self.check(action, *extra)
+            reason, = [r for r in verdict['reasons'] if text in r]
+            self.assertIn("ledger qa-waive 2 --decision '<ID> r<N>'", reason)
+            self.assertIsNone(verdict['reason_fixes'][verdict['reasons'].index(reason)])
+        # The test site is where open items get proven, and dev is not a release.
+        self.assertNotIn(text, ' '.join(self.check('deploy-test')['reasons']))
+        self.assertNotIn(text, ' '.join(self.check('push', '--branch', 'dev')['reasons']))
+        self.ready_merge(**failed, qa_waiver='D1 r1')
+        self.assertNotIn(text, ' '.join(self.check('deploy-prod')['reasons']))
+        # UNPROVEN alone does not ask: it is listed, so the record and the delivery report carry it.
+        self.ready_merge(qa_counts={'pass': 3, 'fail': 0, 'unproven': 2})
+        verdict = self.check('deploy-prod')
+        listed = 'ships with QA row 2 for 1 ended with 0 FAIL and 2 UNPROVEN'
+        self.assertNotIn('UNPROVEN', ' '.join(verdict['reasons']))
+        self.assertIn(listed, verdict['basis'])
 
     def test_merge_reports_both_missing_review_and_missing_qa(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
@@ -445,6 +535,17 @@ class WriteCase(PreauthCase):
         text += '\n## 核准範圍（主控判斷）\n使用者同意。\n' + ''.join(f'{g}\n' for g in grants)
         self.write(self.decisions / f'{identifier}.md', text)
 
+    def approval(self, identifier, commit, *check, branch=None, **kwargs):
+        """A record answered yes on a question `ask --action` made: it carries what the check held."""
+        self.decision(identifier)
+        action = check[0]
+        reasons = self.check(*check, **kwargs)['reasons']
+        path = self.decisions / f'{identifier}.md'
+        line = ' '.join(filter(None, (action, branch, commit)))
+        path.write_text(path.read_text().replace('- status:', (
+            f'- action: {line}\n- confirm-option: A 可以\n- action-reasons: {json.dumps(reasons, ensure_ascii=False)}\n'
+            '- offer-revision: r1\n- status:'), 1))
+
     def grant(self, *args):
         return self.run_tool('grant', *args)
 
@@ -609,6 +710,27 @@ class HoldTests(WriteCase):
             self.assertEqual(self.records()[-1]['commit'], self.held)
             self.assertEqual(self.records()[-1]['result'], 'failed' if expected else 'succeeded')
 
+    def test_do_push_sends_only_the_tags_its_command_names(self):
+        # `git push origin --tags` published dev tags nobody approved.
+        git(self.repo, 'update-ref', 'refs/remotes/origin/dev', self.held)
+        refs = (f'refs/heads/dev {self.held} refs/heads/dev {"0"*40}\n'
+                f'refs/tags/v1 {self.held} refs/tags/v1 {"0"*40}\n'
+                f'refs/tags/dev30 {self.held} refs/tags/dev30 {"0"*40}\n')
+        wrapper = ('import subprocess, sys; sys.exit(subprocess.run('
+                   f'sys.argv[1:sys.argv.index("--end")], input={refs!r}, text=True).returncode)')
+        hook = (sys.executable, '-c', DRIVER, str(SCRIPTS), 'preauth', 'pre-push', 'origin')
+        flags = ('do', '--action', 'push', '--branch', 'dev', '--commit', 'dev', '--', sys.executable, '-c', wrapper)
+        result = self.run_tool(*flags, *hook, '--end', 'git', 'push', 'origin', 'dev', '--tags')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('tag `v1` is not named', result.stderr)
+        self.assertIn('git push origin <branch> dev30', result.stderr)
+        result = self.run_tool(*flags, *hook, '--end', 'git', 'push', 'origin', 'dev', 'v1')
+        self.assertIn('tag `dev30` is not named', result.stderr)
+        self.assertNotIn('tag `v1`', result.stderr)
+        result = self.run_tool(*flags, *hook, '--end', 'git', 'push', 'origin', 'dev', 'v1', 'refs/tags/dev30')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_tool('pre-push', 'origin', stdin=refs.split('\n', 1)[1]).returncode, 1)
+
     def test_held_push_and_deploy_and_active_hook(self):
         self.add()
         for action, flags in [('push', ['--branch', 'dev']), ('deploy-prod', [])]:
@@ -653,7 +775,7 @@ class DoTests(WriteCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertFalse((self.repo / 'ran').exists())
             self.assertEqual(self.records(), [])
-        self.decision('D1')
+        self.approval('D1', flags[-1], 'merge', '--branch', 'dev', '--commit', flags[-1], branch='dev')
         result = self.run_tool(*flags, '--question', 'D1', *run)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
@@ -719,7 +841,8 @@ class DoTests(WriteCase):
         denied = self.run_tool(*flags, cwd=linked)
         self.assertEqual(denied.returncode, 1, denied.stderr)
         self.assertEqual(self.records(), [])
-        self.decision('D1')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.approval('D1', head, 'push', '--branch', 'dev', '--commit', head, branch='dev', cwd=linked)
         result = self.run_tool(*flags, cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -817,13 +940,13 @@ class AutomaticDeploy(WriteCase):
         self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
 
     def test_manual_partial_deploy_across_projects(self):
-        self.decision('D1')
         target = self.root / 'other'
         git(self.root, 'clone', '-q', str(self.repo), str(target))
         self.write(target / '.lat/preauth.toml', '[actions.deploy-test]\ntarget="staging"\n')
         # Its full suite passed (fake gate), so no agent-fixable reason remains under the answer.
         self.write(target / '.suite-gate.json', '{"full_suites":[{"cwd":".","command":"test"}]}')
         commit = git(target, 'rev-parse', 'HEAD')
+        self.approval('D1', commit, 'deploy-test', '--commit', commit, '--workspace', str(target))
         result = self.run_tool('do', '--action', 'deploy-test', '--partial', '--workspace', str(target),
                                '--controller-workspace', str(self.repo), '--question', 'D1',
                                '--commit', commit[:9], '--', sys.executable, '-c', 'pass', cwd=target)

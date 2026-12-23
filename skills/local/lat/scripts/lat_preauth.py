@@ -155,6 +155,8 @@ VERSION = 1
 BRANCH_ACTIONS = ('merge', 'push')
 DEPLOY_ACTIONS = ('deploy-test', 'deploy-prod')
 MAIN_CHECKOUT_ACTIONS = (*DEPLOY_ACTIONS, 'install-host')
+INSTALL_HOST_WAY = ('install-host never takes --question: fix what the check lists until it says allow; if only '
+                    'a missing setting blocks it, ask the user to allow it and name the setting.')
 GATE_ACTIONS = ('push', *MAIN_CHECKOUT_ACTIONS)
 NEEDS_GIT = (*BRANCH_ACTIONS, *MAIN_CHECKOUT_ACTIONS)  # always ask outside a Git repository
 SKILLS = Path(__file__).resolve().parents[2]
@@ -908,7 +910,9 @@ def readiness_problems(top, version, ledger):
     from lat_ledger import reviewed, ticket_ref, tiny_exempt
 
     def covers(row):
-        commits = row['evidence'].get('commit') or [row.get('candidate')]
+        commits = row['evidence'].get('commit') or []
+        if not commits or row.get('covers_candidate'):
+            commits = [*commits, row.get('candidate')]
         return any(sha and version.startswith(sha) for sha in commits)
 
     rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
@@ -1125,7 +1129,8 @@ def unpushed(top, version):
     return set(listed.split()).__contains__
 
 
-def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False):
+def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False,
+             cannot_fix=None):
     """The check's verdict as a dict: verdict (allow, fix, escalate or ask), action, target,
     basis lines, reasons, reason_kinds giving each reason's kind (REASON_KINDS) and
     reason_fixes giving each reason's agent fix or None when it needs the user, both in the
@@ -1233,6 +1238,21 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                     'ledger of this repo' + ''.join(
                         f'; {", ".join(f"#{n}" for n in sorted(tickets))} on {name}'
                         for name, tickets in sorted(found.items())))
+    if ledger and (action == 'deploy-prod' or action == 'push' and branch == 'main'):
+        from lat_ledger import qa_gap_text, qa_gaps, ticket_ref
+        # Production and release only, and only tickets whose commits are in what ships. A FAIL asks
+        # the user, with no fix line. UNPROVEN alone is listed in the basis, which the action record
+        # and the delivery report carry: asking on it would ask at nearly every release (retro B02).
+        since = [f"--since={ledger['created_at']}"] if ledger.get('created_at') else []
+        log = git(top, 'log', '--format=%B', *since, commit or 'HEAD')
+        shipped = None if log is None else {number for _, number in ISSUE_REF.findall(log)}
+        rows = [row for row in qa_gaps(ledger)
+                if shipped is None or ticket_ref(ledger['workspace'], row['ticket'])[1] in shipped]
+        ask('condition', *(f"{qa_gap_text(row)}; fix and prove it in a new QA row, or ask the user and record "
+                           f"the answer with `lat.py ledger qa-waive {row['id']} --decision '<ID> r<N>'` "
+                           '(one question may cover several rows if it names each ticket)'
+                           for row in rows if row['qa_counts']['fail']))
+        result['basis'] += [f'ships with {qa_gap_text(row)}' for row in rows if not row['qa_counts']['fail']]
     merged = resolve_version(top, commit) if action == 'merge' and commit else None
     if action == 'merge' and not merged:
         ask('condition', 'Give --commit with a resolvable version to merge',
@@ -1296,7 +1316,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         # The version asked about: an explicit --commit, else what the check resolved (HEAD).
         asked = (resolve_version(top, commit) or commit) if commit else None
         key = ' '.join(filter(None, (action, branch, asked or merged or version)))
-        route(result, top, session, key, attempt)
+        route(result, top, session, key, attempt, cannot_fix)
     return result
 
 
@@ -1304,7 +1324,7 @@ def send_back_path(top, session):
     return shared_lat_dir(top) / 'v2/preauth-send-backs' / f'{session}.json'
 
 
-def route(result, top, session, key, attempt):
+def route(result, top, session, key, attempt, cannot_fix=None):
     """Send-backs of one action, branch and version in this session: an attempt with a reason
     the agent can fix adds one, an allow clears them. Past SEND_BACK_LIMIT, or when the count
     cannot be read or kept, the result is escalated: `fix` becomes `escalate`, a mixed ask
@@ -1317,13 +1337,16 @@ def route(result, top, session, key, attempt):
     try:
         if attempt:
             with locked(path.with_name(path.name + '.lock')):
-                entry = bump(path, key, result['verdict'] != 'allow')
+                entry = bump(path, key, result['verdict'] != 'allow', cannot_fix)
         else:
             entry = read_counts(path).get(key) or dict(count=0)
     except (OSError, ValueError) as error:
         entry, why = None, f'the send-back count cannot be read or kept ({error})'
     else:
         why = f'sent back {entry["count"]} times for {key}'
+        if entry.get('cannot_fix'):
+            result['cannot_fix'] = entry['cannot_fix']
+            why = f'the orchestrator declared that no agent can fix {key} ({entry["cannot_fix"]})'
     if result['verdict'] == 'allow' or (entry and entry['count'] <= SEND_BACK_LIMIT):
         return
     result['escalated'] = why + ('; the orchestrator decides: get it fixed, or ask the user, '
@@ -1344,15 +1367,18 @@ def read_counts(path):
     return counts
 
 
-def bump(path, key, add):
+def bump(path, key, add, cannot_fix=None):
     """Add one send-back for `key` (dating the escalation), or clear it; the caller holds the
-    lock. Returns the entry."""
+    lock. `cannot_fix`, the orchestrator's reason why no agent can settle it, escalates at
+    once and stays in the entry. Returns the entry."""
     original = _current_bytes(path)
     counts = read_counts(path)
     entry = dict(count=0, escalated_at=None)
     if add:
         entry = counts[key] = dict(counts.get(key) or entry)
         entry['count'] += 1
+        if cannot_fix:
+            entry.update(count=max(entry['count'], SEND_BACK_LIMIT + 1), cannot_fix=cannot_fix)
         if entry['count'] > SEND_BACK_LIMIT and not entry.get('escalated_at'):
             entry['escalated_at'] = current_time().isoformat()
     else:
@@ -1513,7 +1539,8 @@ def notify(args, text):
 
 def cmd_check(args):
     result = evaluate(args.action, branch=args.branch, commit=args.commit,
-                      workspace=args.workspace, session=args.session_id, attempt=True)
+                      workspace=args.workspace, session=args.session_id, attempt=True,
+                      cannot_fix=(args.cannot_fix or '').strip() or None)
     if result['verdict'] == 'allow' and args.action in MAIN_CHECKOUT_ACTIONS:
         result['next_steps'] = 'Use lat.py preauth do to notify, execute and record.'
     if args.json:
@@ -1524,6 +1551,10 @@ def cmd_check(args):
             print(line)
         if 'next_steps' in result:
             print('Next steps: ' + result['next_steps'])
+        if args.cannot_fix and result['verdict'] != 'allow' and args.action not in (*ALWAYS_ASK, 'install-host'):
+            line = ' '.join(filter(None, (args.action, args.branch, args.commit)))
+            print('Then ask the user with ' + ask_again(line, workspace=args.workspace,
+                                                        sid=session_of(args)))
     return 0 if result['verdict'] == 'allow' else 1
 
 
@@ -1633,6 +1664,121 @@ def restore(path, original, written):
         path.unlink()
     else:
         write_text_atomic(path, original.decode('utf-8'), expected=written)
+
+
+def reason_keys(reason):
+    """What makes a reason the same one later: the text, but without the clock of an hours window and
+    the counts of a failed QA, and one key per held commit. Stored by `ask`, compared by `do`."""
+    text = ' '.join(reason.split())
+    if found := re.match(r'now \d\d:\d\d is outside (.*)', text):
+        return [f'outside hours {found[1]}']
+    if found := re.match(r'QA row (\d+) for (.+?) ended with \d+ FAIL', text):
+        return [f'qa fail: row {found[1]} of {found[2]}']
+    if found := re.match(r'held commits .*?releases them: (.*)', text):
+        return [f'held {sha}' for sha in re.findall(r'\b[0-9a-f]{12}\b', found[1])]
+    return [text]
+
+
+def open_reasons(action_line, workspace, sid):
+    """For the question card of `merge|push <branch> [commit]` or `deploy-* [commit]`: the action
+    line with its commit pinned to a full SHA, every reason the check holds against it now, fixable
+    or not, and the declared --cannot-fix text."""
+    words = action_line.split() + [None, None]
+    action = words[0]
+    if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
+        return action_line, [], None
+    branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
+    try:
+        top = git(workspace, 'rev-parse', '--show-toplevel')
+        if top:  # a yes to a name that moves would cover commits the user never saw
+            ref = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
+            commit = resolve_version(Path(top), ref) or commit
+        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+    except DO_ERRORS as error:
+        raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
+    return (' '.join(filter(None, (action, branch, commit))),
+            [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'))
+
+
+def read_offer(path):
+    """What `ask --action` stored in the record's header, else None."""
+    try:
+        header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+        letter, label = re.search(r'^- confirm-option: ([A-Z]) (.*)$', header, re.M).groups()
+        return dict(letter=letter, label=label.strip(),
+                    reasons=set(json.loads(re.search(r'^- action-reasons: (.*)$', header, re.M)[1])),
+                    revision=re.search(r'^- offer-revision: (r\d+)$', header, re.M)[1],
+                    version=re.search(r'^- version: (r\d+)$', header, re.M)[1])
+    except (OSError, UnicodeDecodeError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def plain_option(text):
+    """An option label or an answer without what varies between how they are written."""
+    return ' '.join(re.sub(r'（建議）|\(建議\)', '', text).split()).rstrip('。. ')
+
+
+def require_yes(path, offer):
+    """Refuse unless the latest answer is to the offered revision and is the option that means yes,
+    and nothing else. Returns the note that came with it, or ''."""
+    letter, label = offer['letter'], plain_option(offer['label'])
+    lines = sections(path.read_text(encoding='utf-8'), '答覆')[-1]
+    revision = re.match(r'## 答覆（(r\d+)，', lines[0])
+    if offer['version'] != offer['revision'] or not revision or revision[1] != offer['revision']:
+        raise Refused(f'{path.stem} offered its reasons and yes option at revision {offer["revision"]}; the '
+                      'question or its answer is at another revision. Ask again')
+
+    def item(prefix):
+        for at, line in enumerate(lines):
+            if line.startswith(prefix):
+                value = [line.removeprefix(prefix)]
+                for more in lines[at + 1:]:
+                    if not more.startswith('  '):
+                        break
+                    value.append(more[2:])
+                return '\n'.join(value)
+        return ''
+
+    answer = item('- 答覆：')
+    yes = rf'(?:(?:選\s*)?(?i:{letter})(?:\s*[.、，,：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
+    if not re.fullmatch(yes, plain_option(answer)):
+        raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
+                      f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
+    return item('- 備註：').strip()
+
+
+def repo_flags(workspace, controller):
+    return ''.join(f' {flag} {shlex.quote(str(value))}' for flag, value in
+                   (('--workspace', workspace), ('--controller-workspace', controller)) if value)
+
+
+def lat_command():
+    return f"uv run --no-project python {shlex.quote(str(Path(__file__).with_name('lat.py').resolve()))}"
+
+
+def declare_command(action, branch, commit, workspace=None):
+    return (f'`{lat_command()} preauth check --action {action}'
+            + (f' --branch {shlex.quote(branch)}' if branch else '')
+            + (f' --commit {shlex.quote(commit)}' if commit else '')
+            + f" --cannot-fix 'WHY'{repo_flags(workspace, None)}`")
+
+
+def approved_do_command(action_line, key, workspace=None, controller=None):
+    words = action_line.split()
+    flags = ['--action', words[0], *(['--branch', words[1]] if words[0] in BRANCH_ACTIONS else []),
+             '--commit', words[-1]]
+    return (f'`{lat_command()} preauth do {shlex.join(flags)} --question {key}'
+            f'{repo_flags(workspace, controller)} -- <command>`')
+
+
+def ask_again(action_line, *, workspace=None, controller=None, client=None, sid=None):
+    """The whole `ask` command for an exception on this action, for the client of this session."""
+    from lat_session import CLIENTS
+    client = client or next((name for name, key in CLIENTS.items() if os.environ.get(key) == sid), None) or next(
+        (name for name, key in CLIENTS.items() if os.environ.get(key)), 'codex')
+    return (f"`{lat_command()} ask --client {client} --category other --subject none --action "
+            f"{shlex.quote(action_line)} --confirm-option <LETTER>{repo_flags(workspace, controller)}` "
+            'with the card on stdin')
 
 
 def decision_path(top, record, decision):
@@ -2010,9 +2156,11 @@ def answered_after(path, moment):
     `moment`, an ISO time; False without a moment or a readable time."""
     try:
         since = datetime.fromisoformat(moment)
-        times = [datetime.fromisoformat(found) for found in re.findall(
-            r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)]
-        return bool(times) and max(times) >= since
+        headings = re.findall(r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)
+        # A heading in whole seconds cannot tell the order within one: compare it at that precision.
+        # The yes still has to be to a card that showed every reason.
+        return any(datetime.fromisoformat(found) >= (since if '.' in found else since.replace(microsecond=0))
+                   for found in headings)
     except (TypeError, ValueError, OSError):
         return False
 
@@ -2175,31 +2323,70 @@ def cmd_do(args):
 
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
+    target = ' '.join(filter(None, (action, args.branch, args.commit)))
+    where = dict(workspace=args.workspace, controller=args.controller_workspace, sid=sid)
+
+    def again():
+        return ask_again(target, **where)
+
+    def declare():
+        return declare_command(action, args.branch, args.commit, args.workspace)
+
+    if args.question:
+        path = decision_path(top, record, args.question)
+        offer = read_offer(path)
+        try:
+            named = read_decision_action(path)
+        except (OSError, UnicodeDecodeError):
+            named = None
+        given = resolve_version(repo_top(args.workspace), args.commit) or args.commit
+        if (offer or named) and not asks_about(path, action, args.branch, given):
+            asked = ' '.join(filter(None, named or ()))
+            raise Refused(f'{args.question} asks about `{asked}`, not `{target}`, so its answer does not cover '
+                          f'this. Ask again with {again()}')
     if args.question and any(result['reason_fixes']) and not (answered_after(
-            decision_path(top, record, args.question), result.get('escalated_at'))
-            and asks_about(decision_path(top, record, args.question), action, args.branch,
-                           args.commit)):
+            path, result.get('escalated_at'))
+            and asks_about(path, action, args.branch, given)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
                       f'command runs: {verdict_line(result)}. An answer waives them only after '
-                      f'{SEND_BACK_LIMIT} send-backs escalate. ' + ' '.join(check_lines(result)))
+                      'the user was shown every reason. If no agent can fix one (a row wrongly marked '
+                      '--tiny is fixed with `lat.py ledger leave-tiny ROW --reason WHY`), or the user '
+                      f'already agreed to an exception, run {declare()}, ask again with {again()} and '
+                      'run this command with that question. ' + ' '.join(check_lines(result)))
     if args.question:
+        if not offer:  # without the yes option the tool cannot tell a yes from a no
+            require_human_answer(top, record, args.question)
+            raise Refused(f'{args.question} was made before questions listed the reasons and named the option '
+                          f'that means yes, so it approves nothing. Ask again with {again()}')
+        if (unseen := [reason for reason in result['reasons']
+                                 if set(reason_keys(reason)) - offer['reasons']]):
+            raise Refused(f'these reasons were not shown on {args.question}: {"; ".join(unseen)}. Ask again '
+                          f'with {again()}')
         require_human_answer(top, record, args.question)
+        if note := require_yes(path, offer):
+            if not args.note_read:
+                raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a condition. '
+                              "Meet it, then run the same command with --note-read '<how the note was met>'")
+            entry.update(note=note, note_read=args.note_read)
         entry.update(kind='manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
     elif result['verdict'] == 'fix':
         raise Refused(f'check sent {action} back to the agent, so the command was not run: '
                       f'{verdict_line(result)}. Fix each reason, then check again; do not ask '
-                      'the user. ' + ' '.join(check_lines(result)))
-    elif result['verdict'] == 'escalate':
-        raise Refused(f'{action} was not run: {verdict_line(result)}. Get it fixed, or ask the '
-                      'user and add --question <ID> after their answer. '
+                      'the user. ' + ('' if action == 'install-host' else f'If no agent can fix one, run {declare()}. ')
                       + ' '.join(check_lines(result)))
+    elif result['verdict'] == 'escalate':
+        way = INSTALL_HOST_WAY if action == 'install-host' else (
+            f'Get it fixed, or ask the user and add --question <ID> after their answer; ask with {again()}.')
+        raise Refused(f'{action} was not run: {verdict_line(result)}. {way} ' + ' '.join(check_lines(result)))
     else:
         step = ('Resolve the install conditions first' if action == 'install-host'
-                else 'After human approval add --question <ID>')
+                else f'After human approval add --question <ID>; ask with {again()}')
+        if any(result['reason_fixes']) and action != 'install-host':
+            step += f'. If no agent can fix an agent reason, first run {declare()}'
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
     if repo:
@@ -2224,7 +2411,7 @@ def cmd_do(args):
     if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
         raise refusal  # Another controller may have switched branches while the check ran.
     # A merge runs where its branch was checked: --workspace, else the current folder.
-    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit),
+    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit, words=command),
                         cwd=args.workspace if action == 'merge' else None)
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []
@@ -2466,6 +2653,17 @@ def controller_push_problems(top, refs, remote):
             continue  # a deletion sends no commit
         head = f'session {session} is an active LAT controller of this repo'
         if not remote_ref.startswith('refs/heads/'):
+            tag = remote_ref.removeprefix('refs/tags/')
+            named = marker.get('action') == 'push' and any(
+                word in (tag, remote_ref) or word.endswith((':' + tag, ':' + remote_ref))
+                for word in marker.get('words') or [])
+            if remote_ref.startswith('refs/tags/') and not named:
+                # `--tags` sends every local tag, approved or not (retro B16: dev tags published).
+                problems.append(
+                    f'{head} and tag `{tag}` is not named in a `do --action push` command. Push each '
+                    f'tag by name: `preauth do --action push --branch <branch> --commit <commit> '
+                    f'[--question <decision ID>] -- git push {remote} <branch> {tag}`')
+                continue
             unchecked = unchecked_commits(top, local, marker)
             if unchecked:
                 problems.append(
@@ -2543,7 +2741,9 @@ def recheck(path, workspace, sid, sent):
         action, branch, commit = found
         if action in BRANCH_ACTIONS and not branch:
             return f'- action: {action} <分支> [版本]', None
-        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+        elsewhere = re.search(r'^- action-workspace: (.+)$', Path(path).read_text().split('\n## ', 1)[0], re.M)
+        result = evaluate(action, branch=branch, commit=commit,
+                          workspace=elsewhere[1] if elsewhere else workspace, session=sid)
     except DO_ERRORS as error:
         return None, f'LAT 預先授權重查失敗：{error}'
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
@@ -2582,6 +2782,9 @@ def register(subparsers):
     sub.add_argument('--branch', help='target branch (merge, push)')
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--json', action='store_true')
+    sub.add_argument('--cannot-fix', metavar='WHY',
+                     help='no agent can fix the reasons, or the user agreed to an exception: escalate now, '
+                          'so that a question with this action shows the user every reason')
     commands.add_parser('show', parents=[common],
                         help='effective settings and where each value came from')
     sub = commands.add_parser('grant', parents=[common],
@@ -2614,6 +2817,7 @@ def register(subparsers):
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--branch', help='target branch for merge or push')
     sub.add_argument('--question', help='ID of a human approval decision')
+    sub.add_argument('--note-read', help='how the note on the yes answer was met')
     sub.add_argument('--source', help="bug-intake, appearance-intake: where the user's own "
                                       'message is')
     sub.add_argument('--issue', help='bug-intake, appearance-intake: the tracker issue opened')

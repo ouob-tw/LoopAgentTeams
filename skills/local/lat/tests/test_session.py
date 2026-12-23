@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,28 @@ class Session(unittest.TestCase):
                 self.assertEqual(list((self.home / '.lat/decisions').glob('D*.md')), [])
                 self.assertEqual(list((self.home / '.lat/questions').glob('*.md')), [])
                 self.assertEqual(list((self.home / 'lat/reports').glob('*.jsonl')), [])
+
+    def test_english_reply_is_sent_back_once(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        english = 'Gate passed. Now writing the retry brief and checking the implementer results.\n\nDONE: 已合併'
+        held = json.loads(self.stop(english))
+        self.assertEqual(held.get('decision'), 'block')
+        self.assertIn('Traditional Chinese', held['reason'])
+        # A second Stop of the same turn passes, so the check can never loop.
+        again = json.dumps(dict(hook_event_name='Stop', session_id='session1', cwd=str(self.home),
+                                last_assistant_message=english, stop_hook_active=True))
+        self.assertEqual(self.cli('hook', '--client', 'codex', data=again), '')
+        for english in ('Fine. Continue waiting.\n\nNO REPLY: 等待實作者回報',
+                        'The gate passed and the retry brief is out; the implementer has not replied to the '
+                        'second request.\n\nNO REPLY: 等待實作者回報第二次請求的結果，預計三十分鐘後再檢查一次進度'):
+            with self.subTest(english=english):
+                self.assertEqual(json.loads(self.stop(english)).get('decision'), 'block')
+        for chinese in ('閘門通過，接著寫重試說明並核對實作者的結果。\n\nDONE: 已合併',
+                        '已把 `lat_session.py` 的 stop_reason 改好，測試在 skills/local/lat/tests 通過。\n\nDONE: 已合併',
+                        '三個測試都通過：test_close_uses_tracker、test_stop_hook、test_english_reply-case。\n\nDONE: 已合併',
+                        'DONE: merged and pushed'):
+            with self.subTest(chinese=chinese):
+                self.assertEqual(self.stop(chinese), '')
 
     def test_activation_and_deactivation(self):
         self.assertEqual(self.stop('hello'), '')
@@ -520,6 +544,8 @@ cat body
         cmd = 'gh issue close 5 -c "per D1 r1"'
         self.assertEqual(close(cmd).returncode, 2)
         answer.write_text('- status: answered\n- version: r1\n## 答覆\n- 答覆：A\n- 來源：聊天\n')
+        self.assertEqual(close(cmd).returncode, 2)  # the answer must be about this ticket
+        answer.write_text('- status: answered\n- version: r1\n#5 少一項可以關嗎？\n## 答覆\n- 答覆：A\n- 來源：聊天\n')
         self.assertEqual(close(cmd).returncode, 0)
         self.assertEqual(close(cmd.replace('r1', 'r2')).returncode, 2)
         self.assertEqual(close('gh issue close 5\n' + cmd).returncode, 2)
@@ -559,6 +585,89 @@ cat body
         self.assertIsNone(reminder())
         subprocess.run([*git, 'switch', '-q', 'fix/other'], check=True)
         self.assertIn('on `fix/other`', reminder())
+
+    def test_direct_merge_into_the_integration_branch_is_refused(self):
+        # A refused merge check was followed by `; git merge`, which moved dev anyway.
+        git = ['git', '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-C', str(self.home)]
+        subprocess.run([*git, 'init', '-q', '-b', 'dev'], check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        subprocess.run([*git, 'branch', 'fix/1'], check=True)
+        subprocess.run([*git, 'branch', 'fix/2'], check=True)
+        subprocess.run([*git, 'worktree', 'add', '-q', str(self.home / 'wt'), 'fix/1'], check=True)
+        (self.home / '.lat').mkdir(exist_ok=True)
+        (self.home / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.cli('activate')
+
+        def merge(command, cwd=self.home):
+            data = dict(hook_event_name='PreToolUse', session_id='session1', cwd=str(cwd),
+                        tool_name='Bash', tool_input=dict(command=command))
+            return subprocess.run([sys.executable, CLI, 'session', 'hook'], cwd=self.home, env=self.env,
+                                  text=True, input=json.dumps(data), capture_output=True)
+        do = 'uv run --no-project python lat.py preauth do --action merge --branch dev --commit abc -- git merge fix/1'
+        other = self.home.parent / (self.home.name + '-other')  # an unrelated repository, also on dev
+        subprocess.run(['git', 'init', '-q', '-b', 'dev', str(other)], check=True)
+        self.addCleanup(shutil.rmtree, other, True)
+        for command in ('git merge fix/1', f'{do} | tail -3; git merge --ff-only fix/1',
+                        'GIT_EDITOR=true git merge fix/1',
+                        f'git -C {self.home} merge fix/1', f'cd {self.home} && git merge fix/1'):
+            result = merge(command, cwd='/' if str(self.home) in command and ';' not in command else self.home)
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn('preauth do --action merge --branch dev --commit <commit being merged> -- git ',
+                          result.stderr)
+            self.assertIn(' fix/1\n', result.stderr)
+            self.assertIn("preauth check --action merge --branch dev --commit <commit> --cannot-fix '<why>'", result.stderr)
+            self.assertIn("--action 'merge dev <commit>' --confirm-option <LETTER>` with the card on stdin, and add --question <decision ID> to the first command", result.stderr)
+        # `~` and `$HOME` name the folder the shell would expand them to (self.home is HOME here).
+        for command in ('cd ~ && git merge fix/1', 'git -C ~ merge fix/1', 'cd "$HOME" && git merge fix/1',
+                        'git -C "${HOME}" merge fix/1'):
+            self.assertEqual(merge(command, cwd='/').returncode, 2, command)
+        printed = merge('git -C ~ merge fix/1', cwd='/').stderr
+        self.assertIn(f'-- git -C {shlex.quote(str(self.home))} merge fix/1\n', printed)
+        for command in ('git merge fix/1 2>&1 | tail -3', 'git merge fix/1 2> err.log', 'git merge fix/1 >log 2>&1'):
+            result = merge(command)
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn('-- git merge fix/1\n', result.stderr, command)
+        # The branch read before the line runs is not the one a later merge sees.
+        for command, cwd in (('git switch fix/2; git merge dev', self.home),
+                             ('git checkout -q fix/2 && git merge dev', self.home),
+                             ('git switch -c new && git merge fix/1', self.home),
+                             (f'cd {self.home / "wt"} && git switch dev && git merge fix/1', self.home)):
+            result = merge(command, cwd)
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn('two separate commands', result.stderr, command)
+            self.assertNotIn('preauth do', result.stderr, command)
+        for command, cwd in (('git checkout -- file && git merge dev', self.home / 'wt'),
+                             ('git checkout -q fix/2 && git merge fix/1', self.home / 'wt')):
+            self.assertEqual(merge(command, cwd).returncode, 0, command)
+        # Other places a merge hides; a subshell's `cd` ends with it.
+        for command in ('timeout 60 git merge fix/1', 'timeout -k 5 60s git merge fix/1', 'env A=1 git merge fix/1',
+                        'if git merge fix/1; then echo ok; fi', 'nohup nice -n 5 git merge fix/1',
+                        'git --git-dir .git --work-tree . merge fix/1',
+                        f'(cd {self.home / "wt"} && git status); git merge fix/1', 'bash <<EOF\ngit merge fix/1\nEOF'):
+            self.assertEqual(merge(command).returncode, 2, command)
+        self.assertEqual(merge(f'(cd {self.home} && git merge fix/1)', '/').returncode, 2)
+        # Text that only mentions a merge.
+        for command in ("cat > x.md <<'EOF'\ngit merge fix/1\nEOF", "cat <<EOF > x.md\nit's:\ngit merge fix/1\nEOF",
+                        'git commit -m "note\ngit merge fix/1"'):
+            self.assertEqual(merge(command).returncode, 0, command)
+        # Catching up with the branch's own upstream brings nothing unchecked; anything else still does.
+        for args in (('remote', 'add', 'origin', str(other)), ('update-ref', 'refs/remotes/origin/dev', 'HEAD'),
+                     ('update-ref', 'refs/remotes/origin/topic', 'HEAD')):
+            subprocess.run([*git, *args], check=True)
+        self.assertIn('git branch -u origin/dev dev', merge('git merge --ff-only origin/dev').stderr)
+        self.assertNotIn('git branch -u', merge('git merge --ff-only origin/topic').stderr)
+        subprocess.run([*git, 'branch', '-q', '-u', 'origin/dev', 'dev'], check=True)
+        for command in ('git merge --ff-only origin/dev', 'git fetch -q; git merge --ff-only -q @{u}',
+                        'git merge --ff-only'):
+            self.assertEqual(merge(command).returncode, 0, command)
+        for command in ('git merge origin/dev', 'git merge --ff-only origin/topic', 'git merge --ff-only fix/1',
+                        'git merge --ff-only origin/dev fix/1'):
+            self.assertEqual(merge(command).returncode, 2, command)
+        for command, cwd in ((do, self.home), ('git merge --abort', self.home), ('git merge dev', self.home / 'wt'),
+                             (f'git -C {other} merge topic', self.home),
+                             ('git log --merges', self.home), ('hcom send @x -- "then git merge fix/1"', self.home),
+                             (f'cd {self.home / "wt"} && git merge dev', self.home)):
+            self.assertEqual(merge(command, cwd).returncode, 0, command)
 
     def test_resume_compact_and_running_monitor(self):
         import fcntl

@@ -77,7 +77,7 @@ uv run --script <skill>/scripts/vm.py
    - 掛載只用 `~/vm/<機器>/` 底下的路徑（可寫 `$HOME/vm/<機器>/…`）；
    - 連線埠只綁本機並用要登記的埠，例如 `-p 127.0.0.1:8100:8006`；
    - `--memory` 與 `--memory-swap` 都等於要登記的記憶體，例如 `--memory 16g --memory-swap 16g`；
-   - 核心用 `--cpuset-cpus` 固定，選**不和其他已登記機器重疊**的核心（先 `docker inspect` 看各機器的 `CpusetCpus`，也避開其他固定用途的容器）；
+   - 核心用 `--cpuset-cpus` 固定，選**不和其他已登記機器重疊**的核心（先用 `docker inspect --format '{{.HostConfig.CpusetCpus}}' 容器名稱` 看各機器用了哪些核心，也避開其他固定用途的容器）；
    - 密碼不寫進去：用 `--env-file` 指向 `~/vm/ssh/` 既有的密碼檔。`$(cat …)` 這類寫法會被拒絕。
 2. `vm add <機器> --container <容器名> --memory-gb <G> --disk-gb <G> --port web=<埠> --port ssh=<埠> [--port rdp=<埠>] --ssh-host <ssh 名稱> --purpose "<用途>" --create-file <檔案> [--kind windows|macos]`。`--disk-gb` 是這台的硬碟上限（dockur/windows 指令裡有 `DISK_SIZE` 時要一致）；機器種類預設從映像判斷（dockurr/windows → windows，Docker-OSX → macos），看不出來就用 `--kind`（只能用 `rules` 裡有的種類；新種類例如 Linux 要請使用者先在 `rules` 加上它的最低／最高資源）。Windows 的指令一定要寫 `-e DISK_SIZE=<G>G`（或放在 env 檔），沒寫時 dockur/windows 用 64G。macOS 的指令要用 `IMAGE_PATH=<容器內路徑>`（`-e` 或 env 檔） 指向掛載資料夾裡的磁碟映像，vm 讀它的實際大小（照 `IMAGE_FORMAT`：沒設時 qcow2，讀檔頭的容量；`raw` 讀檔案大小；其他格式讀不出來）檢查最高值與主機剩餘硬碟，`--disk-gb` 要等於它；映像找不到或讀不了時只有使用者本人用 `--human` 能登記。vm 檢查這段指令，把設定寫進 `~/vm/machines.yaml`，產生 `~/vm/<機器>/create.sh`，並把容器名稱加進 Docker 清理工具的保留清單（`~/.config/docker-clean/containers.yaml`）。你成為借用者。指令有 vm 不認得的參數或不合上面規則時，vm add 拒絕並說明原因。
    - **資源規則**：每種機器的最低與最高資源寫在 `machines.yaml` 的 `rules` 段落（核心數、記憶體、硬碟上限），預設 Windows 最低 10G 記憶體／60G 硬碟、macOS 最低 8G／50G、Android 最低 4G／15G；Windows、macOS 最高 8 核心／32G／150G，Android 最高 4 核心／12G／50G。低於最低一律拒絕；超過最高只有使用者本人用 `--human` 登記時可以。拒絕訊息寫明是哪一項。核心數取 `--cpuset-cpus` 的核心數（沒有就用 `--cpus`），兩個都沒有就拒絕。

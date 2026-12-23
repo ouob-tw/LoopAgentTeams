@@ -42,6 +42,7 @@ Gate commands are `suite-gate.py` subcommands.
 | Before pushing main or a tag | `run --registered --purpose release`; the pre-push hook requires full-suite passes. |
 | A full suite is truly needed | `run --reason "<why>" -- <command>`. |
 | Investigating | `status --json`; for a pass marked rerun-only, inspect the first failure. |
+| A wait on a suite expired | `status` shows each running suite's `last output … ago`. Wait again only if that is shorter than the suite's longest quiet step; otherwise have its owner diagnose it. |
 | Background timer | `background --repo <project>`. |
 | Cleanup ticket | Follow the steps in the ticket; `suite-gate.py status --json \| cleanup.py` lists what is due. |
 

@@ -1,7 +1,10 @@
 """The secret-file rule: commands and Claude tools that would print .env, .env.* or .keys/
 content are blocked; name-only checks, templates and loading without printing pass.
 Every file here is a fake in a temp folder."""
+import collections
 import os
+import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -53,6 +56,45 @@ class SecretReadTests(HookCase):
         self.assert_blocked(result, 'reads the secret file')
         self.assertIn(str(guard.LOADER), result.stderr)
         self.assertNotIn(FAKE, result.stderr + result.stdout)
+
+    def test_every_command_a_refusal_prints_is_allowed(self):
+        # A refused agent copies the command from the message (ouob-tw/LoopAgentTeams-work#1033).
+        (self.tmp / 'check.py').write_text('print(1)\n')
+        values = dict(loader=guard.LOADER_COMMAND, loader_sh=shlex.quote(str(guard.LOADER_SH)), path='.env',
+                      cores=1, last=0, quota=100, limit='40G', verb='devices', target='', avd='pixel',
+                      root=str(self.tmp), flag='-L', host='h', name='NAME', container='c', machine='m')
+        holes = {'<seconds>': '600', '<test command>': 'pytest', '<command>': 'true', '<PID>': '123',
+                 '<phone serial>': 'SER'}
+        whole = {'test -f': 'test -f .env', 'ls': 'ls .env', 'stat': 'stat .env',
+                 'grep -l': 'grep -l KEY .env', 'cp F F.bak': 'cp .env .env.bak',
+                 'uv run --no-project python SCRIPT': 'uv run --no-project python check.py'}
+        programs = {'command', 'find', 'taskset', 'systemd-run', 'pgrep', 'kill', 'vm', 'docker', 'uv',
+                    'ssh', 'pd', 'test', 'ls', 'stat', 'grep', 'cp', 'avdmanager', 'adb', '.'}
+
+        def texts(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, tuple):
+                for item in value:
+                    yield from texts(item)
+
+        commands = set()
+        for name, value in vars(guard).items():
+            if not (name.isupper() and re.search('MESSAGE|USAGE|HINTS|NOTE|FILTER|UNGUARDED', name)):
+                continue
+            for text in texts(value):
+                for command in re.findall(r'`([^`]+)`', text.format_map(collections.defaultdict(str, values))):
+                    command = whole.get(command, command)
+                    for hole, word in holes.items():
+                        command = command.replace(hole, word)
+                    command = re.sub(r'<[^<>]*>', 'x', re.sub(r' \[[^]]*\]', '', command))
+                    if command.split()[0] in programs:
+                        commands.add(command)
+        self.assertGreater(len(commands), 30)
+        self.assertEqual(sum(c.startswith('docker inspect') for c in commands), 2)
+        for command in sorted(commands):
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
 
     def test_each_reader_is_blocked_on_each_secret_file(self):
         for target in TARGETS:
@@ -261,6 +303,43 @@ class SecretDumpTests(HookCase):
                         f"{loader} --file .env KEY -- bash -c 'echo $KEY'"]:
             with self.subTest(command):
                 self.assert_blocked(self.bash(command), 'loads secrets into a shell')
+
+    def test_sourcing_a_file_the_shell_would_run_is_blocked(self):
+        for unsafe in (f'URL=https://h/x?a=1&b={FAKE}', f'PASS={FAKE} with space', f'K=$({FAKE})',
+                       f'K={FAKE};next', f'export K="{FAKE}$x"'):
+            with self.subTest(unsafe):
+                (self.tmp / '.env').write_text(f'# comment\nOK=1\n{unsafe}\n')
+                for command in ('set -a; . ./.env; set +a; curl -s "$URL"', 'source .env'):
+                    result = self.bash(command)
+                    self.assert_blocked(result, '1 line(s) of')
+                    self.assertIn('load-env.py', result.stderr)
+                    self.assertNotIn(FAKE, result.stderr)
+        for safe in (f'K={FAKE}', f"K='{FAKE} & more'", f'export K="{FAKE} two"', f'K={FAKE}  # note', 'K=',
+                     f'URL=postgres://u:{FAKE}@h:5432/db?sslmode=require', f'P={FAKE}!b*c~d#e', f'K="{FAKE}!b"'):
+            with self.subTest(safe):
+                (self.tmp / '.env').write_text(f'\n# c\n{safe}\n')
+                self.assert_allowed(self.bash('set -a; . ./.env; set +a; uv run app.py'))
+
+    def test_container_environment_dumps_are_blocked(self):
+        for command in ('docker inspect redis', 'docker container inspect redis', 'sudo docker inspect a b',
+                        "docker inspect --format '{{json .Config}}' redis", "docker inspect -f '{{.Config.Env}}' redis",
+                        "docker inspect redis | sed 's/PASSWORD=.*/PASSWORD=x/'", 'docker exec redis env',
+                        "docker inspect -f '{{.Config}}' redis", 'docker inspect --format json redis',
+                        "docker inspect -f '{{.}}' redis", "docker inspect -f '{{json .}}' redis",
+                        'docker --context lab inspect redis', 'docker compose -f a.yml exec app env',
+                        'docker exec -it -e A=1 redis printenv', 'docker compose exec -T app env'):
+            with self.subTest(command):
+                result = self.bash(command)
+                self.assert_blocked(result, 'container environments hold passwords')
+                self.assertIn("docker inspect --format '{{.State.Status}} {{.Config.Image}}' NAME", result.stderr)
+        for command in ("docker inspect --format '{{.State.Status}}' redis", 'docker exec redis printenv HOME',
+                        "docker inspect -f '{{json .NetworkSettings.Ports}}' redis", 'docker ps', 'docker logs redis',
+                        'docker exec redis env A=1 ./run.sh', 'docker exec redis redis-cli ping',
+                        'docker image inspect nginx', 'docker network inspect bridge',
+                        "docker inspect -f '{{.Config.Image}} {{.State.Health.Status}}' redis",
+                        'echo "docker inspect redis"'):
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
 
     def test_loading_without_printing_passes(self):
         loader = f'uv run --no-project python {guard.LOADER}'

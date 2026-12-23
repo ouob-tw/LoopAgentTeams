@@ -293,6 +293,33 @@ class Questions(unittest.TestCase):
         self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '11', card=long_page)
         self.assertIn('另外請保留備份', ask.sections(self.stored_card('D3'))[3])
 
+    def test_terminal_on_stdin_is_refused_at_once_instead_of_waiting(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+            def read(self, *args):
+                raise AssertionError('ask waited for typing')
+        with patch('sys.stdin', Terminal()), self.assertRaisesRegex(ValueError, "<<'EOF' on the last line"):
+            ns = self.parser.parse_args(['ask', '--subject', 'none', '--category', 'spend', '--free-text'])
+            ns.func(ns)
+
+    def test_input_that_stays_open_and_empty_is_refused_after_a_short_wait(self):
+        flags = ['ask', '--subject', 'none', '--category', 'spend', '--free-text']
+        read, write = os.pipe()  # what an agent's shell gives a command without a heredoc
+        self.addCleanup(os.close, write)
+        with open(read) as stream, patch('sys.stdin', stream), patch.object(ask, 'CARD_WAIT', 0.2), \
+                self.assertRaisesRegex(ValueError, "<<'EOF' on the last line"):
+            ns = self.parser.parse_args(flags)
+            ns.func(ns)
+        read, write = os.pipe()
+        os.write(write, '## Pick\n\nfree text'.encode())
+        os.close(write)
+        with open(read) as stream, patch('sys.stdin', stream), contextlib.redirect_stdout(io.StringIO()):
+            ns = self.parser.parse_args(flags)
+            ns.func(ns)
+        self.assertEqual(len(questions.parse_questions(self.panel.read_text())), 1)
+
     def test_card_shaped_stdin_is_refused_with_the_fix(self):
         card = ('## 確認 #10「匯入」照這張票做？\n\n- A. 照票做（建議）\n- B. 要調整\n\n'
                 '【詳細資訊】\n## 驗收條件\n- [ ] 改名\n【詳細資訊結束】')
@@ -474,7 +501,8 @@ class Questions(unittest.TestCase):
 
     def test_direct_ticket_cannot_authorize_an_action(self):
         self.votes([self.approval] * 2)
-        with patch('lat_preauth.recheck', return_value=(None, None)):
+        with patch('lat_preauth.recheck', return_value=(None, None)), \
+                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)):
             result = self.cli(*self.direct_args, '--authority', self.direct_source,
                               '--action', 'merge dev abcdef123', card=self.direct_card)
         self.assertIn('DECIDE:', result)
