@@ -123,14 +123,21 @@ ALWAYS_ASK = {'change-acceptance': 'changing or cutting confirmed acceptance cri
               'spend': 'spending money or account quota',
               'delete-user-data': "deleting the user's data or shredding it",
               'new-ticket': 'opening new tickets that widen the work'}
-# Each ask reason's kind. Only allow-false and condition leave nothing for an advisor to
-# settle: a layer said no, or a condition the tool enforces does not hold.
+# Each ask reason's kind. ADVISOR_KINDS says which of them two advisors may answer for.
 REASON_KINDS = {'allow-false': 'a layer sets allow=false',
+                'branch-list': 'the branch is not in actions.*.branches',
+                'rollback': 'the commit is an earlier production version',
                 'condition': 'a condition the tool enforces does not hold',
                 'unset': 'no layer sets allow or branches',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
-USER_ONLY_KINDS = ('allow-false', 'condition')
+USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback')
+# What two advisors may answer for (#1046): a permission no layer gave, a branch the list does not
+# name, and for production a redeploy of a deployed commit, also under allow=false. A condition is a
+# gate, so it stays with the user. So does anything that releases.
+ADVISOR_KINDS = ('unset', 'branch-list', 'rollback')
+RELEASE_BRANCHES = ('main', 'master')
+ADVISOR_STATUSES = ('advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided')
 # Each reason also carries a fix (reason_fixes) when the agent can settle it alone; a reason
 # without one needs the user. When every reason has a fix the verdict is `fix`: the check sends
 # the action back to the agent instead of asking the user. Each `check` or `do` that sends the
@@ -176,6 +183,7 @@ SETTLEABLE_WORDS = ('change-acceptance', 'new-ticket', 'scope-expansion')
 DECISION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 GRANT_KEYS = ('allow', 'branches')
 REPORT_GROUPS = ((('auto',), '依預先授權自動執行'), (('manual',), '人工核准（合併、推送、部署）'),
+                 (('advisor',), '參謀代決（合併、推送、部署）'),
                  (('bug-intake', 'appearance-intake'), '免確認開工'), (('grant', 'board'), '設定寫入'))
 HOURS = re.compile(r'((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)')
 BOARD_WRITES = 'preauth-writes.jsonl'
@@ -450,7 +458,7 @@ def describe(key, value, name, source, path):
     return f'{key}={json.dumps(value, ensure_ascii=False)} from {origin(name, source)} [{path}]'
 
 
-def main_checkout_problems(top, branch):
+def main_checkout_problems(top, branch, redeploy=False):
     """Deploy and install run only in the main checkout at the integration branch's tip.
     Each problem is a (kind, reason) pair; the kinds are REASON_KINDS."""
     if top is None:
@@ -467,6 +475,9 @@ def main_checkout_problems(top, branch):
     tip = git(top, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}')
     if tip is None:
         reasons.append(('condition', f'integration branch `{branch}` does not exist'))
+    elif head != tip and redeploy:
+        reasons.append(('rollback', f'HEAD is an earlier production version, not the tip of `{branch}`; '
+                                    'redeploying it is a rollback'))
     elif head != tip:
         reasons.append(('condition', f'HEAD is not the tip of integration branch `{branch}`',
                         f'check out the tip of `{branch}` in the main checkout, then check '
@@ -1197,7 +1208,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         elif branches is None:
             ask('unset', f'no layer sets {label}.branches')
         elif branch not in branches[0]:
-            ask('condition', f'branch `{branch}` is not in {label}.branches '
+            ask('branch-list', f'branch `{branch}` is not in {label}.branches '
                              f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
         else:
             result['basis'].append(describe('branches', *branches, label))
@@ -1205,7 +1216,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     version = None
     if action in MAIN_CHECKOUT_ACTIONS:
         found = integration_branch(ledger, layers)
-        ask_each(main_checkout_problems(top, found and found[0]))
+        redeploy = action == 'deploy-prod' and deployed_to_production(
+            top, git(top, 'rev-parse', 'HEAD'), deploy_target(effective))
+        ask_each(main_checkout_problems(top, found and found[0], redeploy))
         if found:
             result['basis'].append(f'integration branch `{found[0]}` from {found[1]}')
         version = resolve_version(top, 'HEAD')
@@ -1698,6 +1711,180 @@ def open_reasons(action_line, workspace, sid):
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
     return (' '.join(filter(None, (action, branch, commit))),
             [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'))
+
+
+def deployed_to_production(top, commit, target):
+    """Whether the project's deploy history has a successful full production deploy of `commit` to
+    `target`."""
+    try:
+        entries = read_deploy_history(top)
+    except (OSError, ValueError):
+        return False
+    return any(entry.get('action') == 'deploy-prod' and full_success(entry) and entry.get('target') == target
+               and isinstance(entry.get('commit'), str) and commit and same_commit(entry['commit'], commit)
+               for entry in entries)
+
+
+def branch_name(branch):
+    """A branch without the ref, remote or force spelling around it."""
+    return re.sub(r'^\+?(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?', '', branch or '').casefold()
+
+
+def releases(workspace, branch):
+    """Whether pushing or merging into `branch` releases: main, a configured production branch, or a
+    refspec that may name either."""
+    configured = action_settings(load_layers(workspace)[0], 'deploy-prod').get('branches')
+    return ':' in branch or branch_name(branch) in {
+        *RELEASE_BRANCHES, *map(branch_name, configured[0] if configured else [])}
+
+
+# An answer that plainly refuses, for records made before a question stored its yes option.
+# 不 alone also opens a yes (「不等，做完就上線」), so it needs the act or the end of the sentence.
+REFUSAL = re.compile(r'(?:(?:選\s*)?[A-Z]\s*[.、，,：:)）]?\s*)?(?:(?:先|暫時?)?(?:不要|不用|不併|不合併|不推|不上|'
+                     r'不部署|不裝|不安裝|不做|不發|不同意|不行|不可以|別推|別併|別合併|別上|別部署)|暫緩|否(?![則定])|'
+                     r'取消|拒絕|改天|之後再|不(?=$|[，。,.!！])|no\b|don\'t|do not)', re.I)
+
+
+def answer_line(path, header):
+    """(the latest answer, its time). An answer that is only a letter is read as that option's text."""
+    found = sections(path.read_text(encoding='utf-8'), '答覆') or sections(
+        path.read_text(encoding='utf-8'), '真人答覆')
+    if not found:
+        return '', None
+    lines = found[-1]
+    text = next((line.split('：', 1)[1].strip() for line in lines if re.match(r'- 答覆：', line)), '')
+    options = re.search(r'^- options: (.*)$', header, re.M)
+    if options and re.fullmatch(r'[A-Z]', text):
+        labels = dict(option.strip().partition(' ')[::2] for option in options[1].split(' / '))
+        text = f'{text} {labels.get(text, "")}'
+    stamp = re.search(r'(\d{4}-\d\d-\d\d(?:T[\d:.]+(?:Z|[+-]\d\d:\d\d)?)?)）', lines[0])
+    return text, stamp and stamp[1]
+
+
+def answer_time(stamp, said_no):
+    """A sortable time. One without a zone is Taiwan time; a bare date puts a no last on its day."""
+    if not stamp:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if len(stamp) == 10:
+        stamp += 'T23:59:59' if said_no else 'T00:00:00'
+    moment = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+    return moment if moment.tzinfo else moment.replace(tzinfo=ZoneInfo('Asia/Taipei'))
+
+
+def user_objection(decisions, top, action, branch, commit):
+    """The question that keeps this action with the user, or None. A no, or a question still
+    pending, holds the commit it asked about and every later commit containing it, until the user
+    says yes to a commit that contains it. A record without a stored yes option holds only its own
+    commit, and only when pending or plainly refusing. One about a commit this repository does not
+    have holds nothing."""
+    def tree(version):
+        return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}')
+
+    def same(one, other):
+        return one == other or tree(one) is not None and tree(one) == tree(other)
+
+    def contains(later, earlier):
+        return same(later, earlier) or git(top, 'merge-base', '--is-ancestor', earlier, later) is not None
+
+    version = commit and resolve_version(top, commit)
+    if not version:
+        return None
+    # The controller's records, and those of the repository the action runs in.
+    folders = {folder.resolve(): folder for folder in (Path(decisions), shared_lat_dir(top) / 'decisions')}
+    held, yeses = [], []
+    for folder in folders.values():
+        for path in sorted(folder.glob('*.md')):
+            try:
+                found = read_decision_action(path)
+                status = read_decision_status(path).status
+                header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+                if (not found or found[0] != action or branch_name(found[1]) != branch_name(branch)
+                        or status not in ('pending', *HUMAN_ANSWERED)):
+                    continue
+                elsewhere = re.search(r'^- action-workspace: (.+)$', header, re.M)
+                where = Path(elsewhere[1]) if elsewhere else folder.parent.parent
+                if shared_lat_dir(where).resolve() != shared_lat_dir(top).resolve():
+                    continue
+                asked = found[2] and resolve_version(top, found[2])
+                text, stamp = ('', None) if status == 'pending' else answer_line(path, header)
+            except (OSError, UnicodeDecodeError):
+                continue
+            if not asked:
+                continue
+            offer = read_offer(path)
+            if status == 'pending':
+                said_no = None
+            elif offer:
+                try:
+                    require_yes(path, offer)
+                    said_no = False
+                except (Refused, IndexError):
+                    said_no = True
+            elif REFUSAL.match(text):
+                said_no = True
+            else:
+                continue
+            when = answer_time(stamp, said_no)
+            if said_no is False:
+                yeses.append((when, asked))
+            else:
+                holds = contains(version, asked) if offer else same(version, asked)
+                if holds:
+                    held.append((when, path.stem, asked, said_no))
+    for when, stem, asked, said_no in held:
+        if said_no is None:
+            return f'{stem} on this is still the user\'s to answer'
+        if not any(later > when and contains(yes, asked) for later, yes in yeses):
+            return f'the user did not say yes on {stem}'
+    return None
+
+
+def advisor_blocker(action_line, workspace, sid, decisions):
+    """Why only the user may approve this action now, or None when two advisors' yes is enough."""
+    words = action_line.split() + [None, None]
+    action = words[0]
+    if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
+        return f'{action} is not an action advisors settle'
+    branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
+    try:
+        top = git(workspace, 'rev-parse', '--show-toplevel')
+        if not top:
+            return f'{workspace} is not in a Git repository'
+        top = Path(top)
+        if action in BRANCH_ACTIONS and branch and releases(workspace, branch):
+            return f'{action} into `{branch}` releases a new version, which the user confirms'
+        version = resolve_version(top, commit or 'HEAD')
+        if action == 'deploy-prod' and not deployed_to_production(
+                top, version, deploy_target(action_settings(load_layers(top)[0], action))):
+            return ('no successful deploy-prod of this commit to this target is in the deploy history, '
+                    'so it is a first production deploy, which the user confirms')
+        if objection := user_objection(decisions, top, action, branch, version or commit):
+            return objection
+        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+    except DO_ERRORS as error:
+        return f'cannot check what stops {action}: {error}'
+    kinds = (*ADVISOR_KINDS, 'allow-false') if action == 'deploy-prod' else ADVISOR_KINDS
+    other = [reason for reason, kind in zip(result['reasons'], result['reason_kinds']) if kind not in kinds]
+    return f'advisors cannot waive: {"; ".join(other)}' if other else None
+
+
+def settled_by_advisors(path):
+    try:
+        return read_decision_status(path).status == 'advisor-resolved'
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def require_advisor_yes(path, offer, blocker):
+    """Refuse unless the advisors chose the offered yes option and may still answer for the user."""
+    if blocker:
+        raise Refused(f'{path.stem} was settled by advisors, who cannot approve this: {blocker}. Ask the user')
+    header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+    chosen = re.search(r'^- choice: ([A-Z]) (.*)$', header, re.M)
+    if (offer['version'] != offer['revision'] or not chosen or chosen[1] != offer['letter']
+            or plain_option(chosen[2]) != plain_option(offer['label'])):
+        raise Refused(f'the advisors did not choose {offer["letter"]}「{offer["label"]}」 on {path.stem}, '
+                      'the option that means yes, so the command was not run')
 
 
 def read_offer(path):
@@ -2223,12 +2410,12 @@ def report_line(entry):
                    f'{report_notice(entry["notice_after"])}'
                    if 'notice_before' in entry else '')
         return f'- {head}：{entry.get("result")}；依據：{entry.get("basis")}{notices}'
-    if kind == 'manual':
+    if kind in ('manual', 'advisor'):
         head = ' '.join(str(part) for part in (entry.get('action'), entry.get('target'),
                                                entry.get('commit')) if part)
         where = f'（動作在 {entry["action_repo"]}）' if 'action_repo' in entry else ''
         return (f'- {head}{where}：{entry.get("result")}；'
-                f'人工核准，待決 {entry.get("question")}')
+                f'{"人工核准" if kind == "manual" else "參謀代決"}，待決 {entry.get("question")}')
     if kind == 'bug-intake':
         # Records written before this condition existed have no such field.
         guard = (f'；查過沒有既有保護：{entry["no_existing_guard"]}'
@@ -2364,13 +2551,19 @@ def cmd_do(args):
                                  if set(reason_keys(reason)) - offer['reasons']]):
             raise Refused(f'these reasons were not shown on {args.question}: {"; ".join(unseen)}. Ask again '
                           f'with {again()}')
-        require_human_answer(top, record, args.question)
-        if note := require_yes(path, offer):
-            if not args.note_read:
-                raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a condition. '
-                              "Meet it, then run the same command with --note-read '<how the note was met>'")
-            entry.update(note=note, note_read=args.note_read)
-        entry.update(kind='manual', question=args.question)
+        by_advisors = settled_by_advisors(path)
+        if by_advisors:
+            require_advisor_yes(path, offer, advisor_blocker(target, args.workspace or Path.cwd(), sid,
+                                                             path.parent))
+        else:
+            require_human_answer(top, record, args.question)
+            if note := require_yes(path, offer):
+                if not args.note_read:
+                    raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a '
+                                  "condition. Meet it, then run the same command with --note-read '<how the "
+                                  "note was met>'")
+                entry.update(note=note, note_read=args.note_read)
+        entry.update(kind='advisor' if by_advisors else 'manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
     elif result['verdict'] == 'fix':
@@ -2393,7 +2586,8 @@ def cmd_do(args):
         entry['action_repo'] = str(repo)
     deploy = None
     if action in DEPLOY_ACTIONS:
-        approval = dict(approval='manual', question=args.question) if args.question else dict(approval='preauth')
+        approval = (dict(approval=entry['kind'], question=args.question) if args.question
+                    else dict(approval='preauth'))
         deploy = deploy_entry(args, **approval)
     notices = action in MAIN_CHECKOUT_ACTIONS and not args.question
     if notices:
@@ -2816,7 +3010,7 @@ def register(subparsers):
     sub.add_argument('--action', choices=tuple(ACTIONS))
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--branch', help='target branch for merge or push')
-    sub.add_argument('--question', help='ID of a human approval decision')
+    sub.add_argument('--question', help='ID of the approval decision')
     sub.add_argument('--note-read', help='how the note on the yes answer was met')
     sub.add_argument('--source', help="bug-intake, appearance-intake: where the user's own "
                                       'message is')
