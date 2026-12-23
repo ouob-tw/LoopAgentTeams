@@ -262,6 +262,43 @@ class SecretDumpTests(HookCase):
             with self.subTest(command):
                 self.assert_blocked(self.bash(command), 'loads secrets into a shell')
 
+    def test_sourcing_a_file_the_shell_would_run_is_blocked(self):
+        for unsafe in (f'URL=https://h/x?a=1&b={FAKE}', f'PASS={FAKE} with space', f'K=$({FAKE})',
+                       f'K={FAKE};next', f'export K="{FAKE}$x"'):
+            with self.subTest(unsafe):
+                (self.tmp / '.env').write_text(f'# comment\nOK=1\n{unsafe}\n')
+                for command in ('set -a; . ./.env; set +a; curl -s "$URL"', 'source .env'):
+                    result = self.bash(command)
+                    self.assert_blocked(result, '1 line(s) of')
+                    self.assertIn('load-env.py', result.stderr)
+                    self.assertNotIn(FAKE, result.stderr)
+        for safe in (f'K={FAKE}', f"K='{FAKE} & more'", f'export K="{FAKE} two"', f'K={FAKE}  # note', 'K=',
+                     f'URL=postgres://u:{FAKE}@h:5432/db?sslmode=require', f'P={FAKE}!b*c~d#e', f'K="{FAKE}!b"'):
+            with self.subTest(safe):
+                (self.tmp / '.env').write_text(f'\n# c\n{safe}\n')
+                self.assert_allowed(self.bash('set -a; . ./.env; set +a; uv run app.py'))
+
+    def test_container_environment_dumps_are_blocked(self):
+        for command in ('docker inspect redis', 'docker container inspect redis', 'sudo docker inspect a b',
+                        "docker inspect --format '{{json .Config}}' redis", "docker inspect -f '{{.Config.Env}}' redis",
+                        "docker inspect redis | sed 's/PASSWORD=.*/PASSWORD=x/'", 'docker exec redis env',
+                        "docker inspect -f '{{.Config}}' redis", 'docker inspect --format json redis',
+                        "docker inspect -f '{{.}}' redis", "docker inspect -f '{{json .}}' redis",
+                        'docker --context lab inspect redis', 'docker compose -f a.yml exec app env',
+                        'docker exec -it -e A=1 redis printenv', 'docker compose exec -T app env'):
+            with self.subTest(command):
+                result = self.bash(command)
+                self.assert_blocked(result, 'container environments hold passwords')
+                self.assertIn("docker inspect --format '{{.State.Status}} {{.Config.Image}}' NAME", result.stderr)
+        for command in ("docker inspect --format '{{.State.Status}}' redis", 'docker exec redis printenv HOME',
+                        "docker inspect -f '{{json .NetworkSettings.Ports}}' redis", 'docker ps', 'docker logs redis',
+                        'docker exec redis env A=1 ./run.sh', 'docker exec redis redis-cli ping',
+                        'docker image inspect nginx', 'docker network inspect bridge',
+                        "docker inspect -f '{{.Config.Image}} {{.State.Health.Status}}' redis",
+                        'echo "docker inspect redis"'):
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
     def test_loading_without_printing_passes(self):
         loader = f'uv run --no-project python {guard.LOADER}'
         for command in ['source .env', '. .env', 'set -a; . ./.env; set +a; uv run app.py',

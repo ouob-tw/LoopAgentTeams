@@ -2401,6 +2401,66 @@ SECRET_DUMP_MESSAGE = ('Blocked: this loads secrets into a shell and then {what}
                        'with `test -n "${{NAME:+x}}"`. ' + LOADER_USAGE)
 SECRET_EMIT_MESSAGE = ('Blocked: --emit is load-env.sh\'s internal channel and writes the '
                        'values to stdout. ' + LOADER_USAGE)
+SECRET_SOURCE_MESSAGE = ('Blocked: {count} line(s) of {path} are not plain NAME=value (an unquoted '
+                         'space, &, ;, |, $ or similar), so `source` would run parts of the values as '
+                         'commands and print them in the error text (2026-11-07 two passwords '
+                         'leaked this way). The loader reads the file without running it. '
+                         + LOADER_USAGE)
+DOCKER_ENV_MESSAGE = ('Blocked: this {what}, and container environments hold passwords and connection '
+                      'strings (2026-12-05 a Redis password reached the transcript this way). Ask for '
+                      'the fields you need: `docker inspect --format \'{{{{.State.Status}}}} '
+                      '{{{{.Config.Image}}}}\' NAME`; variable names without values: `docker inspect '
+                      '--format \'{{{{range .Config.Env}}}}{{{{println (index (split . "=") 0)}}}}'
+                      '{{{{end}}}}\' NAME`; one value that is not a secret: `docker exec NAME printenv '
+                      'VARNAME`.')
+# A line `source` can take without running anything: blank, a comment, or NAME= with a quoted
+# value or one free of shell operators. `* ? ~ ! #` inside a value are plain text in an assignment.
+SOURCE_SAFE = re.compile(r'''\s*(?:(?:export\s+)?[A-Za-z_]\w*=(?:'[^']*'|"[^"`$\\]*"|[^\s&;|<>()`$'"\\]*))?\s*(?:#.*)?''')
+DOCKER_GLOBAL_VALUES = {'-f', '--file', '--context', '-c', '-p', '--project-name', '-H', '--host', '--project-directory'}
+DOCKER_VALUE_FLAGS = {'-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--detach-keys',
+                      '--index'}
+
+
+def unsafe_source_lines(word, folder):
+    """How many lines of a secret file the shell would run as commands when sourced."""
+    try:
+        with open(os.path.join(folder, os.path.expanduser(word)), errors='replace') as stream:
+            lines = stream.read(1_000_000).splitlines()
+    except OSError:
+        return 0
+    return sum(not SOURCE_SAFE.fullmatch(line) for line in lines)
+
+
+def docker_env_dump(args):
+    """What a docker command prints of a container's environment, else None."""
+    verb = next((i for i, word in enumerate(args) if word in ('inspect', 'exec')), None)
+    before = iter(args[:verb or 0])
+    for word in before:
+        if word in DOCKER_GLOBAL_VALUES:
+            next(before, None)  # `--context lab`, `compose -f a.yml`
+        elif not word.startswith('-') and word not in ('container', 'compose'):
+            return None  # `docker image inspect`, `docker network inspect`: no container environment
+    if verb is None:
+        return None
+    rest = args[verb + 1:]
+    if args[verb] == 'inspect':
+        template = next((w.split('=', 1)[1] if '=' in w else (rest[i + 1] if i + 1 < len(rest) else '')
+                         for i, w in enumerate(rest)
+                         if w in ('-f', '--format') or w.startswith('--format=')), None)
+        if template is None or re.search(r'Env|^\s*json\s*$|\.Config\s*}}|{{\s*(?:json\s+)?\.\s*}}', template):
+            return 'prints the whole container record, environment included (`docker inspect`)'
+        return None
+    words = iter(rest)
+    command = []
+    for word in words:
+        if word in DOCKER_VALUE_FLAGS:
+            next(words, None)
+        elif not word.startswith('-'):
+            command = list(words)  # word is the container or service
+    name = os.path.basename(command[0]) if command else ''
+    plain = [w for w in command[1:] if not w.startswith('-') and not ASSIGNMENT.match(w)]
+    if name in ('env', 'printenv') and not plain:
+        return f'runs `{name}` inside the container'
 INDIRECT_NOTE = ('and also runs a reader on a file name it only gets while it runs (xargs, '
                  '$(...), backticks, eval, or a loop or other variable set in the command), '
                  'so the reader may print that file. If the reader is meant for another file, '
@@ -3208,7 +3268,11 @@ def statement_secret(words, folder, variables):
         found = secret_operand(args[0], folder) if args else None
         if isinstance(found, ConfigPath):  # not NAME=value: bash runs it and echoes errors
             return 'block', (SECRET_READ_MESSAGE, {'path': found})
+        if found and (count := unsafe_source_lines(args[0], folder)):
+            return 'block', (SECRET_SOURCE_MESSAGE, {'path': found, 'count': count})
         return ('load', ([], None)) if found else None
+    if name == 'docker' and (what := docker_env_dump(args)):
+        return 'block', (DOCKER_ENV_MESSAGE, {'what': what})
     if name in SECRET_NAME_ONLY:
         return None
     if CODE_RUNNER.fullmatch(name):
