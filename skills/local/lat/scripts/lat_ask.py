@@ -612,9 +612,6 @@ def keyword_backstop(category, card, rules):
                       ' ', text, flags=re.ASCII)
     # Buyer labels describe the sender, not a purchase. Keep 購買 and other payment verbs.
     spending = re.sub(r'(?<![購添加])買家(?:名稱|姓名|暱稱|頭像|訊息|留言|評價|id)', ' ', spending)
-    # A payment method or an account switch has no later check, whatever the card's subject says.
-    if re.search(r'信用卡|綁卡|升級[^。？?\n]{0,12}方案|切換[^。？?\n]{0,8}帳號(?!按鈕|頁|畫面|選單)', spending):
-        return True
     # Amounts and recurring charges can imply spending without a purchase verb.
     if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|加值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
@@ -669,13 +666,20 @@ def keyword_backstop(category, card, rules):
     return False
 
 
-def release_card(card):
-    """Whether the question or its options ask to release to production. An action question has its
-    own check; this catches a card that only says so."""
+def mislabelled(category, card, action):
+    """Whether the title or an option asks for a release, a payment method or an account switch,
+    whatever subject the card declares. A Spec or ticket confirmation approves work, not the act."""
+    if category in ('spec-confirmation', 'ticket-confirmation'):
+        return False
     title, selectable, *_ = regions(card)
-    return bool(re.search(r'急修上線|hotfix release|(?:推|併|合併)[^。？?\n]{0,8}\bmain\b|'
-                          r'(?:部署|上)[^。？?\n]{0,4}正式站|\bdeploy\w* [^.?\n]{0,20}production|'
-                          r'\bpush\w* [^.?\n]{0,20}\bmain\b', f'{title}\n{selectable}', re.I))
+    single, multi = found(selectable)
+    asked = '\n'.join([title, *(label for _, label in single), *multi])
+    # Nothing checks a payment method or an account switch later. An action question has its own check.
+    if re.search(r'信用卡|綁卡|升級[^。？?\n]{0,12}方案|切換[^。？?\n]{0,8}帳號(?!按鈕|頁|畫面|選單)', asked):
+        return True
+    return not action and bool(re.search(
+        r'急修上線|hotfix release|(?:推|併|合併)[^。？?\n]{0,8}\bmain\b|(?:部署|上)[^。？?\n]{0,4}正式站|'
+        r'\bdeploy\w* [^.?\n]{0,20}production|\bpush\w* [^.?\n]{0,20}\bmain\b', asked, re.I))
 
 
 def spec_review(workspace, sid, args):
@@ -956,7 +960,7 @@ def route(args, card, order, consensus, rules, advisable):
     elif args.category == 'spec-confirmation':
         evidence = card + '\n' + consensus
     if (args.subject[0] not in ('none', *OPEN) or keyword_backstop(args.category, evidence, rules)
-            or not args.action and release_card(card)):
+            or mislabelled(args.category, card, args.action)):
         return 'must-ask-user'
     if not advisable or args.category in ('help', 'preauth-ask', 'account-quota', 'user-account'):
         return 'ask-user'

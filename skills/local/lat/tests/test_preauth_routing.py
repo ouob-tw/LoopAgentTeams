@@ -803,6 +803,69 @@ class AdvisorSettlement(Routing):
         self.merge_do(head, fail=True)
         self.assertFalse((self.repo / 'ran').exists())
 
+    def answered(self, key, action, text, when, offer=True):
+        """A record the user answered, with or without the stored yes option."""
+        self.decision(key)
+        path = self.decisions / f'{key}.md'
+        header = f'- action: {action}\n'
+        if offer:
+            header += '- confirm-option: A 可以\n- action-reasons: []\n- offer-revision: r1\n'
+        path.write_text(path.read_text().replace('- status:', header + '- status:', 1)
+                        .replace('- 答覆：A. 可以', f'- 答覆：{text}').replace('2026-10-25T00:30:34', when))
+
+    def test_an_older_answer_without_a_stored_yes_option_is_no_objection(self):
+        self.advisors()
+        head = self.unset_merge()
+        for number, text in enumerate(('A. 併', '直接併上去', 'A. 不等，審查完就併', 'A. 別的都不用管，併'), 1):
+            self.answered(f'OLD-{number}', f'merge dev {head}', text, '2026-10-25T00:30:34', offer=False)
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_an_older_answer_that_plainly_refuses_is_still_a_no(self):
+        self.advisors()
+        head = self.unset_merge()
+        for number, text in enumerate(('B 不要合併', 'B', '先不要'), 1):
+            with self.subTest(text):
+                self.answered(f'OLD-{number}', f'merge dev {head}', text, f'2026-10-2{number}T00:00:00', offer=False)
+                path = self.decisions / f'OLD-{number}.md'
+                path.write_text(path.read_text().replace('- status:', '- options: A 併 / B 不併\n- status:', 1))
+                self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_a_withdrawn_question_is_not_the_users_to_answer(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.decision('D1', status='withdrawn', answer=False)
+        path = self.decisions / 'D1.md'
+        path.write_text(path.read_text().replace('- status:', f'- action: merge dev {head}\n- status:', 1))
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_a_no_recorded_in_the_action_repository_holds_for_another_controller(self):
+        self.advisors()
+        other = self.root / 'other'
+        other.mkdir()
+        git(other, 'init', '-q', '-b', 'dev')
+        git(other, 'commit', '-q', '--allow-empty', '-m', 'first')
+        head = git(other, 'rev-parse', 'HEAD')
+        self.session()
+        where = ('--workspace', str(other), '--controller-workspace', str(self.repo))
+        self.decision('D1')
+        (other / '.lat/decisions').mkdir(parents=True)
+        text = (self.decisions / 'D1.md').read_text().replace('- 答覆：A. 可以', '- 答覆：B 不要').replace(
+            '- status:', f'- action: merge dev {head}\n- status:', 1)
+        (self.decisions / 'D1.md').unlink()
+        (other / '.lat/decisions/D9.md').write_text(text)
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A', *where))
+
+    def test_the_latest_answer_counts_by_its_time_not_by_its_number(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.answered('D1', f'merge dev {head}', 'B 不要', '2026-11-02T00:00:00')  # overruled after D2's yes
+        self.commit('second')
+        second = self.ready_merge()
+        self.answered('D2', f'merge dev {second}', 'A. 可以', '2026-11-01T00:00:00')
+        self.commit('third', 'c.txt')
+        third = self.ready_merge()
+        self.assertIn('DECIDE:', self.ask(f'merge dev {third}', '--confirm-option', 'A'))
+
 
 if __name__ == '__main__':
     unittest.main()

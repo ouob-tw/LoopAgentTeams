@@ -1738,48 +1738,87 @@ def releases(workspace, branch):
         *RELEASE_BRANCHES, *map(branch_name, configured[0] if configured else [])}
 
 
+# An answer that plainly refuses, for records made before a question stored its yes option.
+# 不 alone also opens a yes (「不等，做完就上線」), so it needs the act or the end of the sentence.
+REFUSAL = re.compile(r'(?:(?:選\s*)?[A-Z]\s*[.、，,：:)）]?\s*)?(?:(?:先|暫時?)?(?:不要|不用|不併|不合併|不推|不上|'
+                     r'不部署|不裝|不安裝|不做|不發|不同意|不行|不可以|別推|別併|別合併|別上|別部署)|暫緩|否(?![則定])|'
+                     r'取消|拒絕|改天|之後再|不(?=$|[，。,.!！])|no\b|don\'t|do not)', re.I)
+
+
+def answer_line(path, header):
+    """(the latest answer, its time). An answer that is only a letter is read as that option's text."""
+    found = sections(path.read_text(encoding='utf-8'), '答覆') or sections(
+        path.read_text(encoding='utf-8'), '真人答覆')
+    if not found:
+        return '', None
+    lines = found[-1]
+    text = next((line.split('：', 1)[1].strip() for line in lines if re.match(r'- 答覆：', line)), '')
+    options = re.search(r'^- options: (.*)$', header, re.M)
+    if options and re.fullmatch(r'[A-Z]', text):
+        labels = dict(option.strip().partition(' ')[::2] for option in options[1].split(' / '))
+        text = f'{text} {labels.get(text, "")}'
+    stamp = re.search(r'(\d{4}-\d\d-\d\d(?:T[\d:.]+(?:Z|[+-]\d\d:\d\d)?)?)）', lines[0])
+    return text, stamp and stamp[1]
+
+
+def answer_time(stamp, said_no):
+    """A sortable time. One without a zone is Taiwan time; a bare date puts a no last on its day."""
+    if not stamp:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if len(stamp) == 10:
+        stamp += 'T23:59:59' if said_no else 'T00:00:00'
+    moment = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+    return moment if moment.tzinfo else moment.replace(tzinfo=ZoneInfo('Asia/Taipei'))
+
+
 def user_objection(decisions, top, action, branch, commit):
     """The question on this action that the user still has or answered no to, or None. A no also
-    holds for later commits, until the user says yes to the same action."""
+    holds for later commits, until the user says yes to the same action. An answer to a question
+    that stored no yes option counts only when it plainly refuses."""
     def tree(version):
         return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}') if version else None
 
-    def number(path):
-        digits = re.sub(r'\D', '', path.stem)
-        return int(digits or 0)
-
-    last_answer = last_same = None
-    for path in sorted(Path(decisions).glob('*.md'), key=number):
-        try:
-            found = read_decision_action(path)
-            status = read_decision_status(path).status
-            header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
-        except (OSError, UnicodeDecodeError):
-            continue
-        if (not found or found[0] != action or branch_name(found[1]) != branch_name(branch)
-                or status in ADVISOR_STATUSES):
-            continue
-        elsewhere = re.search(r'^- action-workspace: (.+)$', header, re.M)
-        where = Path(elsewhere[1]) if elsewhere else Path(decisions).parent.parent
-        if shared_lat_dir(where).resolve() != shared_lat_dir(top).resolve():
-            continue
-        same = bool(commit and found[2]) and (same_commit(found[2], commit)
-                                              or tree(found[2]) is not None and tree(found[2]) == tree(commit))
-        if status not in HUMAN_ANSWERED:
-            if same:
-                return f'{path.stem} on this is still the user\'s to answer'
-            continue
-        offer = read_offer(path)
-        try:
-            yes = bool(offer) and require_yes(path, offer) is not None
-        except (Refused, IndexError, OSError, UnicodeDecodeError):
-            yes = False
-        last_answer = (path.stem, yes)
-        if same:
-            last_same = (path.stem, yes)
-    for answer in (last_same, last_answer):
-        if answer and not answer[1]:
-            return f'the user did not say yes on {answer[0]}'
+    # The controller's records, and those of the repository the action runs in.
+    folders = {folder.resolve(): folder for folder in (Path(decisions), shared_lat_dir(top) / 'decisions')}
+    answers = []
+    for folder in folders.values():
+        for path in sorted(folder.glob('*.md')):
+            try:
+                found = read_decision_action(path)
+                status = read_decision_status(path).status
+                header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+                if (not found or found[0] != action or branch_name(found[1]) != branch_name(branch)
+                        or status not in ('pending', *HUMAN_ANSWERED)):
+                    continue
+                elsewhere = re.search(r'^- action-workspace: (.+)$', header, re.M)
+                where = Path(elsewhere[1]) if elsewhere else folder.parent.parent
+                if shared_lat_dir(where).resolve() != shared_lat_dir(top).resolve():
+                    continue
+                same = bool(commit and found[2]) and (
+                    same_commit(found[2], commit)
+                    or tree(found[2]) is not None and tree(found[2]) == tree(commit))
+                if status == 'pending':
+                    if same:
+                        return f'{path.stem} on this is still the user\'s to answer'
+                    continue
+                text, stamp = answer_line(path, header)
+            except (OSError, UnicodeDecodeError):
+                continue
+            offer = read_offer(path)
+            if offer:
+                try:
+                    require_yes(path, offer)
+                    said_no = False
+                except (Refused, IndexError):
+                    said_no = True
+            elif REFUSAL.match(text):
+                said_no = True
+            else:
+                continue
+            answers.append((answer_time(stamp, said_no), path.stem, said_no, same))
+    for chosen in ([a for a in answers if a[3]], answers):
+        if chosen and max(chosen)[2]:
+            return f'the user did not say yes on {max(chosen)[1]}'
     return None
 
 

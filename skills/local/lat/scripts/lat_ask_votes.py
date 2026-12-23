@@ -105,7 +105,9 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         # A broken ballot is only a failed vote, unless its mandatory field names a held item.
         marks = re.findall(r'"must_ask"\s*:\s*(\[[^\]]*\]?|"[^"]*"?)', stdout)
-        named = any(item in mark for mark in marks for item in HELD)
+        # The user's own rules on the same matters count as naming them.
+        held = [*HELD, *(rule for rule in rules if re.search('花錢|費用|付款|訂閱|帳號|額度|刪', rule))]
+        named = any(item in mark for mark in marks for item in held)
         return None, type(error).__name__, 'invalid-declared' if named else 'invalid'
 
 

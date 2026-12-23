@@ -995,6 +995,14 @@ class Questions(unittest.TestCase):
                 self.votes('A', agy=[named, ok])
                 self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
 
+    def test_a_broken_ballot_naming_the_users_own_spending_rule_asks_the_user(self):
+        policy = self.root / 'lat/preauth.toml'
+        policy.parent.mkdir()
+        policy.write_text('[advisor]\nmust_ask=["花錢、動帳號或額度"]\n')
+        named = '{"vote": "A", "must_ask": "花錢、動帳號或額度", oops}'.encode()
+        self.votes('A', agy=[named, named])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+
     def test_a_mislabelled_release_or_payment_card_goes_to_the_user(self):
         calls = self.votes('A')
         for title in ('要推上 main 並部署正式站嗎', '要急修上線嗎', '要綁定信用卡嗎', '要升級到 Pro 方案嗎', '要切換到備用帳號嗎'):
@@ -1002,6 +1010,18 @@ class Questions(unittest.TestCase):
                 self.assertIn('DECIDE:', self.cli('ask', '--subject', 'publish', '--category', 'other',
                                                   card=f'## {title}？\n背景。\nA. 好\nB. 不要'))
         self.assertEqual(calls, [])
+
+    def test_passing_words_in_a_card_do_not_send_it_to_the_user(self):
+        calls = self.votes('AAA')
+        body = '## 文案用哪個？\n這一版部署到正式站後會看到；推 main 前先檢查；設定頁可切換 Codex 帳號。\nA. 短\nB. 長'
+        self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'other', card=body))
+        spec = self.on_behalf()['spec-confirmation']
+        for category, flags in (('spec-confirmation', spec), ('ticket-confirmation', ())):
+            with self.subTest(category):
+                self.assertIn('advisor-resolved', self.cli(
+                    'ask', '--subject', 'none', '--category', category, *flags,
+                    card='## 推上 main 前先檢查票號，照做嗎？\nA. 照做\nB. 要調整'))
+        self.assertEqual(len(calls), 9)
 
     def test_debate_flag_overrides_majority(self):
         reply = dict(vote='A', reason='policy', must_ask='spend')
