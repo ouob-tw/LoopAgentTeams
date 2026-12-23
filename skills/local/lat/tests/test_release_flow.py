@@ -1,0 +1,180 @@
+"""Preview and main pushes, the preview deploy and the hotfix approval, through the public
+preauth CLI with a temporary repository, bare remote and gate state."""
+import json
+import re
+import shlex
+import sys
+
+import test_preauth_routing as routing
+from test_preauth import WriteCase, git, SCRIPTS
+
+sys.path.insert(0, str(SCRIPTS))
+import lat_preauth  # noqa: E402
+
+PREAUTH = ('[actions.push]\nallow = true\nbranches = ["dev", "preview", "main"]\n'
+           '[actions.deploy-preview]\nallow = true\n')
+FLOW = {'integration_branch': 'dev',
+        'release_flow': {'integration': 'dev', 'preview': 'preview', 'production': 'main'},
+        'full_suites': [{'command': 'true', 'cwd': '.'}]}
+
+
+class ReleaseCase(WriteCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = self.root / 'remote.git'
+        git(self.root, 'init', '-q', '--bare', str(self.remote))
+        git(self.repo, 'remote', 'add', 'origin', str(self.remote))
+        (self.repo / '.suite-gate.json').write_text(json.dumps(FLOW))
+        (self.repo / '.gitignore').write_text('.lat/\n')
+        self.released = self.commit('flow (#1)')
+        git(self.repo, 'push', '-q', 'origin', 'dev:main', 'dev')
+        self.write(self.global_file, 'version = 1\n' + PREAUTH)
+
+    def commit(self, message, name='a.txt'):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(message)
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', message)
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.passed(head)
+        return head
+
+    def gate_record(self, commit, **fields):
+        gate = lat_preauth.load_suite_gate()
+        fingerprint = gate.suite_fingerprint(self.repo, FLOW, FLOW['full_suites'][0], commit)
+        self.gate_state.mkdir(exist_ok=True)
+        with (self.gate_state / 'ledger.jsonl').open('a') as log:
+            log.write(json.dumps(dict(fingerprint=fingerprint, **fields)) + '\n')
+
+    def passed(self, commit):
+        self.gate_record(commit, reusable=True, exit_code=0)
+
+    def preview(self, commit):
+        git(self.repo, 'push', '-q', 'origin', f'{commit}:refs/heads/preview')
+
+    def push_check(self, branch, commit):
+        return self.check('push', '--branch', branch, '--commit', commit)
+
+    def push_do(self, commit, *extra, fail=False):
+        result = self.run_tool('do', '--action', 'push', '--branch', 'main', '--commit', commit, *extra,
+                               '--', 'git', 'push', '-q', 'origin', f'{commit}:refs/heads/main')
+        self.assertEqual(result.returncode != 0, fail, result.stdout + result.stderr)
+        return result.stderr
+
+    def remote_main(self):
+        return git(self.remote, 'rev-parse', 'refs/heads/main')
+
+    def approvals(self):
+        path = self.repo / '.lat/v2/hotfix-approvals.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def hotfix(self):
+        git(self.repo, 'switch', '-qc', 'hotfix/1-login', self.released)
+        return self.commit('fix login (#1)', 'fix.txt')
+
+
+class Preview(ReleaseCase):
+    def test_a_dev_commit_with_passes_is_allowed_and_one_without_main_is_not(self):
+        head = self.commit('feature (#1)')
+        self.ready_merge(passed=None)  # a ledger naming ticket #1, which the push check requires
+        self.assertEqual(self.push_check('preview', head)['verdict'], 'allow')
+        git(self.repo, 'push', '-q', 'origin', f'{head}:refs/heads/main')
+        git(self.repo, 'reset', '-q', '--hard', self.released)
+        other = self.commit('other (#1)', 'b.txt')
+        self.assertIn('does not contain', ' '.join(self.push_check('preview', other)['reasons']))
+
+    def test_a_missing_suite_pass_is_listed(self):
+        (self.repo / 'a.txt').write_text('untested')
+        git(self.repo, 'commit', '-qam', 'untested (#7)')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.assertIn('no passing full-suite record', ' '.join(self.push_check('preview', head)['reasons']))
+
+    def test_the_preview_deploy_takes_only_the_remote_preview_tip(self):
+        head = self.commit('feature (#7)')
+        verdict = self.check('deploy-preview', '--commit', head)
+        self.assertEqual(verdict['verdict'], 'ask')
+        self.assertIn('preview', ' '.join(verdict['reasons']))
+        self.preview(head)
+        self.assertEqual(self.check('deploy-preview', '--commit', head)['verdict'], 'allow')
+        self.assertEqual(self.check('deploy-preview', '--commit', self.released)['verdict'], 'ask')
+
+    def test_the_notices_to_the_user_are_recorded_and_reported(self):
+        head = self.commit('feature (#7)')
+        for outcome, note in (('started', '預計 40 分鐘'), ('succeeded', '預覽站已更新'),
+                              ('failed', '看板整套沒過')):
+            result = self.run_tool('do', '--kind', 'preview-notice', '--commit', head,
+                                   '--outcome', outcome, '--note', note)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.run_tool('report').stdout
+        for note in ('預計 40 分鐘', '預覽站已更新', '看板整套沒過'):
+            self.assertIn(note, report)
+
+
+class Production(ReleaseCase):
+    def test_the_preview_tip_asks_and_the_card_reasons_name_the_batch(self):
+        head = self.commit('feature (#7)', 'skills/local/x/SKILL.md')
+        self.gate_record(head, reusable=False, exit_code=1)
+        self.gate_record(head, reusable=True, exit_code=0, rerun_reason='timing')
+        self.preview(head)
+        verdict = self.push_check('main', head)
+        self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])), ('ask', {'release'}))
+        reasons = ' '.join(verdict['reasons'])
+        for part in ('#7', 'timing', 'skills/local/x'):
+            self.assertIn(part, reasons)
+        self.push_do(head, fail=True)
+        self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        self.push_do(head, '--question', 'D1')
+        self.assertEqual(self.remote_main(), head)
+        self.assertEqual(self.approvals(), [], 'the preview tip is no hotfix')
+
+    def test_a_hotfix_needs_review_and_the_users_yes_before_it_is_recorded(self):
+        head = self.hotfix()
+        self.ready_merge(reviewer=None, passed=None)
+        verdict = self.push_check('main', head)
+        self.assertIn('急修', ' '.join(verdict['reasons']))
+        self.assertIn('independent final review', ' '.join(verdict['reasons']))
+        self.run_tool('check', '--action', 'push', '--branch', 'main', '--commit', head,
+                      '--cannot-fix', 'no reviewer', moment='2020-01-01T00:00:00+08:00')
+        self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        self.assertIn('independent final review', self.push_do(head, '--question', 'D1', fail=True))
+        self.assertEqual((self.approvals(), self.remote_main()), ([], self.released))
+
+    def test_a_reviewed_approved_hotfix_goes_out_merges_back_and_outdates_the_preview(self):
+        waiting = self.commit('feature (#7)')
+        self.preview(waiting)
+        head = self.hotfix()
+        self.ready_merge(passed=None)
+        self.push_do(head, fail=True)
+        self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        self.push_do(head, '--question', 'D1')
+        self.assertEqual(self.remote_main(), head)
+        self.assertEqual([a['commit'] for a in self.approvals()], [head])
+        git(self.repo, 'switch', '-q', 'dev')
+        git(self.repo, 'merge', '-q', '--no-edit', 'hotfix/1-login')
+        reasons = ' '.join(self.push_check('main', waiting)['reasons'])
+        self.assertIn('send a new preview from `dev`', reasons)
+
+
+class HotfixQuestion(ReleaseCase):
+    """The question the user reads: asked through the public `ask`, answered in chat."""
+    run_cli, cli, answer = routing.Routing.run_cli, routing.Routing.cli, routing.Routing.answer
+
+    def test_the_card_says_hotfix_and_the_commit_and_its_yes_releases_it(self):
+        head = self.hotfix()
+        self.ready_merge(passed=None)
+        ask = ('ask', '--client', 'claude', '--category', 'other', '--subject', 'publish',
+               '--action', f'push main {head}', '--confirm-option', 'A')
+        card = '## 要上線嗎？\n修好登入。\n\n- A. 上線\n- B. 不要\n\n➡️ A：已驗過。'
+        printed = self.run_cli(*ask, stdin=card).stderr
+        command = shlex.split(re.search(r'`(uv run [^`]+)`', printed)[1])[5:]
+
+        def fill(line):
+            return [re.sub(r'^(\d+)=<中文>$', rf'\1={line}', word) for word in command]
+        self.assertIn('must say 急修', self.cli(*fill('這是新版本'), stdin=card, fail=True))
+        self.cli(*fill(f'急修 {head[:12]} 直接上正式版'), stdin=card)
+        self.assertIn(f'急修 {head[:12]}', (self.repo / '.lat/questions/orch.md').read_text())
+        self.answer('D1', 'A. 上線')
+        self.push_do(head, '--question', 'D1')
+        self.assertEqual(self.remote_main(), head)
+

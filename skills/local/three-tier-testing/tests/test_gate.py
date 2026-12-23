@@ -50,6 +50,18 @@ def git(cwd, *args):
                    env=GIT_ENV)
 
 
+def gate_call(case, name, commit):
+    """Call a gate function the way LAT's pre-authorization check does, in the case's state."""
+    code = (f'import importlib.util, json, sys; from pathlib import Path\n'
+            f's = importlib.util.spec_from_file_location("g", {str(SCRIPT)!r})\n'
+            'g = importlib.util.module_from_spec(s); s.loader.exec_module(g)\n'
+            f'root = Path({str(case.repo)!r})\n'
+            f'print(json.dumps(g.{name}(root, {commit!r}, g.load_registry(root))))')
+    result = subprocess.run([sys.executable, '-c', code], env=case.env, cwd=case.repo,
+                            capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+
 def run_hook(command, cwd, env=None, hook_cwd=None):
     payload = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
                           'tool_input': {'command': command}, 'cwd': str(cwd)})
@@ -1104,6 +1116,125 @@ class ReleaseFlowTests(AffectedCase):
         result = self.gate('run', '--reason', 'asked', '--', self.full('root'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.full_runs(), ['root'])
+
+
+class ReleasePushTests(PrePushCase):
+    """With release_flow, preview takes dev commits that contain remote main; main takes the
+    preview tip or an approved hotfix."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repo, 'switch', '-q', 'main')
+        git(self.repo, 'merge', '-q', 'feature')
+        self.registry['release_flow'] = {'integration': 'main', 'preview': 'preview',
+                                         'production': 'production'}
+        self.registry['affected']['core'] = ['tests/test_app.py']
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'release flow')
+        # The fixture's integration branch is `main`; the released branch is `production`.
+        git(self.repo, 'push', '-q', 'origin', 'main:production')
+        self.assertEqual(self.install().returncode, 0)
+
+    def change(self, name='src/app.py'):
+        self.touch(name)
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'change')
+        return rev(self.repo, 'HEAD')
+
+    def passes(self):
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def refused(self, *args):
+        result = self.push(*args)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        return result.stderr
+
+    def approve(self, commit):
+        path = self.repo / '.lat/v2/hotfix-approvals.jsonl'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'commit': commit}) + '\n')
+
+    def test_preview_needs_every_suite_then_passes(self):
+        self.change()
+        stderr = self.refused('main:preview')
+        self.assertIn(f"    web: {self.full('web')}", stderr)
+        self.passes()
+        self.assertEqual(self.push('main:preview').returncode, 0)
+
+    def test_preview_takes_only_dev_commits_that_contain_remote_main(self):
+        git(self.repo, 'switch', '-qc', 'side')
+        self.change()
+        self.passes()
+        self.assertIn('not on `main`', self.refused('side:preview'))
+        # A released commit dev never merged: dev's tip does not contain it.
+        git(self.repo, 'push', '-q', '--no-verify', 'origin', 'side:production')
+        git(self.repo, 'switch', '-q', 'main')
+        self.change('src/other.py')
+        self.passes()
+        self.assertIn('does not contain', self.refused('main:preview'))
+
+    def test_production_takes_the_preview_tip_without_rerunning_suites(self):
+        self.change()
+        self.passes()
+        self.assertIn('preview', self.refused('main:production'))
+        self.assertEqual(self.push('main:preview').returncode, 0)
+        runs = len(self.full_runs())
+        self.assertEqual(self.push('main:production').returncode, 0)
+        self.assertEqual(len(self.full_runs()), runs)
+
+    def test_hotfix_needs_an_approval_and_then_outdates_the_waiting_preview(self):
+        self.change()
+        self.passes()
+        self.assertEqual(self.push('main:preview').returncode, 0)
+        git(self.repo, 'switch', '-qc', 'hotfix/1-login', 'origin/production')
+        hotfix = self.change('src/fix.py')
+        self.passes()
+        self.assertIn('hotfix', self.refused('HEAD:production'))
+        self.approve(hotfix)
+        self.assertEqual(self.push('HEAD:production').returncode, 0)
+        git(self.repo, 'switch', '-q', 'main')
+        git(self.repo, 'merge', '-q', '--no-edit', 'hotfix/1-login')
+        stderr = self.refused('--force', 'origin/preview:production')  # git alone refuses it unforced
+        self.assertIn('send a new preview from `main`', stderr)
+
+    def test_a_suite_failing_twice_is_not_run_again_and_a_rerun_pass_is_listed(self):
+        self.change()
+        self.registry['full_suites'][0]['command'] = 'test ! -e "$FLAG"'
+        self.write_registry()
+        git(self.repo, 'add', '-A', '--', '.suite-gate.json')
+        self.commit(self.repo, 'suite reads a flag')
+        flag = self.tmp / 'flag'
+        flag.touch()
+        self.env['FLAG'] = str(flag)
+
+        def run(*extra):
+            return self.gate('run', '--purpose', 'release', *extra, '--', 'test ! -e "$FLAG"')
+        self.assertEqual(run().returncode, 1)
+        refused = run()
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('--rerun', refused.stderr)
+        self.assertEqual(run('--rerun', 'timing').returncode, 1)
+        third = run('--rerun', 'again')
+        self.assertEqual(third.returncode, 2, third.stderr)
+        self.assertIn('failed twice', third.stderr)
+        self.change('src/fixed.py')
+        self.assertEqual(run().returncode, 1)
+        flag.unlink()
+        self.assertEqual(run('--rerun', 'timing').returncode, 0)
+        listed = gate_call(self, 'rerun_passes', 'HEAD')
+        self.assertEqual(len(listed), 1, listed)
+        self.assertIn('timing', listed[0])
+
+    def test_estimate_adds_last_pass_times_of_suites_still_to_run(self):
+        self.change()
+        first = self.gate('estimate')
+        self.assertIn('no passing record', first.stdout)
+        self.passes()
+        done = self.gate('estimate')
+        self.assertIn('already passed', done.stdout)
+        self.assertIn('Asia/Taipei', done.stdout)
 
 
 class BackgroundRunTests(PrePushCase):

@@ -112,6 +112,7 @@ def read_decision_action(path):
 
 ACTIONS = {'merge': 'merge into the integration branch', 'push': 'push to the remote',
            'deploy-test': 'deploy to the test environment',
+           'deploy-preview': 'deploy to the preview site',
            'deploy-prod': 'deploy to production',
            'install-host': "update the host's installed skills and hooks",
            'appearance': 'change only how an existing screen looks'}
@@ -129,9 +130,10 @@ REASON_KINDS = {'allow-false': 'a layer sets allow=false',
                 'rollback': 'the commit is an earlier production version',
                 'condition': 'a condition the tool enforces does not hold',
                 'unset': 'no layer sets allow or branches',
+                'release': 'a new version on the production branch, which the user confirms',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
-USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback')
+USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback', 'release')
 # What two advisors may answer for (#1046): a permission no layer gave, a branch the list does not
 # name, and for production a redeploy of a deployed commit, also under allow=false. A condition is a
 # gate, so it stays with the user. So does anything that releases.
@@ -160,11 +162,12 @@ UNATTENDED_MODES = ('manual', 'unattended', 'follow-global')
 TOP_KEYS = {'version', 'actions', 'advisor', 'integration_branch', 'unattended'}
 VERSION = 1
 BRANCH_ACTIONS = ('merge', 'push')
-DEPLOY_ACTIONS = ('deploy-test', 'deploy-prod')
+DEPLOY_ACTIONS = ('deploy-test', 'deploy-preview', 'deploy-prod')
 MAIN_CHECKOUT_ACTIONS = (*DEPLOY_ACTIONS, 'install-host')
 INSTALL_HOST_WAY = ('install-host never takes --question: fix what the check lists until it says allow; if only '
                     'a missing setting blocks it, ask the user to allow it and name the setting.')
-GATE_ACTIONS = ('push', *MAIN_CHECKOUT_ACTIONS)
+# deploy-preview ships the preview tip, which already passed the gate when it was pushed.
+GATE_ACTIONS = ('push', 'deploy-test', 'deploy-prod', 'install-host')
 NEEDS_GIT = (*BRANCH_ACTIONS, *MAIN_CHECKOUT_ACTIONS)  # always ask outside a Git repository
 SKILLS = Path(__file__).resolve().parents[2]
 SUITE_GATE = SKILLS / 'three-tier-testing/scripts/suite-gate.py'
@@ -184,7 +187,9 @@ DECISION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 GRANT_KEYS = ('allow', 'branches')
 REPORT_GROUPS = ((('auto',), '依預先授權自動執行'), (('manual',), '人工核准（合併、推送、部署）'),
                  (('advisor',), '參謀代決（合併、推送、部署）'),
-                 (('bug-intake', 'appearance-intake'), '免確認開工'), (('grant', 'board'), '設定寫入'))
+                 (('bug-intake', 'appearance-intake'), '免確認開工'), (('grant', 'board'), '設定寫入'),
+                 (('preview-notice',), '送預覽站的通知'))
+NOTICE_OUTCOMES = {'started': '已告知預計時間', 'succeeded': '完成', 'failed': '失敗'}
 HOURS = re.compile(r'((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)')
 BOARD_WRITES = 'preauth-writes.jsonl'
 # Every deploy of a project, in that project's main checkout .lat, whichever controller did it.
@@ -725,6 +730,16 @@ def gate_problems(top, version):
             for suite in lacking]
 
 
+def gated_branch(top, version, branch):
+    """Whether a push to `branch` needs every full suite: main, or a release-flow preview or
+    production branch."""
+    try:
+        flow = release_flow(top, version)[1]
+    except (OSError, RuntimeError, ValueError):
+        return False  # release_flow_problems reports it
+    return bool(flow) and branch in (flow['preview'], flow['production'])
+
+
 def install_gate_problems(top, version):
     """Check the install target using the same scoped evidence as the skill installer."""
     try:
@@ -917,14 +932,89 @@ def changed_paths(top, version, action, target):
     return sorted({name.split('/', 1)[0] for name in names.splitlines()}), None
 
 
+def row_covers(row, version):
+    commits = row['evidence'].get('commit') or []
+    if not commits or row.get('covers_candidate'):
+        commits = [*commits, row.get('candidate')]
+    return any(sha and version.startswith(sha) for sha in commits)
+
+
+def finally_reviewed(version, ledger):
+    """Whether a done impl row covering the version has its independent final review."""
+    from lat_ledger import reviewed
+    return any(row['stage'] == 'impl' and row['status'] == 'done' and row_covers(row, version)
+               and reviewed(ledger, row, version) for row in (ledger or {}).get('items', []))
+
+
+HOTFIX_REVIEW = 'Record an independent final review of the hotfix commit'
+
+
+def release_flow(top, commit):
+    """(suite gate, release_flow or None, remote) for a repository; raises like the gate."""
+    gate = load_suite_gate()
+    return gate, gate.release_flow_of(top, commit), gate.default_remote(top)
+
+
+def release_reasons(top, gate, flow, remote, version, ledger, route, why):
+    """The reasons of a push that releases `version`: what the user confirms (the `release`
+    kind, shown on the card) and, for a hotfix, the review it still lacks."""
+    released = gate.remote_tip(top, remote, flow['production'])
+    log = git(top, 'log', '--format=%B', f'{released}..{version}') or ''
+    tickets = sorted({int(number) for _, number in ISSUE_REF.findall(log)})
+    head = (f'release: hotfix (急修) {version[:12]}: {why}; the user\'s yes approves it as a hotfix'
+            if route == 'hotfix' else
+            f'release: a new version on `{flow["production"]}`, {version[:12]}, which the user confirms')
+    reasons = [('release', head + '; tickets: '
+                + (', '.join(f'#{n}' for n in tickets) or 'none named'))]
+    reruns = gate.rerun_passes(top, version, gate.load_registry(top) or {})
+    if reruns:
+        reasons.append(('release', 'release: passed only on a rerun: ' + ' | '.join(reruns)))
+    changed = git(top, 'diff', '--name-only', released, version, '--', 'skills') or ''
+    skills = sorted({'/'.join(path.split('/')[:3]) for path in changed.splitlines()})
+    if skills:
+        reasons.append(('release', 'release: skill changes that only tests checked: '
+                        + ', '.join(skills)))
+    if route == 'hotfix' and not finally_reviewed(version, ledger):
+        reasons.append(('condition', f'the hotfix {version[:12]} needs an independent final review',
+                        f'{HOTFIX_REVIEW} with `lat.py ledger review-result`'))
+    return reasons
+
+
+def release_flow_problems(top, version, branch, ledger):
+    """The reasons the release flow adds to a push of `version` to `branch`."""
+    try:
+        gate, flow, remote = release_flow(top, version)
+        if not flow or branch not in (flow['preview'], flow['production']):
+            return []
+        if branch == flow['preview']:
+            return [('condition', why) for why in gate.preview_problems(top, flow, version, remote)]
+        route, why = gate.production_route(top, flow, version, remote)
+        if route == 'refused':
+            return [('condition', why)]
+        return release_reasons(top, gate, flow, remote, version, ledger, route, why)
+    except (OSError, RuntimeError, ValueError) as error:
+        return [('error', f'release flow check failed: {error}')]
+
+
+def preview_deploy_problems(top, version):
+    try:
+        gate, flow, remote = release_flow(top, version)
+        if not flow:
+            return [('condition', 'deploy-preview needs release_flow in .suite-gate.json')]
+        tip = gate.remote_tip(top, remote, flow['preview'])
+    except (OSError, RuntimeError, ValueError) as error:
+        return [('error', f'release flow check failed: {error}')]
+    if version != tip:
+        return [('condition', f'{version[:12]} is not the tip of the remote `{flow["preview"]}` '
+                              f'({tip[:12] if tip else "no such branch"}); push it there first')]
+    return []
+
+
 def readiness_problems(top, version, ledger):
     from lat_ledger import reviewed, ticket_ref, tiny_exempt
 
     def covers(row):
-        commits = row['evidence'].get('commit') or []
-        if not commits or row.get('covers_candidate'):
-            commits = [*commits, row.get('candidate')]
-        return any(sha and version.startswith(sha) for sha in commits)
+        return row_covers(row, version)
 
     rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
     impls = [r for r in rows if r['stage'] == 'impl' and r['status'] == 'done' and covers(r)]
@@ -1214,7 +1304,14 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             result['basis'].append(describe('branches', *branches, label))
     ledger = round_ledger(top, session)
     version = None
-    if action in MAIN_CHECKOUT_ACTIONS:
+    if action == 'deploy-preview':
+        version = resolve_version(top, commit or 'HEAD')
+        if version is None:
+            ask('error', f'cannot resolve the version to deploy (`{commit}`)', fix='give a --commit that exists')
+        else:
+            ask_each(preview_deploy_problems(top, version))
+            ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
+    elif action in MAIN_CHECKOUT_ACTIONS:
         found = integration_branch(ledger, layers)
         redeploy = action == 'deploy-prod' and deployed_to_production(
             top, git(top, 'rev-parse', 'HEAD'), deploy_target(effective))
@@ -1245,6 +1342,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                 ask_each(held_problems(top, unpushed(top, version)))
             except ValueError as error:
                 ask('error', str(error))
+            ask_each(release_flow_problems(top, version, branch, ledger))
             if not problems:
                 result['basis'].append(
                     f'every unpushed commit of {version[:12]} references a ticket on a LAT '
@@ -1282,7 +1380,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                                    f'passed for {version[:12]}')
         elif not problems:
             result['basis'].append(f'every registered full suite passed for {version[:12]}')
-    elif action in GATE_ACTIONS and version and (action != 'push' or branch == 'main'):
+    elif action in GATE_ACTIONS and version and (action != 'push' or branch == 'main'
+                                                 or gated_branch(top, version, branch)):
         rollback = effective.get('rollback') if action in DEPLOY_ACTIONS else None
         affected = None
         if rollback and rollback[0].strip():  # blank text states no method
@@ -2281,6 +2380,11 @@ def record_locked(args, top, session):
         entry = correction_entry(args, top, session, record, round_number)
     elif args.kind == 'appearance-intake':
         entry = appearance_intake_entry(args, top, session)
+    elif args.kind == 'preview-notice':
+        if not (args.commit and args.outcome and (args.note or '').strip()):
+            raise Refused('a preview-notice record needs --commit, --outcome and --note (the words '
+                          'told to the user)')
+        entry = dict(kind='preview-notice', commit=args.commit, outcome=args.outcome, note=args.note.strip())
     else:
         conditions = dict(self_reported=args.self_reported, clear_expected=args.clear_expected,
                           single_ticket=args.single_ticket, restores_stated=args.restores_stated,
@@ -2424,6 +2528,9 @@ def report_line(entry):
                 f'{entry.get("self_reported")}；哪裡錯與應該怎樣：{entry.get("clear_expected")}；'
                 f'一張票做得完：{entry.get("single_ticket")}；回到使用者說的樣子：'
                 f'{entry.get("restores_stated")}{guard}')
+    if kind == 'preview-notice':
+        return (f'- {entry.get("commit")}：{NOTICE_OUTCOMES.get(entry.get("outcome"), entry.get("outcome"))}'
+                f'（{entry.get("at")}）：{entry.get("note")}')
     if kind == 'appearance-intake':
         return f'- {entry.get("issue")}；原訊息：{entry.get("source")}；外觀修改：{entry.get("basis")}'
     if 'unreadable' in entry:
@@ -2469,6 +2576,24 @@ def merge_branch_refusal(workspace, branch):
     return Refused(f'merge targets `{branch}`, but {where} is {now}, so the command was not run. '
                    f'Check out `{branch}` there (or merge in a worktree on `{branch}`), then run '
                    'do again')
+
+
+def record_hotfix(args, top, sid):
+    """Before a push the check let through: when it releases a commit other than the preview tip,
+    write the hotfix approval the pre-push gate reads. Needs the user's own yes (checked by the
+    caller) and an independent final review of the commit."""
+    where = repo_top(args.workspace)
+    gate, flow, remote = release_flow(where, args.commit)
+    if not flow or args.branch != flow['production'] or gate.production_route(
+            where, flow, args.commit, remote)[0] != 'hotfix' or gate.hotfix_approved(where, args.commit):
+        return
+    if not args.question:
+        raise Refused('a hotfix is released only on the user\'s answer: ask and use --question')
+    if not finally_reviewed(args.commit, round_ledger(top, sid)):
+        raise Refused(f'a hotfix needs an independent final review of {args.commit[:12]} on the work '
+                      'ledger before it is approved; the user\'s answer does not waive it')
+    append_result(gate.hotfix_approvals_path(where),
+                  dict(commit=args.commit, question=args.question, session=sid))
 
 
 def cmd_do(args):
@@ -2582,6 +2707,8 @@ def cmd_do(args):
             step += f'. If no agent can fix an agent reason, first run {declare()}'
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
+    if action == 'push':
+        record_hotfix(args, top, sid)
     if repo:
         entry['action_repo'] = str(repo)
     deploy = None
@@ -3005,8 +3132,9 @@ def register(subparsers):
     sub = commands.add_parser('do', parents=[common, across],
                               help='check, notify, run a command, notify, record: stops at the '
                                    'first step that fails; merge and push send no notices')
-    sub.add_argument('--kind', choices=('correction', 'bug-intake', 'appearance-intake'))
-    sub.add_argument('--note', help='correction to a prior record')
+    sub.add_argument('--kind', choices=('correction', 'bug-intake', 'appearance-intake', 'preview-notice'))
+    sub.add_argument('--note', help='correction: what was wrong; preview-notice: what the user was told')
+    sub.add_argument('--outcome', choices=tuple(NOTICE_OUTCOMES), help='preview-notice')
     sub.add_argument('--action', choices=tuple(ACTIONS))
     sub.add_argument('--commit', help='commit the action uses')
     sub.add_argument('--branch', help='target branch for merge or push')

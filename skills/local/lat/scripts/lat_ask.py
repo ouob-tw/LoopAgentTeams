@@ -310,6 +310,11 @@ def chinese_reasons(args, reasons, cannot_fix):
         number, _, text = item.partition('=')
         if re.search(r'[\u4e00-\u9fff]', text) and '<中文>' not in text and number.isdigit():
             given[int(number)] = ' '.join(text.split())
+    # The user sees the Chinese line, so a hotfix's line says 急修 and which commit.
+    for number, reason in enumerate(originals, 1):
+        found = re.match(r'release: hotfix \(急修\) ([0-9a-f]{12})', reason)
+        if found and number in given and not ('急修' in given[number] and found[1] in given[number]):
+            del given[number]
     if args.reason_set == seen and set(given) == set(range(1, len(originals) + 1)):
         return [given[number] for number in sorted(given)]
     kept, words = [], iter(sys.argv[1:])
@@ -324,6 +329,8 @@ def chinese_reasons(args, reasons, cannot_fix):
     changed = 'The reasons changed since that command was printed. ' if args.reason_set not in (None, seen) else ''
     listed = '\n'.join(f'{number}. {reason}' if number <= len(reasons) else f'{number}. --cannot-fix: {reason}'
                        for number, reason in enumerate(originals, 1))
+    if any(x.startswith('release: hotfix') for x in originals):
+        changed += 'The line for a hotfix must say 急修 and name the commit. '
     raise ValueError(f'{changed}The user reads Traditional Chinese: give one plain Chinese line for every reason '
                      f'with --reason-zh.\n{listed}\nRun with the same card on stdin, each <中文> replaced: `{command}`')
 
@@ -335,7 +342,9 @@ def with_open_reasons(card, reasons, cannot_fix, chinese):
     if not reasons:
         return card
     originals = [*reasons, *([' '.join(cannot_fix.split())] if cannot_fix else [])]
-    lines = [f'{MARK}目前沒通過的檢查（選同意就是明知這些仍要執行；原文在詳細資訊）：',
+    head = ('目前要你確認與沒通過的項目' if any(x.startswith('release: ') for x in originals)
+            else '目前沒通過的檢查')
+    lines = [f'{MARK}{head}（選同意就是明知這些仍要執行；原文在詳細資訊）：',
              *(f'- {MARK}{x}' for x in chinese[:len(reasons)])]
     if cannot_fix:
         lines.append(f'- {MARK}主控回報 Agent 無法自行修正：{chinese[-1]}')
@@ -1135,7 +1144,7 @@ def submit(args):
 
     if status == 'pending':
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
-        if args.action and args.action.split()[0] in ('merge', 'push', 'deploy-test', 'deploy-prod'):
+        if args.action and args.action.split()[0] in ('merge', 'push', 'deploy-test', 'deploy-preview', 'deploy-prod'):
             print('After the yes, run: ' + approved(key))
     else:
         print(f'{key} {status} {choice}')
