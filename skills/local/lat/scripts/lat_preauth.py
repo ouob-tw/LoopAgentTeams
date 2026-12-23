@@ -2265,6 +2265,9 @@ def sections(text, heading):
 # The one reading of an answer, for grants, booking, book-spend and the replies the advisors see.
 # Words that put off or refuse, after an option letter or a yes.
 PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同意|暫緩|取消|下個?月|改天|之後再|晚點|別[推併做買上]')
+# What follows the letter when it plainly puts the choice off; other remarks with such words may
+# only set a condition (「不用再問我」, 「但不要超過 40」), so they are unreadable, not a no.
+PLAIN_NO = re.compile(r'(?:還是)?(?:先不|暫時?不|暫緩|取消|不要(?!超過|再)|不用(?!再)|不買|不做|不行|不可|不同意|改天|之後再|下個?月|晚點)')
 ASKS_BACK = re.compile(r'[?？]\s*[」』]?\s*$|嗎\s*[。」]?\s*$|會不會|能不能')
 YES_WORDS = re.compile(r'好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
 SEVERAL = re.compile(r'[A-Za-z]\s*(?:[+＋&/、和與]|or\b)\s*[A-Za-z](?![A-Za-z])')
@@ -2299,7 +2302,9 @@ def read_choice(answer, data):
     else:  # Free words: a long instruction that says 不要 somewhere is not a no to the question.
         put_off = REFUSAL.match(answer) or (PUT_OFF.search(answer) if len(answer) <= 20 else None)
     if put_off:
-        return 'no', letter
+        if found and PLAIN_NO.match(added) or not found and not yes:
+            return 'no', letter
+        return 'unreadable', letter
     if ASKS_BACK.search(answer) or SEVERAL.match(rest):
         return 'unreadable', ''
     if found:
@@ -2655,7 +2660,7 @@ def cmd_spend(args):
     path = decision_path(top, record, args.source)
     if args.command == 'release-spend':
         amount = lat_spend.release(path, args.reason)
-        print(f'released {lat_spend.dollars(amount)} booked for {args.source}')
+        print(f'released {"an unknown amount" if amount is None else lat_spend.dollars(amount)} booked for {args.source}')
         return 0
     problems, _ = human_answer_problems(path)
     if problems:

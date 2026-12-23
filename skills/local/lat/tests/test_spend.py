@@ -283,7 +283,7 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.used(), 0)
         self.assertIn('US$3.00 不計入本月；還沒付款就取消', self.stored('D1'))
         self.assertEqual(lat_spend.entries()[0]['released']['reason'], '還沒付款就取消')
-        with self.assertRaisesRegex(ValueError, 'no advisor booking'):
+        with self.assertRaisesRegex(ValueError, 'no booking to release'):
             self.command('release-spend', '--source', 'D1', '--reason', '再一次')
 
     def test_a_settled_charge_approved_again_after_reopening_stays_booked_once(self):
@@ -404,7 +404,8 @@ class Spending(unittest.TestCase):
         ('其他：C 會不會最簡單?', 'unreadable', ''), ('其他：a＋b or b？', 'unreadable', ''),
         ('其他：a+C', 'unreadable', ''), ('陰天', 'unreadable', ''), ('移除', 'unreadable', ''),
         ('DONE', 'unreadable', ''), ('用 B1-1', 'unreadable', ''), ('「直接部署上線」', 'unreadable', ''),
-        ('行不通', 'unreadable', ''),
+        ('行不通', 'unreadable', ''), ('A，不用再問我', 'unreadable', 'A'), ('A 但不要超過 40 美元', 'unreadable', 'A'),
+        ('好，不用再問', 'unreadable', ''), ('A 不要', 'no', 'A'),
     ]
 
     def test_one_reading_of_an_answer(self):
@@ -413,13 +414,16 @@ class Spending(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))
 
-    def test_the_total_follows_the_option_the_user_picks_instead(self):
+    def test_a_changed_option_counts_both_until_the_uncharged_one_is_released(self):
         self.limits()
         self.choose(self.two, 'A=4', 'B=2', 'C=0', vote='B')
         self.cli('ask', '--reopen', 'D1')
         self.answer('D1', 'A')
+        self.assertEqual(self.used(), 6)  # B may have been bought already
+        self.command('release-spend', '--source', 'D1', '--reason', '乙服務沒有買')
         self.assertEqual(self.used(), 4)
-        self.assertEqual([('released' in e, e['cents']) for e in lat_spend.entries()], [(True, 200), (False, 400)])
+        with self.assertRaisesRegex(ValueError, 'approved'):
+            self.command('release-spend', '--source', 'D1', '--reason', 'x')
 
     def test_book_spend_asks_for_the_letter_only_when_it_cannot_read_one(self):
         self.votes('AAA')

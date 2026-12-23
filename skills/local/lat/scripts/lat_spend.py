@@ -199,9 +199,9 @@ def add(moment, amount, project, note, by, decision=None, option=None):
 
 
 def held(found, project, decision):
-    """The booking of one question that still counts, or None."""
-    return next((entry for entry in found if entry['project'] == project
-                 and entry.get('decision') == decision and 'released' not in entry), None)
+    """The bookings of one question that still count, oldest first."""
+    return [entry for entry in found if entry['project'] == project
+            and entry.get('decision') == decision and 'released' not in entry]
 
 
 def book(workspace, cost, note, moment=None):
@@ -248,8 +248,8 @@ def spending_letter(kind, letter, data):
 
 def book_user(record, *, force=False, option=None, moment=None):
     """Count a charge the user approved by answering the spend question in `record`, over the limits
-    or not. A booking held for another option is replaced, and stays as released. True when this
-    call changed what counts. `force`: the controller asked, naming the `option` when the answer
+    or not. A booking held for another option keeps counting, since that charge may have been made
+    (release() takes it back when not). True when this call booked. `force`: the controller asked, naming the `option` when the answer
     cannot be read."""
     record = Path(record)
     text = record.read_text(encoding='utf-8')
@@ -268,19 +268,16 @@ def book_user(record, *, force=False, option=None, moment=None):
     moment = moment or now()
     with ledger_lock():
         found = entries()
-        old = held(found, project, key)
-        if old:
-            if old.get('option') == letter:
-                return False
-            old['released'] = dict(at=moment.isoformat(), reason=f'使用者改選 {letter}')
-            rewrite(found)
+        if any(entry.get('option') == letter for entry in held(found, project, key)):
+            return False
         add(moment, amount, project, data.get('question', key), 'user', key, letter)
     return True
 
 
 def release(record, reason, moment=None):
-    """Stop counting what the advisors booked for a settlement the user sent back, whose charge never
-    happened. The booking and the reason stay, in the ledger and in the decision record."""
+    """Stop counting one booking of a reopened question whose charge never happened: the advisors'
+    one the user turned down, or one for an option the user has since left. The booking and the
+    reason stay, in the ledger and in the decision record."""
     record, moment = Path(record), moment or now()
     if not reason.strip():
         raise ValueError('--reason is required')
@@ -288,19 +285,24 @@ def release(record, reason, moment=None):
     kind, letter, _, data = preauth.chosen(text)
     if 'reopened-at' not in data:
         raise ValueError(f'{record.stem} was not reopened: only an overruled settlement can be released')
-    letter = spending_letter(kind, letter, data)
-    if data.get('status') != 'pending' and letter and option_cost(data, letter)[0]:
-        raise ValueError(f'the user approved the charge of {record.stem} again')
+    # The option the latest answer keeps; before the new answer there is none.
+    kept = '' if data.get('status') == 'pending' else (
+        letter if kind == 'unreadable' else spending_letter(kind, letter, data))
+    if kept and not option_cost(data, kept)[0]:
+        kept = ''
     project = str(record.parent.parent.resolve())
     with ledger_lock():
         found = entries()
-        entry = held(found, project, record.stem)
-        if not entry or entry['by'] != 'advisors':
-            raise ValueError(f'{record.stem} has no advisor booking to release')
+        bookings = held(found, project, record.stem)
+        entry = next((entry for entry in bookings if entry.get('option') != kept), None)
+        if not entry:
+            raise ValueError(f'the user approved the charge of {record.stem} again' if bookings else
+                             f'{record.stem} has no booking to release')
         entry['released'] = dict(at=moment.isoformat(), reason=' '.join(reason.split()))
         rewrite(found)
+    amount = '金額不明' if entry['cents'] is None else dollars(entry['cents'])
     preauth.write_text_atomic(record, text.rstrip('\n') + f"\n\n## 花費釋放\n\n- {moment.isoformat()}："
-                              f"{dollars(entry['cents'])} 不計入本月；{entry['released']['reason']}\n")
+                              f"{amount} 不計入本月；{entry['released']['reason']}\n")
     return entry['cents']
 
 
