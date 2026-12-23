@@ -1,11 +1,11 @@
 // The preview board (#1041) beside a live one, both built boards on temporary folders: what it
 // refuses, what it leaves to the live board, what it shows of the live board's, and its mark.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { PREVIEW_REFUSED, PREVIEW_UNATTENDED } from '../../src/lib/board/preview.ts';
+import { PREVIEW_REFUSED, PREVIEW_STATE_DIR, PREVIEW_UNATTENDED } from '../../src/lib/board/preview.ts';
 import { PREVIEW_RULES, previewRefusal } from '../../src/lib/server/preview-rules.ts';
 import { readPeerLines } from '../../src/lib/server/sent-log.ts';
 import { createProposalStore } from '../../src/lib/server/task-proposals.ts';
@@ -70,7 +70,8 @@ function writeRoutes(): string[] {
 		const text = readFileSync(join(root, file), 'utf8');
 		if (name === '+page.server.ts') {
 			if (/export\s+const\s+actions\b/.test(text)) found.push(`POST ${id}`);
-		} else for (const [, method] of text.matchAll(/export\s+(?:const|(?:async\s+)?function)\s+(POST|PUT|PATCH|DELETE|fallback)\b/g)) found.push(`${method} ${id}`);
+		} else if (/export\s*(\{|\*)/.test(text)) found.push(`UNREADABLE ${id}`);
+		else for (const [, method] of text.matchAll(/export\s+(?:const|(?:async\s+)?function)\s+(POST|PUT|PATCH|DELETE|fallback)\b/g)) found.push(`${method} ${id}`);
 	}
 	return found.sort();
 }
@@ -227,3 +228,69 @@ test('every page of the preview board carries the mark and its commit, the live 
 	}
 	expect((await (await preview.fetch('/preview.webmanifest')).json()).name).toContain('預覽版');
 });
+
+test('a controller started on preview stays manual under an unattended default', async () => {
+	const launches = mkdtempSync(join(tmpdir(), 'lat-board-preview-launch-'));
+	const commands = {
+		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-hcom.mjs'), launches]),
+		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-herdr.mjs'), launches])
+	};
+	// The real clock: the skill takes only a recent choice.
+	const env = { ...commands, ...shared(), LAT_BOARD_PREVIEW: '1', LAT_BOARD_PEER_STATE_DIR: join(live.dir, 'board-state') };
+	const beside = await startFixture({ env: { ...env, LAT_BOARD_STATE_DIR: join(live.dir, 'board-state-preview') } });
+	const elsewhere = await startFixture({ env });
+	try {
+		// The harness puts the TOTP secret in the fixture's own folder.
+		cpSync(join(beside.dir, 'board-state'), join(live.dir, 'board-state-preview'), { recursive: true });
+		const project = join(beside.dir, 'projects/app');
+		mkdirSync(join(project, '.git'), { recursive: true });
+		const request = { client: 'codex', folder: project, text: 'hello', gitInit: false, mode: 'manual' };
+		const refused = await send(elsewhere, await elsewhere.login(), 'POST', '/api/launches', request);
+		expect([refused.status, ((await refused.json()) as { reason: string }).reason]).toEqual([403, PREVIEW_STATE_DIR]);
+		expect((await send(beside, await beside.login(), 'POST', '/api/launches', request)).status).toBe(200);
+		const log = readFileSync(join(live.dir, 'board-state-preview/sent-log.jsonl'), 'utf8');
+		const choice = log.trim().split('\n').map((line) => JSON.parse(line)).find((line) => line.kind === 'launch-mode');
+		// What the new controller runs when it activates, told where the live board keeps its records.
+		const config = join(beside.dir, 'skill-config');
+		mkdirSync(join(config, 'lat'), { recursive: true });
+		writeFileSync(join(config, 'lat/preauth.toml'), '[unattended]\nmode = "unattended"\n');
+		const skill = { PATH: process.env.PATH!, HOME: beside.dir, XDG_STATE_HOME: join(beside.dir, 'skill-state'), XDG_CONFIG_HOME: config, LAT_BOARD_STATE_DIR: join(live.dir, 'board-state'), CODEX_THREAD_ID: 'preview-launch', HCOM_INSTANCE_NAME: choice.hcomName };
+		const record = execFileSync('uv', ['run', '--no-project', 'python', join(ROOT, '../skills/local/lat/scripts/lat.py'), 'session', 'activate'], { cwd: project, env: skill, encoding: 'utf8' });
+		expect(JSON.parse(readFileSync(record.trim().split(/\s+/).at(-1)!, 'utf8')).unattended).toEqual({ mode: 'manual', source: `board-launch:${choice.launchId}` });
+	} finally {
+		await beside.cleanup();
+		await elsewhere.cleanup();
+		rmSync(launches, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test('preview shows the live residents, shares and passes, which open nothing on preview', async () => {
+	const demos = mkdtempSync(join(tmpdir(), 'lat-board-preview-demos-'));
+	mkdirSync(join(demos, 'site/pub'), { recursive: true });
+	writeFileSync(join(demos, 'site/pub/index.html'), '<!doctype html><title>pub</title>');
+	const env = { LAT_BOARD_DEMO_DIR: demos };
+	const real = await startFixture({ env });
+	const beside = await startFixture({ env: { ...env, LAT_BOARD_PREVIEW: '1', LAT_BOARD_PEER_STATE_DIR: join(real.dir, 'board-state') } });
+	try {
+		const [as, seen] = [await real.login(), await beside.login()];
+		mkdirSync(join(real.dir, 'board-state/residents'), { recursive: true });
+		const command = ['/bin/true'];
+		writeFileSync(join(real.dir, 'board-state/residents/guard.json'), JSON.stringify({ id: 'guard', name: 'guard', service: 'guard.service', statusCommand: command, pauseCommand: command, resumeCommand: command }));
+		expect((await send(real, as, 'PUT', '/api/demo-share', { name: 'pub', shared: true })).status).toBe(200);
+		const made = (await (await send(real, as, 'POST', '/api/morari-pass', {})).json()) as { pass: string };
+		await send(real, as, 'POST', '/api/line-agent-pass', {});
+
+		expect(((await get(beside, seen, '/api/residents')) as { residents: { id: string }[] }).residents.map((each) => each.id)).toEqual(['guard']);
+		expect(((await get(beside, seen, '/api/demo-share')) as { demos: { name: string; shared: boolean }[] }).demos).toMatchObject([{ name: 'pub', shared: true }]);
+		for (const path of ['/api/morari-pass', '/api/line-agent-pass']) expect((await get(beside, seen, path)) as { exists: boolean }).toEqual(await get(real, as, path));
+		// Seen, not honoured: the demo stays behind the login and the pass gets nothing here.
+		expect((await real.fetch('/demo/pub/', { redirect: 'manual' })).status).toBe(200);
+		expect((await beside.fetch('/demo/pub/', { redirect: 'manual' })).status).not.toBe(200);
+		const byPass = (board: Fixture) => board.fetch('/api/demo-share', { headers: { 'x-morari-pass': made.pass } });
+		expect([(await byPass(real)).status, (await byPass(beside)).status]).toEqual([200, 401]);
+	} finally {
+		await beside.cleanup();
+		await real.cleanup();
+		rmSync(demos, { recursive: true, force: true });
+	}
+}, 60_000);

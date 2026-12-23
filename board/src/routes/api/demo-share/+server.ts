@@ -1,5 +1,6 @@
 import { error, json } from '@sveltejs/kit';
 import { getBoard } from '#lib/server/board.ts';
+import { viewedStateDir } from '#lib/server/config.ts';
 import { demoFolderId, isDemoName } from '#lib/server/demo.ts';
 import { setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
 import { removeRequest, requestState } from '#lib/server/demo-share-requests.ts';
@@ -8,7 +9,7 @@ import type { RequestHandler } from './$types';
 
 const answer = () => {
 	const { config } = getBoard();
-	return json({ demos: sharedDemoList(config.stateDir, config.demoSiteDir, {
+	return json({ demos: sharedDemoList(viewedStateDir(config), config.demoSiteDir, {
 		board: config.passkeySite?.origin,
 		demo: config.demoSite?.origin
 	}) });

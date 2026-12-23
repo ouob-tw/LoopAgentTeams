@@ -16,7 +16,11 @@
         "board/src/routes/+layout.server.ts",
         "board/src/routes/api/launches/+server.ts",
         "board/vite.config.ts",
-        "board/static/preview.webmanifest"
+        "board/static/preview.webmanifest",
+        "board/src/routes/api/demo-share/+server.ts",
+        "board/src/routes/api/morari-pass/+server.ts",
+        "board/src/routes/api/line-agent-pass/+server.ts",
+        "board/src/routes/demo/[[]...path]/+server.ts"
       ],
       "tests": [
         "board/tests/server/preview.test.ts",

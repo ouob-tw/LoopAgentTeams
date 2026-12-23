@@ -213,7 +213,7 @@
 >
 	<div class="body">
 		<!-- On a phone this window covers the page and its mark. -->
-		{#if preview.on}<PreviewBand />{/if}
+		{#if preview.on}<div class="phone-band"><PreviewBand /></div>{/if}
 		<header>
 			<h2 id="settings-title">設定</h2>
 			<button class="logout" disabled={loggingOut} onclick={() => void logout()}>
@@ -470,6 +470,14 @@
 		.panels :global(.allow > button) {
 			display: flex;
 			align-items: center;
+		}
+	}
+	.phone-band {
+		display: contents;
+	}
+	@media (min-width: 601px) {
+		.phone-band {
+			display: none;
 		}
 	}
 </style>

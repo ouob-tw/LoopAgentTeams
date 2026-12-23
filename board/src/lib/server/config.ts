@@ -399,6 +399,10 @@ function clock(env: Env): () => number {
 	};
 }
 
+/** Where production's state is read for what the preview board only shows (#1041): its own folder
+ *  on any other board. */
+export const viewedStateDir = (config: Pick<BoardConfig, 'preview' | 'stateDir' | 'peerStateDir'>) => (config.preview ? config.peerStateDir! : config.stateDir);
+
 export function loadConfig(env: Env = process.env): BoardConfig {
 	const fallbackMs = Math.max(
 		MIN_FALLBACK_MS,
@@ -408,8 +412,10 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 	const proposalsDir = env.LAT_BOARD_PROPOSALS_DIR && isAbsolute(env.LAT_BOARD_PROPOSALS_DIR) ? env.LAT_BOARD_PROPOSALS_DIR : join(stateHome(env), 'lat/task-proposals');
 	const preview = env.LAT_BOARD_PREVIEW === '1';
 	const liveStateDir = join(stateHome(env), 'lat/board');
-	const stateDir = env.LAT_BOARD_STATE_DIR || (preview ? join(stateHome(env), 'lat/board-preview') : liveStateDir);
 	const peer = env.LAT_BOARD_PEER_STATE_DIR || (preview ? liveStateDir : undefined);
+	// The preview board's own folder is beside the live one: the LAT skill reads its launch choices
+	// there (`lat_unattended_start.py`).
+	const stateDir = env.LAT_BOARD_STATE_DIR || (preview ? `${resolve(peer!)}-preview` : liveStateDir);
 	// The preview board's own data, logins included, must never be production's.
 	if (preview && peer && resolve(peer) === resolve(stateDir)) throw new Error('LAT_BOARD_PREVIEW: LAT_BOARD_STATE_DIR must be another folder than the live board\'s (LAT_BOARD_PEER_STATE_DIR)');
 	return {

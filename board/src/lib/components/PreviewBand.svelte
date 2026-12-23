@@ -3,11 +3,19 @@
 	import { preview, PREVIEW_MARK } from '#lib/board/preview.ts';
 </script>
 
-<div class="preview-band" role="status" data-preview-band>
+<div class="preview-band" role="status" data-covers="top" data-preview-band>
 	<strong>{PREVIEW_MARK}</strong><span>{preview.commit}</span>
 </div>
 
 <style>
+	/* Whatever sticks to the top or fills the screen keeps clear of the band by this much. */
+	:global(:root:has([data-preview-band])) {
+		--preview-h: max(1.9rem, calc(var(--min-font, 0px) * 1.6));
+	}
+	/* Under the test device's band. */
+	:global(.page.testing) > .preview-band {
+		top: 1.9rem;
+	}
 	.preview-band {
 		position: sticky;
 		top: 0;
@@ -17,7 +25,7 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.6rem;
-		min-height: 1.9rem;
+		height: var(--preview-h, 1.9rem);
 		background: var(--warn);
 		color: var(--bg);
 		font-size: max(1rem, var(--min-font, 0px));

@@ -1,8 +1,8 @@
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { json } from '@sveltejs/kit';
 import { isLaunchClient, TAB_NAME_MAX, WORKSPACE_NAME_MAX, type LaunchRequest, type WorkspacePick } from '#lib/board/launch.ts';
 import { offered } from '#lib/board/models.ts';
-import { PREVIEW_UNATTENDED } from '#lib/board/preview.ts';
+import { PREVIEW_STATE_DIR, PREVIEW_UNATTENDED } from '#lib/board/preview.ts';
 import { getBoard } from '#lib/server/board.ts';
 import { listLaunches, startLaunch } from '#lib/server/launch.ts';
 import { modelOptionsNow } from '#lib/server/agy-models.ts';
@@ -72,6 +72,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	}
 	// The preview board starts controllers in manual mode only (#1041).
 	if (board.config.preview && mode === 'unattended') return json({ ok: false, error: 'preview', reason: PREVIEW_UNATTENDED }, { status: 403 });
+	// From any other folder the new controller would not see that it was started in manual mode.
+	const { preview, stateDir, peerStateDir } = board.config;
+	if (preview && !agent && resolve(stateDir) !== `${peerStateDir}-preview`) return json({ ok: false, error: 'preview', reason: PREVIEW_STATE_DIR }, { status: 403 });
 	const result = await startLaunch(
 		board,
 		{

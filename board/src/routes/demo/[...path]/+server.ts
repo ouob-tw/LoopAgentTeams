@@ -1,5 +1,6 @@
 import { getBoard } from '#lib/server/board.ts';
 import { demoRest, isDemoAddress, serveDemo } from '#lib/server/demo.ts';
+import { viewedStateDir } from '#lib/server/config.ts';
 import { isSharedDemo } from '#lib/server/demo-share.ts';
 import type { RequestHandler } from './$types';
 
@@ -12,7 +13,7 @@ export const GET: RequestHandler = ({ url, locals }) => {
 	const { config } = getBoard();
 	const rest = demoRest(url.pathname);
 	if (!config.demoSite) {
-		const button = locals.device ? { board: '', shared: isSharedDemo(config.stateDir, config.demoSiteDir, rest) } : undefined;
+		const button = locals.device ? { board: '', shared: isSharedDemo(viewedStateDir(config), config.demoSiteDir, rest) } : undefined;
 		return serveDemo(config.demoSiteDir, rest, url.search, '/demo/', button);
 	}
 	if (!isDemoAddress(rest)) return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });

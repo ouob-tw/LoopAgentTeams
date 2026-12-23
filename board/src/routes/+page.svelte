@@ -1938,7 +1938,7 @@
 	.topbar {
 		display: none;
 		position: sticky;
-		top: 0;
+		top: var(--preview-h, 0px);
 		z-index: 5;
 		align-items: center;
 		gap: 0.7rem;
@@ -2203,7 +2203,7 @@
 			overflow-y: auto;
 			scrollbar-gutter: auto;
 			/* Its end clear of the command line, like the page's. */
-			padding: calc(5rem + var(--pd-banners-h, 0px)) calc(3px + 0.6rem) var(--dock-h, 0px);
+			padding: calc(5rem + var(--preview-h, 0px) + var(--pd-banners-h, 0px)) calc(3px + 0.6rem) var(--dock-h, 0px);
 		}
 		.pd-banner {
 			display: flex;
@@ -2240,7 +2240,7 @@
 		}
 		/* Under the test device's band, which stays on top. */
 		.testing .topbar {
-			top: 1.9rem;
+			top: calc(1.9rem + var(--preview-h, 0px));
 		}
 		.topbar {
 			display: flex;

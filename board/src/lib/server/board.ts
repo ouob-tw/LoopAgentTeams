@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArchivePage } from '../board/archive.ts';
 import { everyController, type Agent, type BoardSnapshot, type DemoShareRequest, type HelperController, type InboxQuestion } from '../board/types.ts';
-import { loadConfig, READ_SLACK_MS, type BoardConfig } from './config.ts';
+import { loadConfig, READ_SLACK_MS, type BoardConfig, viewedStateDir } from './config.ts';
 import { outsideRequest } from './acting.ts';
 import { DEVICES_FILE, findDevice, findDeviceById } from './devices.ts';
 import { listControllers, pruneReports, readAnswered, readLedgers, readQuestions, readUnattended, type AnsweredFile, type LedgerEntry, type UnattendedEntry } from './helper.ts';
@@ -360,7 +360,7 @@ function createBoard(): Board {
 	// writes what both boards share; see each `preview` below.
 	const { preview } = config;
 	/** The live board's state folder, whose automation, proposals' tasks and reserves preview shows. */
-	const liveDir = preview ? config.peerStateDir! : config.stateDir;
+	const liveDir = viewedStateDir(config);
 
 	// A stale quota cooldown cleared, a reset credit redeemed or an account changed: the tab shows the new state at once.
 	const codexQuota = createCodexQuotaReader(config.cpa, {
@@ -404,12 +404,12 @@ function createBoard(): Board {
 		}
 	});
 	const residentConversations = createResidentConversations({
-		stateDir: config.stateDir,
+		stateDir: liveDir,
 		freshMs: Math.min(config.residentsIntervalMs, 4_000),
 		now: config.now
 	});
 	const residents = createResidents({
-		stateDir: config.stateDir,
+		stateDir: liveDir,
 		systemctl: config.systemctlCommand,
 		intervalMs: config.residentsIntervalMs,
 		now: config.now,
@@ -784,7 +784,7 @@ function createBoard(): Board {
 		if (herdrNow.ok) departures(allAgents.agents, herdrNow.agents);
 		if (!preview) settleAsks(config, allAgents.agents);
 		lastAsks = readAsks(config.asksDir, { executionWaitMs: config.askExecutionWaitMs });
-		lastShareRequests = openRequests(config);
+		lastShareRequests = openRequests({ ...config, stateDir: liveDir });
 		// Telling Codex an allowed tool ran goes through the relay, which reads the lists again.
 		if (!preview && lastAsks.some((ask) => ask.state === 'executed')) void notifyExecuted(board);
 		herdrRead ||= herdrAgents.ok;
