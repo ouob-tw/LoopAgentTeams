@@ -237,6 +237,60 @@ test('after a lost answer, the same words are a new message once the box was emp
 	expect(new Set(requests().slice(start)).size).toBe(4);
 }, TEST_MS);
 
+for (const width of [390, 1280]) {
+	test(`${width}px: opened again, switched, its conversation gone or its list unreadable, the page stays (#1054)`, async () => {
+		await visit(width);
+		const open = async (id: string) => {
+			await press('[data-middle="residents"]');
+			await press(`[data-resident="${id}"]`);
+			await tab.until(`!!document.querySelector('[data-resident-page="${id}"]')`, `${id} opened`);
+		};
+		const whole = () => shows(TALK, '幫我問小美');
+		await whole();
+		await shows(TALK, '回「好」送出。');
+		// Left for another agent's page, or for the list, and opened again; twice, as the first time is not special.
+		for (let time = 0; time < 2; time++) {
+			if (width < 761) await press('button[aria-label="返回"]');
+			else await open('plain');
+			await tab.until(`document.querySelector('[data-resident-page="line"]') === null`, 'left');
+			await open('line');
+			await whole();
+		}
+		// Another tab of the board and back.
+		if (width < 761) await press('button[aria-label="返回"]');
+		await press('[data-middle="inbox"]');
+		await tab.until(`document.querySelector('[data-resident]') === null`, 'another tab');
+		await open('line');
+		await whole();
+		// Another conversation and back.
+		await pick('s-mei');
+		await shows(TALK, '明天幾點？');
+		await pick('');
+		await whole();
+		// The picked one goes, then comes back.
+		await pick('s-mei');
+		await shows(TALK, '明天幾點？');
+		f.converse('line', [conversations()[0]]);
+		await whole();
+		f.converse('line', conversations());
+		await tab.until(`!!document.querySelector('[data-conversations]')`, 'the others are back');
+		await pick('');
+		await whole();
+		// The list cannot be read, then can again.
+		f.write('line.plan', { conversations: { fail: 'x' } });
+		await shows('[data-chats-error]', '指令執行失敗');
+		await whole();
+		f.write('line.plan', {});
+		await tab.until(`document.querySelector('[data-chats-error]') === null`, 'read again');
+		await whole();
+		// What was on screen still goes along with a text.
+		await type(`還在 ${width}`);
+		await press(SEND);
+		await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'taken');
+		expect(f.sent('line').at(-1)).toMatchObject({ text: `還在 ${width}`, seen: 'word-2' });
+	}, TEST_MS);
+}
+
 test('before the first session the notices show and the box works; a list that cannot be read says so', async () => {
 	f.converse('line', [conversation({ id: null, lastUsedAt: null, notices: [{ id: 'hello', at: iso(1), from: 'agent', text: '第一次啟動，請先說一句話。' }] })]);
 	await visit(390);
