@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview, PREVIEW_UNATTENDED } from '#lib/board/preview.ts';
 	// The new-controller page: the folder controllers have run in, typed with suggestions as it is,
 	// then the first message and the client's settings in one row, then follow the recent launches
 	// below until each controller is running: a launch's row leads to its agent's page once Herdr
@@ -589,10 +591,11 @@
 					<span id="mode-label">模式</span>
 					<div class="choices" role="group" aria-labelledby="mode-label">
 						{#each MODE_CHOICES as [mode, label] (mode)}
-							<button type="button" aria-pressed={launching.mode === mode} onclick={() => (launching.mode = mode)}>{label}</button>
+							<button type="button" aria-pressed={launching.mode === mode} disabled={preview.on && mode === 'unattended'} onclick={() => (launching.mode = mode)}>{label}</button>
 						{/each}
 					</div>
 				</div>
+				<PreviewLock note={PREVIEW_UNATTENDED} />
 			{/if}
 			{#if target}
 				<label class="tab-name">

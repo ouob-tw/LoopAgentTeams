@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// A controller's unattended mode on its status card: a badge naming the layer it comes from, a
 	// 關掉 button and one line of the goal, opened for the whole goal, what counts as done, when it
 	// stops, each layer's setting and 修改.
@@ -38,10 +40,11 @@
 		<div class="row">
 			<span class="badge">無人模式（來自{FROM_LABEL[view.layer]}）</span>
 			<!-- While a change is under way the button says 更新中, in the room the wider word keeps for it, so the row does not wrap or move. -->
-			<button type="button" class="off" disabled={closing || updating || testDevice.view !== null} onclick={turnOff}>
+			<button type="button" class="off" disabled={closing || updating || preview.on || testDevice.view !== null} onclick={turnOff}>
 				<span class="swap"><span class="sizer" aria-hidden="true"><UnattendedUpdating sizer /></span><span>{#if updating}<UnattendedUpdating />{:else}關掉{/if}</span></span>
 			</button>
 		</div>
+		<PreviewLock />
 		<button type="button" class="summary" aria-expanded={opened} onclick={() => (opened = !opened)}>
 			<span class="line"><b>目標：</b>{version.goal} · 條件 {version.done.length} 條</span>
 			<span class="chevron" class:open={opened}><ChevronRight size="1em" /></span>
@@ -63,7 +66,7 @@
 				<p class="muted layers">
 					哪一層算數：全域預設 {view.layerModes.global ? layerModeText(view.layerModes.global) : `沒有設（${MODE_LABEL.manual}）`} → 這個專案 {layerModeText(view.layerModes.project)} → 這個主控 {layerModeText(view.layerModes.controller)}。<b>生效的是「{FROM_LABEL[view.layer]}」。</b>
 				</p>
-				<div><button type="button" disabled={updating || testDevice.view !== null} onclick={() => (unattendedUi.form = { controllerId, editing: true })}>修改</button></div>
+				<div><button type="button" disabled={updating || preview.on || testDevice.view !== null} onclick={() => (unattendedUi.form = { controllerId, editing: true })}>修改</button></div>
 			</div>
 		{/if}
 	</div>

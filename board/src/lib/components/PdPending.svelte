@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// The pd 待核准 window, over whichever screen the board shows: one card per request pd's daemon
 	// holds for approval, with what it asks for, the time it has left, who asked and its command on
 	// short lines that a tap opens to the whole command, folder and caller; what pd's check of the
@@ -360,11 +362,12 @@
 								<dd>{callerText(item)}</dd>
 							</dl>
 						</details>
+						<PreviewLock />
 						<p class="actions">
-							<button type="button" class="approve" aria-describedby={passkeyHere ? undefined : 'pd-no-passkey'} disabled={approving.includes(item.id) || testDevice.view !== null} onclick={() => void approve(item)}
+							<button type="button" class="approve" aria-describedby={passkeyHere ? undefined : 'pd-no-passkey'} disabled={approving.includes(item.id) || preview.on || testDevice.view !== null} onclick={() => void approve(item)}
 								>{approving.includes(item.id) ? '核准中…' : '核准'}</button
 							>
-							<button type="button" class="deny" disabled={denying.includes(item.id) || testDevice.view !== null} onclick={() => void deny(item)}
+							<button type="button" class="deny" disabled={denying.includes(item.id) || preview.on || testDevice.view !== null} onclick={() => void deny(item)}
 								>{denying.includes(item.id) ? '拒絕中…' : '拒絕'}</button
 							>
 							{#if lookable?.(item)}

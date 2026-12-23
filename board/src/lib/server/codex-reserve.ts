@@ -172,3 +172,8 @@ export function decideReserve({ record, weekly, readable, on, now }: ReserveInpu
 	if (!on && next.held && !under) return settled('enable');
 	return settled(null);
 }
+
+/** Another board's reserves as its file says at each look, never written (#1041). */
+export function readonlyReserveStore(stateDir: string): ReserveStore {
+	return { get: (key) => fileReserveStore(stateDir).get(key), set: () => false };
+}

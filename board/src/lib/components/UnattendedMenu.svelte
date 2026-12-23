@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// The 無人模式 part of the command line's options: the page's controller's mode now and the layer it
 	// comes from, with 開啟無人模式… (the form) or 關掉無人模式.
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
@@ -11,7 +13,7 @@
 
 	let closing = $state(false);
 	/** A test device changes no grant; the server refuses it too. */
-	const locked = $derived(testDevice.view !== null);
+	const locked = $derived(preview.on || testDevice.view !== null);
 	const updating = $derived(unattendedUi.updating[controllerId] === true);
 
 	function openForm() {
@@ -33,6 +35,7 @@
 	{#if view.state === 'error'}
 		<p class="note">讀不到：{view.reason}</p>
 	{:else if view.state !== 'unknown'}
+		<PreviewLock />
 		<p class="now">
 			現在：{view.state === 'active' ? MODE_LABEL.unattended : view.mode === 'unattended' ? '無人模式，授權已結束' : MODE_LABEL.manual}（來自{FROM_LABEL[view.layer]}）
 		</p>

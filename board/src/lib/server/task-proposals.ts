@@ -122,6 +122,8 @@ export function createProposalStore(options: {
 	damaged?(id: string): void;
 	/** Where an event proposal's process is looked up (`/proc` unless a test gives its own). */
 	procDir?: string;
+	/** The preview board (#1041): the live board's proposals are read, never expired, finished or cleared. */
+	readOnly?: boolean;
 }) {
 	const { dir, now } = options;
 	const procDir = options.procDir ?? '/proc';
@@ -134,7 +136,7 @@ export function createProposalStore(options: {
 		ensureStateDir(dir);
 		chmodSync(dir, 0o700);
 	}
-	ensureDir();
+	if (!options.readOnly) ensureDir();
 
 	/** Link a result into place; false when one was there first. */
 	const takeResult = (result: ResultFile) => writeFirst(resultPath(result.id), JSON.stringify(result, null, '\t') + '\n');
@@ -320,6 +322,7 @@ export function createProposalStore(options: {
 	 *  and never cleared; so is a result file that reads but is no result, taken for a damaged 核准中:
 	 *  only 核准中 is ever rewritten, every other result is linked in whole once. */
 	function sweep(): void {
+		if (options.readOnly) return;
 		const at = now();
 		for (const id of ids()) {
 			const state = resultState(id);
@@ -372,7 +375,8 @@ export function createProposalStore(options: {
 				if (resultState(id).kind !== 'none') continue;
 				const proposal = readProposal(id);
 				const shown = proposal && shownOf(id, proposal);
-				if (shown?.task) list.push({ ...shown, task: shown.task });
+				// Past its time but not swept yet (read only): not waiting.
+				if (shown?.task && !(Date.parse(shown.expiresAt) <= now())) list.push({ ...shown, task: shown.task });
 			}
 			return list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 		},
@@ -547,6 +551,9 @@ export function createTaskProposals(options: {
 	closeSelf?(proposer: Proposer): Promise<AcceptorReply>;
 	procDir?: string;
 	sweepMs?: number;
+	/** The preview board (#1041): no socket, no acceptor, no sweep and no notice to a proposer; the
+	 *  list is read again from the folder the live board keeps. */
+	readOnly?: boolean;
 }): TaskProposals {
 	const notifier = createProposalNotifier({ dir: options.dir, now: options.now, config: options });
 	const store = createProposalStore({ ...options, ended: notifier.tell });
@@ -646,14 +653,16 @@ export function createTaskProposals(options: {
 	};
 	process.once('exit', stopChild);
 
-	start(false);
-	// Before anything new is sent: a message the last board was sending is not known to have gone.
-	notifier.settleInterrupted();
-	store.sweep();
+	if (!options.readOnly) {
+		start(false);
+		// Before anything new is sent: a message the last board was sending is not known to have gone.
+		notifier.settleInterrupted();
+		store.sweep();
+	}
 	const sweeper = setInterval(() => {
 		store.sweep();
 		changed();
-	}, options.sweepMs ?? 60_000);
+	}, options.sweepMs ?? (options.readOnly ? 5_000 : 60_000));
 	sweeper.unref?.();
 
 	return {

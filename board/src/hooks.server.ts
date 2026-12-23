@@ -14,6 +14,8 @@ import { isSharedDemo } from '#lib/server/demo-share.ts';
 import { demoRest, isDemoAddress } from '#lib/server/demo.ts';
 import { DEMO_MARK } from '#lib/server/demo-address.ts';
 import { testDeviceRefusal } from '#lib/server/test-device.ts';
+import { previewRefusal } from '#lib/server/preview-rules.ts';
+import { PREVIEW_MARK } from '#lib/board/preview.ts';
 import { exceptionFields, log, withRequestId } from '#lib/server/log.ts';
 import { redact, secretsOf } from '#lib/server/redact.ts';
 import { LINE_PASS, PASS_HEADER } from '#lib/server/morari-pass.ts';
@@ -196,7 +198,21 @@ export const handle: Handle = async ({ event, resolve }) => {
 	return secured(response, https, reloads.has(response) ? null : demo);
 };
 
-const handleAllowed: Handle = ({ event, resolve }) => {
+/** The preview board's mark where no component can put it: the tab's title, the home-screen name
+ *  (its own manifest and iOS's tag). */
+const previewPage = (html: string) =>
+	html
+		.replace('<title>LAT 看板</title>', `<title>${PREVIEW_MARK} · LAT 看板</title>\n\t\t<meta name="apple-mobile-web-app-title" content="LAT ${PREVIEW_MARK}" />`)
+		.replace('href="/manifest.webmanifest"', 'href="/preview.webmanifest"');
+
+const handleAllowed: Handle = ({ event, resolve: resolveRoute }) => {
+	const preview = getBoard().config.preview;
+	// Every route runs through here, whoever asks: a device, or a pass standing in for one.
+	const resolve: typeof resolveRoute = preview
+		? async (passing, options) =>
+				previewRefusal(passing.request.method, passing.route.id) ??
+				resolveRoute(passing, { ...options, transformPageChunk: async (input) => previewPage((await options?.transformPageChunk?.(input)) ?? input.html) })
+		: resolveRoute;
 	event.locals.requestId = requestIdOf(event);
 	event.locals.redact = redactorFor(event);
 	event.locals.viaPass = false;
@@ -236,13 +252,13 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 			event.locals.device = device;
 
 			const path = event.url.pathname;
-			const preview = demoPreviewRest(path);
-			if (preview !== null) {
+			const demoRestPath = demoPreviewRest(path);
+			if (demoRestPath !== null) {
 				const method = event.request.method;
 				if (!device) return new Response(method === 'HEAD' ? null : 'Unauthorized', {
 					status: 401, headers: { 'content-type': 'text/plain; charset=utf-8' }
 				});
-				if (!isDemoAddress(preview)) return new Response(method === 'HEAD' ? null : 'not found', {
+				if (!isDemoAddress(demoRestPath)) return new Response(method === 'HEAD' ? null : 'not found', {
 					status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }
 				});
 			}

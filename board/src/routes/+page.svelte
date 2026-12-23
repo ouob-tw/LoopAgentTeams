@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewBand from '#lib/components/PreviewBand.svelte';
+	import { PREVIEW_MARK } from '#lib/board/preview.ts';
 	// Wide: roster, inbox and content side by side, the roster foldable into a rail and both
 	// column borders draggable. Narrow: the roster strip above the inbox, and one content screen
 	// at a time once something is opened.
@@ -347,7 +349,7 @@
 	const proposalsWaiting = $derived(board.proposals?.proposals.length ?? 0);
 	$effect(() => {
 		const waiting = pdWaiting + proposalsWaiting;
-		document.title = (waiting ? `(${waiting}) ` : '') + 'LAT 看板';
+		document.title = (waiting ? `(${waiting}) ` : '') + (data.preview ? `${PREVIEW_MARK} · ` : '') + 'LAT 看板';
 	});
 	let taskProposals = $state<ReturnType<typeof TaskProposals>>();
 	/** Whether the proposal window is open rather than folded to its badge. */
@@ -992,7 +994,8 @@
 	></div>
 {/snippet}
 
-<div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
+<div class="page" class:previewing={data.preview !== null} class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
+	{#if data.preview}<PreviewBand />{/if}
 	{#if testDevice.view}
 		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
@@ -1558,8 +1561,14 @@
 	}
 	@media (min-width: 761px) {
 		.testing .inbox > :global(.pd),
-		.testing .inbox > :global(.tp) {
+		.testing .inbox > :global(.tp),
+		.previewing .inbox > :global(.pd),
+		.previewing .inbox > :global(.tp) {
 			top: 2.4rem;
+		}
+		.testing.previewing .inbox > :global(.pd),
+		.testing.previewing .inbox > :global(.tp) {
+			top: 4.4rem;
 		}
 	}
 	.pd-off {

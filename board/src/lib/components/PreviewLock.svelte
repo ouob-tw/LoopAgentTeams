@@ -1,0 +1,30 @@
+<script lang="ts">
+	// On the preview board (#1041), an action it refuses: said beside it, and what is given is inert.
+	// Without children, the sentence alone. Nothing changes on the live board.
+	import type { Snippet } from 'svelte';
+	import Lock from '@lucide/svelte/icons/lock';
+	import { preview, PREVIEW_NOTE } from '#lib/board/preview.ts';
+
+	let { children, note = PREVIEW_NOTE }: { children?: Snippet; note?: string } = $props();
+</script>
+
+{#if preview.on}
+	<p class="preview-note" data-note="preview"><Lock size="1em" aria-hidden="true" />{note}</p>
+	{#if children}<div class="preview-locked" inert>{@render children()}</div>{/if}
+{:else}
+	{@render children?.()}
+{/if}
+
+<style>
+	.preview-note {
+		display: flex;
+		align-items: center;
+		gap: 0.35em;
+		margin: 0.3rem 0;
+		color: var(--warn);
+		font-size: max(1rem, var(--min-font, 0px));
+	}
+	.preview-locked {
+		opacity: 0.55;
+	}
+</style>

@@ -366,8 +366,9 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	// Before the row is looked for: what the other board is switching is not listed.
 	const busy = board.peerBusy(sessionId, row?.hcomName ?? null);
 	if (busy) return refuse(busy);
-	if (!row) return refuse(CLOSED_GONE_REASON);
+	// Before the list too: one this board never saw is not on it, and is still refused for what it waits.
 	if (await eventWaitRead(board, sessionId)) return refuse(EVENT_WAIT_REASON);
+	if (!row) return refuse(CLOSED_GONE_REASON);
 	// A row kept from earlier lists does not show it is not running again, or was not stopped
 	// since by someone else.
 	const { hcomError, herdrError } = await board.sources();

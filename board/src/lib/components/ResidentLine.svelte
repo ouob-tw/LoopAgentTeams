@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { preview, PREVIEW_NOTE } from '#lib/board/preview.ts';
 	// The message box under a resident agent's conversation (#1034), in the place of the command line:
 	// what is sent goes to the owner's own conversation. In another person's conversation, or where
 	// nothing may be sent, a short reason stands in its place.
@@ -16,7 +17,7 @@
 
 	const box = $derived(residentTalk.box(view.id));
 	const shown = $derived(residentTalk.shown);
-	const blocked = $derived(!view.sends ? '此 Agent 不接受從看板傳話' : shown && !shown.own ? '他人的對話只能查看，傳話請切回你的對話' : testDevice.view ? TEST_DEVICE_DENIED : null);
+	const blocked = $derived(!view.sends ? '此 Agent 不接受從看板傳話' : shown && !shown.own ? '他人的對話只能查看，傳話請切回你的對話' : testDevice.view ? TEST_DEVICE_DENIED : preview.on ? PREVIEW_NOTE : null);
 	let sendWidth = $state(0);
 </script>
 

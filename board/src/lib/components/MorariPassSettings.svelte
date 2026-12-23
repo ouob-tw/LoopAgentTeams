@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// One row of the settings' 通行證 (PassSettings.svelte): the Morari pass (ADR 0017) or the LINE
 	// agent pass (ADR 0018). What it may do, whether there is one and it is on, its last use, and making, replacing or disabling it. A new pass shows once, until the dialog reads the
 	// list again; the board keeps only its hash. A test device sees it and changes nothing.
@@ -28,7 +30,7 @@
 	/** The change that waits for a confirmation. */
 	let confirming = $state<'replace' | 'disable' | null>(null);
 	let read = 0;
-	const locked = $derived(testDevice.view !== null);
+	const locked = $derived(preview.on || testDevice.view !== null);
 	const JSON_BODY = { headers: { 'content-type': 'application/json' }, body: '{}' };
 
 	/** Read the state again, forgetting a pass shown before; called when the dialog opens. */
@@ -94,6 +96,7 @@
 	const at = (iso: string) => dayAndTime.format(Date.parse(iso));
 </script>
 
+<PreviewLock />
 <div class="pass" role="group" aria-label="{pass.name} 通行證" data-pass={kind}>
 	<div class="head">
 		<h5>{pass.name}</h5>

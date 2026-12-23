@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// A controller's pre-authorization tab: for each action the project's setting and what it comes to
 	// once merged with the global file, which is edited in the settings dialog. A result the global
 	// file decides opens the dialog there. Each change is saved as it is made.
@@ -71,6 +72,7 @@
 
 	<TestDenied />
 	{#if settings && (editable || !editor.layer)}
+		<PreviewLock>
 		<table inert={testDevice.view !== null}>
 			<thead><tr><th>動作</th><th>專案</th><th>結果</th></tr></thead>
 			<tbody>
@@ -115,6 +117,7 @@
 				{/each}
 			</tbody>
 		</table>
+		</PreviewLock>
 	{/if}
 
 	<section class="advisor" aria-label="參謀範圍">

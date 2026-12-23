@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// The 任務提案 window, built like pd 待核准: one card per proposal an agent sent and the board
 	// verified, with all the task will be (kind, schedule, limit, folder, the agent and its brief or
 	// the command) and who proposed it as the board checked the process that sent it. What widens what
@@ -398,6 +399,7 @@
 									<pre>{proposal.brief.text}</pre>
 								</details>
 							{/if}
+							<PreviewLock>
 							{#if rejecting[proposal.id] !== undefined}
 								<label class="reason">
 									拒絕原因（可不填）
@@ -421,6 +423,7 @@
 									<button type="button" class="deny" disabled={!!busy[proposal.id] || testDevice.view !== null} onclick={() => (rejecting[proposal.id] = '')}>拒絕</button>
 								</p>
 							{/if}
+							</PreviewLock>
 							{#if failures[proposal.id]}<p class="failed" role="alert">{failures[proposal.id]}</p>{/if}
 						{/if}
 					</li>

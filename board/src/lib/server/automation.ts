@@ -634,6 +634,9 @@ export function createAutomation(options: {
 	/** The pause folder the board and LAT's stall watcher share: a 接回原主控 task's controller that
 	 *  closed itself to wait has its 事件等待 record there (#764). Without it none can. */
 	pausedDir?: string;
+	/** The preview board's view of production's automation (#1041): `dir` is the live board's, read
+	 *  again at each look, never written; no scheduler, no run, no notice. */
+	readOnly?: boolean;
 }): Automation {
 	const { dir, now } = options;
 	const stateDir = options.stateDir ?? dirname(dir);
@@ -661,7 +664,7 @@ export function createAutomation(options: {
 	const closings = new Map<string, Promise<void>>();
 	/** When the scheduler last checked: periods that ended after it and by now are looked at for missed. */
 	const checkedFile = join(dir, 'checked-at.txt');
-	for (const folder of [runsDir, outputDir, missedDir, eventsDir, awayDir]) ensureStateDir(folder);
+	if (!options.readOnly) for (const folder of [runsDir, outputDir, missedDir, eventsDir, awayDir]) ensureStateDir(folder);
 
 	const tasks = new Map<string, AutomationTask>();
 	let broken: BrokenTask[] = [];
@@ -702,7 +705,15 @@ export function createAutomation(options: {
 
 	function load(): void {
 		broken = [];
-		for (const file of readdirSync(dir).filter((name) => name.endsWith('.json')).sort()) {
+		let names: string[];
+		try {
+			names = readdirSync(dir);
+		} catch (error) {
+			// The live board has made no task yet: none to show.
+			if (options.readOnly && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+			throw error;
+		}
+		for (const file of names.filter((name) => name.endsWith('.json')).sort()) {
 			let raw: string;
 			try {
 				raw = readFileSync(join(dir, file), 'utf8');
@@ -731,7 +742,8 @@ export function createAutomation(options: {
 			// Started again below.
 		}
 		const fresh = startWait(task.event!.event, Math.max(now(), waitStart(task)));
-		writeWait(task.id, fresh);
+		if (options.readOnly) waits.set(task.id, fresh);
+		else writeWait(task.id, fresh);
 		return fresh;
 	}
 
@@ -799,7 +811,15 @@ export function createAutomation(options: {
 		missed.set(taskId, [...list, entry].sort((a, b) => a.from - b.from));
 	}
 
+	/** Read only: the tasks and their records as the live board's files say now. */
+	function reread(): void {
+		if (!options.readOnly) return;
+		for (const map of [tasks, runs, missed, waits]) map.clear();
+		load();
+	}
+
 	function snapshot(): AutomationSnapshot {
+		reread();
 		const at = now();
 		return {
 			revision,
@@ -855,7 +875,8 @@ export function createAutomation(options: {
 	const adoptedReviews: [AutomationTask, AutomationRun][] = [];
 	/** Task agents sent back to fix a failed check when it stopped (#690): watched on the same way. */
 	const adoptedFixes: [AutomationTask, AutomationRun][] = [];
-	for (const [taskId, list] of runs) {
+	// Read only: a run left running or halfway handed over is the live board's to settle.
+	for (const [taskId, list] of options.readOnly ? [] : runs) {
 		const task = tasks.get(taskId);
 		for (let run of list) {
 			if (run.handoff?.status === 'handing' && task) {
@@ -900,7 +921,7 @@ export function createAutomation(options: {
 			options.notify?.({ type: 'run-ended', task, run: cut });
 		}
 	}
-	rebuildAways();
+	if (!options.readOnly) rebuildAways();
 	lastSent = JSON.stringify({ ...snapshot(), revision: 0 });
 
 	/**
@@ -1835,11 +1856,15 @@ export function createAutomation(options: {
 		publish(changed);
 	}
 
-	const ticker = setInterval(() => check(), options.tickMs ?? 60_000);
+	// Read only, the tick just reads again, soon enough that a page keeps up with the live board.
+	const ticker = options.readOnly
+		? setInterval(() => publish(false), Math.min(options.tickMs ?? 60_000, 5_000))
+		: setInterval(() => check(), options.tickMs ?? 60_000);
 	ticker.unref?.();
 	// Right after the board starts, once whatever builds on the automation has it: the runs it
 	// watched first, so a try due now never starts beside one still running.
 	const firstCheck = setImmediate(() => {
+		if (options.readOnly) return;
 		adopt();
 		check();
 	});
@@ -2109,6 +2134,13 @@ export function createAutomation(options: {
 		},
 		aways() {
 			const found = new Map<string, EventWaiting>();
+			// Read only, the shared 事件等待 record alone says so: it names the task.
+			if (options.readOnly) {
+				for (const [sessionId, record] of options.pausedDir ? readPauses(options.pausedDir) : []) {
+					if (isEventWait(record)) found.set(sessionId, { taskId: record.task_id!, taskName: tasks.get(record.task_id!)?.name ?? record.task_id!, since: record.paused_at });
+				}
+				return found;
+			}
 			if (!awayCache.size || !options.pausedDir) return found;
 			const records = readPauses(options.pausedDir);
 			for (const away of awayCache.values()) {
@@ -2120,6 +2152,7 @@ export function createAutomation(options: {
 		},
 		output(taskId, runId) {
 			if (!ID.test(taskId)) return null;
+			reread();
 			const run = (runs.get(taskId) ?? []).find((entry) => entry.id === runId);
 			if (!run?.output) return null;
 			try {
@@ -2129,9 +2162,11 @@ export function createAutomation(options: {
 			}
 		},
 		run(taskId, runId) {
+			reread();
 			return (runs.get(taskId) ?? []).find((entry) => entry.id === runId) ?? null;
 		},
 		recorded(sessionId) {
+			reread();
 			return findRecorded(sessionId, [...tasks.values()].map((task) => ({ task, runs: runs.get(task.id) ?? [] })));
 		},
 		idle: async () => {

@@ -2,10 +2,20 @@ import adapter from '@sveltejs/adapter-node';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
 
 // `bun run build:test` sets LAT_BOARD_BUILD_DIR so the tests never write the `build/` the running board serves.
 const out = process.env.LAT_BOARD_BUILD_DIR ?? 'build';
+/** The commit the build is of, for the preview board's mark (#1041). */
+function commit(): string {
+	try {
+		return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+	} catch {
+		return '版本不明';
+	}
+}
+
 /** The browser scripts' source maps, kept out of the client output: whatever is in it, the board
  *  serves to anyone. The server reads them to put the original file and line on the errors pages
  *  report (see client-errors.ts). */
@@ -65,6 +75,7 @@ function fixKitHistory(): Plugin {
 const node = adapter({ out });
 
 export default defineConfig({
+	define: { __LAT_COMMIT__: JSON.stringify(commit()) },
 	// `hidden`: the maps are made but no script names them, so a browser never asks for one.
 	environments: { client: { build: { sourcemap: 'hidden' } } },
 	plugins: [
@@ -81,6 +92,8 @@ export default defineConfig({
 					await node.adapt(builder);
 					// Beside client/, which is served, never inside it.
 					cpSync(MAPS_STAGE, join(out, MAPS_DIR), { recursive: true });
+					// The LAT tools of this commit, which the preview board runs (#1041).
+					cpSync(join(import.meta.dirname, '../skills/local/lat'), join(out, 'lat-tools/lat'), { recursive: true, filter: (path) => !/\/(tests|__pycache__)$/.test(path) });
 				}
 			}
 		})

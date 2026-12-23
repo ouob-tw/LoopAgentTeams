@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// A Codex account's settings in the 額度 tab's 「Codex 帳號設定」 (ouob-tw/LoopAgentTeams-work#926,
 	// moved off the cards by #931): its weight
 	// in CPA's weighted round robin, typed and saved with 儲存 (or Enter), and a switch for whether
@@ -163,6 +164,7 @@
 </script>
 
 <div class="settings" data-account-settings={account.email}>
+	<PreviewLock>
 	<div class="controls">
 		<span class="weight">
 			<label for="weight-{key}">權重</label>
@@ -245,6 +247,7 @@
 			{/if}
 		</span>
 	</div>
+	</PreviewLock>
 	{#if problem}
 		<p class="problem" id="weight-problem-{key}">⚠ {problem}</p>
 	{/if}

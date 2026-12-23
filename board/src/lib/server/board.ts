@@ -47,7 +47,7 @@ import type { AccountChange, AccountChangeResult, QuotaSnapshot, RedeemResult, R
 import { createQuotaPoller, readClaudeQuota, createCodexQuotaReader } from './quota.ts';
 import { createAgyQuotaReader } from './agy-quota.ts';
 import { writeQuotaFile } from './quota-file.ts';
-import { fileReserveStore } from './codex-reserve.ts';
+import { fileReserveStore, readonlyReserveStore } from './codex-reserve.ts';
 import type { PdSnapshot } from '../board/pd.ts';
 import { createPdPoller, readPdPending } from './pd.ts';
 import { loadUsageStyle, saveUsageStyle } from './usage-style.ts';
@@ -356,13 +356,20 @@ function createBoard(): Board {
 	const deviceTargets: WatchTargets = new Map([[config.stateDir, new Set([DEVICES_FILE])]]);
 	deviceWatcher.sync(deviceTargets);
 
+	// The preview board (#1041) runs no background job only one board may run, and no read of its
+	// writes what both boards share; see each `preview` below.
+	const { preview } = config;
+	/** The live board's state folder, whose automation, proposals' tasks and reserves preview shows. */
+	const liveDir = preview ? config.peerStateDir! : config.stateDir;
+
 	// A stale quota cooldown cleared, a reset credit redeemed or an account changed: the tab shows the new state at once.
 	const codexQuota = createCodexQuotaReader(config.cpa, {
 		now: config.now,
 		onReset: () => quotaPoller.refresh(),
 		onRedeem: () => quotaPoller.refresh(),
 		onChange: () => quotaPoller.refresh(),
-		reserves: fileReserveStore(config.stateDir)
+		reserves: preview ? readonlyReserveStore(liveDir) : fileReserveStore(config.stateDir),
+		readOnly: preview
 	});
 	// Read on its own timer, not with the board's sources: a slow or failing read leaves the rest alone.
 	const quotaPoller = createQuotaPoller(
@@ -411,7 +418,7 @@ function createBoard(): Board {
 			for (const stream of streams) stream.send('residents', JSON.stringify(snapshot));
 		}
 	});
-	const push = createPush({
+	const sender = createPush({
 		dir: join(config.stateDir, 'push'),
 		now: config.now,
 		subject: config.passkeySite?.origin ?? null,
@@ -419,6 +426,8 @@ function createBoard(): Board {
 		deviceKnown: (deviceId) => findDeviceById(config.stateDir, deviceId, config.now()) !== null,
 		testOrigin: config.pushTestOrigin
 	});
+	// The preview board pushes to no one: the live board tells the user.
+	const push: Push = preview ? { ...sender, send: async () => 0 } : sender;
 	/** A red card made or added to: every subscribed device hears of it; a push that fails leaves the card as it is. */
 	async function pushAlert(alert: AutomationAlert) {
 		try {
@@ -443,8 +452,9 @@ function createBoard(): Board {
 	let awaysRead = '';
 
 	const automation = createAutomation({
-		dir: join(config.stateDir, 'automation'),
+		dir: join(liveDir, 'automation'),
 		stateDir: config.stateDir,
+		readOnly: preview,
 		latDir: config.latDir,
 		trustFiles: config.trustFiles,
 		// Event tasks look their process up where the 資源 tab reads processes.
@@ -508,7 +518,8 @@ function createBoard(): Board {
 				.send({ title: '任務提案核准失敗', body: '核准紀錄損壞，沒有建立任務；請 Agent 重新提案', alert: `task-proposal-${id}` })
 				.catch((error) => log('ERROR', 'board.push', 'push_send_failed', { proposal_id: id, ...exceptionFields(error) }));
 		},
-		changed: () => announceProposals()
+		changed: () => announceProposals(),
+		readOnly: preview
 	});
 
 	/** The waiting proposals as the pages were last told, and their IDs: one not among them is new. */
@@ -603,8 +614,9 @@ function createBoard(): Board {
 	}
 
 	// Tells the board-ask hook a board runs: without it the hook leaves the client's own menu.
-	touchHeartbeat(config.asksDir);
-	const askHeartbeat = setInterval(() => touchHeartbeat(config.asksDir), ASK_HEARTBEAT_MS);
+	// Left to the live board: the hook asks through a board only while that one runs.
+	if (!preview) touchHeartbeat(config.asksDir);
+	const askHeartbeat = preview ? undefined : setInterval(() => touchHeartbeat(config.asksDir), ASK_HEARTBEAT_MS);
 
 	// The LINE agent pass's requests lose their text after 30 days whether or not the pass is used
 	// (ADR 0018): looked at now and at every check. One that fails is logged once, until it works.
@@ -614,9 +626,9 @@ function createBoard(): Board {
 		if (reason && !lineExpiryFailed) log('ERROR', 'board.line', 'line_request_expiry_failed', { reason });
 		lineExpiryFailed = reason !== null;
 	};
-	expireLine();
-	const lineExpiry = setInterval(expireLine, config.lineExpiryCheckMs);
-	lineExpiry.unref?.();
+	if (!preview) expireLine();
+	const lineExpiry = preview ? undefined : setInterval(expireLine, config.lineExpiryCheckMs);
+	lineExpiry?.unref?.();
 
 	const heartbeat = setInterval(() => {
 		dropRevoked();
@@ -770,11 +782,11 @@ function createBoard(): Board {
 		// while the section is worked out below is left to the poll that sees it.
 		const herdrNow = newer(herdrAgents, listedAt, newest.herdr);
 		if (herdrNow.ok) departures(allAgents.agents, herdrNow.agents);
-		settleAsks(config, allAgents.agents);
+		if (!preview) settleAsks(config, allAgents.agents);
 		lastAsks = readAsks(config.asksDir, { executionWaitMs: config.askExecutionWaitMs });
 		lastShareRequests = openRequests(config);
 		// Telling Codex an allowed tool ran goes through the relay, which reads the lists again.
-		if (lastAsks.some((ask) => ask.state === 'executed')) void notifyExecuted(board);
+		if (!preview && lastAsks.some((ask) => ask.state === 'executed')) void notifyExecuted(board);
 		herdrRead ||= herdrAgents.ok;
 		const closedAgents = await closedRoster.update({
 			agents: herdrRead ? allAgents.agents : null,
@@ -832,7 +844,7 @@ function createBoard(): Board {
 		publish(sources);
 		void endSentTurns();
 		confirmLater();
-		pruneAfter(reports.files);
+		if (!preview) pruneAfter(reports.files);
 		return snapshot!;
 	}
 

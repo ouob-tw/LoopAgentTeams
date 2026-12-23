@@ -131,6 +131,11 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 			over = 'exists' in pane && !pane.exists;
 		}
 		if (!over) continue;
+		// The preview board (#1041) only stops showing it: the live board removes the record.
+		if (config.preview) {
+			records.delete(id);
+			continue;
+		}
 		try {
 			clearPause(config.pausedDir, id);
 			records.delete(id);

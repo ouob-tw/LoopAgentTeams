@@ -1,0 +1,229 @@
+// The preview board (#1041) beside a live one, both built boards on temporary folders: what it
+// refuses, what it leaves to the live board, what it shows of the live board's, and its mark.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { PREVIEW_REFUSED, PREVIEW_UNATTENDED } from '../../src/lib/board/preview.ts';
+import { PREVIEW_RULES, previewRefusal } from '../../src/lib/server/preview-rules.ts';
+import { readPeerLines } from '../../src/lib/server/sent-log.ts';
+import { createProposalStore } from '../../src/lib/server/task-proposals.ts';
+import { FAKE_CPA_KEY, startFakeCpa, usageBody, type FakeCpa } from '../fake-cpa.ts';
+import { NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
+
+const ROOT = join(import.meta.dir, '../..');
+/** Friday 2026-11-20 01:00 in Taipei. */
+const NOW = Date.UTC(2026, 10, 19, 17);
+const DUE = NOW + 6 * 60_000;
+const TICK = { LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.2' };
+
+let live: Fixture;
+let preview: Fixture;
+let cpa: FakeCpa;
+let liveCookie: string;
+let cookie: string;
+let work: string;
+const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-preview-'));
+
+/** What both boards share on one host. */
+const shared = () => ({
+	LAT_REPORTS_DIR: join(live.dir, 'reports'),
+	LAT_HCOM_PAUSED_DIR: join(live.dir, 'hcom-paused'),
+	LAT_BOARD_ASKS_DIR: join(live.dir, 'board-asks'),
+	LAT_BOARD_PROPOSALS_DIR: join(live.dir, 'task-proposals')
+});
+
+beforeAll(async () => {
+	cpa = await startFakeCpa([{ authIndex: 'idx-a', email: 'one@example.com', status: 'active', disabled: false, unavailable: false, usage: { body: usageBody('plus', { used: 10, seconds: 18000, resetAt: NOW + 3_600_000 }, { used: 95, seconds: 604800, resetAt: NOW + 86_400_000 }) } }]);
+	live = await startFixture({ env: TICK, clock: NOW });
+	liveCookie = await live.login();
+	work = join(live.dir, 'work');
+	mkdirSync(work);
+	preview = await startFixture({
+		env: { ...TICK, ...shared(), LAT_BOARD_PREVIEW: '1', LAT_BOARD_PEER_STATE_DIR: join(live.dir, 'board-state'), LAT_BOARD_QUOTA_SECONDS: '0.2', LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-inject.mjs'), commandDir]) },
+		cpa: { url: cpa.url, key: FAKE_CPA_KEY },
+		clock: NOW
+	});
+	cookie = await preview.login();
+}, 60_000);
+afterAll(async () => {
+	await preview?.cleanup();
+	await live?.cleanup();
+	await cpa?.close();
+	rmSync(commandDir, { recursive: true, force: true });
+});
+
+const send = (fixture: Fixture, as: string, method: string, path: string, body?: unknown) =>
+	fixture.fetch(path, { method, cookie: as, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+const get = async (fixture: Fixture, as: string, path: string) => (await fixture.fetch(path, { cookie: as })).json();
+const stateFiles = (dir: string) => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).sort() : []);
+
+/** Every route method in src/routes that is not a read, as `METHOD /route/id`; a form action too. */
+function writeRoutes(): string[] {
+	const root = join(ROOT, 'src/routes');
+	const found: string[] = [];
+	for (const file of readdirSync(root, { recursive: true }) as string[]) {
+		const name = file.split('/').at(-1);
+		if (name !== '+server.ts' && name !== '+page.server.ts') continue;
+		const id = `/${file.slice(0, -name.length - 1)}`;
+		const text = readFileSync(join(root, file), 'utf8');
+		if (name === '+page.server.ts') {
+			if (/export\s+const\s+actions\b/.test(text)) found.push(`POST ${id}`);
+		} else for (const [, method] of text.matchAll(/export\s+(?:const|(?:async\s+)?function)\s+(POST|PUT|PATCH|DELETE|fallback)\b/g)) found.push(`${method} ${id}`);
+	}
+	return found.sort();
+}
+
+test('every write route is classified for the preview board, and one that is not is refused', () => {
+	expect(Object.keys(PREVIEW_RULES).sort()).toEqual(writeRoutes());
+	expect(previewRefusal('POST', '/api/not-there-yet')?.status).toBe(403);
+	expect(previewRefusal('PATCH', '/api/launches')?.status).toBe(403);
+	expect(previewRefusal('GET', '/api/preauth')).toBeNull();
+});
+
+test('every refused route answers 403 saying to use the live board, and nothing changes on either', async () => {
+	const before = stateFiles(join(live.dir, 'board-state'));
+	const helperBefore = preview.helperCalls();
+	const refused = Object.keys(PREVIEW_RULES).filter((key) => PREVIEW_RULES[key] === 'refused');
+	for (const route of refused) {
+		const [method, id] = route.split(' ') as [string, string];
+		const response = await send(preview, cookie, method, id.replace(/\[\w+\]/g, 'x'), { layer: 'global', sha256: '0'.repeat(64), changes: {}, id: 'x' });
+		expect([route, response.status, (await response.json()).reason]).toEqual([route, 403, PREVIEW_REFUSED]);
+	}
+	expect(refused.length).toBeGreaterThan(30);
+	expect(stateFiles(join(live.dir, 'board-state'))).toEqual(before);
+	for (const command of ['unattended'] as const) expect(preview.helperArgs(command).filter((args) => args.includes('grant'))).toEqual([]);
+	expect(preview.helperCalls()).toBeGreaterThanOrEqual(helperBefore);
+});
+
+test('a new controller is manual only: an unattended request is refused and starts nothing', async () => {
+	const response = await send(preview, cookie, 'POST', '/api/launches', { client: 'claude', folder: work, text: '做事', gitInit: false, mode: 'unattended' });
+	expect([response.status, (await response.json()).reason]).toEqual([403, PREVIEW_UNATTENDED]);
+	expect(existsSync(join(preview.dir, 'board-state/sent-log.jsonl')) ? readFileSync(join(preview.dir, 'board-state/sent-log.jsonl'), 'utf8') : '').not.toContain('"launch"');
+});
+
+test('a due automation task runs once, on the live board; preview shows it and stopping preview changes nothing', async () => {
+	const created = await send(live, liveCookie, 'POST', '/api/automation', {
+		name: '到期測試',
+		schedule: { type: 'daily' },
+		time: '01:05',
+		limitMinutes: 5,
+		kind: 'command',
+		command: { command: 'echo run >> marker', folder: work, checks: [] },
+		review: { enabled: false, checklist: [] }
+	});
+	expect(created.status).toBe(201);
+	const { id } = await created.json();
+	live.setClock(DUE);
+	preview.setClock(DUE);
+	const marker = () => (existsSync(join(work, 'marker')) ? readFileSync(join(work, 'marker'), 'utf8') : '');
+	await until(() => marker() !== '', 10_000, 'the live board to run it');
+	await sleep(1_000);
+	expect(marker()).toBe('run\n');
+	const shown = await get(preview, cookie, '/api/automation');
+	expect(shown.tasks.map((view: { task: { id: string }; runs: unknown[] }) => [view.task.id, view.runs.length])).toEqual([[id, 1]]);
+	expect(existsSync(join(preview.dir, 'board-state/automation'))).toBe(false);
+	await preview.stop();
+	const after = await get(live, liveCookie, '/api/automation');
+	expect(after.tasks[0].runs).toHaveLength(1);
+	await preview.start();
+	await sleep(500);
+	expect(marker()).toBe('run\n');
+}, 30_000);
+
+test('the live board’s proposals are listed, never swept, and preview listens on no socket', async () => {
+	const dir = join(live.dir, 'task-proposals');
+	const store = createProposalStore({ dir, now: () => DUE });
+	const proposer = { name: 'luna', client: 'claude', role: 'agent', folder: work, sessionId: 's-luna', pid: 4242, startTime: 1, processId: 'p-1' } as const;
+	const submitted = store.submit(proposer, { name: '提案測試', schedule: { type: 'daily' }, time: '09:00', limitMinutes: 5, kind: 'command', command: { command: 'echo OK', folder: work, checks: [] }, review: { enabled: false, checklist: [] } });
+	expect(submitted).toMatchObject({ ok: true, status: 'pending' });
+	const shown = await get(preview, cookie, '/api/task-proposals');
+	expect(shown.proposals.map((entry: { task: { name: string } }) => entry.task.name)).toContain('提案測試');
+	expect(existsSync(preview.serverEnv().LAT_BOARD_PROPOSAL_SOCKET!)).toBe(false);
+});
+
+test('each board keeps its own settings', async () => {
+	const style = async (fixture: Fixture, as: string) => (await get(fixture, as, '/api/usage-style')).style;
+	expect(await style(live, liveCookie)).toBe('detailed');
+	expect((await send(preview, cookie, 'PUT', '/api/usage-style', { style: 'compact' })).status).toBe(200);
+	expect(await style(live, liveCookie)).toBe('detailed');
+	const mode = async (fixture: Fixture, as: string) => (await get(fixture, as, '/api/translate-mode')).mode;
+	const kept = await mode(preview, cookie);
+	expect((await send(live, liveCookie, 'PUT', '/api/translate-mode', { mode: kept === 'auto' ? 'manual' : 'auto' })).status).toBe(200);
+	expect(await mode(preview, cookie)).toBe(kept);
+});
+
+test('reading changes nothing the boards share: no heartbeat, no cleared pause, no pruned report, no CPA change', async () => {
+	// The live board's reserve: the weekly quota left is under it, so the live rule would turn the account off.
+	mkdirSync(join(live.dir, 'board-state'), { recursive: true });
+	const key = (await get(preview, cookie, '/api/quota'))?.codex?.accounts?.[0]?.resetKey as string | undefined;
+	expect(key).toBeDefined();
+	writeFileSync(join(live.dir, 'board-state/codex-reserve.json'), JSON.stringify({ accounts: { [key!]: { percent: 20 } } }));
+	const paused = join(live.dir, 'hcom-paused/s-paused.json');
+	mkdirSync(join(live.dir, 'hcom-paused'), { recursive: true });
+	writeFileSync(paused, JSON.stringify({ session_id: 's-paused', hcom_name: 'vega', client: 'claude', pane: null, paused_at: new Date(Date.now() - 60_000).toISOString() }));
+	preview.setHcom({ agents: [{ name: 'vega', session_id: 's-paused', status: 'listening' }] });
+	const old = join(live.dir, 'reports/s-old.jsonl');
+	appendFileSync(old, JSON.stringify({ time: '2020-01-01T00:00:00Z', tag: 'DONE', text: 'old', hcom_name: 'old', client: 'claude', workspace: work }) + '\n');
+	const heartbeats = () => stateFiles(join(live.dir, 'board-asks')).filter((name) => name.includes('heartbeat'));
+	const liveBeat = heartbeats();
+	await preview.stop();
+	for (const name of liveBeat) writeFileSync(join(live.dir, 'board-asks', name), 'from-live');
+	await preview.start();
+	for (let read = 0; read < 3; read++) await preview.refresh(cookie);
+	await sleep(1_000);
+	// The rule's own inputs are there: the live reserve, and less left than it.
+	const account = (await get(preview, cookie, '/api/quota')).codex.accounts[0];
+	expect([account.reserve?.percent, account.windows.length > 0]).toEqual([20, true]);
+	expect(existsSync(paused)).toBe(true);
+	expect(existsSync(old)).toBe(true);
+	for (const name of liveBeat) expect(readFileSync(join(live.dir, 'board-asks', name), 'utf8')).toBe('from-live');
+	expect([cpa.patches(), cpa.calls.filter((call) => call.path.endsWith('/cooldown/reset')), cpa.accounts[0]!.disabled]).toEqual([[], [], false]);
+}, 30_000);
+
+test('a message and a close from preview reach the agent, and are recorded as the live board reads them', async () => {
+	writeFileSync(
+		join(preview.dir, 'herdr.json'),
+		JSON.stringify({
+			agents: [{ agent: 'claude', agent_session: { kind: 'id', value: 's-real' }, agent_status: 'idle', cwd: work, pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA' }],
+			panes: [{ pane_id: 'wA:p1', workspace_id: 'wA', tab_id: 'wA:t1' }],
+			workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+			tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'tab' }]
+		})
+	);
+	preview.setHcom({ agents: [{ name: 'lino', session_id: 's-real', status: 'listening', launch_context: { pane_id: 'wA:p1' } }] });
+	await preview.refresh(cookie);
+	const sent = await send(preview, cookie, 'POST', '/api/agents/send', { session: 's-real', text: '你好' });
+	expect([sent.status, (await sent.json()).ok]).toEqual([200, true]);
+	const closed = await send(preview, cookie, 'POST', '/api/agents/close', { session: 's-real' });
+	expect([closed.status, (await closed.json()).ok]).toEqual([200, true]);
+	expect(readPeerLines(join(preview.dir, 'board-state')).filter((line) => line.kind === 'agent-action').map((line) => [line.action, line.ok])).toContainEqual(['close', true]);
+}, 30_000);
+
+test('a controller waiting for a live event task is not brought back, and the refusal says why', async () => {
+	mkdirSync(join(live.dir, 'hcom-paused'), { recursive: true });
+	writeFileSync(join(live.dir, 'hcom-paused/s-wait.json'), JSON.stringify({ session_id: 's-wait', hcom_name: 'wait', client: 'claude', pane: null, paused_at: new Date(DUE - 60_000).toISOString(), reason: 'event-task', task_id: 'task-1' }));
+	preview.setHcom({ agents: [] });
+	const bound = preview.bound('wait-project', 'wait', { session_id: 's-wait' });
+	preview.list([bound]);
+	live.report('s-wait', { tag: 'DONE', hcom_name: 'wait', workspace: bound.workspace });
+	const snapshot = await preview.refresh(cookie);
+	expect(snapshot.controllers.find((entry) => entry.id === 's-wait')).toMatchObject({ status: 'closed', eventWait: { taskId: 'task-1' } });
+	for (const [path, body] of [['/api/agents/closed/resume', { session: 's-wait' }], ['/api/messages', { controllerId: 's-wait', text: '你好' }], ['/api/wake', { controllerId: 's-wait', text: '你好' }]] as const) {
+		const response = await send(preview, cookie, 'POST', path, body);
+		expect([path, response.status, (await response.json()).reason]).toEqual([path, 409, expect.stringMatching(/等事件任務/)]);
+	}
+});
+
+test('every page of the preview board carries the mark and its commit, the live board none', async () => {
+	const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+	for (const [path, as] of [['/login', undefined], ['/login/test', undefined], ['/', cookie]] as const) {
+		const html = await (await preview.fetch(path, { cookie: as })).text();
+		expect([path, html.includes('data-preview-band'), html.includes(commit)]).toEqual([path, true, true]);
+		expect([path, html.includes('<title>預覽版 · LAT 看板</title>'), html.includes('href="/preview.webmanifest"')]).toEqual([path, true, true]);
+		const liveHtml = await (await live.fetch(path, { cookie: as && liveCookie })).text();
+		expect([path, liveHtml.includes('預覽版'), liveHtml.includes('data-preview-band')]).toEqual([path, false, false]);
+	}
+	expect((await (await preview.fetch('/preview.webmanifest')).json()).name).toContain('預覽版');
+});

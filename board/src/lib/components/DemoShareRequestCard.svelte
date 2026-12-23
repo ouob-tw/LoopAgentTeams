@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// An agent's request to share a demo without the login (`demo.py share`), at the top of the 待辦
 	// list: a yellow edge and label like the cards that wait for the user, the demo's name, who asked
 	// and when, its page to look at first, and 拒絕 and 確認公開. 確認公開 asks for a passkey that
@@ -87,6 +88,7 @@
 		<span class="by" title={share.by ? `@${share.by}` : undefined}>{share.by ? `@${share.by}` : 'Agent'}</span>
 		<time datetime={share.at}>{noticeTime(share.at, clock.now, TIME_ZONE)}</time>
 	</div>
+	<PreviewLock>
 	<div class="actions">
 		<button type="button" class="reject" disabled={busy !== null || testDevice.view !== null} onclick={() => void reject()}>{busy === 'reject' ? '拒絕中…' : '拒絕'}</button>
 		<button
@@ -97,6 +99,7 @@
 			onclick={() => void confirm()}><KeyRound size="1em" aria-hidden="true" />{busy === 'confirm' ? '確認中…' : '確認公開'}</button
 		>
 	</div>
+	</PreviewLock>
 	{#if failure}<p class="failed" role="alert">{failure}</p>{/if}
 </div>
 
