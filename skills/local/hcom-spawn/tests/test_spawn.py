@@ -242,7 +242,9 @@ printf "%s\n" "$@"
         self.assertIn('codex has 5% of its quota left', self.launch().stderr)
         self.quota(self.accounts(dict(current=True, windows=[dict(remainingPercent=50)]), 0))
         allowed = self.launch()
-        self.assertEqual((allowed.returncode, allowed.stderr), (0, ''))
+        # The tests run outside Herdr, which the launch says on a line of its own (#1049).
+        said = allowed.stderr.replace('hcom-spawn: not inside Herdr; launching as before\n', '')
+        self.assertEqual((allowed.returncode, said), (0, ''))
 
     def test_quota_never_blocks_when_an_account_has_room_or_the_reading_is_unusable(self):
         self.quota(self.accounts(0, dict(unreadable=True, windows=[]), 34))

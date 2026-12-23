@@ -47,6 +47,19 @@ Models: sonnet = claude-sonnet-5-6, opus = claude-opus-5-6, fable = claude-fable
    For an `--intent inform` message, above all one to several agents, send through `uv run --no-project python <hcom-spawn>/scripts/send.py` with the same arguments: it retries a locked database and says who did not get the message. Each recipient gets its own message.
 5. A background watcher checks the model, effort and permissions on screen (for agy only the permissions, from its log) and reports mismatches; it types `Continue` once on a Codex capacity screen and tells you if that has not helped after 5 minutes. If it cannot confirm a setting, check `hcom term <agent>` or the latest session record yourself, and report unconfirmed settings as unconfirmed.
 
+## Where agents open
+
+Each agent opens in the Herdr workspace of the Git project it works on (a worktree counts as its main project), whoever starts it: `S spawn` and `S resume` do this themselves. A folder outside Git is its own project; the home folder and temporary folders stay in the caller's workspace.
+
+`W` = `uv run --no-project python <hcom-spawn>/scripts/workspace.py`.
+
+- Order: the user's mapping, a workspace named like the project folder (ignoring case, lowest number), a workspace where the project's panes are at least half and at least two, else a new one named like the folder.
+- Mapping: `~/.config/hcom-spawn/workspaces.json` (under `$XDG_CONFIG_HOME` when set), such as `{"/home/u/kiosk": "Shop", "docs": "w4"}`: project path or folder name to workspace label or id.
+- Stay in the current workspace only when the user asks: prefix the command with `HCOM_WORKSPACE=current`.
+- Open a lead: `W lead <folder> --client claude|codex|agy --prompt '<first message>' --name "$HCOM_INSTANCE_NAME"`. It keeps the client's own model and approval settings unless `--model` or `--skip-permissions` is given.
+- The hook refuses a raw `hcom` launch, `hcom r` or `hcom f` that would open in another workspace and prints the command to run instead. `mass-resume.py` returns agents to their recorded workspaces.
+- If the tool says a started agent is not in the chosen workspace, it is running: check it, do not launch another.
+
 ## While it works
 
 - Read `hcom listen` output in full; delivery marks messages read. For a fixed delay use `timeout N tail -f /dev/null || true`, not `sleep`.
@@ -67,7 +80,7 @@ Close your own agents once results are verified and recorded, nothing is pending
 
 ## Hooks
 
-Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` as PreToolUse checks on shell commands. A raw `hcom N <client>` launch needs `HCOM_TASK=<route>` (`HCOM_COMPLEX_REASON` for `backend-complex`, and `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL`, `HCOM_USER_MODEL`, `HCOM_UNAVAILABLE=1` as above); prefer `S spawn`.
+Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` (which also checks the workspace) as PreToolUse checks on shell commands. A raw `hcom N <client>` launch needs `HCOM_TASK=<route>` (`HCOM_COMPLEX_REASON` for `backend-complex`, and `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL`, `HCOM_USER_MODEL`, `HCOM_UNAVAILABLE=1` as above); prefer `S spawn`.
 
 With the LAT OpenRouter key configured, the acknowledgement hook sends masked text from eligible
 short or acknowledgement-like launcher messages to OpenRouter. Prefix a send with `ACK_GUARD=off`

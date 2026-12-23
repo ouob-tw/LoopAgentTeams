@@ -16,7 +16,8 @@
         "skills/local/hcom-spawn/tests/test_send.py",
         "skills/local/hcom-spawn/tests/test_spawn.py",
         "skills/local/hcom-spawn/tests/test_spawn_guard.py",
-        "skills/local/hcom-spawn/tests/test_spawn_watch.py"
+        "skills/local/hcom-spawn/tests/test_spawn_watch.py",
+        "skills/local/hcom-spawn/tests/test_workspace.py"
       ]
     }
   ]
