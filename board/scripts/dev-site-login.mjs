@@ -28,8 +28,9 @@ if (key && stateDir && cookie) {
 		const emit = server.emit;
 		server.emit = /** @this {http.Server} */ function (/** @type {string} */ event, /** @type {any[]} */ ...rest) {
 			const [request, response] = rest;
-			const url = event === 'request' ? new URL(request.url, 'http://site') : null;
-			if (url?.pathname !== '/dev-login' || !timingSafeEqual(sha256(url.searchParams.get('k') ?? ''), sha256(key)))
+			// Split by hand: `new URL` throws on some request targets, such as `//`, and that would end the server.
+			const [path, query] = event === 'request' ? request.url.split('?') : [];
+			if (path !== '/dev-login' || !timingSafeEqual(sha256(new URLSearchParams(query).get('k') ?? ''), sha256(key)))
 				return Reflect.apply(emit, this, [event, ...rest]);
 			// Lax, not the board's Strict: the link is opened from a chat or a terminal.
 			response.writeHead(303, { location: '/', 'cache-control': 'no-store', 'set-cookie': `${cookie}=${register(stateDir, request.headers['user-agent'] ?? '')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400` });

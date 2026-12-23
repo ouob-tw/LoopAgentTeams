@@ -837,7 +837,8 @@ export async function startFixture(
 			}
 		},
 		async stop(signal = 'SIGKILL') {
-			if (!server || server.exitCode !== null) return;
+			// Ended by a signal it has no exit code, and its exit would not come again.
+			if (!server || server.exitCode !== null || server.signalCode !== null) return;
 			const exited = new Promise((resolve) => server!.once('exit', resolve));
 			server.kill(signal);
 			await exited;

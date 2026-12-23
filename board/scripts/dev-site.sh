@@ -57,17 +57,28 @@ remove_runs() {
 	rm -rf "$root"/run-*
 	git -C "$board" worktree prune
 }
-# Success only once no folder is left and no process names one.
+# The processes of a site, as `start` records them: PID and start time, so a reused PID is not one.
+# Each leads a process group of its own; whatever is in its sandbox ends with it.
+started_at() { sed -n 's/^.*) //p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+still_running() {
+	local pid at
+	while read -r pid at; do
+		if [ -e "/proc/$pid" ]; then [ "$(started_at "$pid")" != "$at" ] || printf '%s ' "$pid"
+		elif kill -0 -- "-$pid" 2>/dev/null; then printf 'group %s ' "$pid"; fi
+	done < <(cat "$root/processes" 2>/dev/null)
+}
+# Success only once none of them runs and no folder is left.
 verify_closed() {
 	local left=
 	for _ in $(seq 50); do
-		left=$(pgrep -f -- "$root/run-" | tr '\n' ' ')
+		left=$(still_running)
 		[ -z "$left" ] && break
 		sleep 0.1
 	done
 	[ -z "$left" ] || die "processes of a site are still running: $left"
 	remove_runs
 	! compgen -G "$root/run-*" >/dev/null || die "could not remove the folders in $root"
+	rm -f "$root/processes"
 }
 verify_closed
 if [ "$target" = stop ]; then
@@ -100,6 +111,7 @@ trap 'exit 130' INT TERM HUP
 start() {
 	setsid "$@" 9>&- &
 	children+=($!)
+	echo "$! $(started_at $!)" >>"$root/processes"
 }
 # Runs one step and waits, so that a signal is acted on at once. `--die-with-parent` ends the whole
 # sandbox, every process of the step, even when this script is killed.

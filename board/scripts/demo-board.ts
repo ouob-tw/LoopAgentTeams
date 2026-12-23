@@ -269,7 +269,14 @@ async function main() {
 		console.log(`看板網址：${hosts.map((host) => `http://${host}:${port}/`).join('  ')}`);
 		console.log(`登入連結（本次開站可重複使用，手機和電腦都能用；關站即失效）：http://${hosts[0]}:${port}/dev-login?k=${loginKey}`);
 		console.log('關閉：Ctrl-C 或 bash board/scripts/dev-site.sh stop');
-		setInterval(() => {}, 1 << 30);
+		// A site whose server died would keep its port and look open: close it instead.
+		let unanswered = 0;
+		setInterval(async () => {
+			unanswered = await fetch(`${fixture.url}/login`, { signal: AbortSignal.timeout(5_000) }).then(() => 0, () => unanswered + 1);
+			if (unanswered < 3 || stopping) return;
+			console.error('dev-site: the board server no longer answers; closing the site');
+			await stop();
+		}, 1_000);
 		return;
 	}
 	// A fixed test secret: an authenticator app that added it once logs in to every demo.

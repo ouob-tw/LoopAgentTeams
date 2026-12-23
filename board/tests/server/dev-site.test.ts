@@ -95,6 +95,11 @@ siteTest('shows the named commit on fake data, fully usable through one link, an
 	// The 資源 tab reads the made-up host, not this one.
 	expect((await read<{ memory: { total: number } }>('/api/resources', phone)).memory.total).toBe(8 * 1024 ** 3);
 
+	// An address no URL can be made of does not take the server down.
+	const odd = await fetch(`${site.url}//`, { redirect: 'manual' });
+	expect(odd.status).toBeLessThan(500);
+	expect(await listens(site.url)).toBe(true);
+
 	// Nothing of the host's files: a folder outside the site is not listed, and no launch reaches it.
 	const real = join(dir, 'real-project');
 	mkdirSync(join(real, 'inside'), { recursive: true });
@@ -116,7 +121,8 @@ siteTest('shows the named commit on fake data, fully usable through one link, an
 	})!;
 	expect(readlinkSync(`/proc/${server}/ns/net`)).not.toBe(readlinkSync('/proc/self/ns/net'));
 
-	const stopped = spawnSync('bash', [SCRIPT, 'stop'], { env, encoding: 'utf8', timeout: 40_000 });
+	// The calling shell names a run folder in its own command line.
+	const stopped = spawnSync('bash', ['-c', `bash '${SCRIPT}' stop; exit $? # ${join(dir, 'site', 'run-')}`], { env, encoding: 'utf8', timeout: 40_000 });
 	expect(stopped.status).toBe(0);
 	await exited(site.child);
 	await gone(site.url);
@@ -151,6 +157,15 @@ siteTest('a second start closes the first; a mistyped commit and a killed site l
 	// No further command is needed.
 	await nothingLeft();
 }, 180_000);
+
+siteTest('a site whose server died closes itself', async () => {
+	const site = await open();
+	const server = left().find((pid) => readFileSync(`/proc/${pid}/cmdline`, 'utf8').endsWith('build/index.js\0'))!;
+	process.kill(Number(server), 'SIGKILL');
+	await exited(site.child);
+	await gone(site.url);
+	await nothingLeft();
+}, 120_000);
 
 siteTest('a start killed during its build leaves no build and no folder', async () => {
 	const marker = join(dir, 'still-building');
