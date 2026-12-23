@@ -6,7 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { BOARD_DIR, BUILD_DIR, PASSWORD, until } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
@@ -107,8 +107,10 @@ siteTest('shows the named commit on fake data, fully usable through one link, an
 	expect(browsed).toMatchObject({ target: { state: 'missing' }, entries: [] });
 	const beside = await read<{ entries: { name: string }[] }>(`/api/browse?q=${encodeURIComponent(`${dirname(BOARD_DIR)}/`)}`, phone);
 	expect(beside.entries.map((entry) => entry.name)).toEqual(['board']);
-	const atHome = await read<{ entries: unknown[] }>(`/api/browse?q=${encodeURIComponent(`${homedir()}/.`)}`, phone);
-	expect(atHome.entries).toEqual([]);
+	// What the sandbox may show in a folder: only the next step to the board or to the site's own folder.
+	const onTheWay = (folder: string) => [...new Set([BOARD_DIR, join(dir, 'site')].filter((path) => path.startsWith(folder + sep)).map((path) => path.slice(folder.length + 1).split(sep)[0]!))].sort();
+	const atHome = await read<{ entries: { name: string }[] }>(`/api/browse?q=${encodeURIComponent(`${homedir()}/.`)}`, phone);
+	expect(atHome.entries.map((entry) => entry.name)).toEqual(onTheWay(homedir()).filter((name) => name.startsWith('.')));
 	await post(site.url, '/api/launches', { client: 'claude', folder: real, text: 'x', gitInit: true, workspace: { kind: 'auto' } }, phone);
 	expect(existsSync(join(real, '.git'))).toBe(false);
 	// Nor its services: the served board is in a network of its own.
@@ -120,6 +122,8 @@ siteTest('shows the named commit on fake data, fully usable through one link, an
 		}
 	})!;
 	expect(readlinkSync(`/proc/${server}/ns/net`)).not.toBe(readlinkSync('/proc/self/ns/net'));
+	for (let level = dirname(BOARD_DIR); level !== '/'; level = dirname(level))
+		expect([level, ...readdirSync(`/proc/${server}/root${level}`).sort()]).toEqual([level, ...onTheWay(level)]);
 
 	// The calling shell names a run folder in its own command line.
 	const stopped = spawnSync('bash', ['-c', `bash '${SCRIPT}' stop; exit $? # ${join(dir, 'site', 'run-')}`], { env, encoding: 'utf8', timeout: 40_000 });
