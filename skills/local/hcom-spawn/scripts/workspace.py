@@ -170,7 +170,7 @@ def target(folder, env=None, make=True):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 space = pick(root, env, cache, []) or create(root, env)
         return space, root, notes
-    except (Unreadable, OSError, subprocess.SubprocessError) as error:
+    except Exception as error:  # whatever Herdr, Git or the mapping hold, the agent still starts
         return None, None, [*notes, f'Herdr workspaces could not be read ({error}); '
                                     'launching as before']
 

@@ -55,9 +55,9 @@ Each agent opens in the Herdr workspace of the Git project it works on (a worktr
 
 - Order: the user's mapping, a workspace named like the project folder (ignoring case, lowest number), a workspace where the project's panes are at least half and at least two, else a new one named like the folder.
 - Mapping: `~/.config/hcom-spawn/workspaces.json` (under `$XDG_CONFIG_HOME` when set), such as `{"/home/u/kiosk": "Shop", "docs": "w4"}`: project path or folder name to workspace label or id.
-- Stay in the current workspace only when the user asks: prefix the command with `HCOM_WORKSPACE=current`.
+- Stay in the current workspace only when the user asks: prefix the command with `HCOM_WORKSPACE=current`. When the user names another workspace, add its id: `HCOM_WORKSPACE=current HERDR_WORKSPACE_ID=<id>` with `--terminal herdr`.
 - Open a lead: `W lead <folder> --client claude|codex|agy --prompt '<first message>' --name "$HCOM_INSTANCE_NAME"`. It keeps the client's own model and approval settings unless `--model` or `--skip-permissions` is given.
-- The hook refuses a raw `hcom` launch, `hcom r` or `hcom f` that would open in another workspace and prints the command to run instead. `mass-resume.py` returns agents to their recorded workspaces.
+- The hook refuses a raw `hcom` launch, `hcom r` or `hcom f` that would open in another workspace and prints the command to run instead. It passes, with one line, what it cannot read for certain (nested shells, several `cd`, other devices, several projects in one command). `mass-resume.py` returns agents to their recorded workspaces.
 - If the tool says a started agent is not in the chosen workspace, it is running: check it, do not launch another.
 
 ## While it works

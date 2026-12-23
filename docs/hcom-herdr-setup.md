@@ -24,10 +24,10 @@ hcom 1 codex --name <自身名稱> <client參數>
 
 HCOM auto 選到 Herdr 時，新分頁建立於呼叫端 workspace，並保留 UI 焦點。這裡的 workspace 是呼叫來源，不是 UI 當下有焦點的位置。手動指定 Herdr 卻沒有 `HERDR_WORKSPACE_ID` 時，建立會報錯。
 
-使用者指定其他 workspace 時，先用 `herdr workspace list` 查詢目標 ID，再執行：
+安裝了 hcom-spawn 的啟動檢查時，新 Agent 依專案選 workspace（見 hcom-spawn 的 `SKILL.md`「Where agents open」）。使用者指定其他 workspace 時，先用 `herdr workspace list` 查詢目標 ID，再執行：
 
 ```bash
-HERDR_WORKSPACE_ID=<目標ID> hcom 1 codex --terminal herdr --name <自身名稱> <client參數>
+HCOM_WORKSPACE=current HERDR_WORKSPACE_ID=<目標ID> hcom 1 codex --terminal herdr --name <自身名稱> <client參數>
 ```
 
 `--dir` 只指定程序工作目錄，不會選擇 workspace。

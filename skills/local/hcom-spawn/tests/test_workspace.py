@@ -60,6 +60,19 @@ if args[:1] == ['list']:
 if args[:1] == ['events']:
     print((here / 'event.json').read_text() if (here / 'event.json').exists() else '{"id": 1}')
     sys.exit(0)
+rest = args[2:]  # after `1 <client>` or `r <target>`
+values = {'--terminal', '--tag', '--dir', '--name', '--hcom-prompt', '--model', '--effort', '-c'}
+flags = {'--go', '--no-run-here', '--dangerously-skip-permissions', '--yolo'}
+terminal = os.environ.get('HCOM_TERMINAL')
+while rest:
+    word = rest.pop(0)
+    if word in values and rest:
+        value = rest.pop(0)
+        terminal = value if word == '--terminal' else terminal
+    elif word not in flags:
+        sys.exit(f'Error: unknown option {word}')
+if terminal == 'herdr' and not os.environ.get('HERDR_WORKSPACE_ID'):
+    sys.exit('Launch failed: herdr tab create: no workspace')
 with open(here / 'hcom.txt', 'a') as calls:
     calls.write(json.dumps({'args': args, 'herdr': {k: v for k, v in os.environ.items()
                                                     if k.startswith('HERDR_')}}) + '\n')
@@ -187,6 +200,21 @@ class Choice(Case):
         self.assertEqual(found, 'w1')
         self.assertIn('temporary', said)
 
+    def test_values_of_the_wrong_type_never_stop_a_launch(self):
+        for workspaces, panes in (([space(1, None)], []), ([{**space(1, 'a'), 'number': None},
+                                                           space(2, 'b')], []),
+                                  ([space(1, 'a')], [{'workspace_id': 'w1', 'cwd': 5}]),
+                                  ([space(1, 'a')], [{'workspace_id': ['w1']}])):
+            self.herdr(workspaces, panes)
+            done = self.cli('lead', str(self.project), '--client', 'claude', '--prompt', 'hi')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('could not be read', done.stderr)
+        config = self.root / 'config/hcom-spawn'
+        config.mkdir(parents=True)
+        (config / 'workspaces.json').write_text('{"~nobody-here/x": "a"}')
+        self.herdr([space(2, 'kiosk')])
+        self.assertEqual(self.cli('ensure', str(self.project)).returncode, 0)
+
     def test_explicit_stay(self):
         self.assertEqual(self.chosen(self.project, HCOM_WORKSPACE='current')[0], 'w1')
 
@@ -304,12 +332,39 @@ class Hook(Case):
         elsewhere = self.repo('elsewhere')
         self.herdr([space(1, 'elsewhere'), space(2, 'kiosk')])
         for command in ('hcom 1 gemini --go', 'hcom opencode --go --name me', 'hcom r kiwi --go',
-                        'hcom f kiwi --go --name me', 'bash -c "hcom 2 kimi --go"',
-                        f'cd {self.project} && hcom grok --go'):
+                        'hcom f kiwi --go --name me', f'cd {self.project} && hcom grok --go'):
             done = self.hook(command, cwd=elsewhere if command.startswith(('hcom r', 'hcom f', 'cd'))
                              else self.project)
             self.assertEqual(done.returncode, 2, f'{command}: {done.stderr}')
         self.assertEqual(self.hook('hcom send @x -- hi').returncode, 0)
+
+    def test_what_cannot_be_read_with_certainty_passes_with_one_line(self):
+        other = self.repo('elsewhere')
+        self.herdr([space(1, 'elsewhere'), space(2, 'kiosk')])
+        go = 'hcom 1 gemini --go'
+        for command in (f'bash -c "HCOM_WORKSPACE=current {go}"', f'bash -c "cd {other} && {go}"',
+                        f'(cd {other}; true); {go}', f'cd /; cd {other} && {go}',
+                        f'pushd {other} && popd && {go}', f'cd "$SOMEWHERE" && {go}',
+                        'hcom r nobody --go', 'hcom r kiwi:laptop --go', 'hcom r kiwi --go --run-here',
+                        self.launch() + ' -p hi', 'hcom 1 gemini --go --headless',
+                        f'{go} --dir {self.project}; {go} --dir {other}'):
+            done = self.hook(command, HERDR_WORKSPACE_ID='w1')
+            self.assertEqual(done.returncode, 0, f'{command}: {done.stderr}')
+            self.assertEqual(done.stderr.count('workspace not checked'), 1, f'{command}: {done.stderr}')
+
+    def test_pushd_is_followed_like_cd(self):
+        self.herdr([space(1, 'STUDY'), space(2, 'kiosk')])
+        done = self.hook(f'pushd {self.project} && hcom 1 gemini --go', cwd=self.root,
+                         HERDR_WORKSPACE_ID='w2')
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+
+    def test_printed_command_leaves_a_heredoc_as_it_was(self):
+        heredoc = "cat > note <<'EOF'\nHERDR_WORKSPACE_ID=w9 keep\nEOF\n"
+        done = self.hook(heredoc + 'HERDR_WORKSPACE_ID=w1 hcom 1 gemini --go')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn(heredoc, self.printed(done))
+        done = self.hook('HERDR_WORKSPACE_ID=w1 hcom 1 gemini --go')
+        self.assertNotIn('HERDR_WORKSPACE_ID=w1', self.printed(done))
 
     def test_dir_option_names_the_folder(self):
         elsewhere = self.repo('elsewhere')

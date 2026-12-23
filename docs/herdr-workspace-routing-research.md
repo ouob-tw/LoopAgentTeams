@@ -4,6 +4,8 @@
 
 ## 現行方式
 
+2026-12-23 起，hcom-spawn 依 Agent 所屬的 Git 專案選 workspace，不再沿用呼叫來源；規則見 hcom-spawn 的 `SKILL.md`「Where agents open」。以下是 preset 本身的行為。
+
 HCOM 的 Herdr preset 直接將呼叫端的 `HERDR_WORKSPACE_ID` 傳給 `herdr tab create --workspace`，新 Agent 因此建立於呼叫來源的 workspace。使用者切換 UI 焦點不會改變這個目標。
 
 - `--no-focus` 保留使用者目前的 UI 焦點。

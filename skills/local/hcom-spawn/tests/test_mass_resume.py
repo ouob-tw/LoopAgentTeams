@@ -473,9 +473,9 @@ else:
         controllers, others = result.stdout.split('Top-level agents without a matching LAT session record')
         self.assertIn('takolu\twork-a\t2026-12-21T18:45:42.025000Z\texit:other\tpending live check', controllers)
         self.assertEqual(controllers.count('takolu\t'), 1)
-        self.assertRegex(others, r'takolu\t.*\thcom r takolu --go\t\n')
+        self.assertRegex(others, r'takolu\t.*\tHCOM_WORKSPACE=current hcom r takolu --go\t\n')
         self.assertRegex(others, r'reused\t.*\t-\ta newer stop exists')
-        self.assertRegex(others, r'reused\t.*\thcom r reused --go\t\n')
+        self.assertRegex(others, r'reused\t.*\tHCOM_WORKSPACE=current hcom r reused --go\t\n')
         self.assertIn('takolu: skipped (a newer stop exists)', others)
         self.events = self.events[:2]
         self.running = [{'name': 'takolu', 'base_name': 'takolu', 'tool': 'claude', 'session_id': 'other-sid'}]
@@ -572,10 +572,10 @@ else:
                 result = self.cli(*args)
                 controllers, others = result.stdout.split('Top-level agents without a matching LAT session record')
                 self.assertNotIn('plain', controllers)
-                self.assertIn('plain\t2026-12-21T18:45:42.025000Z\texit:other\thcom r plain --go\t', others)
-                self.assertRegex(others, r'again\t.*\thcom r again --go\talready resumed at 2026-12-22T04:14:43')
+                self.assertIn('plain\t2026-12-21T18:45:42.025000Z\texit:other\tHCOM_WORKSPACE=current hcom r plain --go\t', others)
+                self.assertRegex(others, r'again\t.*\tHCOM_WORKSPACE=current hcom r again --go\talready resumed at 2026-12-22T04:14:43')
                 self.assertRegex(others, r'nosid\t.*\tHCOM stop record has no session ID')
-                self.assertRegex(others, r'worker\t.*\thcom r worker --go\tuncertain: tagged takolu-r1-2')
+                self.assertRegex(others, r'worker\t.*\tHCOM_WORKSPACE=current hcom r worker --go\tuncertain: tagged takolu-r1-2')
                 self.assertNotIn('worker', controllers)
                 for hidden in ('sub\t', 'script'):
                     self.assertNotIn(hidden, result.stdout)
