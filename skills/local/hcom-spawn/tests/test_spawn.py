@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 from pathlib import Path
@@ -280,3 +281,29 @@ printf "%s\n" "$@"
                                        capture_output=True, cwd=self.root)
                 self.assertEqual(again.returncode, 0, again.stderr)
                 self.assertEqual(again.stdout.split()[1], 'claude')
+
+    def test_the_way_out_works_for_every_codex_route_and_effort(self):
+        self.quota(self.accounts(0, claude=88))
+        brief = self.root / 'job.md'
+        brief.write_text('Review')
+        table = json.loads((SCRIPTS / 'models.json').read_text())
+        choices = [(task,) for task in table['routes'] if task not in ('qa-sol', 'backend-complex')]
+        choices += [('backend-complex', '--complex-reason', table['complex_reasons'][0])]
+        choices += [('qa', '--qa', scenario) for scenario in table['qa_sol']]
+        tried = set()
+        limits = [(), ('--cap', table['efforts'][0]), *(('--effort', level) for level in table['efforts'])]
+        for choice, vendor, limit in itertools.product(choices, ((), ('--vendor', 'codex')), limits):
+            extra = [*choice, *vendor, *limit]
+            refused = subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'spawn', *extra, '--name', 'me',
+                                      '--tag', 'me-review', '--brief', str(brief)],
+                                     env=self.env, text=True, capture_output=True, cwd=self.root)
+            if 'codex has 0% of its quota left' not in refused.stderr:
+                continue  # not a Codex route, or an effort it does not have
+            with self.subTest(extra):
+                words = shlex.split(re.search(r'`([^`]+)`', refused.stderr)[1])[5:]
+                self.assertEqual(words[0], 'spawn')
+                for key in ('--name', '--tag', '--brief'):
+                    del words[words.index(key):words.index(key) + 2]
+                self.assertEqual(self.cli('plan', *words[1:])[0][:10], '[["claude-')
+                tried.add((choice[0], limit))
+        self.assertGreater(len(tried), 15, tried)

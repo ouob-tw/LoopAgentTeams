@@ -41,18 +41,19 @@ def quota_left(tool):
 
 def quota_way_out(args, brief, left):
     """How to do the same work on Claude. A LAT row names its model and client, so it is dispatched
-    again; elsewhere the same spawn command runs without the Codex model."""
+    again; elsewhere the same spawn command runs without the Codex model and effort, which the Claude
+    route may not have."""
     row = re.fullmatch(r'row-\d+-.*\.brief\.md', brief.name) and re.search(
         r'^(.+ ledger) start (\d+) --ledger (.+) --by "\$HCOM_INSTANCE_NAME"', brief.read_text(), re.M)
     if row:
         cli, number, ledger = row.groups()
         return (f'Claude has {left:g}% left: cancel this row with `{cli} cancel {number} --ledger {ledger} '
                 f'--by {shlex.quote(args.name)} --reason "Codex is out of quota"`, then run the same lat.py '
-                'dispatch command again with --vendor claude and without --model or --skill-model. ')
+                'dispatch command again with --vendor claude and without --model, --skill-model or --effort. ')
     command = ['uv', 'run', '--no-project', 'python', str(Path(__file__).resolve()), 'spawn', args.task,
                '--vendor', 'claude', '--cap', args.cap, '--name', args.name, '--tag', args.tag,
                '--brief', str(brief)]
-    for key in ('effort', 'qa', 'complex_reason'):
+    for key in ('qa', 'complex_reason'):
         if value := getattr(args, key):
             command += ['--' + key.replace('_', '-'), value]
     if args.unavailable:

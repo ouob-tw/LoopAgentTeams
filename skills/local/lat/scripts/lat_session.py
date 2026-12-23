@@ -566,6 +566,17 @@ def catches_up(folder, args):
         not refs or lat_preauth.git(folder, 'rev-parse', '--symbolic-full-name', refs[0]) == upstream)
 
 
+def untracked_copy(folder, args, branch):
+    """The remote's copy of `branch` that `git merge --ff-only` names while no upstream is set, else None."""
+    import lat_preauth
+    refs = [word for word in args[1:] if not word.startswith('-')]
+    if '--ff-only' not in args or len(refs) != 1 or lat_preauth.git(
+            folder, 'rev-parse', '--symbolic-full-name', '@{upstream}'):
+        return None
+    full = lat_preauth.git(folder, 'rev-parse', '--symbolic-full-name', refs[0]) or ''
+    return refs[0] if re.fullmatch(rf'refs/remotes/[^/]+/{re.escape(branch)}', full) else None
+
+
 def direct_merge(record, payload):
     """Refuse `git merge` typed on the integration branch: only `preauth do --action merge` checks
     review, QA and the pre-merge summary first (retro B16: a refused check followed by `; git merge`)."""
@@ -594,6 +605,8 @@ def direct_merge(record, payload):
         args = rest
         while args and args[0].startswith('-'):
             if args[0] in ('-C', '-c', '--git-dir', '--work-tree', '--namespace') and len(args) > 1:
+                if args[0] in ('-C', '--git-dir', '--work-tree'):  # the printed command quotes: expand first
+                    rest[len(rest) - len(args) + 1] = expanded(args[1])
                 folder = folder / expanded(args[1]) if args[0] == '-C' else folder
                 args = args[1:]
             args = args[1:]
@@ -620,6 +633,10 @@ def direct_merge(record, payload):
             return 2
         if not target and current == found[0] and not catches_up(folder, args):
             cli = Path(__file__).with_name('lat.py')
+            tracking = ''
+            if ref := untracked_copy(folder, args, current):
+                tracking = (f'\nIf you are only catching up with the remote, `{current}` has no upstream set: run '
+                            f'`git branch -u {shlex.quote(ref)} {shlex.quote(current)}`, then this merge again.')
             print(f'Blocked: this merges into the integration branch `{current}` without the merge check. '
                   'Run it through the check, which records it and refuses when review, QA or the pre-merge '
                   f'summary is missing:\n  uv run --no-project python {cli} preauth do --action merge '
@@ -628,7 +645,7 @@ def direct_merge(record, payload):
                   f'agreed to an exception, do not merge another way:\n  uv run --no-project python {cli} '
                   f"preauth check --action merge --branch {current} --commit <commit> --cannot-fix '<why>'\n"
                   f"then ask the user with `ask ... --action 'merge {current} <commit>'` and add "
-                  '--question <decision ID> to the first command.', file=sys.stderr)
+                  '--question <decision ID> to the first command.' + tracking, file=sys.stderr)
             return 2
     return 0
 

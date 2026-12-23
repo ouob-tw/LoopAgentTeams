@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -620,6 +621,8 @@ cat body
         for command in ('cd ~ && git merge fix/1', 'git -C ~ merge fix/1', 'cd "$HOME" && git merge fix/1',
                         'git -C "${HOME}" merge fix/1'):
             self.assertEqual(merge(command, cwd='/').returncode, 2, command)
+        printed = merge('git -C ~ merge fix/1', cwd='/').stderr
+        self.assertIn(f'-- git -C {shlex.quote(str(self.home))} merge fix/1\n', printed)
         for command in ('git merge fix/1 2>&1 | tail -3', 'git merge fix/1 2> err.log', 'git merge fix/1 >log 2>&1'):
             result = merge(command)
             self.assertEqual(result.returncode, 2, command)
@@ -649,8 +652,11 @@ cat body
             self.assertEqual(merge(command).returncode, 0, command)
         # Catching up with the branch's own upstream brings nothing unchecked; anything else still does.
         for args in (('remote', 'add', 'origin', str(other)), ('update-ref', 'refs/remotes/origin/dev', 'HEAD'),
-                     ('update-ref', 'refs/remotes/origin/topic', 'HEAD'), ('branch', '-q', '-u', 'origin/dev', 'dev')):
+                     ('update-ref', 'refs/remotes/origin/topic', 'HEAD')):
             subprocess.run([*git, *args], check=True)
+        self.assertIn('git branch -u origin/dev dev', merge('git merge --ff-only origin/dev').stderr)
+        self.assertNotIn('git branch -u', merge('git merge --ff-only origin/topic').stderr)
+        subprocess.run([*git, 'branch', '-q', '-u', 'origin/dev', 'dev'], check=True)
         for command in ('git merge --ff-only origin/dev', 'git fetch -q; git merge --ff-only -q @{u}',
                         'git merge --ff-only'):
             self.assertEqual(merge(command).returncode, 0, command)

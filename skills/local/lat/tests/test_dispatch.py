@@ -291,7 +291,7 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         args = ('--files', 'a.py')
         refused = run(spawn_line(self.dispatch(*args, '--model', 'gpt-6.3-astra', stage='impl')))
         self.assertEqual(refused.returncode, 2, refused.stderr)
-        self.assertIn('dispatch command again with --vendor claude and without --model', refused.stderr)
+        self.assertIn('dispatch command again with --vendor claude and without --model, --skill-model or --effort', refused.stderr)
         cancelled = run(re.search(r'`([^`]+ ledger cancel [^`]+)`', refused.stderr)[1])
         self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
         again = run(spawn_line(self.dispatch(*args, '--vendor', 'claude', stage='impl')))
