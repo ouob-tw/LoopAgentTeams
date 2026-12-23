@@ -1962,7 +1962,10 @@ else:
         self.add_host('s3')
         self.brake_here()
         suite = ('git show HEAD:new.txt && test -z "$(git status --porcelain)" '
-                 '&& test "$(git rev-list --count HEAD)" = 1')
+                 '&& test "$(git rev-list --count HEAD)" = 1 '
+                 '&& test -z "$(git remote)" && test "$(git for-each-ref | wc -l)" = 1 '
+                 # What a run leaves behind must not reach the next one.
+                 '&& git remote add origin /nowhere && git branch left && touch .git/HEAD.lock')
         for text in ('first', 'second'):
             with self.subTest(text=text):
                 (self.repo / 'new.txt').write_text(f'{text}\n')

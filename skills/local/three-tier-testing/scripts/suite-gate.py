@@ -2624,7 +2624,11 @@ class RemoteHost:
             '--pathspec-file-nul || exit 1; fi\n'
             + ('g ls-files -z --others --exclude-standard | xargs -0 -r rm -f -- || exit 1\n'
                't() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }\n'
-               '{ [ -d .git ] || t init -q; } && rm -f .git/index || exit 1\n'
+               # Nothing an earlier run left in .git (locks, branches, remotes) stays; its
+               # objects do, to save writing them again.
+               'if [ -d .git ]; then find .git -mindepth 1 -maxdepth 1 ! -name objects '
+               '-exec rm -rf {} + || exit 1; fi\n'
+               't init -q || exit 1\n'
                'if [ -s "$C/present.list" ]; then t add -f --pathspec-from-file="$C/present.list" '
                '--pathspec-file-nul || exit 1; fi\n'
                't add -A . || exit 1\n'
