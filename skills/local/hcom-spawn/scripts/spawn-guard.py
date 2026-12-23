@@ -180,7 +180,7 @@ def opening(args):
         return None
     if workspace.option(rest, '--terminal') not in (None, 'herdr'):
         return None  # the caller chose where it goes
-    found = {'dir': workspace.option(rest, '--dir'), 'session': None, 'unsure': None}
+    found = {'verb': verb, 'dir': workspace.option(rest, '--dir'), 'session': None, 'unsure': None}
     if verb in ('r', 'f'):
         found['session'] = next((word for word in args[index + 1:] if not word.startswith('-')), '')
     if ({'--headless', '--run-here'} & set(rest)
@@ -311,7 +311,8 @@ def wrong_workspace(command, cwd, again=False):
     if not one or env.get('HCOM_WORKSPACE') == 'current' or not workspace.inside_herdr(env):
         return None
     folder = os.path.join(cwd, os.path.expanduser(one['dir'])) if one['dir'] else None
-    if not one['unsure'] and not folder and one['session'] is not None:
+    # hcom goes back to the session's folder for `r` only; `f` runs in the caller's or --dir.
+    if not one['unsure'] and not folder and one['verb'] == 'r':
         folder = session_folder(one['session'])
         if not folder:
             one['unsure'] = "the session's folder is not known"
@@ -448,6 +449,9 @@ def main():
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
+    if not workspace.inside_herdr(os.environ) and text_launches(text, opening):
+        # stderr of a passing hook is shown to nobody; this field is.
+        print(json.dumps({'systemMessage': f'{workspace.PREFIX}not inside Herdr; launching as before'}))
     started = [launch for launch in found if launch['go']]  # without --go hcom only previews
     if started:
         after_id = latest_event_id()

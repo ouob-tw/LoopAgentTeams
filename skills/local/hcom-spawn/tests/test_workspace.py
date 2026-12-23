@@ -336,7 +336,7 @@ class Hook(Case):
         self.herdr([space(1, 'elsewhere'), space(2, 'kiosk')])
         for command in ('hcom 1 gemini --go', 'hcom opencode --go --name me', 'hcom r kiwi --go',
                         'hcom f kiwi --go --name me', f'cd {self.project} && hcom grok --go'):
-            done = self.hook(command, cwd=elsewhere if command.startswith(('hcom r', 'hcom f', 'cd'))
+            done = self.hook(command, cwd=elsewhere if command.startswith(('hcom r', 'cd'))
                              else self.project)
             self.assertEqual(done.returncode, 2, f'{command}: {done.stderr}')
         self.assertEqual(self.hook('hcom send @x -- hi').returncode, 0)
@@ -402,6 +402,28 @@ class Hook(Case):
             fixed, call = self.run_printed(f'env -u HCOM_NOTES hcom 1 gemini --go {folder}')
             self.assertIn('-u HCOM_NOTES', fixed)
             self.assertIn(str(self.project), call['args'][-1])
+
+    def test_fork_is_judged_by_the_folder_it_runs_in_not_by_the_source_session(self):
+        elsewhere = self.repo('elsewhere')
+        self.herdr([space(1, 'elsewhere'), space(2, 'kiosk')])
+        (self.bin / 'event.json').write_text(json.dumps(
+            {'data': {'snapshot': {'directory': str(self.project)}}}))
+        self.assertEqual(self.hook('hcom f kiwi --go', cwd=elsewhere).returncode, 0)
+        self.assertEqual(self.hook(f'hcom f kiwi --go --dir {elsewhere}').returncode, 0)
+        (self.bin / 'event.json').write_text(json.dumps(
+            {'data': {'snapshot': {'directory': str(elsewhere)}}}))
+        done = self.hook('hcom f kiwi --go')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('HERDR_WORKSPACE_ID=w2', self.printed(done))
+
+    def test_outside_herdr_the_launch_passes_with_a_line_the_user_sees(self):
+        outside = dict(HERDR_ENV='', HERDR_WORKSPACE_ID='')
+        for command in (self.launch(), 'bash -c "hcom 1 gemini --go"'):
+            done = self.hook(command, **outside)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout),
+                             {'systemMessage': 'hcom-spawn: not inside Herdr; launching as before'})
+        self.assertEqual(self.hook('hcom send @x -- hi', **outside).stdout, '')
 
     def test_dir_option_names_the_folder(self):
         elsewhere = self.repo('elsewhere')
