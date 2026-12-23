@@ -134,7 +134,7 @@
 	/* A computer: the full height at the right edge, over the controller's column. */
 	.drawer {
 		position: fixed;
-		top: 0;
+		top: var(--bands-h, 0px);
 		right: 0;
 		bottom: 0;
 		z-index: 60;

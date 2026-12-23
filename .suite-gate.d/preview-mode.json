@@ -17,6 +17,9 @@
         "board/src/routes/api/launches/+server.ts",
         "board/vite.config.ts",
         "board/static/preview.webmanifest",
+        "board/src/lib/components/PreviewBand.svelte",
+        "board/src/lib/components/AttachmentPreview.svelte",
+        "board/src/lib/components/Settings.svelte",
         "board/src/routes/api/demo-share/+server.ts",
         "board/src/routes/api/morari-pass/+server.ts",
         "board/src/routes/api/line-agent-pass/+server.ts",
@@ -24,7 +27,8 @@
       ],
       "tests": [
         "board/tests/server/preview.test.ts",
-        "board/tests/unit/board-preview-config.test.ts"
+        "board/tests/unit/board-preview-config.test.ts",
+        "board/tests/browser/preview-band.test.ts"
       ]
     }
   ]

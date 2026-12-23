@@ -245,6 +245,13 @@
 	dialog::backdrop {
 		background: none;
 	}
+	/* The preview board's mark stays above the window. */
+	@media (min-width: 761px) {
+		dialog {
+			top: var(--bands-h, 0px);
+			height: calc(100dvh - var(--bands-h, 0px) - 2rem);
+		}
+	}
 	/* A phone's whole screen. */
 	@media (max-width: 760px) {
 		dialog {

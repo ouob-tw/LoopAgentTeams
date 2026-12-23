@@ -276,8 +276,10 @@
 	/* Hung from the top, so the header and the list stay put as categories of other heights show. */
 	dialog {
 		width: min(40rem, calc(100vw - 2rem));
-		max-height: calc(100dvh - 2 * min(6dvh, 3rem));
-		margin: min(6dvh, 3rem) auto auto;
+		/* Below the preview board's mark, in a short window too. */
+		--hung: max(min(6dvh, 3rem), calc(var(--bands-h, 0px) + 0.25rem));
+		max-height: calc(100dvh - var(--hung) - min(6dvh, 3rem));
+		margin: var(--hung) auto auto;
 		padding: 0;
 		background: var(--surface);
 		color: var(--text);
