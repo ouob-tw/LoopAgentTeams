@@ -140,6 +140,23 @@ class Production(ReleaseCase):
         self.assertIn('independent final review', self.push_do(head, '--question', 'D1', fail=True))
         self.assertEqual((self.approvals(), self.remote_main()), ([], self.released))
 
+    def test_a_later_no_ends_the_approval_of_an_earlier_yes(self):
+        head = self.commit('feature (#1)')
+        self.preview(head)
+        self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        failed = self.run_tool('do', '--action', 'push', '--branch', 'main', '--commit', head,
+                               '--question', 'D1', '--', 'false')
+        self.assertNotEqual(failed.returncode, 0)
+        gate = lat_preauth.load_suite_gate()
+        self.assertTrue(gate.release_approved(self.repo, head, 'main'))
+        self.approval('D2', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        record = self.decisions / 'D2.md'
+        record.write_text(record.read_text().replace('- 答覆：A. 可以', '- 答覆：B. 不要')
+                          .replace('2026-10-25T00:30:34', '2026-10-26T00:30:34'))
+        self.assertIn('D2', self.push_do(head, '--question', 'D1', fail=True))
+        self.assertFalse(gate.release_approved(self.repo, head, 'main'))
+        self.assertEqual(self.remote_main(), self.released)
+
     def test_a_spelled_out_production_branch_is_the_same_branch(self):
         self.write(self.global_file, 'version = 1\n' + PREAUTH.replace('"main"', '"refs/heads/main"'))
         head = self.commit('feature (#1)')

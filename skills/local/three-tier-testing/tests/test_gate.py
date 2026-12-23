@@ -1238,6 +1238,18 @@ class ReleasePushTests(PrePushCase):
         self.assertEqual(len(listed), 1, listed)
         self.assertIn('timing', listed[0])
 
+    def test_an_older_checkout_still_requires_the_suites_the_pushed_commit_registers(self):
+        git(self.repo, 'branch', 'older')
+        self.registry['full_suites'].append({'command': 'echo extra', 'cwd': '.'})
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'another suite')
+        result = self.gate('run', '--registered', self.full('root'), self.full('web'),
+                           '--purpose', 'release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        git(self.repo, 'switch', '-q', 'older')
+        self.assertIn('.: echo extra', self.refused('main:preview'))
+
     def test_the_release_branches_cannot_be_deleted(self):
         self.change()
         self.passes()

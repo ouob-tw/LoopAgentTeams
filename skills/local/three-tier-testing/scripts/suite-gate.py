@@ -7218,6 +7218,17 @@ def release_flow_of(root, commit):
             return read_release_flow(data)
     return None
 
+def release_registry(root, commit):
+    """The registry that says which suites a preview or production push of commit needs: its
+    own, so an older checkout cannot leave out a suite; the work tree's when it has none."""
+    registry = base_registry(root, commit)
+    return registry if isinstance(registry, dict) else load_registry(root) or {}
+
+def is_flow_ref(root, commit, ref):
+    """Whether ref is a release-flow preview or production branch."""
+    flow = release_flow_of(root, commit) if ref.startswith('refs/heads/') else None
+    return bool(flow) and ref.removeprefix('refs/heads/') in (flow['preview'], flow['production'])
+
 def default_remote(root):
     names = git(['remote'], root).stdout.split()
     return 'origin' if 'origin' in names else names[0] if len(names) == 1 else None
@@ -7293,13 +7304,27 @@ def release_approved(root, commit, branch):
             entry = json.loads(line)
             if entry['commit'] != commit or not entry['question']:
                 continue
-            header = Path(entry['record']).read_text().split('\n## ', 1)[0]
+            record = Path(entry['record'])
+            header = record.read_text().split('\n## ', 1)[0]
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if (re.search(r'^- status: (answered|approved)$', header, re.M)
                 and re.search(rf'^- action: push {re.escape(branch)} {commit}$', header, re.M)):
-            return True
+            return not later_objection(root, record.parent, branch, commit)
     return False
+
+def later_objection(root, decisions, branch, commit):
+    """LAT's rule on the latest answers about this push (lat_preauth.user_objection): why the
+    user's yes no longer holds, or None. A LAT that cannot be read holds it back."""
+    scripts = SCRIPT.parents[2] / 'lat/scripts'
+    try:
+        sys.path.insert(0, str(scripts))
+        spec = importlib.util.spec_from_file_location('lat_preauth', scripts / 'lat_preauth.py')
+        preauth = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(preauth)
+        return preauth.user_objection(decisions, root, 'push', branch, commit)
+    except Exception as error:  # noqa: BLE001 - an approval that cannot be checked is none
+        return f'cannot check the latest answer: {error}'
 
 def counted_failures(fp, records=None):
     """The runs of this content that failed their tests (not the environment or a reaper)."""
@@ -7376,6 +7401,7 @@ def cmd_estimate(commit):
     if not commit:
         warn('estimate: unknown commit')
         return 2
+    registry = release_registry(root, commit)
     records, total, unknown = read_records(), 0, 0
     for suite in read_full_suites(registry):
         name = f"{suite['cwd']}: {suite['command']}"
@@ -7562,7 +7588,7 @@ def flow_push_problems(root, commits, remote):
             branch = ref.removeprefix('refs/heads/')
             if branch not in (flow['preview'], flow['production']):
                 continue
-            found = twice_failed_problems(root, commit, load_registry(root) or {})
+            found = twice_failed_problems(root, commit, release_registry(root, commit))
             if branch == flow['preview']:
                 found += preview_problems(root, flow, commit, remote)
             else:
@@ -7599,10 +7625,12 @@ def cmd_pre_push(remote=None):
         if not commits and not flow_refusals:
             return 0
         flow_refusals += flow_push_problems(root, commits, remote or default_remote(root))
-        registry = load_registry(root) or {}
-        include = include_patterns(registry)
         missing, differs = {}, []
         for commit, refs in commits.items():
+            registry = (release_registry(root, commit)
+                        if any(is_flow_ref(root, commit, ref) for ref in refs)
+                        else load_registry(root) or {})
+            include = include_patterns(registry)
             lacking = lacking_full_suites(root, commit, registry)
             if lacking:
                 missing[commit] = (refs, lacking)

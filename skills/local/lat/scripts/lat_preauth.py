@@ -716,13 +716,14 @@ def load_suite_gate():
     return module
 
 
-def gate_problems(top, version):
+def gate_problems(top, version, release=False):
     """Every registered full suite needs a passing record for the version's content: the
     suite gate's own pre-push check, which reads the gate's records and never runs a test.
     Each problem is a (kind, reason) pair."""
     try:
         gate = load_suite_gate()
-        lacking = gate.lacking_full_suites(top, version, gate.load_registry(top) or {})
+        registry = gate.release_registry(top, version) if release else gate.load_registry(top) or {}
+        lacking = gate.lacking_full_suites(top, version, registry)
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'full-suite gate check failed: {error}')]
     return [('condition', f'no passing full-suite record for {version[:12]}: '
@@ -983,7 +984,7 @@ def release_reasons(top, gate, flow, remote, version, ledger, route, why):
             f'release: a new version on `{flow["production"]}`, {version[:12]}, which the user confirms')
     reasons = [('release', head + '; tickets: '
                 + (', '.join(f'#{n}' for n in tickets) or 'none named'))]
-    reruns = gate.rerun_passes(top, version, gate.load_registry(top) or {})
+    reruns = gate.rerun_passes(top, version, gate.release_registry(top, version))
     if reruns:
         reasons.append(('release', 'release: passed only on a rerun: ' + ' | '.join(reruns)))
     changed = git(top, 'diff', '--name-only', released, version, '--', 'skills') or ''
@@ -1003,7 +1004,7 @@ def release_flow_problems(top, version, branch, ledger):
         if not flow or branch not in (flow['preview'], flow['production']):
             return []
         failed = [('condition', why) for why in
-                  gate.twice_failed_problems(top, version, gate.load_registry(top) or {})]
+                  gate.twice_failed_problems(top, version, gate.release_registry(top, version))]
         if branch == flow['preview']:
             return failed + [('condition', why) for why in
                              gate.preview_problems(top, flow, version, remote)]
@@ -1406,7 +1407,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                 result['basis'] += [describe('rollback', *rollback, label),
                                     'no full suite needed: ' + basis]
         if affected is None or affected:
-            problems = gate_problems(top, version)
+            problems = gate_problems(top, version,
+                                     action == 'push' and gated_branch(top, version, branch))
             if problems and affected:
                 ask_each(('condition', 'rollback is set, but the post-merge affected tests do '
                                        f'not cover this deploy: {reason}; a full suite is '
@@ -2636,14 +2638,17 @@ def record_release(args, top, sid, question_path):
     if not flow or args.branch != flow['production']:
         return
     route = gate.production_route(where, flow, args.commit, remote)[0]
-    if route == 'refused' or gate.release_approved(where, args.commit, args.branch):
+    if route == 'refused':
         return
-    if not question_path or settled_by_advisors(question_path):
-        raise Refused(f'a push to `{args.branch}` needs the user\'s own answer: ask and use --question')
+    # Before the earlier approval counts: a finding recorded since then still holds a hotfix.
     if route == 'hotfix' and (lacking := hotfix_review_problems(where, args.commit, round_ledger(top, sid))):
         raise Refused(f'a hotfix needs a passing independent final review of {args.commit[:12]} on '
                       'the work ledger before it is approved; the user\'s answer does not waive it: '
                       + '; '.join(reason for _, reason, _ in lacking))
+    if gate.release_approved(where, args.commit, args.branch):
+        return
+    if not question_path or settled_by_advisors(question_path):
+        raise Refused(f'a push to `{args.branch}` needs the user\'s own answer: ask and use --question')
     append_result(gate.release_approvals_path(where),
                   dict(commit=args.commit, branch=args.branch, question=args.question,
                        record=str(question_path.resolve()), session=sid))
@@ -2742,6 +2747,8 @@ def cmd_do(args):
                                   "condition. Meet it, then run the same command with --note-read '<how the "
                                   "note was met>'")
                 entry.update(note=note, note_read=args.note_read)
+        if objection := user_objection(path.parent, repo_top(args.workspace), action, args.branch, given):
+            raise Refused(f'{args.question} no longer approves this: {objection}. Ask again with {again()}')
         entry.update(kind='advisor' if by_advisors else 'manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
