@@ -5583,9 +5583,51 @@ def read_map(registry):
     branch = registry.get('integration_branch')
     if branch is not None and (not isinstance(branch, str) or not branch):
         raise ValueError('integration_branch must be a branch name')
+    release = read_release_flow(registry)
+    core = affected.get('core')
+    if release is not None:
+        if not core:
+            raise ValueError(CORE_MISSING)
+        _strings(core, 'affected.core', allow_empty=False)
     return {'commands': {_dir_key(k): v for k, v in commands.items()}, 'rules': rules,
+            'release': release, 'core': core if release is not None else [],
             'shared': shared, 'branch': branch, 'suites': suites, 'share': share,
             'checks': [dict(c, cwd=_dir_key(c.get('cwd', '.'))) for c in checks]}
+
+CORE_MISSING = ('release_flow is set but affected.core lists no core tests: add the test files '
+                '(or globs) that run on every change to affected.core in ' + REGISTRY_NAME)
+
+def read_release_flow(registry):
+    """The registry's release_flow branches, or None. ValueError when bad."""
+    release = registry.get('release_flow')
+    if release is None:
+        return None
+    names = ('integration', 'preview', 'production')
+    if not isinstance(release, dict) or not all(
+            isinstance(release.get(n), str) and release[n] for n in names):
+        raise ValueError('release_flow must name the branches: {"integration": "...", '
+                         '"preview": "...", "production": "..."}')
+    if release['integration'] != registry.get('integration_branch'):
+        raise ValueError('release_flow.integration must equal integration_branch')
+    return release
+
+def core_tests(root, amap):
+    """The test files affected.core names; ValueError for a name that selects nothing or
+    that no affected.commands directory can run."""
+    if not amap['core']:
+        return []
+    files = [p for p in _git_paths(['ls-files', '-co', '--exclude-standard'], root)
+             if (root / p).is_file()]
+    found = set()
+    for pattern in amap['core']:
+        matched = [p for p in files if glob_match(p, pattern)]
+        if not matched:
+            raise ValueError(f'affected.core entry {pattern} matches no file')
+        found.update(matched)
+    for test in found:
+        if command_dir(test, amap['commands']) is None:
+            raise ValueError(f'affected.core test {test} is in no affected.commands directory')
+    return sorted(found)
 
 def due_checks(amap, changed):
     return [c for c in amap['checks']
@@ -5788,7 +5830,7 @@ def commits_ahead(root, commit):
     return int(result.stdout.strip() or 0) if result.returncode == 0 else 0
 
 def write_summary(root, checkout, run_id, base, changed, start, results, *, nothing_selected,
-                  interrupted, started_at, purpose='post-merge'):
+                  interrupted, started_at, purpose='post-merge', triggers=None):
     """Write the summary of one affected run with a purpose (`kind: affected-summary`) for
     the repo at root, run in checkout: it passed only when every group exited 0 (a pass after
     the rerun of failed files, or a reused pass, counts), nothing was interrupted and the
@@ -5804,6 +5846,7 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
         'rerun_only': [{'kind': r['kind'], 'dir': r['dir'], **r['rerun_only']}
                        for r in results if r.get('rerun_only')],
         'exit_code': 0 if passed else 1, 'reusable': False, 'agent': agent_name(),
+        **({} if triggers is None else {'trigger_files': triggers}),
         'time': started_at, 'finished': now_iso()}
     append_record(record)
     if nothing_selected:
@@ -5850,6 +5893,9 @@ def env_error_only(summary):
             and not summary.get('content_changed') and bool(failing)
             and all(is_env_error(g) for g in failing))
 
+RELEASE_NEEDS_MAP = ('release_flow is set, so affected never runs full suites: it needs '
+                     'affected.map and the core tests in affected.core')
+
 def cmd_affected(base, purpose=None):
     def select(root, amap, commit, origin):
         changed = changed_files(root, commit)
@@ -5865,6 +5911,11 @@ def cmd_affected(base, purpose=None):
             warn(f'add rules in {MAP_DIR}/<topic>.json that map the files they test to them, '
                  'then run affected again; nothing ran')
             return None
+        try:
+            core_tests(root, amap)  # a bad core list fails before anything runs
+        except ValueError as exc:
+            warn(f'{root / REGISTRY_NAME}: {exc}')
+            return None
         return changed, selected, fallback
 
     def post_merge(root, commit, origin, mapped=True):
@@ -5875,6 +5926,9 @@ def cmd_affected(base, purpose=None):
         with head_checkout(root, head) as checkout:
             registry = load_registry(checkout) or {}
             amap = None
+            if not mapped and registry.get('release_flow') is not None:
+                warn(f'{REGISTRY_NAME} at HEAD {head[:12]}: {RELEASE_NEEDS_MAP}')
+                return 2
             if mapped:
                 if not is_mapped(registry):
                     warn(f'the {REGISTRY_NAME} committed at HEAD {head[:12]} has no affected-test '
@@ -5918,22 +5972,24 @@ def cmd_affected(base, purpose=None):
             changed, selected, fallback = chosen
         run_id = uuid.uuid4().hex
         warn(f'{purpose} run {run_id[:12]}: every record of this run carries this run_id')
-        results = []
+        results, extra = [], {}
         try:
             if amap is None:
                 code = full_suites(checkout, suites, prepare, results, run_id)
             else:
-                extra = {'base': commit, 'changed_files': changed, 'run_id': run_id}
+                extra.update(base=commit, changed_files=changed, run_id=run_id)
                 if purpose == 'pre-merge':
                     extra['purpose'] = purpose
                 code = run_selected(checkout, amap, selected, fallback, extra, prepare, results=results)[0]
         except Interrupted:
             write_summary(root, checkout, run_id, commit, changed, start, results,
-                          nothing_selected=False, interrupted=True, started_at=started_at, purpose=purpose)
+                          nothing_selected=False, interrupted=True, started_at=started_at, purpose=purpose,
+                          triggers=extra.get('trigger_files'))
             raise
         summary = write_summary(root, checkout, run_id, commit, changed, start, results,
                                 nothing_selected=code is None, interrupted=False,
-                                started_at=started_at, purpose=purpose)
+                                started_at=started_at, purpose=purpose,
+                                triggers=extra.get('trigger_files'))
         return code or summary['exit_code']
 
     def full_suites(checkout, suites, prepare, results, run_id):
@@ -5945,6 +6001,9 @@ def cmd_affected(base, purpose=None):
         return run_full_groups(checkout, plans, unprepared, results, skip_passed=bool(prepare))[0]
 
     def unmapped(root, registry):
+        if (registry or {}).get('release_flow') is not None:
+            warn(f'{root / REGISTRY_NAME}: {RELEASE_NEEDS_MAP}')
+            return 2
         if not purpose:
             warn('no affected-test map in this project (`affected.map` in '
                  f'{REGISTRY_NAME}). While editing, run the test files you choose. Before '
@@ -6055,6 +6114,7 @@ class MapContent:
     def __init__(self, root, amap):
         self.amap = amap
         include = include_patterns(load_registry(root) or {})
+        self.core = frozenset(core_tests(root, amap))
         with tempfile.TemporaryDirectory(prefix='suite-gate-') as tmp:
             entries = _index_entries(root, _fill_index(root, Path(tmp) / 'index', include))
         patterns = [p for rule in amap['rules'] for p in rule['tests']]
@@ -6075,6 +6135,9 @@ class MapContent:
         return hashlib.sha256(json.dumps([what, sorted(kept)]).encode()).hexdigest()
 
     def test(self, directory, test):
+        if test in self.core:  # it guards the whole content: only the same content reuses it
+            return self._digest([directory, self.amap['commands'][directory], 'core'],
+                                self.entries)
         rules = {i for i, rule in enumerate(self.amap['rules'])
                  if any(glob_match(test, p) for p in rule['tests'])}
         kept = [entry for entry, path, hits, shared, unmapped in self.files
@@ -6122,6 +6185,20 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
     (a check, a directory's tests or a full suite) is appended to results as group_result()."""
     results = [] if results is None else results
     groups = {}
+    release = amap['release'] is not None
+    if release:
+        triggers = sorted({path for path, _ in fallback})
+        extra['trigger_files'] = triggers
+        if triggers:
+            warn('shared or unlisted files; with release_flow the core tests cover them and no '
+                 'full suite starts:')
+            for path, why in fallback:
+                warn(f'  {path}: {why}')
+        if selected or fallback:
+            selected = {t: list(why) for t, why in selected.items()}
+            for test in core_tests(root, amap):
+                selected.setdefault(test, []).append('core test')
+        fallback = []
     for test in sorted(selected):
         directory = command_dir(test, amap['commands'])
         if directory is None:
@@ -6129,6 +6206,14 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
         else:
             groups.setdefault(directory, []).append(test)
     code, failed = 0, []
+    if release:
+        # A selected test no command can run must not pass unrun.
+        for test, why in fallback:
+            warn(f'  {test}: {why}; add its directory to affected.commands')
+            results.append(group_result('affected', '.', None, 2, tests=[test], not_run=why))
+            code = 2
+            failed.append(('.', why, [test]))
+        fallback = []
     checks = due_checks(amap, extra['changed_files'])
 
     def unprepared(cwd, what):
@@ -6150,7 +6235,7 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
         if not groups and not checks:
             return code, failed
     elif not groups and not checks:
-        return None, []
+        return code or None, failed
     content = MapContent(root, amap)
     fps = {d: {t: content.test(d, t) for t in tests} for d, tests in groups.items()}
     taken = []  # (reused result, fingerprint it was taken for, fingerprint of MapContent now)
@@ -6186,7 +6271,7 @@ def _run_left(root, amap, selected, groups, checks, extra, unprepared, via, resu
               taken, code, failed):
     if not groups and not checks:
         return code, failed
-    if amap.get('share') is not None:
+    if amap.get('share') is not None and amap['release'] is None:
         large = large_selections(root, amap, groups)
         if large:
             plans = large_plans(large, amap['share'])
@@ -7541,6 +7626,8 @@ def background_plan(root, registry, commit):
         passed = last_pass(records, key)
         if reusable_record(fp):
             why = 'this content already passed'
+        elif registry.get('release_flow') is not None:
+            why = None  # the nightly run skips only content that passed
         elif attempt.get('fingerprint') == fp and attempt.get('result') == 'failed':
             why = f"the background run on this content failed at {attempt.get('time')}"
         elif passed is not None and time.time() - passed <= BACKGROUND_STALE_SECONDS:
@@ -7551,7 +7638,7 @@ def background_plan(root, registry, commit):
         plan.append((suite, fp, why))
     return plan
 
-def failure_ticket(root, suite, commit, fp, code, gate):
+def failure_ticket(root, suite, commit, fp, code, gate, schedule):
     project = project_root(root).name
     title = f"{FAILURE_TITLE}: {project} ({suite['cwd']}) {suite['command']}"[:250]
     record = gate.record if gate else None
@@ -7567,7 +7654,7 @@ def failure_ticket(root, suite, commit, fp, code, gate):
     elif gate is None:
         facts.append('- The suite did not run: preparing its directory failed')
     look = f'`suite-gate.py status --fingerprint {fp[:12]}` on the host has the record.'
-    body = '\n'.join(['The hourly background full suite failed on the integration branch, '
+    body = '\n'.join([f'The {schedule} background full suite failed on the integration branch, '
                       'after rerunning the failed tests once.', '', *facts, '', look,
                       'Close this ticket when the suite passes again.'])
     comment = '\n'.join(['The background full suite failed again on new content.', '', *facts, '', look])
@@ -7602,7 +7689,8 @@ def report_failure(root, registry, suite, key, commit, fp, code, gate):
         warn(f'no tracker (`cleanup.github_repo` in {REGISTRY_NAME}): the failure is kept '
              'in the gate state and `suite-gate.py status` lists it')
         return None
-    title, body, comment = failure_ticket(root, suite, commit, fp, code, gate)
+    schedule = 'hourly' if registry.get('release_flow') is None else 'nightly'
+    title, body, comment = failure_ticket(root, suite, commit, fp, code, gate, schedule)
     issue_key = json.dumps([tracker['repo'], key])
     opened = with_state(lambda state: state.get('background_issues', {}).get(issue_key))
     try:
@@ -7716,7 +7804,7 @@ def systemd_word(word):
     escaped = word.replace('\\', '\\\\').replace('"', '\\"')
     return '"' + escaped.replace('%', '%%').replace('$', '$$') + '"'
 
-def unit_texts(root, uv):
+def unit_texts(root, uv, nightly=False):
     command = ' '.join(systemd_word(w) for w in [uv, 'run', '--no-project', 'python',
                                                   str(SCRIPT), 'background', '--repo', str(root)])
     path = os.environ.get('PATH', '').replace('%', '%%').replace('\\', '\\\\') \
@@ -7725,7 +7813,10 @@ def unit_texts(root, uv):
             f'Description=suite-gate background full suites of {root}\n')
     service = (head + '\n[Service]\nType=oneshot\nNice=10\n'
                f'Environment="PATH={path}"\nExecStart={command}\n')
-    timer = (head + '\n[Timer]\nOnCalendar=hourly\nPersistent=true\n\n'
+    # A nightly run missed while the host was off is not made up during the day.
+    when = ('OnCalendar=*-*-* 04:30:00 Asia/Taipei\nPersistent=false' if nightly
+            else 'OnCalendar=hourly\nPersistent=true')
+    timer = (head + f'\n[Timer]\n{when}\n\n'
              '[Install]\nWantedBy=timers.target\n')
     return service, timer
 
@@ -7765,6 +7856,7 @@ def cmd_background_configure(action, repo, preview):
             raise ValueError(f'no {REGISTRY_NAME} at {root}: the background run is only for '
                              'repos with a registry')
         read_full_suites(registry)
+        nightly = read_release_flow(registry) is not None
         if not isinstance(registry.get('integration_branch'), str) \
                 or not registry['integration_branch']:
             raise ValueError(f'{root / REGISTRY_NAME} names no integration_branch; the '
@@ -7772,7 +7864,7 @@ def cmd_background_configure(action, repo, preview):
         uv = shutil.which('uv')
         if uv is None:
             raise ValueError('uv is not on PATH; the timer runs the gate with it')
-        texts = unit_texts(root, uv)
+        texts = unit_texts(root, uv, nightly)
     paths = unit_paths(root)
     befores = [p.read_text() if p.exists() else None for p in paths]
     for path, before in zip(paths, befores):
