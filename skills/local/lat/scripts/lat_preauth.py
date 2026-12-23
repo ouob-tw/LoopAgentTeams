@@ -164,6 +164,8 @@ VERSION = 1
 BRANCH_ACTIONS = ('merge', 'push')
 DEPLOY_ACTIONS = ('deploy-test', 'deploy-preview', 'deploy-prod')
 MAIN_CHECKOUT_ACTIONS = (*DEPLOY_ACTIONS, 'install-host')
+# With release_flow.production_source on, these ship the remote production branch (#1039).
+SOURCE_ACTIONS = ('deploy-prod', 'install-host')
 INSTALL_HOST_WAY = ('install-host never takes --question: fix what the check lists until it says allow; if only '
                     'a missing setting blocks it, ask the user to allow it and name the setting.')
 # deploy-preview ships the preview tip, which already passed the gate when it was pushed.
@@ -488,6 +490,41 @@ def main_checkout_problems(top, branch, redeploy=False):
                         f'check out the tip of `{branch}` in the main checkout, then check '
                         'again'))
     return reasons
+
+
+def release_source(top):
+    """(suite gate, release_flow, remote) when production ships only from the production
+    branch, else None. The switch is `release_flow.production_source` as committed on the local
+    integration branch, so an old or hotfix commit is judged by today's setting. Raises like
+    the gate; ValueError for a value that is not true or false."""
+    if not (top / '.suite-gate.json').exists():
+        return None
+    gate, flow, remote = release_flow(top, 'HEAD')
+    if not flow:
+        return None
+    registry = gate.base_registry(top, f'refs/heads/{flow["integration"]}') or {}
+    on = (registry.get('release_flow') or {}).get('production_source', False)
+    if type(on) is not bool:
+        raise ValueError('release_flow.production_source must be true or false')
+    return (gate, flow, remote) if on else None
+
+
+def source_problems(top, action, version, released, production, target):
+    """Why `version` may not ship while the source switch is on; `released` is the remote
+    production tip. An earlier successfully deployed commit of that branch is a rollback."""
+    if released is None:
+        return [('condition', f'the remote has no `{production}` branch to release from')]
+    if version == released:
+        return []
+    short = f'{version[:12]} is not the tip of the remote `{production}` ({released[:12]})'
+    if is_ancestor(top, version, released) and deployed_to_production(top, version, target):
+        if action == 'deploy-prod':
+            return [('rollback', f'{short}; it is an earlier production version, so deploying it '
+                                 'is a rollback')]
+        return [('condition', f'{short}; an earlier release\'s skills come back with the board and '
+                              'host files through `scripts/release.py rollback` under deploy-prod')]
+    return [('condition', short, f'release from the remote `{production}` tip, or get the '
+                                 f'commit onto `{production}` first')]
 
 
 def session_records(top, sid=None):
@@ -1320,7 +1357,36 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             result['basis'].append(describe('branches', *branches, label))
     ledger = round_ledger(top, session)
     version = None
-    if action == 'deploy-preview':
+    source, rollback_source = None, False
+    if action in SOURCE_ACTIONS:
+        try:
+            source = release_source(top)
+            if source:
+                gate, flow, remote = source
+                released = gate.remote_tip(top, remote, flow['production'])
+        except (OSError, RuntimeError, ValueError) as error:
+            ask('error', f'release source check failed: {error}')
+            return result
+    if source:
+        version = resolve_version(top, commit or released or 'HEAD')
+        if version is None:
+            ask('error', f'cannot resolve the version to release (`{commit or released}`)',
+                fix=f'`git fetch {remote}`, or give a --commit that exists')
+        else:
+            problems = source_problems(top, action, version, released, flow['production'],
+                                       deploy_target(effective))
+            rollback_source = any(problem[0] == 'rollback' for problem in problems)
+            ask_each(problems)
+            result['basis'].append(f'release source is the remote `{flow["production"]}` '
+                                   '(release_flow.production_source)')
+            if action == 'deploy-prod':
+                ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
+                # The same release installs the skills.
+                install = action_settings(layers, 'install-host').get('allow')
+                if install and install[0] is False:
+                    ask('allow-false', 'actions.install-host.allow=false from '
+                                       f'{origin(install[1], install[2])}')
+    elif action == 'deploy-preview':
         version = resolve_version(top, commit or 'HEAD')
         if version is None:
             ask('error', f'cannot resolve the version to deploy (`{commit}`)', fix='give a --commit that exists')
@@ -1371,7 +1437,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         # the user, with no fix line. UNPROVEN alone is listed in the basis, which the action record
         # and the delivery report carry: asking on it would ask at nearly every release (retro B02).
         since = [f"--since={ledger['created_at']}"] if ledger.get('created_at') else []
-        log = git(top, 'log', '--format=%B', *since, commit or 'HEAD')
+        log = git(top, 'log', '--format=%B', *since, commit or (version if source else None) or 'HEAD')
         shipped = None if log is None else {number for _, number in ISSUE_REF.findall(log)}
         rows = [row for row in qa_gaps(ledger)
                 if shipped is None or ticket_ref(ledger['workspace'], row['ticket'])[1] in shipped]
@@ -1388,7 +1454,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         ask_each(readiness_problems(top, merged, ledger))
         ask_each(rerun_only_merge_problems(top, merged, ledger))
         ask_each(tiny_merge_problems(top, merged, ledger, session_name(top, session)))
-    if action == 'install-host' and version:
+    if rollback_source:
+        result['basis'].append(f'{version[:12]} was released before; its suites are not asked again')
+    elif action == 'install-host' and version:
         problems, folders = install_gate_problems(top, version)
         ask_each(problems)
         if not problems and folders:
@@ -1398,7 +1466,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             result['basis'].append(f'every registered full suite passed for {version[:12]}')
     elif action in GATE_ACTIONS and version and (action != 'push' or branch == 'main'
                                                  or gated_branch(top, version, branch)):
-        rollback = effective.get('rollback') if action in DEPLOY_ACTIONS else None
+        # From the production branch the preview's full-suite records are reused; the
+        # affected-only route ends with the switch.
+        rollback = effective.get('rollback') if action in DEPLOY_ACTIONS and not source else None
         affected = None
         if rollback and rollback[0].strip():  # blank text states no method
             affected, basis = affected_deploy_problems(top, version, action,
@@ -1407,14 +1477,14 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                 result['basis'] += [describe('rollback', *rollback, label),
                                     'no full suite needed: ' + basis]
         if affected is None or affected:
-            problems = gate_problems(top, version,
-                                     action == 'push' and gated_branch(top, version, branch))
+            problems = gate_problems(top, version, bool(source)
+                                     or action == 'push' and gated_branch(top, version, branch))
             if problems and affected:
                 ask_each(('condition', 'rollback is set, but the post-merge affected tests do '
                                        f'not cover this deploy: {reason}; a full suite is '
                                        'required', FULL_SUITE_FIX) for reason in affected)
                 fixes.append(affected_run_step(top, version, action, deploy_target(effective)))
-            elif problems and action in DEPLOY_ACTIONS:
+            elif problems and action in DEPLOY_ACTIONS and not source:
                 ask('condition', f'no rollback method is set for {action}; a full suite is '
                                  'required', fix=FULL_SUITE_FIX)
                 fixes += ['to deploy without a full suite, first set `rollback = "<how to roll '
