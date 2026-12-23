@@ -269,6 +269,15 @@ def add(doc, args, split_at=None, announce=True):
         print(row['id'])
 
 
+def gone_files(doc, row):
+    return [value for value in row['evidence'].get('file', []) if not (Path(doc['workspace']) / value).exists()]
+
+
+def replace_command(row, pairs):
+    swaps = ' '.join(f'--replace-file {shlex.quote(old)} {shlex.quote(new)}' for old, new in pairs)
+    return f"ledger amend {row['id']} {swaps} --reason WHY"
+
+
 def verify(doc, row):
     for kind in set(row['evidence_kinds']) | set(row['evidence']):
         values = row['evidence'].get(kind)
@@ -280,8 +289,8 @@ def verify(doc, row):
                 path = Path(doc['workspace']) / value
                 ok = path.is_file() and path.stat().st_size
                 if row['status'] == 'done' and not path.exists():
-                    why = (f": it is gone. Replace it with ledger amend {row['id']} --replace-file "
-                           f'{shlex.quote(value)} NEW --reason WHY')
+                    why = (': it is gone. Replace every gone file in one command: '
+                           + replace_command(row, [(gone, 'NEW') for gone in gone_files(doc, row)]))
             elif kind == 'commit':
                 present = row['worktree'] and Path(row['worktree']).is_dir()
                 repo = row['worktree'] if present else doc['workspace']
@@ -293,10 +302,17 @@ def verify(doc, row):
                 branches = [named[0] if named else 'HEAD']
                 if row['branch'] and (present or not row['worktree']):
                     branches.append('refs/heads/' + row['branch'])
+                elif present:  # a detached QA checkout, before the merge: what it holds or started on
+                    branches += ['HEAD', *filter(None, [row.get('candidate')])]
                 ok = re.fullmatch('[a-fA-F0-9]{7,64}', value) and any(
                     subprocess.run(['git', 'merge-base', '--is-ancestor', value, branch],
                                    cwd=repo, capture_output=True).returncode == 0 for branch in branches)
-                if not ok and not named:
+                if not ok and not re.fullmatch('[a-fA-F0-9]{7,64}', value):
+                    why = ': give a commit ID of 7 to 64 hex characters'
+                elif not ok and named:
+                    why = (f': it is not on `{named[0]}`, the integration branch, or anything else this row '
+                           f'is checked against in {repo}')
+                elif not ok:
                     here = subprocess.run(['git', 'branch', '--show-current'], cwd=repo,
                                           capture_output=True, text=True).stdout.strip() or 'a detached HEAD'
                     why = (': neither the ledger nor .lat/preauth.toml names an integration branch, so the '
@@ -579,6 +595,9 @@ def review(doc, row, args):
             row['stage'] == 'impl' and not independent(row, args.reviewer)):
         raise ValueError('Use an independent reviewer other than the implementer')
     sha = candidate(doc, row) if row['stage'] == 'impl' and args.action == 'review-result' else None
+    if getattr(args, 'commit', None) and not sha:
+        raise ValueError('--commit is only read on an implementation row whose branch or worktree can be read; '
+                         'leave it out')
     if sha and getattr(args, 'commit', None):
         # The branch may have moved since the review: bind the record to what was read.
         repo = row['worktree'] or doc['workspace']
@@ -619,7 +638,8 @@ def review(doc, row, args):
             raise ValueError('Install the LAT 2 tiny check before confirming')
         repo = row['worktree'] or doc['workspace']
         tiny = size.tiny_check(repo, tiny_base(repo, same_ticket(doc, row['ticket'])),
-                               'HEAD' if row['worktree'] else row['branch'] or 'HEAD',
+                               sha if getattr(args, 'commit', None)
+                               else 'HEAD' if row['worktree'] else row['branch'] or 'HEAD',
                                doc.get('integration_branch'))
         if tiny['problems'] or (tiny['hints'] and not args.tiny_hints):
             raise ValueError(f"Review tiny limits and give --tiny-hints: {tiny['problems']} {tiny['hints']}")
@@ -652,6 +672,7 @@ def eta_fields(text):
 
 def replace_files(doc, row, swaps):
     """Swap file evidence that no longer exists for a file that does; the history keeps the old path."""
+    gone = gone_files(doc, row)
     for old, new in swaps:
         files = row['evidence'].get('file', [])
         if old not in files:
@@ -662,6 +683,23 @@ def replace_files(doc, row, swaps):
         if not (path.is_file() and path.stat().st_size):
             raise ValueError(f'{new} is not an existing nonempty file')
         row['evidence']['file'] = list(dict.fromkeys(new if value == old else value for value in files))
+    named = dict(swaps)
+    if set(gone) - set(named):  # one at a time, each would be refused for the others
+        raise ValueError(f"Row {row['id']} has more gone files; replace them all in one command: "
+                         + replace_command(row, [(old, named.get(old, 'NEW')) for old in gone]))
+
+
+def late_fix_route(row):
+    """A commit added to a closed impl row has no review and no way to get one, so it takes a new row."""
+    base = (row['evidence'].get('commit') or [row.get('candidate')])[-1]
+    command = ['ledger', 'add', '--stage', 'impl', '--ticket', str(row['ticket']), '--agent', str(row['agent']),
+               '--evidence', 'commit']
+    for flag, value in (('--base-commit', base), ('--branch', row.get('branch')), ('--worktree', row.get('worktree'))):
+        if value:
+            command += [flag, value]
+    return (f"Row {row['id']} is an implementation row: a commit added after it closed has no final review, so the "
+            f'merge check would refuse it for good. Open a row for the follow-up fix with `{shlex.join(command)}`, '
+            'have it reviewed and QA\'d, and close it with that commit')
 
 
 def transition(doc, args):
@@ -675,6 +713,8 @@ def transition(doc, args):
         swaps = args.replace_file
         if args.by not in (doc['orchestrator'], row['agent']):
             raise ValueError(f"Only the controller {doc['orchestrator']} or the row's agent {row['agent']} amends it")
+        if 'commit' in added and row['stage'] == 'impl':
+            raise ValueError(late_fix_route(row))
         if 'commit' in added and args.by != row['agent']:
             # A commit on a row says its agent reviewed, built or tested that commit: only that agent can say so.
             raise ValueError(f"Only {row['agent']}, who did row {args.row}, can add a commit to it: ask it to run "
@@ -684,6 +724,8 @@ def transition(doc, args):
                              '--gate) or a gone file to replace (--replace-file OLD NEW)')
         if swaps:
             replace_files(doc, row, swaps)
+        if added.get('commit') and not row['evidence'].get('commit') and row.get('candidate'):
+            row['covers_candidate'] = True  # the merge check still counts the commit it closed on
         for kind, values in added.items():
             row['evidence'][kind] = row['evidence'].get(kind, []) + values
         verify(doc, row)

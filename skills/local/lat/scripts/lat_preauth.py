@@ -908,7 +908,9 @@ def readiness_problems(top, version, ledger):
     from lat_ledger import reviewed, ticket_ref, tiny_exempt
 
     def covers(row):
-        commits = row['evidence'].get('commit') or [row.get('candidate')]
+        commits = row['evidence'].get('commit') or []
+        if not commits or row.get('covers_candidate'):
+            commits = [*commits, row.get('candidate')]
         return any(sha and version.startswith(sha) for sha in commits)
 
     rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']

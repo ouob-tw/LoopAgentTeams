@@ -1,6 +1,8 @@
 """Public preauth CLI with temporary controller, config, Git and HCOM state."""
 import json
 import os
+import shlex
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -134,6 +136,68 @@ class PreauthCase(unittest.TestCase):
 
 
 class LayerTests(PreauthCase):
+    def ledger(self, *args, fail=False):
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'lat.py'), 'ledger', *args, '--ledger', str(path)],
+                                cwd=self.repo, capture_output=True, text=True,
+                                env=dict(HOME=str(self.root / 'home'), XDG_CONFIG_HOME=str(self.config),
+                                         PATH=f'{self.bin}:{os.environ["PATH"]}',
+                                         GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull))
+        self.assertEqual(result.returncode != 0, fail, (args, result.stdout, result.stderr))
+        return result.stderr if fail else result.stdout
+
+    def amendable(self, mutate=lambda doc: None):
+        """A mergeable ledger that the ledger commands can also write to."""
+        def complete(doc):
+            doc.update(orchestrator='boss', next_id=len(doc['items']) + 1, session_id=SESSION)
+            for row in doc['items']:
+                row.update(history=[], evidence_kinds=['commit'], worktree=None, branch=None,
+                           base_commit=None, files=[], depends_on=[])
+            mutate(doc)
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        self.write(self.bin / 'gh', '#!/bin/sh\nexit 1\n')
+        (self.bin / 'gh').chmod(0o755)
+        return self.ready_merge(mutate=complete)
+
+    def later_commit(self, head):
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'late fix')
+        fix = git(self.repo, 'rev-parse', 'HEAD')
+        self.write(self.gate_state / 'ledger.jsonl', ''.join(json.dumps(dict(
+            kind='affected-summary', purpose='pre-merge', commit=sha, passed=True)) + '\n' for sha in (head, fix)))
+        return fix
+
+    def test_the_route_for_a_late_fix_reaches_an_allowed_merge(self):
+        head = self.amendable()
+        fix = self.later_commit(head)
+        refusal = self.ledger('amend', '1', '--reason', 'late fix', '--commit', fix, '--by', 'dev', fail=True)
+        route = shlex.split(re.search(r'`ledger (add [^`]+)`', refusal)[1])
+        self.ledger(*route, '--by', 'boss')
+        self.ledger('start', '3', '--by', 'dev')
+        self.ledger('review-result', '--row', '3', '--reviewer', 'peer', '--clean', '--final', '--by', 'peer')
+        self.ledger('done', '3', '--by', 'dev', '--commit', fix)
+        self.ledger('add', '--ticket', '#1', '--stage', 'qa', '--agent', 'tester', '--by', 'boss')
+        self.ledger('start', '4', '--by', 'tester')
+        report = self.repo / 'qa.md'
+        report.write_text('passed')
+        self.ledger('done', '4', '--by', 'tester', '--file', str(report), '--commit', fix, '--qa-counts', '1', '0', '0')
+        verdict = self.check('merge', '--branch', 'dev', '--commit', fix)
+        self.assertEqual(verdict['verdict'], 'allow', verdict['reasons'])
+
+    def test_a_first_commit_added_to_a_row_keeps_the_one_it_was_closed_on(self):
+        report = self.repo / 'qa.md'
+
+        def closed_without_commit(doc):
+            report.write_text('passed')
+            doc['items'][1].update(candidate=git(self.repo, 'rev-parse', 'HEAD'),
+                                   evidence={'file': [str(report)]}, evidence_kinds=['file'])
+        head = self.amendable(closed_without_commit)
+        fix = self.later_commit(head)
+        self.ledger('amend', '2', '--reason', 'retested', '--commit', fix, '--by', 'tester')
+        for commit in (head, fix):
+            with self.subTest(commit=commit):
+                reasons = self.check('merge', '--branch', 'dev', '--commit', commit)['reasons']
+                self.assertFalse([r for r in reasons if 'Finish QA' in r], reasons)
+
     def test_merge_requires_current_review_completed_qa_and_passing_summary(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
         args = ('merge', '--branch', 'dev')

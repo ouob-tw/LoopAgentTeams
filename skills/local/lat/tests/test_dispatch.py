@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -271,6 +272,33 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.assertIn('Overlapping', result.stderr)
         self.assertNotRegex(result.stdout, r'(?m)^\d+$')
         self.assertRegex(self.dispatch('--files', 'b.py', stage='impl'), r'(?m)^2$')
+
+    def test_quota_refusal_of_a_row_prints_a_way_out_that_works(self):
+        quota = dict(stale=False, codex=dict(accounts=[dict(windows=[dict(remainingPercent=0)])]),
+                     claude=dict(accounts=[dict(windows=[dict(remainingPercent=80)])]))
+        (self.root / 'lat-quota').write_text(f"#!/bin/sh\nprintf '%s' '{json.dumps(quota)}'\n")
+        (self.root / 'lat-quota').chmod(0o755)
+
+        def run(command):
+            words = shlex.split(command)
+            self.assertEqual(words[:4], ['uv', 'run', '--no-project', 'python'])
+            return subprocess.run([sys.executable, *words[4:]], cwd=self.work, env=self.env,
+                                  capture_output=True, text=True)
+
+        def spawn_line(out):
+            return out.strip().splitlines()[-1].split(' && ', 1)[1]
+
+        args = ('--files', 'a.py')
+        refused = run(spawn_line(self.dispatch(*args, '--model', 'gpt-6.3-astra', stage='impl')))
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('dispatch command again with --vendor claude and without --model', refused.stderr)
+        cancelled = run(re.search(r'`([^`]+ ledger cancel [^`]+)`', refused.stderr)[1])
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        again = run(spawn_line(self.dispatch(*args, '--vendor', 'claude', stage='impl')))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        first, second = json.loads(self.path.read_text())['items']
+        self.assertEqual((first['status'], second['client']), ('cancelled', 'claude'))
+        self.assertTrue(second['model'].startswith('claude-'))
 
     def test_large_impl_ticket_warns_and_complex_needs_reason(self):
         def run(*args, stage='impl'):

@@ -3,6 +3,7 @@ import json
 import re
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -572,6 +573,87 @@ exit 2
         self.assertIn('(production) and is not there', refusal)
         (self.root / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
         self.run_ledger('done', '1', '--commit', merged)
+        self.run_ledger('check')
+
+    def printed(self, text, verb):
+        """The ledger command a refusal prints, as argument words after `ledger`."""
+        command = re.search(rf'ledger ({verb} [^`\n]+?)(?: --reason WHY)?(?=$|`|\n)', text, re.M)
+        self.assertIsNotNone(command, text)
+        return shlex.split(command[1])
+
+    def commits(self, *names, branch='main'):
+        self.git('init', '-q', '-b', branch)
+        made = []
+        for name in names:
+            self.git('commit', '--allow-empty', '-qm', name)
+            made.append(self.git('rev-parse', 'HEAD'))
+        return made
+
+    def test_qa_in_a_detached_worktree_closes_before_the_merge(self):
+        base, = self.commits('base', branch='dev')
+        (self.root / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        tree = self.root / 'qa-tree'
+        self.git('worktree', 'add', '-q', '--detach', str(tree), base)
+
+        def commit(name):
+            self.git('-C', str(tree), 'commit', '--allow-empty', '-qm', name)
+            return self.git('-C', str(tree), 'rev-parse', 'HEAD')
+
+        first = commit('started on')
+        self.add('--agent', 'tester', '--worktree', str(tree), '--evidence', 'file', stage='qa')
+        self.add('--agent', 'tester', '--worktree', str(tree), stage='qa')
+        for row in ('1', '2'):
+            self.run_ledger('start', row, '--by', 'tester')
+        later = commit('candidate')
+        done = ('--by', 'tester', '--file', self.report, '--qa-counts', '1', '0', '0', '--commit')
+        self.run_ledger('done', '1', *done, first)
+        self.run_ledger('done', '2', *done, later)
+        self.add('--agent', 'tester', '--evidence', 'commit')
+        self.run_ledger('start', '3', '--by', 'tester')
+        refusal = self.run_ledger('done', '3', '--by', 'tester', '--commit', later, fail=True)
+        self.assertIn(f'invalid commit evidence: {later}: ', refusal)
+        self.assertIn('not on `dev`', refusal)
+
+    def test_a_commit_is_not_added_to_a_closed_implementation_row(self):
+        base, fix = self.commits('base', 'late fix')
+        self.add('--agent', 'impl', '--base-commit', base, '--evidence', 'file', stage='impl')
+        self.run_ledger('start', '1', '--by', 'impl')
+        self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--final')
+        self.run_ledger('done', '1', '--by', 'impl', '--file', self.report)
+        refusal = self.run_ledger('amend', '1', '--reason', 'late fix', '--commit', fix, '--by', 'impl', fail=True)
+        self.assertIn('Row 1 is an implementation row', refusal)
+        self.assertIn('ledger add --stage impl --ticket 1 --agent impl', refusal)
+        self.assertNotIn('commit', self.doc()['items'][0]['evidence'])
+
+    def test_tiny_confirmation_records_the_commit_the_reviewer_named(self):
+        base, read, moved = self.commits('base', 'read', 'not read')
+        self.add('--tiny', '--agent', 'impl', '--base-commit', base, stage='impl')
+        self.add(stage='other')
+        self.run_ledger('start', '1', '--by', 'impl')
+        self.run_ledger('start', '2')
+        confirm = ('review-result', '--reviewer', 'peer', '--clean', '--final', '--tiny-confirm', '--commit', read)
+        self.run_ledger(*confirm, '--row', '1')
+        record = self.doc()['reviews'][-1]
+        self.assertEqual((record['commit'], record['tiny']['commit']), (read, read))
+        self.assertIn('only read on an implementation row', self.run_ledger(
+            'review-result', '--row', '2', '--reviewer', 'peer', '--clean', '--commit', read, fail=True))
+
+    def test_one_printed_command_replaces_every_gone_evidence_file(self):
+        first, second = self.root / 'a.md', self.root / 'b.md'
+        for path in (first, second):
+            path.write_text('evidence')
+        self.add('--agent', 'worker')
+        self.run_ledger('start', '1', '--by', 'worker')
+        self.run_ledger('done', '1', '--by', 'worker', '--file', first, '--file', second)
+        first.unlink()
+        second.unlink()
+        refusal = self.run_ledger('check', fail=True)
+        command = self.printed(refusal, 'amend')
+        self.assertEqual(command.count('--replace-file'), 2, refusal)
+        command = [str(self.report) if word == 'NEW' else word for word in command]
+        partial = self.run_ledger('amend', '1', '--reason', 'moved', '--replace-file', first, self.report, fail=True)
+        self.assertEqual(self.printed(partial, 'amend').count('--replace-file'), 2, partial)
+        self.run_ledger(*command, '--reason', 'moved')
         self.run_ledger('check')
 
     def test_controller_adds_evidence_to_a_done_row_and_the_row_stays_done(self):
