@@ -234,32 +234,6 @@ def launches(words, parse=hcom_launch):
     return found
 
 
-def openings(text, cwd):
-    """Each agent-opening call in shell text with the folder and the variables it would run
-    with, following one `cd` or `pushd` and any `export` before it. `unsure` says why the
-    folder cannot be known from this text."""
-    found, exported, moves, lost = [], {}, 0, None
-    subshell = re.search(r'(^|[;&|\n])\s*\(', text)
-    for words in shell.commands(text):
-        if words[0] in ('cd', 'pushd', 'popd'):
-            moves += 1
-            where = words[1] if len(words) > 1 else ''
-            if words[0] == 'popd' or where in ('', '-') or '$' in where or moves > 1 or subshell:
-                lost = 'the folder changes in a way this check does not follow'
-            else:
-                cwd = os.path.join(cwd, os.path.expanduser(where))
-        elif words[0] == 'export':
-            exported.update(word.split('=', 1) for word in words[1:] if '=' in word)
-        else:
-            nested = not any(word.rsplit('/', 1)[-1] == 'hcom' for word in words)
-            inline = dict(word.split('=', 1) for word in words
-                          if word.startswith(('HCOM_', 'HERDR_')) and '=' in word)
-            for one in launches(words, opening):
-                unsure = 'it runs inside another shell' if nested else one['unsure'] or lost
-                found.append({**one, 'unsure': unsure, 'cwd': cwd, 'env': {**exported, **inline}})
-    return found
-
-
 def session_folder(target):
     """The folder hcom has for a running or stopped agent or session, or None."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+', target or ''):
@@ -278,59 +252,95 @@ def session_folder(target):
         return None
 
 
+PLAIN_CD = re.compile(r'\s*cd[ \t]+("[^"$`\\]*"|\'[^\']*\'|[^\s;&|<>()$`"\']+)[ \t]*(&&|;|\n)')
+ASSIGNMENT = re.compile(r'[A-Za-z_]\w*=')
+
+
+def plain_launch(command, cwd):
+    """(folder, the `cd` text, unset names, variables, words after `hcom`) when the whole command
+    is one `hcom` call, at most after one `cd` and `env -u NAME` / VAR=value prefixes, all of it
+    literal; else None. $HCOM_INSTANCE_NAME counts as literal: it is this agent's own name."""
+    me = os.environ.get('HCOM_INSTANCE_NAME', '')
+    if SPAWNER.match(me):
+        command = re.sub(r'"\$HCOM_INSTANCE_NAME"|(?<=\s)\$HCOM_INSTANCE_NAME(?=\s|$)', me, command)
+    command, changed = command.replace('\\\n', ' ').strip(), ''
+    if found := PLAIN_CD.match(command):
+        changed, folder = f'cd {found[1]} && ', shlex.split(found[1])[0]
+        cwd, command = os.path.join(cwd, os.path.expanduser(folder)), command[found.end():].strip()
+    if re.search(r'[$`]|\S#', command) or len(shell.commands(command)) != 1:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    words = list(lexer)
+    if any(word and set(word) <= set('();<>|&') for word in words):
+        return None
+    unset, variables = [], {}
+    if words[:1] == ['env']:
+        words = words[1:]
+        while words[:1] == ['-u'] and len(words) > 1:
+            unset.append(words[1])
+            words = words[2:]
+    while words and ASSIGNMENT.match(words[0]):
+        name, value = words.pop(0).split('=', 1)
+        variables[name] = value
+    if words[:1] != ['hcom']:
+        return None
+    return cwd, changed, unset, variables, words[1:]
+
+
 def not_checked(reason):
     workspace.say(f"workspace not checked ({reason}); spawn.py and `workspace.py lead` open in "
                   "the project's workspace by themselves")
 
 
-def wrong_workspace(command, cwd):
-    """The refusal of a launch that would open in another project's workspace, or None. Only
-    what is certain is refused: the folder, the workspace it belongs to and the one it would
-    open in. Anything else passes with one line."""
-    checked, unsure = [], None
-    for one in openings(command, cwd):
-        env = {**os.environ, **one['env']}
-        current = env.get('HERDR_WORKSPACE_ID')
-        if (env.get('HCOM_WORKSPACE') == 'current' or not workspace.inside_herdr(env)
-                or 'workspace.py ensure' in str(current)):  # the command this check printed
-            continue
-        if one['unsure']:
-            unsure = one['unsure']
-            continue
-        folder = os.path.join(one['cwd'], os.path.expanduser(one['dir'])) if one['dir'] else None
-        if not folder and one['session'] is not None:
-            folder = session_folder(one['session'])
-            if not folder:
-                unsure = "the session's folder is not known"
-                continue
-        space, root, notes = workspace.target(folder or one['cwd'], env, make=False)
-        for note in notes:
-            workspace.say(note)
-        if space:
-            checked.append((one, space, root, current))
-    wrong = [item for item in checked if not item[3] or item[1]['workspace_id'] != item[3]]
-    if wrong and len({root for _, _, root, _ in checked}) > 1:
-        unsure, wrong = 'launches for several projects in one command', []
-    if unsure:
-        not_checked(unsure)
-    if not wrong:
+def wrong_workspace(command, cwd, again=False):
+    """The refusal of a launch that would open in another project's workspace, or None. Only one
+    plain `hcom` launch is judged; anything else that opens an agent passes with one line."""
+    if (not text_launches(command, opening)
+            or re.search(r'HERDR_WORKSPACE_ID="\$\(uv run [^)]*workspace\.py ensure ', command)):
+        return None  # nothing opens, or this is the command this check printed
+    parsed = plain_launch(command, cwd)
+    if not parsed:
+        if workspace.inside_herdr(os.environ):
+            not_checked('not one plain hcom command')
         return None
-    one, space, root, current = wrong[0]
+    start, (cwd, changed, unset, variables, args) = cwd, parsed
+    env = {name: value for name, value in os.environ.items() if name not in unset}
+    env.update(variables)
+    one = opening(args)
+    if not one or env.get('HCOM_WORKSPACE') == 'current' or not workspace.inside_herdr(env):
+        return None
+    folder = os.path.join(cwd, os.path.expanduser(one['dir'])) if one['dir'] else None
+    if not one['unsure'] and not folder and one['session'] is not None:
+        folder = session_folder(one['session'])
+        if not folder:
+            one['unsure'] = "the session's folder is not known"
+    if one['unsure']:
+        not_checked(one['unsure'])
+        return None
+    space, root, notes = workspace.target(folder or cwd, env, make=False)
+    for note in notes:
+        workspace.say(note)
+    current = env.get('HERDR_WORKSPACE_ID')
+    if not space or (current and space['workspace_id'] == current):
+        return None
     ensure = shlex.join(['uv', 'run', '--no-project', 'python', str(HERE / 'workspace.py'),
                          'ensure', str(root)])
     where = space['workspace_id'] or f'"$({ensure})"'
-    # The launch's own assignment would override the export. Heredoc text is left alone.
-    head, heredoc, tail = command.partition('<<')
-    if 'HERDR_WORKSPACE_ID' in one['env']:
-        head = re.sub(r'\bHERDR_WORKSPACE_ID=("[^"]*"|\S*)[ \t]+(?=([A-Z_]+=\S*[ \t]+)*hcom\b)', '', head)
-        if heredoc:
-            tail = re.sub(r'\bHERDR_WORKSPACE_ID=\S*[ \t]+(?=([A-Z_]+=\S*[ \t]+)*hcom [^\n]*$)', '', tail)
+    kept = [f'{name}={shlex.quote(value)}' for name, value in variables.items()
+            if name not in ('HERDR_WORKSPACE_ID', 'HCOM_TERMINAL')]
+    at = verb_at(args, OPENERS) + 1
+    terminal = [] if workspace.option(args, '--terminal') else workspace.TERMINAL
+    fixed = changed + ' '.join(
+        ['env -u HERDR_PANE_ID -u HERDR_TAB_ID -u HERDR_ENV', f'HERDR_WORKSPACE_ID={where}', *kept,
+         shlex.join(['hcom', *args[:at], *terminal, *args[at:]])])
+    if not again and wrong_workspace(fixed, start, True):
+        not_checked('no command to run instead could be written')
+        return None
     return (f"Blocked: this agent works on {root}, whose Herdr workspace is {space['label']}"
             f"{'' if space['workspace_id'] else ' (not created yet)'}, but it would open in "
             f'{current or "another one"}. To keep it in the current workspace, prefix the hcom '
-            'command with HCOM_WORKSPACE=current. Run this instead:\n'
-            f'export HERDR_WORKSPACE_ID={where} HCOM_TERMINAL=herdr; '
-            f'unset HERDR_PANE_ID HERDR_TAB_ID HERDR_ENV\n{head}{heredoc}{tail}')
+            f'command with HCOM_WORKSPACE=current. Run this instead:\n{fixed}')
 
 
 def allowed(launch):

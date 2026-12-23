@@ -101,6 +101,7 @@ class Case(unittest.TestCase):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o700)
         (self.bin / 'git').symlink_to(GIT)
+        (self.bin / 'env').symlink_to(shutil.which('env'))
         self.project = self.repo('Kiosk')
         self.herdr([space(1, 'STUDY'), space(2, 'kiosk')])
         # HOME is a folder of its own, so the temporary projects are not "the home folder".
@@ -294,7 +295,7 @@ class Hook(Case):
         self.assertEqual(done.returncode, 2, done.stderr)
         fixed = self.printed(done)
         self.assertIn('HERDR_WORKSPACE_ID=w2', fixed)
-        self.assertIn('HCOM_TERMINAL=herdr', fixed)
+        self.assertIn('--terminal herdr', fixed)
         self.assertEqual(self.hook(fixed).returncode, 0)
         ran = subprocess.run(['/bin/sh', '-c', fixed], env=self.env, cwd=self.project,
                              capture_output=True, text=True)
@@ -338,33 +339,43 @@ class Hook(Case):
             self.assertEqual(done.returncode, 2, f'{command}: {done.stderr}')
         self.assertEqual(self.hook('hcom send @x -- hi').returncode, 0)
 
-    def test_what_cannot_be_read_with_certainty_passes_with_one_line(self):
+    def test_anything_but_one_plain_launch_passes_with_one_line(self):
         other = self.repo('elsewhere')
         self.herdr([space(1, 'elsewhere'), space(2, 'kiosk')])
         go = 'hcom 1 gemini --go'
-        for command in (f'bash -c "HCOM_WORKSPACE=current {go}"', f'bash -c "cd {other} && {go}"',
-                        f'(cd {other}; true); {go}', f'cd /; cd {other} && {go}',
-                        f'pushd {other} && popd && {go}', f'cd "$SOMEWHERE" && {go}',
-                        'hcom r nobody --go', 'hcom r kiwi:laptop --go', 'hcom r kiwi --go --run-here',
-                        self.launch() + ' -p hi', 'hcom 1 gemini --go --headless',
-                        f'{go} --dir {self.project}; {go} --dir {other}'):
+        for command in (
+                f'bash -c "HCOM_WORKSPACE=current {go}"', f'bash -c "cd {other} && {go}"',
+                f'(cd {other}; true); {go}', f'cd /; cd {other} && {go}',
+                f'pushd {other} && {go}', f'cd "$SOMEWHERE" && {go}',
+                f'echo "$(cd {other}; pwd)"; {go}', f'cd {other} | cat; {go}',
+                f'if true; then cd {other}; fi; {go}', f'{{ cd {other}; }}; {go}',
+                f'export HERDR_WORKSPACE_ID=w1; {go}', f'export HERDR_WORKSPACE_ID=w1 && {go}',
+                f'HERDR_WORKSPACE_ID=w1 timeout 60 {go}', f'HERDR_WORKSPACE_ID=$WANTED {go}',
+                f'HERDR_WORKSPACE_ID="$(cat id)" {go}', f'{go} && echo done', f'{go} > log',
+                f"cat > note <<'EOF'\nx\nEOF\n{go}", f'{go}\necho done',
+                f'{go} --dir {self.project}; {go} --dir {other}',
+                'hcom r nobody --go', 'hcom r kiwi:laptop --go', 'hcom r kiwi --go --run-here',
+                self.launch() + ' -p hi', 'hcom 1 gemini --go --headless'):
             done = self.hook(command, HERDR_WORKSPACE_ID='w1')
             self.assertEqual(done.returncode, 0, f'{command}: {done.stderr}')
             self.assertEqual(done.stderr.count('workspace not checked'), 1, f'{command}: {done.stderr}')
 
-    def test_pushd_is_followed_like_cd(self):
-        self.herdr([space(1, 'STUDY'), space(2, 'kiosk')])
-        done = self.hook(f'pushd {self.project} && hcom 1 gemini --go', cwd=self.root,
-                         HERDR_WORKSPACE_ID='w2')
-        self.assertEqual((done.returncode, done.stderr), (0, ''))
-
-    def test_printed_command_leaves_a_heredoc_as_it_was(self):
-        heredoc = "cat > note <<'EOF'\nHERDR_WORKSPACE_ID=w9 keep\nEOF\n"
-        done = self.hook(heredoc + 'HERDR_WORKSPACE_ID=w1 hcom 1 gemini --go')
-        self.assertEqual(done.returncode, 2, done.stderr)
-        self.assertIn(heredoc, self.printed(done))
-        done = self.hook('HERDR_WORKSPACE_ID=w1 hcom 1 gemini --go')
-        self.assertNotIn('HERDR_WORKSPACE_ID=w1', self.printed(done))
+    def test_printed_command_runs_in_the_project_workspace(self):
+        go = 'hcom 1 gemini --go'
+        for command in (f'HERDR_WORKSPACE_ID="w1" HCOM_NOTES="a b" {go} --hcom-prompt "see #1; now"',
+                        f'cd {self.project} && {go} --name "$HCOM_INSTANCE_NAME"',
+                        f"cd '{self.project}'\nHERDR_WORKSPACE_ID=w1 {go} \\\n  --tag t"):
+            done = self.hook(command, HCOM_INSTANCE_NAME='me')
+            self.assertEqual(done.returncode, 2, f'{command}: {done.stderr}')
+            fixed = self.printed(done)
+            self.assertEqual(self.hook(fixed).returncode, 0, fixed)
+            (self.bin / 'hcom.txt').unlink(missing_ok=True)
+            ran = subprocess.run(['/bin/sh', '-c', fixed], cwd=self.project, timeout=60,
+                                 env=self.env, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, fixed + ran.stderr)
+            self.assertTrue(self.calls('hcom.txt'), fixed + ran.stdout + ran.stderr)
+            self.assertEqual(json.loads(self.calls('hcom.txt')[0])['herdr']['HERDR_WORKSPACE_ID'],
+                             'w2', fixed)
 
     def test_dir_option_names_the_folder(self):
         elsewhere = self.repo('elsewhere')
