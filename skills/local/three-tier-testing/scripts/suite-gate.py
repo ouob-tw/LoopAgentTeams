@@ -25,6 +25,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 # Also loaded by path from LAT, where the script directory is absent from sys.path.
 _spec = importlib.util.spec_from_file_location('suite_cleanup', Path(__file__).with_name('cleanup.py'))
@@ -1405,13 +1406,13 @@ def notify_environment_fault(event, message):
 def record_fingerprint(record):
     return record.get('fingerprint') or record.get('reused_fingerprint')
 
-def reusable_record(fp):
+def reusable_record(fp, records=None):
     """The latest record for this content when it passed; None when it failed or is absent.
 
     Records whose content changed mid-run describe no single content and are skipped, as
     are affected-test runs and reuse notes (records with a `kind`).
     """
-    for record in reversed(read_records()):
+    for record in reversed(read_records() if records is None else records):
         if record.get('kind'):
             continue
         if record.get('fingerprint') == fp and not record.get('content_changed'):
@@ -5267,6 +5268,9 @@ def cmd_run(rerun, purpose, reason, argv):
     refused = post_merge_refused(purpose)
     if refused:
         return refused
+    if refusal := rerun_refused(Path.cwd(), argv, rerun, purpose):
+        warn(refusal)
+        return 2
     suite = registered_form(Path.cwd(), argv)
     if suite:
         warn('this is the registered full suite written in another form, so its result will '
@@ -7199,6 +7203,241 @@ SH_SHEBANG = re.compile(r'#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh)
 def is_release_ref(ref):
     return ref == 'refs/heads/main' or ref.startswith('refs/tags/')
 
+# ---------------------------------------------------------------- release flow
+
+RELEASE_APPROVALS = 'release-approvals.jsonl'
+
+def release_flow_of(root, commit):
+    """release_flow from the first registry that has it: the work tree's, commit's, the
+    integration branch's, then the main checkout's (a checkout and commit from before the setting
+    was added have none of their own)."""
+    work = load_registry(root) or {}
+    own = base_registry(root, commit)
+    common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
+    main = load_registry((root / common).resolve().parent) or {}
+    registries, integrated = [work, own], []
+    for data in (work, own, main):
+        branch = data.get('integration_branch') if isinstance(data, dict) else None
+        if isinstance(branch, str) and branch:
+            integrated += [base_registry(root, f'refs/heads/{branch}'),
+                           base_registry(root, f'refs/remotes/{default_remote(root)}/{branch}')]
+    for data in (*registries, *integrated, main):
+        if isinstance(data, dict) and data.get('release_flow') is not None:
+            return read_release_flow(data)
+    return None
+
+def release_registry(root, commit):
+    """The registry that says which suites a preview or production push of commit needs: its
+    own, so an older checkout cannot leave out a suite; the work tree's when it has none."""
+    registry = base_registry(root, commit)
+    return registry if isinstance(registry, dict) else load_registry(root) or {}
+
+def is_flow_ref(root, commit, ref):
+    """Whether ref is a release-flow preview or production branch."""
+    flow = release_flow_of(root, commit) if ref.startswith('refs/heads/') else None
+    return bool(flow) and ref.removeprefix('refs/heads/') in (flow['preview'], flow['production'])
+
+def default_remote(root):
+    names = git(['remote'], root).stdout.split()
+    return 'origin' if 'origin' in names else names[0] if len(names) == 1 else None
+
+def remote_tip(root, remote, branch):
+    """The branch's commit on the remote right now, or None when it has no such branch."""
+    if not remote:
+        raise RuntimeError('cannot tell which remote to ask: add an `origin` remote')
+    result = git(['ls-remote', remote, f'refs/heads/{branch}'], root)
+    if result.returncode != 0:
+        raise RuntimeError(f'cannot read `{branch}` on {remote}: {result.stderr.strip()}')
+    return result.stdout.split()[0] if result.stdout.strip() else None
+
+def contains(root, newer, older):
+    return git(['merge-base', '--is-ancestor', older, newer], root).returncode == 0
+
+def _fetch_first(root, remote, tip):
+    known = git(['cat-file', '-e', tip + '^{commit}'], root).returncode == 0
+    return '' if known else f' (this repository lacks {tip[:12]}; `git fetch {remote}` first)'
+
+def preview_problems(root, flow, commit, remote):
+    """Why commit may not go to the preview branch; [] when it may."""
+    dev, preview, main = flow['integration'], flow['preview'], flow['production']
+    problems = []
+    tips = [tip for tip in (
+        git(['rev-parse', '--verify', '--quiet', f'refs/heads/{dev}'], root).stdout.strip(),
+        remote_tip(root, remote, dev)) if tip]
+    if not any(contains(root, tip, commit) for tip in tips):
+        problems.append(f'{commit[:12]} is not on `{dev}`; `{preview}` takes only `{dev}` commits')
+    released = remote_tip(root, remote, main)
+    if released is None:
+        problems.append(f'{remote} has no `{main}` branch to compare with')
+    elif not contains(root, commit, released):
+        problems.append(f'{commit[:12]} does not contain the remote `{main}` tip {released[:12]}; '
+                        f'merge `{main}` into `{dev}` and send a commit that has it'
+                        + _fetch_first(root, remote, released))
+    waiting = remote_tip(root, remote, preview)
+    if waiting and not contains(root, commit, waiting):
+        problems.append(f'`{preview}` only fast-forwards; {commit[:12]} does not contain its tip '
+                        f'{waiting[:12]}' + _fetch_first(root, remote, waiting))
+    return problems
+
+def production_route(root, flow, commit, remote):
+    """('preview', None) for the preview tip; ('hotfix', why) for another descendant of the
+    remote production branch, which needs an approval; ('refused', why) otherwise."""
+    dev, preview, main = flow['integration'], flow['preview'], flow['production']
+    released = remote_tip(root, remote, main)
+    if released is None:
+        return 'refused', f'{remote} has no `{main}` branch to compare with'
+    if not contains(root, commit, released):
+        return 'refused', (f'{commit[:12]} does not contain the remote `{main}` tip {released[:12]}. '
+                           f'If this is the waiting preview, `{main}` moved (a hotfix): merge `{main}` '
+                           f'into `{dev}` and send a new preview from `{dev}`'
+                           + _fetch_first(root, remote, released))
+    if commit == remote_tip(root, remote, preview):
+        return 'preview', None
+    return 'hotfix', (f'{commit[:12]} is not the tip of `{preview}`: only an approved hotfix may '
+                      f'go to `{main}` another way')
+
+def release_approvals_path(root):
+    common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
+    return (root / common).resolve().parent / '.lat/v2' / RELEASE_APPROVALS
+
+def release_approved(root, commit, branch):
+    """Whether LAT's pre-authorization tool recorded the user's yes to release this exact commit
+    to `branch`: a line naming the answered question that asked about it."""
+    try:
+        lines = release_approvals_path(root).read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            if entry['commit'] != commit or not entry['question']:
+                continue
+            record = Path(entry['record'])
+            header = record.read_text().split('\n## ', 1)[0]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if (re.search(r'^- status: (answered|approved)$', header, re.M)
+                and re.search(rf'^- action: push {re.escape(branch)} {commit}$', header, re.M)):
+            return not later_objection(root, record.parent, branch, commit)
+    return False
+
+def later_objection(root, decisions, branch, commit):
+    """LAT's rule on the latest answers about this push (lat_preauth.user_objection): why the
+    user's yes no longer holds, or None. A LAT that cannot be read holds it back."""
+    scripts = SCRIPT.parents[2] / 'lat/scripts'
+    try:
+        sys.path.insert(0, str(scripts))
+        spec = importlib.util.spec_from_file_location('lat_preauth', scripts / 'lat_preauth.py')
+        preauth = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(preauth)
+        return preauth.user_objection(decisions, root, 'push', branch, commit)
+    except Exception as error:  # noqa: BLE001 - an approval that cannot be checked is none
+        return f'cannot check the latest answer: {error}'
+
+def counted_failures(fp, records=None):
+    """The runs of this content that failed their tests (not the environment or a reaper)."""
+    return [r for r in (read_records() if records is None else records)
+            if not r.get('kind') and record_fingerprint(r) == fp and not r.get('content_changed')
+            and not r.get('reusable') and not r.get('env_error') and not r.get('reaped')]
+
+def twice_failed(root, commit, registry):
+    """The registered full suites whose content of commit failed twice or more, whatever ran it
+    and even if a later run passed: that content goes back to the integration branch."""
+    records = read_records()
+    return [suite for suite in read_full_suites(registry)
+            if len(counted_failures(suite_fingerprint(root, registry, suite, commit), records)) >= 2]
+
+def twice_failed_problems(root, commit, registry):
+    return [f"{suite['command']} (in {suite['cwd']}) failed twice on the content of "
+            f'{commit[:12]}; fix it on the integration branch' for suite in
+            twice_failed(root, commit, registry)]
+
+def rerun_passes(root, commit, registry):
+    """One line for each registered full suite of commit's content that passed only after a
+    failure: the automatic failed-test rerun or a `--rerun` with its reason."""
+    found, records = [], read_records()
+    for suite in read_full_suites(registry):
+        fp = suite_fingerprint(root, registry, suite, commit)
+        passed = reusable_record(fp, records)
+        if not passed:
+            continue
+        flaky = sorted({name for r in records
+                        if not r.get('kind') and record_fingerprint(r) == fp
+                        for f in r.get('flaky') or [] for name in f.get('tests') or [f.get('file')]})
+        failed = counted_failures(fp, records)
+        if flaky:
+            found.append(f"{suite['cwd']}: {', '.join(flaky)}")
+        elif failed:
+            why = passed.get('rerun_reason') or passed.get('purpose_reason') or 'no reason given'
+            found.append(f"{suite['cwd']}: {suite['command']} passed on a rerun ({why})")
+    return found
+
+def rerun_refused(cwd, argv, rerun, purpose):
+    """With release_flow, a release run of a registered full suite reruns a failed content once,
+    with a reason."""
+    root = repo_root(cwd)
+    registry = load_registry(cwd) or {}
+    if purpose != 'release' or root is None or registry.get('release_flow') is None:
+        return None
+    if not is_registered_suite(cwd, rel_cwd(root, cwd), normalize_command(argv)):
+        return None
+    fp = fingerprint(cwd, argv)['fingerprint']
+    if reusable_record(fp) and not rerun:
+        return None
+    failures = len(counted_failures(fp))
+    if failures >= 2:
+        return ('not run: this suite failed twice on this content, so it does not go to preview '
+                'as it is. Fix it on the integration branch.')
+    if failures and not rerun:
+        return ('not run: this suite failed on this content. It may be rerun once, with why: '
+                'suite-gate.py run --purpose release --rerun "<why>" -- <the same command>')
+    return None
+
+def _last_durations(records, match):
+    return [r['duration_s'] for r in records
+            if not r.get('kind') and r.get('reusable') and r.get('duration_s') is not None and match(r)]
+
+def cmd_estimate(commit):
+    """The expected wait for a preview: the last passing duration of each full suite still to
+    run, after the runs holding or waiting for a slot now."""
+    root = repo_root(Path.cwd())
+    registry = load_registry(root) if root else None
+    if registry is None:
+        warn(f'estimate: no {REGISTRY_NAME} in this Git work tree')
+        return 2
+    commit = git(['rev-parse', '--verify', '--quiet', (commit or 'HEAD') + '^{commit}'], root).stdout.strip()
+    if not commit:
+        warn('estimate: unknown commit')
+        return 2
+    registry = release_registry(root, commit)
+    records, total, unknown = read_records(), 0, 0
+    for suite in read_full_suites(registry):
+        name = f"{suite['cwd']}: {suite['command']}"
+        if reusable_record(suite_fingerprint(root, registry, suite, commit)):
+            print(f'{name}: already passed')
+            continue
+        key = suite_key(root, suite)
+        times = _last_durations(records, lambda r: r.get('profile_key') == key)
+        if times:
+            total += times[-1]
+            print(f'{name}: about {fmt_seconds(times[-1])}')
+        else:
+            unknown += 1
+            print(f'{name}: no passing record, time unknown')
+    running, waiting = with_state(lambda state: copy.deepcopy((state['slots'], state['waiters'])))
+
+    def usual(holder):
+        times = _last_durations(records, lambda r: r.get('command') == holder.get('command'))
+        return times[-1] if times else 0
+
+    queue = (max((max(0, usual(h) - (time.time() - h.get('since', time.time()))) for h in running),
+                 default=0) + sum(usual(h) for h in waiting))
+    print(f'queued now: {len(running)} running, {len(waiting)} waiting, about {fmt_seconds(queue)}')
+    done = datetime.fromtimestamp(time.time() + total + queue, ZoneInfo('Asia/Taipei'))
+    print(f'expected wait: up to {fmt_seconds(total + queue)}, ready about {done:%H:%M} Asia/Taipei'
+          + (f' (plus {unknown} suite(s) with unknown time)' if unknown else ''))
+    return 0
+
 def pushed_commits(root, lines):
     found = {}
     for line in lines:
@@ -7206,7 +7445,12 @@ def pushed_commits(root, lines):
         if len(parts) != 4:
             continue
         _local_ref, local_oid, remote_ref, _remote_oid = parts
-        if not local_oid.strip('0') or not is_release_ref(remote_ref):
+        if not local_oid.strip('0'):
+            continue
+        branch = remote_ref.removeprefix('refs/heads/')
+        flow = release_flow_of(root, local_oid) if branch != remote_ref else None
+        flow_branch = flow is not None and branch in (flow['preview'], flow['production'])
+        if not (is_release_ref(remote_ref) or flow_branch):
             continue
         result = git(['rev-parse', '--verify', '--quiet', local_oid + '^{commit}'], root)
         if result.returncode != 0:
@@ -7230,8 +7474,9 @@ def lacking_full_suites(root, commit, registry):
     """The registered full suites with no reusable pass for commit's content
     (suite_fingerprint). ValueError when the registry lists no full suites, RuntimeError
     when Git fails. LAT's pre-authorization check calls this too."""
-    suites = read_full_suites(registry)
-    return [s for s in suites if not reusable_record(suite_fingerprint(root, registry, s, commit))]
+    suites, records = read_full_suites(registry), read_records()
+    return [s for s in suites
+            if not reusable_record(suite_fingerprint(root, registry, s, commit), records)]
 
 SKILL_NAME = re.compile(r'^name:\s*["\']?([^"\'\s]+)', re.M)
 
@@ -7340,7 +7585,43 @@ def lacking_folder_suites(root, registry, folders, commit=None):
                 lacking.append((folder, None, 'uncovered'))
     return tree, lacking
 
-def cmd_pre_push():
+def flow_push_problems(root, commits, remote):
+    """Why the release flow refuses the pushed preview or production refs."""
+    problems = []
+    for commit, refs in commits.items():
+        for ref in refs:
+            flow = release_flow_of(root, commit) if ref.startswith('refs/heads/') else None
+            if flow is None:
+                continue
+            branch = ref.removeprefix('refs/heads/')
+            if branch not in (flow['preview'], flow['production']):
+                continue
+            found = twice_failed_problems(root, commit, release_registry(root, commit))
+            if branch == flow['preview']:
+                found += preview_problems(root, flow, commit, remote)
+            else:
+                route, why = production_route(root, flow, commit, remote)
+                if route == 'refused':
+                    found.append(why)
+                elif not release_approved(root, commit, branch):
+                    found.append((f'{why}; ' if why else '') + f'no approval of {commit[:12]} by the '
+                                 "user: ask, then push with `lat.py preauth do --action push "
+                                 '--question <ID>`')
+            problems += [f'{ref}: {why}' for why in found]
+    return problems
+
+def flow_deletions(root, lines):
+    problems = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) != 4 or parts[1].strip('0') or not parts[2].startswith('refs/heads/'):
+            continue
+        flow = release_flow_of(root, 'HEAD')
+        if flow and parts[2].removeprefix('refs/heads/') in (flow['preview'], flow['production']):
+            problems.append(f'{parts[2]}: a release-flow branch may not be deleted')
+    return problems
+
+def cmd_pre_push(remote=None):
     root = repo_root(Path.cwd())
     lines = sys.stdin.read().splitlines()
     if root is None:
@@ -7348,12 +7629,16 @@ def cmd_pre_push():
         return 0
     try:
         commits = pushed_commits(root, lines)
-        if not commits:
+        flow_refusals = flow_deletions(root, lines)
+        if not commits and not flow_refusals:
             return 0
-        registry = load_registry(root) or {}
-        include = include_patterns(registry)
+        flow_refusals += flow_push_problems(root, commits, remote or default_remote(root))
         missing, differs = {}, []
         for commit, refs in commits.items():
+            registry = (release_registry(root, commit)
+                        if any(is_flow_ref(root, commit, ref) for ref in refs)
+                        else load_registry(root) or {})
+            include = include_patterns(registry)
             lacking = lacking_full_suites(root, commit, registry)
             if lacking:
                 missing[commit] = (refs, lacking)
@@ -7362,7 +7647,12 @@ def cmd_pre_push():
     except (RuntimeError, ValueError) as exc:
         warn(f'push refused: {exc}. `git push --no-verify` skips this check.')
         return 1
+    for why in flow_refusals:
+        warn(f'push refused: {why}')
     if not missing:
+        if flow_refusals:
+            warn('`git push --no-verify` skips this check.')
+            return 1
         warn('pre-push: every registered full suite passed for the pushed content')
         return 0
     warn('push refused: no passing full-suite record for the pushed content:')
@@ -8027,8 +8317,10 @@ def main(argv=None):
     done.add_argument('--command', help='one suite in this directory')
     done.add_argument('--baseline', type=float, metavar='SECONDS', help='requires --command')
     sub.add_parser('hook', help='PreToolUse hook on stdin')
-    push = sub.add_parser('pre-push', help='require passing suites for main and tags')
+    push = sub.add_parser('pre-push', help='require passing suites for main, preview and tags')
     push.add_argument('remote', nargs='*')
+    estimate = sub.add_parser('estimate', help='expected wait for the full suites of a commit')
+    estimate.add_argument('--commit', help='default HEAD')
     sub.add_parser('pre-commit', help='test staged integration changes')
     clean = sub.add_parser('clean-remote', help='remove inactive remote caches')
     clean.add_argument('--days', type=int, help='override remote_cache_days')
@@ -8070,7 +8362,9 @@ def main(argv=None):
     if args.action == 'cleanup-done':
         return cmd_cleanup_done(args.command, args.baseline)
     if args.action == 'pre-push':
-        return cmd_pre_push()
+        return cmd_pre_push(args.remote[0] if args.remote else None)
+    if args.action == 'estimate':
+        return cmd_estimate(args.commit)
     if args.action == 'pre-commit':
         return cmd_pre_commit()
     if args.action == 'background':

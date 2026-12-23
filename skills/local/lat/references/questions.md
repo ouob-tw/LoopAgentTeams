@@ -72,7 +72,7 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 
 ## Preauthorization
 
-- `preauth check --action merge|push|deploy-test|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
+- `preauth check --action merge|push|deploy-test|deploy-preview|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
 - `fix` means every reason has an agent fix (`Fix:` lines): hand it back to the owning agent and check again; never ask the user. From the fourth send-back of the same action and commit it escalates: get it fixed, or ask the user (showing every reason); only an answer given after the escalation lets `do --question` waive the `Fix` items. Before that the verdict line of a mixed ask names only the user's reasons, while a question card lists every reason, and `do --question` refuses while any `Agent fix first` line remains.
 - When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. `ask --action` also needs `--confirm-option LETTER`, the option that means yes: the tool writes every current reason on the card (it first prints them numbered; give a Traditional Chinese line for each with `--reason-zh N=…`, and the original wording goes into the details), and `do --question` runs only the action and commit the question named, when the user picked that option and no reason has appeared that the card did not show; pass `ask` the same `--workspace` as `do`. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
 
@@ -93,7 +93,22 @@ The user alone answers:
 - a production deploy of any other commit or target (a first production deploy) and a hotfix release,
 - a merge, push or test deploy that a written `allow=false` refuses,
 - an action stopped by a gate: tests, review, QA, holds, hours and the checkout keep the rules above,
-- an action the user was asked about and did not say yes to, or has not answered yet. This holds the commit asked about and every later commit that contains it, for the same action and target, until the user says yes to a commit that contains it. It never holds a commit without that work, such as a rollback to an earlier one. A record from before questions stored their yes option holds only its own commit, and only when pending or plainly refusing.
+- an action the user was asked about and did not say yes to, or has not answered yet. This holds the commit asked about and every later commit that contains it, for the same action and target, until the user says yes, after that no or after that question was asked or reopened, to a commit that contains it. It never holds a commit without that work, such as a rollback to an earlier one. A record from before questions stored their yes option holds only its own commit, and only when pending or plainly refusing.
+
+## Preview and production releases
+
+For a project whose `.suite-gate.json` has `release_flow`. Branch names below are LoopAgentTeams's.
+
+**Preview**, only when the user asks to try the work:
+
+1. Run `uv run --no-project python <three-tier-testing>/scripts/suite-gate.py estimate --commit <dev commit>`, tell the user the expected wait and ready time, and record it: `L preauth do --kind preview-notice --commit <commit> --outcome started --note '<what you told them>'`.
+2. `preview` takes a `dev` commit that contains remote `main`, with a pass of every full suite (`suite-gate.py run --registered --purpose release`). A failed suite may be rerun once with `--rerun '<why>'`; after a second failure, whatever ran it, that content cannot be previewed: fix it on `dev`.
+3. `preauth do --action push --branch preview`, then `preauth do --action deploy-preview --commit <commit> -- <deploy command>` (the commit must be the remote `preview` tip). The user's request to try it is the authorization when the settings allow both.
+4. In the same turn the site is updated or a suite has failed for good, tell the user (on failure, which feature's tests) and record it with `--outcome succeeded|failed`.
+
+**Production**: push the remote `preview` tip to `main`; its suite passes are reused. The hook accepts a `main` push only after `do --question` recorded the user's yes for that exact commit, and refuses deleting `preview` or `main`. The latest answer about that push decides: a later no, or a question still open, ends an earlier yes. The check always asks, and its reasons list the batch's tickets, the passes that needed a rerun and the skill changes only tests checked, so ask with `--action 'push main <commit>'`.
+
+**Hotfix**: branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit. Afterwards merge `main` into `dev`; a preview still waiting can no longer go to `main`, so send a new one from `dev`.
 
 ## Unattended mode
 

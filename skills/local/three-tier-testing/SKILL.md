@@ -39,7 +39,8 @@ Gate commands are `suite-gate.py` subcommands.
 | Adding tests or source files | Map them in `.suite-gate.d/<topic>.json` (not `.suite-gate.json`), then check selection with `affected --base <start>`. |
 | Final commit of a ticket | `affected --base <ticket start> --purpose pre-merge` once; its summary is the merge evidence. |
 | After merging a batch | One agent runs `affected --base <batch start> --purpose post-merge`. |
-| Before pushing main or a tag | `run --registered --purpose release`; the pre-push hook requires full-suite passes. |
+| Before pushing main or a tag, or a release-flow preview branch | `run --registered --purpose release`; the pre-push hook requires full-suite passes. With `release_flow`, preview takes integration-branch commits that contain remote main, and main takes the preview tip or an approved hotfix. A failed suite reruns once with `--rerun '<why>'`. |
+| Telling the user how long a preview will take | `estimate --commit <commit>` |
 | A full suite is truly needed | `run --reason "<why>" -- <command>`. |
 | Investigating | `status --json`; for a pass marked rerun-only, inspect the first failure. |
 | A wait on a suite expired | `status` shows each running suite's `last output … ago`. Wait again only if that is shorter than the suite's longest quiet step; otherwise have its owner diagnose it. |
