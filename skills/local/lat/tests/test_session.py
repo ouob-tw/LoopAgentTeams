@@ -616,7 +616,7 @@ cat body
                           result.stderr)
             self.assertIn(' fix/1\n', result.stderr)
             self.assertIn("preauth check --action merge --branch dev --commit <commit> --cannot-fix '<why>'", result.stderr)
-            self.assertIn("--action 'merge dev <commit>'` and add --question <decision ID> to the first command", result.stderr)
+            self.assertIn("--action 'merge dev <commit>' --confirm-option <LETTER>` and add --question <decision ID> to the first command", result.stderr)
         # `~` and `$HOME` name the folder the shell would expand them to (self.home is HOME here).
         for command in ('cd ~ && git merge fix/1', 'git -C ~ merge fix/1', 'cd "$HOME" && git merge fix/1',
                         'git -C "${HOME}" merge fix/1'):

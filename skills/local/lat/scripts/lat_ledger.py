@@ -267,6 +267,7 @@ def add(doc, args, split_at=None, announce=True):
     doc['next_id'] += 1
     if announce:
         print(row['id'])
+    return data  # the ticket as read, so a caller does not ask the tracker again
 
 
 def gone_files(doc, row):

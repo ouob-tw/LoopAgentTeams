@@ -105,6 +105,14 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.run_cli('ledger', 'start', '1', '--ledger', self.path, '--by', 'worker')
         self.assertEqual(json.loads(self.path.read_text())['items'][0]['agent'], 'worker')
 
+    def test_an_unreadable_tracker_is_reported_once(self):
+        (self.root / 'gh').write_text('#!/bin/sh\nexit 1\n')
+        result = subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897', '--stage', 'qa',
+                                 '--goal', 'Check delivery', '--skills', 'lat'],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('tracker unavailable'), 1, result.stderr)
+
     def test_the_brief_carries_the_ticket_acceptance_criteria_word_for_word(self):
         body = ('## 要做的\n- [ ] add the field\n\n## 驗收條件\n- [ ] updates within 2 seconds\n'
                 '- [x] keeps the draft\n\n## 不做\n- [ ] no migration\n')

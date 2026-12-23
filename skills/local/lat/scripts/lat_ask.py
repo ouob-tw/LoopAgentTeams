@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import sys
 import subprocess
 import tempfile
@@ -42,6 +43,9 @@ def session(args):
     return Path(record['workspace']), sid, record.get('round', 1)
 
 
+MARK = '⚠️ '
+
+
 def sections(card):
     """Split a card into its title, body, main text and details, enforcing the limits."""
     heading, _, body = card.partition('\n')
@@ -57,8 +61,9 @@ def sections(card):
             raise ValueError('Use one 【詳細資訊】 and 【詳細資訊結束】 pair with nonempty details')
         main = '\n\n'.join(filter(None, (parts[0].rstrip('\n'), parts[4].lstrip('\n'))))
         details = parts[2].strip('\n')
-    if len(title) > 40 or len(main) > 800 or len(details) > 1500:
-        raise ValueError(f'title {len(title)}/40, body {len(main)}/800, details {len(details)}/1500')
+    written = re.sub(rf'^(?:- )?{MARK}.*\n?', '', main, flags=re.M)  # the tool's own reason lines
+    if len(title) > 40 or len(written) > 800 or len(details) > 1500:
+        raise ValueError(f'title {len(title)}/40, body {len(written)}/800, details {len(details)}/1500')
     return title, body, main, details
 
 
@@ -287,6 +292,21 @@ def publish(workspace, sid, key, title, body, owner=None):
             new = (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n'
             journal_ask(workspace, panel, key, old, new)
             replace(panel, new)
+
+
+def with_open_reasons(card, reasons, cannot_fix):
+    """The card with what the check holds against the action, above its options, so the user's
+    yes is to all of it. These lines do not count against the card's length limit."""
+    if not reasons:
+        return card
+    lines = [f'{MARK}目前沒通過的檢查（原文照列；選同意就是明知這些仍要執行）：', *(f'- {MARK}{x}' for x in reasons)]
+    if cannot_fix:
+        lines.append(f"- {MARK}主控回報 Agent 無法自行修正：{' '.join(cannot_fix.split())}")
+    option = re.search(SINGLE, card, re.M)
+    at = option.start() if option else len(card)
+    result = card[:at].rstrip('\n') + '\n\n' + '\n'.join(lines) + '\n\n' + card[at:]
+    parse(result)
+    return result
 
 
 def with_reasons(card, votes):
@@ -935,6 +955,17 @@ def submit(args):
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
     card = choices(card, args.category, args.free_text, args.action_only)
     _, _, options = parse(card)
+    shown = []
+    if args.action:
+        if args.confirm_option not in options:
+            command = shlex.join(['uv', 'run', '--no-project', 'python', str(Path(__file__).with_name('lat.py')),
+                                  *sys.argv[1:]]) + ' --confirm-option <LETTER>'
+            raise ValueError('--action needs --confirm-option LETTER, the card option that means yes (one of '
+                             f"{', '.join(options) or 'none: write the options as A. and B.'}). Run again with the "
+                             f'same card on stdin: {command}')
+        import lat_preauth
+        shown, cannot_fix = lat_preauth.open_reasons(args.action, workspace, sid)
+        card = with_open_reasons(card, shown, cannot_fix)
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
@@ -988,7 +1019,9 @@ def submit(args):
         if grant:
             extra += f"- grant: r{number} v{grant['version']}\n"
         if args.action:
-            extra += f'- action: {args.action}\n'
+            label = RECOMMENDATION_SUFFIX.sub('', options[args.confirm_option])
+            extra += (f'- action: {args.action}\n- confirm-option: {args.confirm_option} {label}\n'
+                      f'- action-reasons: {json.dumps(shown, ensure_ascii=False)}\n')
         elif routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)

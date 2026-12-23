@@ -1343,6 +1343,7 @@ def route(result, top, session, key, attempt, cannot_fix=None):
     else:
         why = f'sent back {entry["count"]} times for {key}'
         if entry.get('cannot_fix'):
+            result['cannot_fix'] = entry['cannot_fix']
             why = f'the orchestrator declared that no agent can fix {key} ({entry["cannot_fix"]})'
     if result['verdict'] == 'allow' or (entry and entry['count'] <= SEND_BACK_LIMIT):
         return
@@ -1657,6 +1658,53 @@ def restore(path, original, written):
         path.unlink()
     else:
         write_text_atomic(path, original.decode('utf-8'), expected=written)
+
+
+def open_reasons(action_line, workspace, sid):
+    """What the check holds against `merge|push <branch> [commit]` or `deploy-* [commit]` now:
+    every reason, fixable or not, and the declared --cannot-fix text. For the question card."""
+    words = action_line.split() + [None, None]
+    action = words[0]
+    if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
+        return [], None
+    branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
+    try:
+        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+    except DO_ERRORS as error:
+        raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
+    return [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix')
+
+
+def read_offer(path):
+    """(letter, label, reasons shown) that `ask --action` stored in the record's header, else None."""
+    try:
+        header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+        letter, label = re.search(r'^- confirm-option: ([A-Z]) (.*)$', header, re.M).groups()
+        return letter, label.strip(), json.loads(re.search(r'^- action-reasons: (.*)$', header, re.M)[1])
+    except (OSError, UnicodeDecodeError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def require_yes(path, offer):
+    """Refuse unless the latest recorded answer is the option that means yes, and nothing else."""
+    letter, label, _ = offer
+    lines = sections(path.read_text(encoding='utf-8'), '答覆')[-1]
+    start = next((i for i, line in enumerate(lines) if line.startswith('- 答覆：')), None)
+    answer = '' if start is None else lines[start].removeprefix('- 答覆：')
+    for line in lines[start + 1 if start is not None else len(lines):]:
+        if not line.startswith('  '):
+            break
+        answer += '\n' + line[2:]
+    said = re.sub(r'（建議）|\(建議\)', '', answer).strip().rstrip('。.').strip()
+    yes = rf'(?:(?i:{letter})(?:\s*[.、：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
+    if not re.fullmatch(yes, said):
+        raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
+                      f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
+
+
+def ask_again(action_line):
+    return (f"`uv run --no-project python {Path(__file__).with_name('lat.py').resolve()} ask --category other "
+            f"--subject none --action '{action_line}' --confirm-option <LETTER>` with the card on stdin")
 
 
 def decision_path(top, record, decision):
@@ -2214,9 +2262,22 @@ def cmd_do(args):
                       f'{action}' + (f' --branch {args.branch}' if args.branch else '')
                       + (f' --commit {args.commit}' if args.commit else '')
                       + " --cannot-fix 'WHY'`, ask again with `lat.py ask ... --action "
-                      f"'{target}'` and pass that question here. " + ' '.join(check_lines(result)))
+                      f"'{target}' --confirm-option <LETTER>` and pass that question here. "
+                      + ' '.join(check_lines(result)))
     if args.question:
+        path = decision_path(top, record, args.question)
+        offer = read_offer(path)
+        waived = [' '.join(reason.split()) for reason, fix in zip(result['reasons'], result['reason_fixes']) if fix]
+        target = ' '.join(filter(None, (action, args.branch, args.commit)))
+        if waived and not offer:
+            raise Refused(f'{args.question} was made before questions listed the reasons, so its answer waives '
+                          f'no agent fix. Ask again with {ask_again(target)}')
+        if waived and (unseen := [reason for reason in waived if reason not in offer[2]]):
+            raise Refused(f'these reasons were not shown on {args.question}: {"; ".join(unseen)}. Ask again '
+                          f'with {ask_again(target)}')
         require_human_answer(top, record, args.question)
+        if offer:
+            require_yes(path, offer)
         entry.update(kind='manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))

@@ -253,7 +253,7 @@ def dispatch(args):
         if pending:
             raise ValueError('Unverified ledger. Use ledger show and confirm each row.')
         args.tag = args.tag or f"{record['agent']}-r{record['round']}-{doc['next_id']}"
-        ledger.add(doc, args, split_at=SPLIT_AT if args.stage == 'impl' else None, announce=False)
+        ticket = ledger.add(doc, args, split_at=SPLIT_AT if args.stage == 'impl' else None, announce=False)
         row = doc['items'][-1]
         if row['status'] == 'blocked' or any(doc['items'][i - 1]['status'] != 'done' for i in args.depends):
             raise ValueError('Finish dependencies before dispatch')
@@ -266,7 +266,6 @@ def dispatch(args):
                        client=client, effort=effort)
             if args.isolate_home:
                 isolate(row)
-            ticket = ledger.issue(workspace, args.ticket)
             output.write(brief(dict(row, criteria=criteria(ticket['body']) if ticket else []), record))
         doc['updated_at'] = ledger.now()
         _journal.append(path, tip, doc, 'dispatch')
