@@ -330,9 +330,19 @@ def wrong_workspace(command, cwd, again=False):
     kept = [f'{name}={shlex.quote(value)}' for name, value in variables.items()
             if name not in ('HERDR_WORKSPACE_ID', 'HCOM_TERMINAL')]
     at = verb_at(args, OPENERS) + 1
+    if one['session']:  # `hcom r` and `hcom f` take their target before any option
+        at = args.index(one['session'], at) + 1
+    if folder and one['dir']:  # quoting would keep a `~` from being read, so print the folder itself
+        full = str(Path(folder).resolve())
+        for index in reversed(range(len(args))):
+            if args[index].startswith('--dir='):
+                args[index:index + 1] = ['--dir', full]
+            elif index and args[index - 1] == '--dir':
+                args[index] = full
+    dropped = dict.fromkeys(['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_ENV', *unset])
     terminal = [] if workspace.option(args, '--terminal') else workspace.TERMINAL
     fixed = changed + ' '.join(
-        ['env -u HERDR_PANE_ID -u HERDR_TAB_ID -u HERDR_ENV', f'HERDR_WORKSPACE_ID={where}', *kept,
+        ['env', *(f'-u {shlex.quote(name)}' for name in dropped), f'HERDR_WORKSPACE_ID={where}', *kept,
          shlex.join(['hcom', *args[:at], *terminal, *args[at:]])])
     if not again and wrong_workspace(fixed, start, True):
         not_checked('no command to run instead could be written')

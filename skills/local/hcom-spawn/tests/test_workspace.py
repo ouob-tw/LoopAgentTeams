@@ -60,6 +60,8 @@ if args[:1] == ['list']:
 if args[:1] == ['events']:
     print((here / 'event.json').read_text() if (here / 'event.json').exists() else '{"id": 1}')
     sys.exit(0)
+if args[0] in ('r', 'f') and args[1].startswith('-'):
+    sys.exit(f"Error: No agent named '{args[1]}' to resume")  # as hcom 0.7.31 answers
 rest = args[2:]  # after `1 <client>` or `r <target>`
 values = {'--terminal', '--tag', '--dir', '--name', '--hcom-prompt', '--model', '--effort', '-c'}
 flags = {'--go', '--no-run-here', '--dangerously-skip-permissions', '--yolo'}
@@ -376,6 +378,30 @@ class Hook(Case):
             self.assertTrue(self.calls('hcom.txt'), fixed + ran.stdout + ran.stderr)
             self.assertEqual(json.loads(self.calls('hcom.txt')[0])['herdr']['HERDR_WORKSPACE_ID'],
                              'w2', fixed)
+
+    def run_printed(self, command):
+        done = self.hook(command)
+        self.assertEqual(done.returncode, 2, f'{command}: {done.stderr}')
+        fixed = self.printed(done)
+        (self.bin / 'hcom.txt').unlink(missing_ok=True)
+        ran = subprocess.run(['/bin/sh', '-c', fixed], cwd=self.project, env=self.env, timeout=60,
+                             capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, fixed + ran.stderr)
+        return fixed, json.loads(self.calls('hcom.txt')[0])
+
+    def test_printed_resume_and_fork_keep_the_target_first(self):
+        (self.bin / 'event.json').write_text(json.dumps(
+            {'data': {'snapshot': {'directory': str(self.project)}}}))
+        for verb in ('r', 'f'):
+            _, call = self.run_printed(f'hcom {verb} kiwi --go --name me')
+            self.assertEqual(call['args'], [verb, 'kiwi', '--terminal', 'herdr', '--no-run-here',
+                                            '--go', '--name', 'me'])
+
+    def test_printed_command_keeps_unset_names_and_resolves_the_folder(self):
+        for folder in ("--dir '~/../Kiosk'", '--dir=~/../Kiosk'):
+            fixed, call = self.run_printed(f'env -u HCOM_NOTES hcom 1 gemini --go {folder}')
+            self.assertIn('-u HCOM_NOTES', fixed)
+            self.assertIn(str(self.project), call['args'][-1])
 
     def test_dir_option_names_the_folder(self):
         elsewhere = self.repo('elsewhere')
