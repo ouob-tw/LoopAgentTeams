@@ -1,11 +1,18 @@
 <script lang="ts">
 	// A resident agent in the content column (#1012): its state, pause／resume and restart, its
-	// connections and service, what waits for the user, and its latest handlings. No chat content.
-	import { onMount } from 'svelte';
+	// connections and service, what waits for the user, and its latest handlings. One that lists its
+	// conversations (#1034) shows them as an ordinary agent's page does, all of that folded into one
+	// line above; what is said to it goes through ResidentLine.svelte.
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import { onMount, untrack } from 'svelte';
+	import type { ResidentConversation } from '#lib/board/resident-chats.ts';
+	import { residentTalk } from '#lib/board/resident-talk.svelte.ts';
 	import { residentAct } from '#lib/board/resident-actions.ts';
 	import { duration, RESIDENT_RESULTS, residentState, residentTime, STALE_MS, type ResidentAction, type ResidentResult, type ResidentsSnapshot, type ResidentView } from '#lib/board/residents.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import TestDenied from './TestDenied.svelte';
+	import Transcript from './Transcript.svelte';
+	import TranslateToggle from './TranslateToggle.svelte';
 
 	let { view, timeZone, onchanged }: { view: ResidentView; timeZone: string; onchanged: (residents: ResidentsSnapshot) => void } = $props();
 
@@ -35,6 +42,19 @@
 		sending = null;
 	}
 
+	const talks = $derived(view.chats && !view.broken);
+	let details = $state(false);
+	const id = $derived(view.id);
+	$effect(() => {
+		const followed = talks ? id : null;
+		return followed === null ? undefined : untrack(() => residentTalk.follow(followed));
+	});
+	const conversations = $derived(residentTalk.chats?.conversations ?? null);
+	const shown = $derived(residentTalk.shown);
+	const problem = $derived(residentTalk.unreachable ? '沒有收到看板的回應' : (residentTalk.chats?.readError ?? null));
+	const option = ({ name, own, waiting, lastUsedAt }: ResidentConversation) =>
+		[own ? '你的對話' : name, waiting ? `${waiting} 則等候` : '', !own && lastUsedAt ? time(lastUsedAt) : ''].filter(Boolean).join('・');
+
 	const RESULT_MARK: Record<ResidentResult, [string, string]> = {
 		replied: ['✓', 'ok'],
 		draft_pending: ['!', 'warn'],
@@ -46,10 +66,11 @@
 	const resultText = (result: ResidentResult, draft: number | null) => (draft === null ? RESIDENT_RESULTS[result] : RESIDENT_RESULTS[result].replace('草稿', `草稿 ${draft} `));
 </script>
 
-<article class="resident" data-resident-page={view.id}>
-	<h2>{view.name}</h2>
+{#snippet state()}
 	<p class="state {main.tone}" data-state={main.kind}><span aria-hidden="true">{main.icon}</span> {main.label}</p>
+{/snippet}
 
+{#snippet body()}
 	{#if view.broken}
 		<p>{view.broken}</p>
 		<p class="muted">在主機上重新登記或移除。</p>
@@ -61,7 +82,7 @@
 			<p class="warn" data-stale>最後檢查 {time(view.checkedAt)}</p>
 		{/if}
 		{#if status?.needsYou.drafts.length}
-			<p class="warn" data-needs="drafts">! 草稿 {status.needsYou.drafts.length} 則（{status.needsYou.drafts.slice(0, 20).join('、')}{status.needsYou.drafts.length > 20 ? '…' : ''}）請到聊天軟體同意</p>
+			<p class="warn" data-needs="drafts">! 草稿 {status.needsYou.drafts.length} 則（{status.needsYou.drafts.slice(0, 20).join('、')}{status.needsYou.drafts.length > 20 ? '…' : ''}）{view.sends ? '' : '請到聊天軟體同意'}</p>
 		{/if}
 		{#if status?.needsYou.gaveUp}
 			<p class="warn" data-needs="gave-up">! 放棄重試 {status.needsYou.gaveUp} 次</p>
@@ -125,7 +146,50 @@
 			</ul>
 		{/if}
 	{/if}
-</article>
+{/snippet}
+
+{#if talks}
+	<article class="resident compact" data-resident-page={view.id}>
+		<header>
+			<h2>{view.name}</h2>
+			{@render state()}
+			<button type="button" class="more" data-details aria-expanded={details} onclick={() => (details = !details)}>
+				狀態與操作<span class="chevron" class:open={details}><ChevronDown size="1em" /></span>
+			</button>
+		</header>
+		{#if details}{@render body()}{/if}
+	</article>
+	<div class="switcher">
+		{#if conversations && conversations.length > 1}
+			<select aria-label="對話" data-conversations value={shown?.own ? '' : shown?.id} onchange={(event) => (residentTalk.picked = event.currentTarget.value || null)}>
+				{#each conversations as each (each.own ? '' : each.id)}
+					<option value={each.own ? '' : each.id}>{option(each)}</option>
+				{/each}
+			</select>
+		{/if}
+		<TranslateToggle />
+	</div>
+	{#if problem}
+		<p class="bad" role="status" data-chats-error>✕ 對話清單無法更新：{problem}</p>
+	{/if}
+	{#if shown}
+		<Transcript
+			controller={{ id: shown.id ?? '', hcomName: view.name, lastReportAt: null }}
+			feed={`resident:${view.id}`}
+			notices={shown.own ? [...shown.notices, ...residentTalk.box(id).pending] : shown.notices}
+			onarrived={(ids) => residentTalk.box(id).arrived(ids)}
+			speakers={{ user: shown.own ? null : shown.name, agent: view.name }}
+		/>
+	{:else if !problem}
+		<p class="muted" role="status">讀取中…</p>
+	{/if}
+{:else}
+	<article class="resident" data-resident-page={view.id}>
+		<h2>{view.name}</h2>
+		{@render state()}
+		{@render body()}
+	</article>
+{/if}
 
 <style>
 	.resident {
@@ -208,6 +272,58 @@
 	}
 	.muted {
 		color: var(--muted);
+	}
+	/* With a conversation below: one line in a card, as on an ordinary agent's page. */
+	.compact {
+		padding: 0.3rem 0.9rem;
+		background: var(--surface);
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+	}
+	header {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0 0.8rem;
+	}
+	header h2 {
+		margin: 0;
+		font-size: max(1.05rem, var(--min-font, 0px));
+	}
+	.more {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.2rem;
+		min-height: 44px;
+		margin-left: auto;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--accent);
+		white-space: nowrap;
+	}
+	.chevron {
+		display: inline-flex;
+		transition: transform 0.15s;
+	}
+	.chevron.open {
+		transform: rotate(180deg);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.chevron {
+			transition: none;
+		}
+	}
+	.switcher {
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.3rem;
+	}
+	.switcher select {
+		flex: 1;
+		min-width: 0;
+		min-height: 44px;
+		text-overflow: ellipsis;
 	}
 	@media (max-width: 760px) {
 		.resident {

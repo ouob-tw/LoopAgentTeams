@@ -37,7 +37,8 @@ const USAGE = `用法：
   passkey list                              列出已登記的 passkey
   passkey delete <passkey ID>               刪除一把 passkey，它從此不能登入
   resident add <設定檔.json>                登記常駐 Agent（欄位：id、name、service、
-                                            statusCommand、pauseCommand、resumeCommand）
+                                            statusCommand、pauseCommand、resumeCommand，
+                                            選填 conversationsCommand、sendCommand）
   resident remove <id>                      移除常駐 Agent
   resident list                             列出常駐 Agent
   devices                                   列出已登入的裝置（含測試裝置）

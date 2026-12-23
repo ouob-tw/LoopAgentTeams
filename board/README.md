@@ -211,7 +211,9 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 ## 常駐 Agent
 
-使用方式與狀態格式見[使用說明](../docs/lat-board.md#常駐-agent-分頁)。實作在 `server/residents.ts`（登記檔在狀態目錄的 `residents/`、檢查、操作與紀錄）與 `board/residents.ts`（狀態優先順序與顯示文字）；每次檢查以 `residents` 事件推給所有頁面。指令的輸出與錯誤訊息不寫進紀錄，也不送到頁面。
+使用方式與狀態格式見[使用說明](../docs/lat-board.md#常駐-agent-分頁)。實作在 `server/residents.ts`（登記檔在狀態目錄的 `residents/`、檢查、操作與紀錄）與 `board/residents.ts`（狀態優先順序與顯示文字）；每次檢查以 `residents` 事件推給所有頁面。指令的輸出與錯誤訊息不寫進紀錄，也不送到頁面；唯一的例外是傳話被拒時的簡短原因，會送到頁面，含路徑時改用固定句子。
+
+對話與傳話在 `server/resident-conversations.ts`，接口在 `/api/residents/[id]/` 底下的 `conversations`、`transcript`（含 `events`、`mine`）與 `send`。清單有頁面開著那個 agent 時每 4 秒問一次；讀對話前先確認最近一次成功的回報列有那個 session，開著的串流在它被移出清單後結束。頁面重用 `Transcript.svelte`（`feed` 為 `resident:<id>`），輸入框是 `ResidentLine.svelte`，狀態在 `board/resident-talk.svelte.ts`：同一句話重送沿用同一個請求編號，草稿、編號與尚未處理的話存在 localStorage 的 `lat-board-resident-box:<id>`。
 
 ## 資料怎麼更新
 
