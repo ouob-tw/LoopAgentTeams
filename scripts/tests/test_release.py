@@ -147,6 +147,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(f'host files: {first}', failed.stdout)
         self.assertIn(f'host skills: partly installed: was {second}, installing {first}', failed.stdout)
         self.assertIn(f'board: {second}', failed.stdout)
+        self.assertIn(f'rollback target: {first}', self.ran('status'))
         self.ran('rollback', '--commit', first)
         self.assertEqual(self.running(), ('one', 'one', 'one'))
 

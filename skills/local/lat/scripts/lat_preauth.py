@@ -2910,8 +2910,9 @@ def cmd_do(args):
             if not reported or set(reported) != {args.commit}:
                 print(f'lat-preauth: the command ended 0 but did not report {args.commit[:12]} as '
                       f'built or installed (reported: {", ".join(reported) or "nothing"}), so it is '
-                      'recorded as failed. Release with scripts/release.py, board/scripts/deploy.sh '
-                      'or scripts/install-skills.py', file=sys.stderr)
+                      'recorded as failed. The command that builds or installs writes that commit to '
+                      'the file in LAT_RELEASE_PROOF (scripts/release.py, board/scripts/deploy.sh '
+                      'and scripts/install-skills.py do)', file=sys.stderr)
                 status = 1
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []

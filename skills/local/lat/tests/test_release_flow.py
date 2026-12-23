@@ -267,6 +267,7 @@ class ReleaseSource(ReleaseCase):
         do = ('do', '--action', 'deploy-prod', '--commit', tip, '--')
         unbound = self.run_tool(*do, 'sh', '-c', 'git rev-parse HEAD > built')
         self.assertNotEqual(unbound.returncode, 0, unbound.stdout)
+        self.assertIn('LAT_RELEASE_PROOF', unbound.stderr)
         self.assertEqual(json.loads(history.read_text().splitlines()[-1])['result'], 'failed')
         bound = self.run_tool(*do, 'sh', '-c', 'printf %s "$LAT_DEPLOY_COMMIT" > built; '
                               'printf "%s\\n" "$LAT_RELEASE_COMMIT" > "$LAT_RELEASE_PROOF"')

@@ -110,6 +110,13 @@ For a project whose `.suite-gate.json` has `release_flow`. Branch names below ar
 
 **Source switch**: when `release_flow.production_source` is true on the integration branch, `deploy-prod` and `install-host` take only the remote `main` tip (`--commit <tip>`). Ship all parts with `preauth do --action deploy-prod --commit <tip> -- uv run --no-project python scripts/release.py publish --commit <tip>`. Go back to an earlier release the same way with `release.py rollback --commit <commit>` (`release.py status` names it); that check asks, as a rollback. Both stop before any change when an installed skill differs from what was last released or installed: ask the user, then add `--keep-skill NAME` or `--replace-skill NAME`.
 
+A project that turns the switch on has its deploy command write the commit it built to the file named in `LAT_RELEASE_PROOF` (`do` sets it, with the approved commit in `LAT_DEPLOY_COMMIT`). Without it `do` records a deploy that worked as failed and exits non-zero. At the end of a successful deploy script that built `$LAT_DEPLOY_COMMIT`:
+
+```bash
+built=$(git -C "$build_tree" rev-parse HEAD)   # read from what was built, not copied from the variable
+[ -z "${LAT_RELEASE_PROOF:-}" ] || printf '%s\n' "$built" >"$LAT_RELEASE_PROOF"
+```
+
 **Hotfix**: branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit. Afterwards merge `main` into `dev`; a preview still waiting can no longer go to `main`, so send a new one from `dev`.
 
 ## Unattended mode

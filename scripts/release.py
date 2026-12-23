@@ -110,10 +110,13 @@ def production_commits(top):
 
 
 def rollback_target(top):
-    """When the three parts run one commit, the latest release older than it; after a part
-    failed, the last release that succeeded as a whole. None when there is none."""
-    done = production_commits(top)
+    """The target of a rollback that has not finished; else, when the three parts run one commit,
+    the latest release older than it, and after a failed publish the last release that
+    succeeded as a whole. None when there is none."""
     folder = release_dir()
+    if unfinished := read(folder / 'rollback-to'):
+        return unfinished
+    done = production_commits(top)
     now = read(top / 'board/build/release-commit') or (done[-1] if done else None)
     others = {read(folder / 'current/COMMIT'), read(folder / 'skills-commit')} - {None}
     if done and (others - {now} or read(folder / 'skills-attempt')):
@@ -281,6 +284,11 @@ def release(top, commit, parts, released, keep=(), replace=()):
     steps = {'host': lambda: publish_host(top, commit),
              'skills': lambda: publish_skills(top, commit, released, keep, replace),
              'board': lambda: publish_board(top, commit)}
+    rollback_to = release_dir() / 'rollback-to'
+    if released:
+        rollback_to.write_text(commit + '\n')
+    elif tuple(parts) == PARTS:
+        rollback_to.unlink(missing_ok=True)  # a publish replaces what was being rolled back
     for part in parts:
         sys.stdout.flush()
         try:
@@ -291,6 +299,7 @@ def release(top, commit, parts, released, keep=(), replace=()):
             report(top)
             return 1
     if tuple(parts) == PARTS:
+        rollback_to.unlink(missing_ok=True)
         folder = release_dir()
         with (folder / 'releases.jsonl').open('a') as log:
             log.write(json.dumps(dict(commit=commit, at=datetime.now(timezone.utc).isoformat())) + '\n')
