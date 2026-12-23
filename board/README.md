@@ -629,11 +629,12 @@ bash board/scripts/dev-site.sh            # 目前的 dev；也可以給提交�
 bash board/scripts/dev-site.sh stop       # 在任何 shell 關掉
 ```
 
-- 在前景執行，預設連接埠 7110。指令只用 `deploy.sh` 建置指定提交（`LAT_DEPLOY_BUILD_ONLY`），不動主工作區的分支、`build/` 與任何服務；建置要裝套件，約需一兩分鐘。
-- 印出看板網址與一個測試登入連結，主機名稱取自本機私人設定 `~/.agents/lat-private.md` 的 `ALLOW <名稱,…> domain`（讀不到就用本機主機名稱）。連結只能用一次，是 `board test-login` 的測試裝置：看得到全部，只能操作自己從這個站建立的（假）Agent，不能答題、改已讀或改設定。關站後連結失效；要在第二台裝置看，重開一次。示意看板的固定密碼與 TOTP 在這裡不能登入。走 http，因為只有測試資料。
-- 資料與 Agent 是示意看板的那一套（上一節），資源分頁讀的也是假主機。提供站台的 `demo-board.ts` 與測試框架用的是**執行指令的這份 checkout**，不是被看的提交；它們在暫存 HOME、不含主機 Agent 指令的 PATH 下執行，碰不到真實狀態、Agent、帳號與額度。
-- Ctrl-C、SIGTERM、`stop` 或再開一次都會先把舊站連同暫存資料夾收掉、釋放連接埠。指令被強制結束時，伺服器跟著結束，留下的資料夾由下一次開站或 `stop` 清掉。提交打錯時不動正在跑的站。
-- 要先在這個 `board/` 跑過 `bun install`。其他設定見腳本開頭；測試：`tests/server/dev-site.test.ts`。
+- 在前景執行，預設連接埠 7110；連接埠被占用時直接說明並結束。指令只用 `deploy.sh` 建置指定提交（`LAT_DEPLOY_BUILD_ONLY`），不動主工作區的分支、`build/` 與任何服務；建置要裝套件，約需一兩分鐘。
+- 印出看板網址與登入連結（`/dev-login?k=…`），主機名稱取自本機私人設定 `~/.agents/lat-private.md` 的 `ALLOW <名稱,…> domain`（讀不到就用本機主機名稱）。連結在這次開站期間可重複使用（手機、電腦都行），登入後有完整操作（答題、標已讀、改設定），因為全部是測試資料；關站後失效。示意看板的固定密碼與 TOTP 在這裡不能登入。走 http。
+- 資料與 Agent 是示意看板的那一套（上一節），資源分頁讀的也是假主機。提供站台的 `demo-board.ts` 與測試框架用的是**執行指令的這份 checkout**，不是被看的提交。
+- 整個站台跑在 `bwrap` 沙箱裡，有自己的程序與網路：主機的檔案只有系統資料夾（`/usr` 與少數 `/etc` 檔）、這個 `board/` 的程式（唯讀）和本次的暫存資料夾，沒有家目錄、其他專案、看板狀態與 Herdr、HCOM、Docker、systemd 的 socket，也連不到主機上的任何服務；只有 `scripts/dev-site-relay.mjs` 把連接埠轉進去。主機做不出沙箱（沒有 `bwrap` 或不許非特權 user namespace）時拒絕開站。
+- Ctrl-C、SIGTERM、`stop` 或再開一次都會先把舊站連同暫存資料夾收掉；`stop` 確認沒有殘留程序與資料夾才回報成功。指令被強制結束（含建置中）時，沙箱裡的程序跟著結束，資料夾由另一個看守程序移除。提交打錯時不動正在跑的站。
+- 要先在這個 `board/` 跑過 `bun install`，PATH 要有 `bun`、`node`、`uv`。其他設定見腳本開頭；測試：`tests/server/dev-site.test.ts`（主機做不出沙箱時只測拒絕開站，其餘略過）。
 
 測試檔不得寫死 `/tmp/` 之類的固定暫存路徑，要用 `mkdtemp(join(tmpdir(), …))` 開暫存資料夾並在結束時刪掉；`tests/unit/no-hardcoded-tmp.test.ts` 掃描 `tests/` 底下的 `.ts`、`.mjs`、`.js`，發現就失敗並列出檔案與行號。
 

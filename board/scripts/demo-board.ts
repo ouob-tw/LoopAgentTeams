@@ -7,11 +7,12 @@
 //
 // Keeps running until Ctrl-C or SIGTERM, then deletes the temporary folder.
 //
-// dev-site.sh also starts it with `--dev-site <commit> --login-hosts <host,…>` (#1042): the site is then
-// reached by one test-login link only, and the 資源 tab reads a made-up host.
+// dev-site.sh also starts it, inside a sandbox, with `--dev-site <commit> --login-hosts <host,…>` (#1042):
+// the site is then reached by its own login link only, and the 資源 tab reads a made-up host.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { renderUnicodeCompact } from 'uqr';
@@ -91,6 +92,8 @@ async function main() {
 		writeFileSync(join(proc, 'statfs.json'), '{}');
 	}
 
+	const loginKey = randomBytes(32).toString('base64url');
+
 	// Made-up data only, opened from other machines: any address may connect, unlike the real board.
 	const fixture = await startFixture({
 		port: args.port,
@@ -100,7 +103,14 @@ async function main() {
 		...(args.devSite ? { password: randomUUID() } : {}),
 		env: {
 			HOST: args.host, LAT_BOARD_QUOTA_SECONDS: '30', LAT_BOARD_COOKIE_NAME: DEMO_COOKIE, LAT_BOARD_ALLOWED_SOURCES: '0.0.0.0/0, ::/0',
-			...(proc ? { LAT_BOARD_PROC_ROOT: proc, LAT_BOARD_STATFS_FILE: join(proc, 'statfs.json') } : {})
+			...(proc
+				? {
+						LAT_BOARD_PROC_ROOT: proc,
+						LAT_BOARD_STATFS_FILE: join(proc, 'statfs.json'),
+						LAT_BOARD_DEV_SITE_KEY: loginKey,
+						NODE_OPTIONS: `--import=${pathToFileURL(join(ROOT, 'scripts/dev-site-login.mjs'))}`
+					}
+				: {})
 		}
 	});
 	const dir = fixture.dir;
@@ -254,17 +264,10 @@ async function main() {
 
 	const port = new URL(fixture.url).port;
 	if (args.devSite) {
-		// The test login of `board test-login`: a one-time code, gone with this site's folder.
 		const hosts = args.loginHosts?.length ? args.loginHosts : ['127.0.0.1'];
-		const issued = await fixture.cli('test-login', '--hours', '24', '--label', 'dev 測試站', '--url', `http://${hosts[0]}:${port}`);
-		const link = /^http\S+\/login\/test#\S+$/m.exec(issued.stdout)?.[0];
-		if (!link) {
-			await stop();
-			throw new Error(`demo: no test login: ${issued.stderr}`);
-		}
 		console.log(`DEV SITE READY  ${args.devSite.slice(0, 8)}（測試資料與假的 Agent）`);
 		console.log(`看板網址：${hosts.map((host) => `http://${host}:${port}/`).join('  ')}`);
-		console.log(`測試登入（只能用一次，關站即失效）：${link}`);
+		console.log(`登入連結（本次開站可重複使用，手機和電腦都能用；關站即失效）：http://${hosts[0]}:${port}/dev-login?k=${loginKey}`);
 		console.log('關閉：Ctrl-C 或 bash board/scripts/dev-site.sh stop');
 		setInterval(() => {}, 1 << 30);
 		return;
