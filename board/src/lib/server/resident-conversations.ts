@@ -46,7 +46,7 @@ export function parseConversations(text: string): ResidentConversation[] {
 		if (typeof item.own !== 'boolean') return bad();
 		const id = item.id === null && item.own ? null : typeof item.id === 'string' && SESSION.test(item.id) ? item.id : bad();
 		if (typeof item.client !== 'string' || !CLIENTS.includes(item.client)) return bad();
-		if (typeof item.name !== 'string' || !item.name.trim()) return bad();
+		if (typeof item.name !== 'string') return bad();
 		if (!Number.isSafeInteger(item.waiting) || (item.waiting as number) < 0) return bad();
 		if (!Array.isArray(item.notices)) return bad();
 		const notices = item.notices.map((each): ResidentNotice => {
@@ -59,7 +59,7 @@ export function parseConversations(text: string): ResidentConversation[] {
 		return {
 			id,
 			client: item.client,
-			name: item.name.trim().slice(0, 80),
+			name: item.name.trim().slice(0, 80) || '（沒有名稱）',
 			own: item.own,
 			lastUsedAt: item.lastUsedAt === null || item.lastUsedAt === undefined ? null : utc(item.lastUsedAt),
 			waiting: item.waiting as number,
@@ -79,7 +79,7 @@ function refusalReason(stderr: string): string {
 
 const UNKNOWN = { ok: false, unknown: true, reason: '不確定有沒有送達；再按一次送出不會重複。' } as const;
 
-function parseSent(text: string, at: string): ResidentSendResult {
+function parseSent(text: string): ResidentSendResult {
 	let data: Record<string, unknown> | null = null;
 	try {
 		data = record(JSON.parse(text));
@@ -89,7 +89,7 @@ function parseSent(text: string, at: string): ResidentSendResult {
 	const { version, status, held = null } = data ?? {};
 	if (version !== 1 || (status !== 'accepted' && status !== 'duplicate')) return UNKNOWN;
 	// Taken either way: a reason newer than this board still says that it waits.
-	return { ok: true, status, held: held === null ? null : typeof held === 'string' && Object.hasOwn(RESIDENT_HELD_TEXT, held) ? (held as ResidentHeld) : 'other', at };
+	return { ok: true, status, held: held === null ? null : typeof held === 'string' && Object.hasOwn(RESIDENT_HELD_TEXT, held) ? (held as ResidentHeld) : 'other' };
 }
 
 export interface ResidentSource {
@@ -114,7 +114,7 @@ export interface ResidentConversations {
 
 export function createResidentConversations(options: { stateDir: string; freshMs: number; now: () => number }): ResidentConversations {
 	const { stateDir, freshMs, now } = options;
-	interface Known extends ResidentChats {
+	interface Known extends Omit<ResidentChats, 'now'> {
 		/** The registration it is an answer of: a changed one starts over. */
 		signature: string;
 		checkedMs: number;
@@ -160,7 +160,7 @@ export function createResidentConversations(options: { stateDir: string; freshMs
 		const last = current(entry);
 		if (!last || now() - last.checkedMs > freshMs) await check(entry, entry.conversationsCommand);
 		const { conversations = null, readError = null } = current(entry) ?? {};
-		return { conversations, readError };
+		return { conversations, readError, now: new Date(now()).toISOString() };
 	}
 
 	function find(id: string, session: string): ResidentConversation | undefined {
@@ -179,7 +179,7 @@ export function createResidentConversations(options: { stateDir: string; freshMs
 		});
 		const refused = run.ended === 'not-started' || (run.ended === 'exit' && run.code !== null);
 		const result: ResidentSendResult = !run.failure
-			? parseSent(run.stdout, new Date(now()).toISOString())
+			? parseSent(run.stdout)
 			: refused
 				? { ok: false, unknown: false, reason: run.ended === 'not-started' ? '傳話指令無法執行，沒有送出。' : refusalReason(run.stderr) }
 				: UNKNOWN;

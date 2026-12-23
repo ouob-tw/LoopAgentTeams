@@ -176,7 +176,7 @@
 		<Transcript
 			controller={{ id: shown.id ?? '', hcomName: view.name, lastReportAt: null }}
 			feed={`resident:${view.id}`}
-			notices={shown.own ? [...shown.notices, ...residentTalk.box(id).pending] : shown.notices}
+			notices={shown.own ? [...shown.notices, ...residentTalk.box(id).looked] : shown.notices}
 			onnotice={(newest) => (residentTalk.seen = shown.own ? newest : null)}
 			onarrived={(ids) => residentTalk.box(id).arrived(ids)}
 			speakers={{ user: shown.own ? null : shown.name, agent: view.name }}

@@ -96,15 +96,19 @@ test('an answer that does not follow the format opens nothing and keeps the last
 	for (const [name, conversations] of wrong) {
 		f.converse('line', conversations as unknown[]);
 		await stale();
-		expect([name, await chats()]).toEqual([name, { conversations: good, readError: '回報的格式不符' }]);
+		expect([name, await chats()]).toEqual([name, { conversations: good, readError: '回報的格式不符', now: expect.stringMatching(/Z$/) }]);
 		expect([name, (await get('line/transcript?session=s-secret')).status]).toEqual([name, 404]);
 	}
 	for (const [plan, reason] of [[{ fail: '暗號' }, '指令執行失敗'], [{ bytes: 1_100_000 }, '回報超過 1 MB']] as const) {
 		f.write('line.plan', { conversations: plan });
 		await stale();
-		expect(await chats()).toEqual({ conversations: good, readError: reason });
+		expect(await chats()).toMatchObject({ conversations: good, readError: reason });
 	}
 	f.write('line.plan', {});
+	// A name of spaces alone is a name missing, not a wrong answer.
+	f.converse('line', [conversation(), { ...friend, name: ' 　 ' }]);
+	await stale();
+	expect((await chats()).conversations!.map((each) => each.name)).toEqual(['你', '（沒有名稱）']);
 	// The owner before the first session, with the newest 50 notices in order.
 	const notices = Array.from({ length: 60 }, (_, index) => ({ id: `n${index}`, at: `2026-12-23T01:${String(59 - (index % 60)).padStart(2, '0')}:00Z`, from: 'agent', text: `第 ${index}` }));
 	f.converse('line', [conversation({ id: null, notices })]);
@@ -117,7 +121,7 @@ test('an answer that does not follow the format opens nothing and keeps the last
 
 test('a text is handed over on standard input and taken once, however often the request comes', async () => {
 	const id = uuid();
-	expect(await (await say(id, '第一句\n「$HOME」')).json()).toEqual({ ok: true, status: 'accepted', held: null, at: expect.stringMatching(/Z$/) });
+	expect(await (await say(id, '第一句\n「$HOME」')).json()).toEqual({ ok: true, status: 'accepted', held: null });
 	expect(await (await say(id, '第一句\n「$HOME」')).json()).toMatchObject({ ok: true, status: 'duplicate', held: null });
 	expect(f.sent('line')).toEqual([{ version: 1, requestId: id, text: '第一句\n「$HOME」', seen: null }]);
 	// The newest notice the page showed goes along.

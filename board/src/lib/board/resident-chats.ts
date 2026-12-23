@@ -7,8 +7,9 @@ export interface ResidentNotice {
 	at: string;
 	from: 'agent' | 'you';
 	text: string;
-	/** Sent from this board and taken, but neither in the record nor among the notices yet. */
-	pending?: true;
+	/** Sent from this board, and neither in the record nor among the notices yet: taken, or `unsure`
+	 *  when no answer told. */
+	pending?: true | 'unsure';
 }
 
 export interface ResidentConversation {
@@ -28,13 +29,14 @@ export interface ResidentConversation {
 export interface ResidentChats {
 	conversations: ResidentConversation[] | null;
 	readError: string | null;
+	/** The server's time of this answer. */
+	now: string;
 }
 
 /** Why the agent does not handle it now; `other` for a word this board does not know. */
 export type ResidentHeld = 'paused' | 'stopped' | 'quota' | 'login' | 'service_down' | 'other';
 export type ResidentSendResult =
-	/** `at`: the server's time when the agent answered. */
-	| { ok: true; status: 'accepted' | 'duplicate'; held: ResidentHeld | null; at: string }
+	| { ok: true; status: 'accepted' | 'duplicate'; held: ResidentHeld | null }
 	/** `unknown`: it may have been taken, so a retry has to carry the same request ID. */
 	| { ok: false; reason: string; unknown: boolean };
 
@@ -66,22 +68,19 @@ export const shownConversation = (list: ResidentConversation[], picked: string |
 export interface ResidentAttempt {
 	requestId: string;
 	text: string;
-	/** When it was first sent, by this browser's clock. */
-	madeMs: number;
+	/** When it was first sent, by the server's clock. */
+	at: string;
 }
-export const attemptFor = (last: ResidentAttempt | null, text: string, newId: () => string, now: number): ResidentAttempt => (last?.text === text ? last : { requestId: newId(), text, madeMs: now });
+export const attemptFor = (last: ResidentAttempt | null, text: string, newId: () => string, at: string): ResidentAttempt => (last?.text === text ? last : { requestId: newId(), text, at });
 
-/** When a text was first sent, by the server's clock: its answer's time less what passed since,
- *  so a browser whose clock is off still finds it in the record. */
-export const firstSentAt = (attempt: ResidentAttempt, answeredAt: string, now: number): string => new Date(Date.parse(answeredAt) - Math.max(0, now - attempt.madeMs) - 1000).toISOString();
-
-const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
-/** Whether a text sent from the board has come up in the conversation since: in a message of the
- *  user's side, which may carry several, or as a word the program took. */
+const lines = (text: string) => text.replace(/\r\n?/g, '\n').trim();
+/** Whether a text sent from the board has come up in the conversation since: as a whole message of
+ *  the user's side, where several of one prompt are parted by an empty line, or as a word the
+ *  program took. Another message that only holds it does not count. */
 export function hasArrived(sent: ResidentNotice, items: { kind: string; time: string | null; text?: string }[], notices: ResidentNotice[]): boolean {
-	const text = plain(sent.text);
+	const text = lines(sent.text);
 	return (
-		items.some((item) => item.kind === 'user' && item.time !== null && Date.parse(item.time) >= Date.parse(sent.at) && plain(item.text ?? '').includes(text)) ||
-		notices.some((notice) => !notice.pending && notice.from === 'you' && Date.parse(notice.at) >= Date.parse(sent.at) && plain(notice.text) === text)
+		items.some((item) => item.kind === 'user' && item.time !== null && Date.parse(item.time) >= Date.parse(sent.at) && `\n\n${lines(item.text ?? '')}\n\n`.includes(`\n\n${text}\n\n`)) ||
+		notices.some((notice) => !notice.pending && notice.from === 'you' && Date.parse(notice.at) >= Date.parse(sent.at) && lines(notice.text) === text)
 	);
 }

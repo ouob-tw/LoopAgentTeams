@@ -14,6 +14,8 @@ interface Said {
 }
 
 const KINDS: Record<string, string> = { IMAGE: '圖片', VIDEO: '影片', AUDIO: '語音', STICKER: '貼圖', FILE: '檔案', LOCATION: '位置', CONTACT: '聯絡人' };
+/** How a prompt opens the section saying that it gives the messages of an interrupted run again. */
+const RERUN = 'An earlier attempt at these messages was interrupted';
 const SECTION = /^Messages, oldest first\b[^\n]*:\n/;
 
 /** The people's messages in a prompt; null when it holds no list of them. */
@@ -38,17 +40,18 @@ export function saidIn(prompt: string): Said[] | null {
 /** A page with each prompt as what was said in it. In another's conversation a message of anyone
  *  but the one it is named after, as in a group, starts with who said it. */
 export function residentPage(page: TranscriptPage, conversation: { name: string; own: boolean }): TranscriptPage {
-	/** An interrupted run is given the same messages again: they show once. */
-	const seen = new Set<string>();
+	/** The messages of the prompt before. */
+	let before: string[] = [];
 	const items = page.items.map((item): TranscriptItem => {
 		if (item.kind !== 'user') return item;
-		const said = saidIn(item.text)?.filter((each) => {
-			const key = JSON.stringify(each);
-			if (each.at && seen.has(key)) return false;
-			seen.add(key);
-			return true;
-		});
-		if (!said?.length) return { seq: item.seq, kind: 'tool', time: item.time, name: 'hook', label: '程式提示', detail: '', error: false };
+		const all = saidIn(item.text) ?? [];
+		const keys = all.map((each) => JSON.stringify(each));
+		// Those an interrupted run was given already show once; the same words said again show again.
+		let again = 0;
+		if (item.text.split('\n\n').some((part) => part.startsWith(RERUN))) while (again < keys.length && keys[again] === before[again]) again++;
+		before = keys;
+		const said = all.slice(again);
+		if (!said.length) return { seq: item.seq, kind: 'tool', time: item.time, name: 'hook', label: '程式提示', detail: '', error: false };
 		const text = said.map((each) => (conversation.own || !each.from || each.from === conversation.name ? each.text : `${each.from}：${each.text}`)).join('\n\n');
 		return { ...item, text };
 	});

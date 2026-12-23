@@ -1,7 +1,7 @@
 // The page's own rules for a resident agent's conversations (#1034).
 import { expect, test } from 'bun:test';
 import { prompt } from '../resident-fixture.ts';
-import { attemptFor, firstSentAt, hasArrived, shownConversation, type ResidentConversation, type ResidentNotice } from '../../src/lib/board/resident-chats.ts';
+import { attemptFor, hasArrived, shownConversation, type ResidentConversation, type ResidentNotice } from '../../src/lib/board/resident-chats.ts';
 import { residentPage } from '../../src/lib/server/resident-record.ts';
 import { datedPlaces, noticesInView, type TranscriptItem } from '../../src/lib/board/transcript.ts';
 
@@ -18,10 +18,10 @@ test('a picked conversation stays while it is listed, and the owner’s is shown
 test('the same text sent again is the same request; another text, or one after it was taken, is new', () => {
 	let made = 0;
 	const id = () => `r${++made}`;
-	const first = attemptFor(null, '好', id, 1000);
-	expect(attemptFor(first, '好', id, 9000)).toEqual({ requestId: 'r1', text: '好', madeMs: 1000 });
-	expect(attemptFor(first, '不好', id, 9000).requestId).toBe('r2');
-	expect(attemptFor(null, '好', id, 9000).requestId).toBe('r3');
+	const first = attemptFor(null, '好', id, 'T1');
+	expect(attemptFor(first, '好', id, 'T9')).toEqual({ requestId: 'r1', text: '好', at: 'T1' });
+	expect(attemptFor(first, '不好', id, 'T9').requestId).toBe('r2');
+	expect(attemptFor(null, '好', id, 'T9').requestId).toBe('r3');
 });
 
 test('a notice shows between the texts around its time; one from before the part loaded waits', () => {
@@ -37,16 +37,15 @@ test('a notice shows between the texts around its time; one from before the part
 	expect(placed(7)).toEqual([[8, ['n3']], [null, ['n5']]]);
 });
 
-test('a text taken shows until the record or the program has it, by the server’s clock', () => {
-	// Sent at 01:00:00, answered 5 s later; this browser's clock is a day off.
-	const at = firstSentAt({ requestId: 'r', text: 'x', madeMs: 86_400_000 }, '2026-12-23T01:00:05.000Z', 86_405_000);
-	expect(at).toBe('2026-12-23T00:59:59.000Z');
-	const sent: ResidentNotice = { id: 'r', at, from: 'you', text: '改成\n四點', pending: true };
+test('a text sent has arrived once it is a whole message said since, not a part of another', () => {
+	const sent: ResidentNotice = { id: 'r', at: '2026-12-23T01:00:00.000Z', from: 'you', text: '好', pending: true };
 	const item = (time: string, text: string, kind = 'user') => ({ kind, time, text });
-	expect(hasArrived(sent, [item('2026-12-23T00:59:00Z', '改成 四點'), item('2026-12-23T01:01:00Z', '改成 四點', 'assistant')], [sent])).toBe(false);
-	expect(hasArrived(sent, [item('2026-12-23T01:01:00Z', '訊息：\n改成 四點\n另一句')], [])).toBe(true);
-	expect(hasArrived(sent, [], [{ id: 'word-1', at: '2026-12-23T01:00:01Z', from: 'you', text: '改成 四點' }])).toBe(true);
-	expect(hasArrived(sent, [], [{ id: 'sent-1', at: '2026-12-23T01:00:01Z', from: 'agent', text: '改成 四點' }])).toBe(false);
+	const later = '2026-12-23T01:01:00Z';
+	expect(hasArrived(sent, [item('2026-12-23T00:59:00Z', '好'), item(later, '好', 'assistant'), item(later, '好的\n\n你好')], [sent])).toBe(false);
+	expect(hasArrived(sent, [item(later, '前一句\n\n好\n\n後一句')], [])).toBe(true);
+	expect(hasArrived({ ...sent, text: '兩段\n\n的話 ' }, [item(later, '前一句\n\n兩段\n\n的話')], [])).toBe(true);
+	expect(hasArrived(sent, [], [{ id: 'word-1', at: later, from: 'you', text: '好' }])).toBe(true);
+	expect(hasArrived(sent, [], [{ id: 'sent-1', at: later, from: 'agent', text: '好' }])).toBe(false);
 });
 
 test('a prompt shows as what people said in it; the program’s own words never show', () => {
@@ -58,6 +57,12 @@ test('a prompt shows as what people said in it; the program’s own words never 
 	const rows = [{ from: '小美', at: at(1), text: tricky }, { from: '阿明', at: at(2), type: 'IMAGE' }];
 	expect(texts([user(0, prompt(rows, '\n\nDrafts (JSON):\n[]'))], false)).toEqual([`小美：${tricky}\n\n阿明：［圖片］`]);
 	expect(texts([user(0, prompt(rows))], true)).toEqual([`${tricky}\n\n［圖片］`]);
-	// Given again after an interrupted run: once. Without the section, or a broken one: only that there was a prompt.
-	expect(texts([user(0, prompt(rows)), user(1, prompt([...rows, { from: '小美', at: at(3), text: '新的' }])), user(2, 'You are…'), user(3, 'x\n\nMessages, oldest first (JSON):\n[{')], true)).toEqual([`${tricky}\n\n［圖片］`, '新的', '程式提示', '程式提示']);
+	// Without the section, or with a broken one: only that there was a prompt.
+	expect(texts([user(2, 'You are…'), user(3, 'x\n\nMessages, oldest first (JSON):\n[{')], true)).toEqual(['程式提示', '程式提示']);
+	// The agent's times have no seconds: the same words said twice in a minute are two messages.
+	const again = [{ from: '你本人', at: '2026-12-23 15:30 (Asia/Taipei)', text: '繼續' }];
+	expect(texts([user(0, prompt(again)), user(1, prompt([...again, ...again]))], true)).toEqual(['繼續', '繼續\n\n繼續']);
+	// Given again after an interrupted run: once, with what came since.
+	const rerun = (messages: Parameters<typeof prompt>[0]) => `x\n\nAn earlier attempt at these messages was interrupted. Start over.\n\n${prompt(messages)}`;
+	expect(texts([user(0, prompt(again)), user(1, rerun([...again, ...again])), user(2, rerun([...again, ...again]))], true)).toEqual(['繼續', '繼續', '程式提示']);
 });

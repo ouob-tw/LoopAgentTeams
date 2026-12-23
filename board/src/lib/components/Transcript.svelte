@@ -257,7 +257,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const steadyNotices = steady<ResidentNotice[]>();
 	const givenNotices = $derived(steadyNotices(notices));
 	const arrivedNotices = $derived(new Set(givenNotices.filter((notice) => notice.pending && hasArrived(notice, view?.items ?? [], givenNotices)).map((notice) => notice.id)));
-	const noticeList = $derived(givenNotices.filter((notice) => !arrivedNotices.has(notice.id)));
+	const noticeList = $derived(givenNotices.filter((notice) => notice.pending !== 'unsure' && !arrivedNotices.has(notice.id)));
 	const shownNotices = $derived(view ? noticesInView(view, noticeList) : []);
 	const newestNotice = $derived(shownNotices.findLast((notice) => !notice.pending)?.id ?? null);
 	$effect(() => {

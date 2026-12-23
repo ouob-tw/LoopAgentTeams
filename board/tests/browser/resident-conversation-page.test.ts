@@ -171,6 +171,13 @@ for (const width of [390, 1280]) {
 		// It shows as not handled until the record has it, here as one of two messages.
 		await shows('[data-notice] .pending', '尚未處理');
 		await shots(`held-${width}`);
+		// Handled while the page is open, here as a word the program took: the line over the box goes too.
+		await type(`先等 ${width}`);
+		await press(SEND);
+		await shows(`${LINE} [data-note="held"]`, '已收下，恢復後處理');
+		const [first, ...rest] = conversations();
+		f.converse('line', [{ ...first, notices: [...(first.notices as unknown[]), { id: `held-${width}`, at: iso(), from: 'you', text: `先等 ${width}` }] }, ...rest]);
+		await tab.until(`!document.querySelector('${LINE} [data-note]')`, 'the note goes');
 		await tab.navigate(`${f.board.url}/?resident=line`);
 		await tab.until(BOARD_STARTED);
 		await shows('[data-notice] .pending', '尚未處理');
@@ -195,6 +202,40 @@ for (const width of [390, 1280]) {
 		expect(await tab.eval(`document.querySelector('${LINE} [data-note]') === null`)).toBe(true);
 	}, TEST_MS);
 }
+
+test('after a lost answer, the same words are a new message once the box was emptied or the first came up', async () => {
+	await visit(390);
+	await shows(TALK, '幫我問小美');
+	const requests = () => f.calls().filter((line) => line.startsWith('send line ')).map((line) => line.split(' ')[2]);
+	const lose = async () => {
+		f.write('line.plan', { send: { print: 'x' } });
+		await type('傳');
+		await press(SEND);
+		await shows(`${LINE} [role="alert"]`, '不會重複');
+		f.write('line.plan', {});
+	};
+	const start = requests().length;
+	await lose();
+	await type('');
+	await type('傳');
+	await press(SEND);
+	await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'taken');
+	expect(new Set(requests().slice(start)).size).toBe(2);
+	// Shown by the program as taken: the box is done with it, though no answer came.
+	const said = (id: string) => ({ id, at: iso(), from: 'you', text: '傳' });
+	const [own, ...others] = conversations();
+	f.converse('line', [{ ...own, notices: [said('word-a')] }, ...others]);
+	await tab.until(`!!document.querySelector('[data-notice="word-a"]') && !document.querySelector('[data-notice] .pending')`, 'the second one is handled');
+	await new Promise((resolve) => setTimeout(resolve, 2100));
+	await lose();
+	expect(await typed()).toBe('傳');
+	f.converse('line', [{ ...own, notices: [said('word-b')] }, ...others]);
+	await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === '' && !document.querySelector('${LINE} [data-note]')`, 'seen as taken');
+	await type('傳');
+	await press(SEND);
+	await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'taken');
+	expect(new Set(requests().slice(start)).size).toBe(4);
+}, TEST_MS);
 
 test('before the first session the notices show and the box works; a list that cannot be read says so', async () => {
 	f.converse('line', [conversation({ id: null, lastUsedAt: null, notices: [{ id: 'hello', at: iso(1), from: 'agent', text: '第一次啟動，請先說一句話。' }] })]);
