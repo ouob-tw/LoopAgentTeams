@@ -916,6 +916,43 @@ class AdvisorSettlement(Routing):
         self.answered('OLD-1', 'merge dev', 'B 不要合併', '2026-11-01T00:00:00', offer=False)
         self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
 
+    def same_second(self, *keys):
+        """Give these answers one and the same second, as a fast machine can."""
+        for key in keys:
+            path = self.decisions / f'{key}.md'
+            text, count = re.subn(r'(?m)^(## 答覆（r\d+，[^，]+，)[^）]+）', r'\g<1>2026-11-05T10:00:00+00:00）',
+                                  path.read_text())
+            self.assertEqual(count, 1, path)
+            path.write_text(text)
+
+    def test_answers_in_one_second_keep_the_order_they_were_recorded_in(self):
+        for order, expected in (
+                (('B 不要合併', 'A 照樣合併'), 'advisor-resolved A'),
+                (('A 照樣合併', 'B 不要合併'), 'DECIDE:')):
+            with self.subTest(order=order):
+                head = self.unset_merge()
+                self.advisors('human')
+                first, second = 'D1', 'D2'  # numbers restart once the records are removed
+                self.ask(f'merge dev {head}', '--confirm-option', 'A')
+                self.ask(f'merge dev {head}', '--confirm-option', 'A')
+                # The later question is answered first, so question numbers give the wrong order.
+                self.answer(second, order[0])
+                self.answer(first, order[1])
+                self.same_second(first, second)
+                self.advisors()
+                self.assertIn(expected, self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+                for path in self.decisions.glob('D*.md'):
+                    path.unlink()
+                (self.repo / '.lat/panel-journal.jsonl').unlink()
+                (self.repo / '.lat/questions/orch.md').unlink()
+
+    def test_a_no_wins_when_the_order_within_one_second_cannot_be_told(self):
+        self.advisors()
+        head = self.unset_merge()
+        for key, text in (('D1', 'B 不要'), ('D2', 'A. 可以')):  # written by hand: no journal line
+            self.answered(key, f'merge dev {head}', text, '2026-11-05T10:00:00')
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1890,6 +1890,33 @@ def answer_time(stamp, said_no):
     return moment if moment.tzinfo else moment.replace(tzinfo=ZoneInfo('Asia/Taipei'))
 
 
+def recorded_order(decisions):
+    """{question ID: its place in the panel journal beside `decisions`}. Answer headings carry whole
+    seconds; the journal's lines are in the order the answers were recorded."""
+    places = {}
+    try:
+        with open(decisions.parent / 'panel-journal.jsonl', encoding='utf-8') as journal:
+            for number, line in enumerate(journal):
+                if '"recorded_question"' not in line:
+                    continue
+                try:
+                    places[json.loads(line)['recorded_question']] = number
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return places
+
+
+def answered_later(yes, no):
+    """Whether the `(time, journal folder, journal place)` of a yes is after that of a no. In the same
+    second only one journal can tell; when it cannot, the no wins."""
+    later, earlier = (moment.replace(microsecond=0) for moment in (yes[0], no[0]))
+    if later != earlier:
+        return later > earlier
+    return yes[1] == no[1] and None not in (yes[2], no[2]) and yes[2] > no[2]
+
+
 def user_objection(decisions, top, action, branch, commit):
     """The question that keeps this action with the user, or None. A no, or a question still
     pending, holds the commit it asked about and every later commit containing it, until the user
@@ -1912,6 +1939,7 @@ def user_objection(decisions, top, action, branch, commit):
     folders = {folder.resolve(): folder for folder in (Path(decisions), shared_lat_dir(top) / 'decisions')}
     held, yeses = [], []
     for folder in folders.values():
+        places = recorded_order(folder)
         for path in sorted(folder.glob('*.md')):
             try:
                 found = read_decision_action(path)
@@ -1943,7 +1971,7 @@ def user_objection(decisions, top, action, branch, commit):
                 said_no = True
             else:
                 continue
-            when = answer_time(stamp, said_no)
+            when = answer_time(stamp, said_no), folder.resolve(), places.get(path.stem)
             if said_no is False:
                 yeses.append((when, asked))
             else:
@@ -1953,7 +1981,7 @@ def user_objection(decisions, top, action, branch, commit):
     for when, stem, asked, said_no in held:
         if said_no is None:
             return f'{stem} on this is still the user\'s to answer'
-        if not any(later > when and contains(yes, asked) for later, yes in yeses):
+        if not any(answered_later(later, when) and contains(yes, asked) for later, yes in yeses):
             return f'the user did not say yes on {stem}'
     return None
 
