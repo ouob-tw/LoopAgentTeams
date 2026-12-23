@@ -1958,6 +1958,19 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.records()[-1]['host'], host.name)
 
+    def test_the_copy_there_has_one_commit_of_what_was_sent(self):
+        self.add_host('s3')
+        self.brake_here()
+        suite = ('git show HEAD:new.txt && test -z "$(git status --porcelain)" '
+                 '&& test "$(git rev-list --count HEAD)" = 1')
+        for text in ('first', 'second'):
+            with self.subTest(text=text):
+                (self.repo / 'new.txt').write_text(f'{text}\n')
+                result = self.gate('run', '--', suite)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(text, result.stdout)
+                self.assertEqual(self.records()[-1]['host'], 's3')
+
     def test_a_pass_there_is_reused_here_and_status_shows_the_run_there(self):
         self.add_host('s3')
         self.brake_here()

@@ -2628,6 +2628,10 @@ class RemoteHost:
                'if [ -s "$C/present.list" ]; then t add -f --pathspec-from-file="$C/present.list" '
                '--pathspec-file-nul || exit 1; fi\n'
                't add -A . || exit 1\n'
+               # Tests that read the checked-out version need a HEAD: one parentless commit
+               # of what was sent, replaced on every send.
+               'h=$(t write-tree) && h=$(t -c user.name=suite-gate -c user.email=suite-gate@localhost '
+               'commit-tree -m "suite-gate: sent content" "$h") && t update-ref HEAD "$h" || exit 1\n'
                if clean else '')
             + 'g add -A . && g write-tree'
             + (' && g ls-files --stage -z' if entries else '') + '\n', timeout=self.connect + 300)
