@@ -5,7 +5,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { BOARD_STARTED, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
-import { conversation, residentBoard, status } from '../resident-fixture.ts';
+import { conversation, prompt, residentBoard, status } from '../resident-fixture.ts';
 
 let f: Awaited<ReturnType<typeof residentBoard>>;
 let cookie: string;
@@ -13,6 +13,8 @@ let browser: Browser | undefined;
 let tab: Tab;
 
 const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+/** What a person said, as the agent's record has it. */
+const user = (minutesAgo: number, text: string, from = '你本人') => ({ kind: 'user', time: iso(minutesAgo), text: prompt([{ from, at: iso(minutesAgo), text }]) });
 const LONG = '名字很長很長的聯絡人，長到一行一定放不下所以要截斷才不會把畫面撐開';
 const conversations = () => [
 	conversation({
@@ -31,15 +33,15 @@ beforeAll(async () => {
 	cookie = await f.board.login();
 	await f.register('line', 'LINE 小號', status({ lastDoneAt: iso(5), needsYou: { drafts: [3], gaveUp: 0 }, recent: [{ at: iso(5), result: 'draft_sent', draft: 2, ms: 6000, failure: null }] }), conversations());
 	await f.register('plain', '沒有對話的 Agent');
-	const talk = Array.from({ length: 70 }, (_, index) => ({ kind: index % 2 ? 'assistant' : 'user', time: iso(200 - index), text: `第 ${index} 句` }));
+	const talk = Array.from({ length: 70 }, (_, index) => (index % 2 ? { kind: 'assistant', time: iso(200 - index), text: `第 ${index} 句` } : user(200 - index, `第 ${index} 句`)));
 	f.transcript('s-own', [
 		...talk,
-		{ kind: 'user', time: iso(9), text: '幫我問小美明天幾點方便' },
+		user(9, '幫我問小美明天幾點方便'),
 		{ kind: 'tool', time: iso(8), name: 'Bash', label: '執行指令', detail: 'line-bridge send', error: false },
 		{ kind: 'assistant', time: iso(7), text: '好，我先擬一則**草稿**給你看。' }
 	]);
-	f.transcript('s-mei', [{ kind: 'user', time: iso(21), text: '明天幾點？' }, { kind: 'assistant', time: iso(20), text: '我幫你問一下，稍後回覆。' }]);
-	f.transcript('s-old', [{ kind: 'user', time: iso(3000), text: '在嗎' }]);
+	f.transcript('s-mei', [user(21, '明天幾點？', '小美'), { kind: 'assistant', time: iso(20), text: '我幫你問一下，稍後回覆。' }]);
+	f.transcript('s-old', [user(3000, '在嗎', LONG)]);
 }, 30_000);
 afterEach(async () => {
 	f.write('line.plan', {});
@@ -162,15 +164,25 @@ for (const width of [390, 1280]) {
 		await shows(`${LINE} [data-note="held"]`, '已收下，恢復後處理');
 		expect(await typed()).toBe('');
 		expect(f.sent('line').filter((each) => each.text === words).length).toBe(1);
-		// It shows as not handled until the record has it, here as part of a longer prompt.
+		// What was on screen when it was sent goes along, for the agent to judge a bare 好 by.
+		expect(f.sent('line').at(-1)!.seen).toBe('word-2');
+		// It shows as not handled until the record has it, here as one of two messages.
 		await shows('[data-notice] .pending', '尚未處理');
 		await shots(`held-${width}`);
 		await tab.navigate(`${f.board.url}/?resident=line`);
 		await tab.until(BOARD_STARTED);
 		await shows('[data-notice] .pending', '尚未處理');
-		appendFileSync(join(f.board.dir, 'transcripts', 's-own.jsonl'), `${JSON.stringify({ kind: 'user', time: iso(), text: `來自看板：\n${words}\n（結束）` })}\n`);
-		await shows(TALK, '來自看板');
+		appendFileSync(join(f.board.dir, 'transcripts', 's-own.jsonl'), `${JSON.stringify({ kind: 'user', time: iso(), text: prompt([{ from: '你本人', at: iso(), text: '另一句' }, { from: '你本人', at: iso(), text: words }]) })}\n`);
+		await shows(TALK, '另一句');
 		await tab.until(`!document.querySelector('[data-notice] .pending')`, 'handled');
+
+		// A word the program takes itself shows as its notice, and no longer as waiting.
+		await type(`好 ${width}`);
+		await press(SEND);
+		await shows('[data-notice] .pending', '尚未處理');
+		const [own, ...others] = conversations();
+		f.converse('line', [{ ...own, notices: [{ id: `word-${width}`, at: iso(), from: 'you', text: `好 ${width}` }] }, ...others]);
+		await tab.until(`!!document.querySelector('[data-notice="word-${width}"]') && !document.querySelector('[data-notice] .pending')`, 'taken by the program');
 
 		// The same words again are another message; two quick presses are one.
 		f.write('line.plan', { send: { sleepMs: 400 } });

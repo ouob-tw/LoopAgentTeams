@@ -806,7 +806,7 @@
 	const residentId = $derived(view?.kind === 'resident' ? view.id : null);
 	const residentShown = $derived(board.residents.residents.find((candidate) => candidate.id === residentId));
 	/** The shown one has a conversation page: its own message box takes the command line's place. */
-	const residentTalking = $derived(residentShown && !residentShown.broken && (residentShown.chats || residentShown.sends) ? residentShown : undefined);
+	const residentTalking = $derived(residentShown && !residentShown.broken && residentShown.chats ? residentShown : undefined);
 	const residentsWanting = $derived(board.residents.residents.filter(wantsYou).length);
 	const openResident = (id: string) => navigation.go({ kind: 'resident', id }, true);
 

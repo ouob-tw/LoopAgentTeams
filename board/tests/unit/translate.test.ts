@@ -155,6 +155,20 @@ test('missing, duplicate and broken-marker replies fail only their own job, even
 	}
 });
 
+test('a translation asked for unsaved is remembered but not on disk, until a saved conversation asks for it too', async () => {
+	const { dir, calls, translator, ask } = setUp();
+	const made = translator();
+	await made.translate(['A private reply here.'], () => {}, undefined, undefined, true);
+	await ask(made, ['An ordinary reply here.']);
+	const saved = () => (JSON.parse(readFileSync(join(dir, 'translations.json'), 'utf8')) as { translations: Record<string, { text: string }> }).translations;
+	expect(Object.values(saved()).map((entry) => entry.text)).toEqual(['譯：An ordinary reply here.']);
+	await made.translate(['A private reply here.'], () => {}, undefined, undefined, true);
+	expect(calls).toHaveLength(2);
+	await ask(made, ['A private reply here.']);
+	expect(calls).toHaveLength(2);
+	expect(Object.keys(saved())).toHaveLength(2);
+});
+
 test('a whole batch failure or exception fails and holds every job with the same reason', async () => {
 	for (const throws of [false, true]) {
 		const { calls, translator, ask } = setUp(async () => {

@@ -81,6 +81,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		asks = [],
 		notices = [],
 		onarrived,
+		onnotice,
 		speakers = null,
 		target,
 		opens = 0,
@@ -115,6 +116,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		notices?: ResidentNotice[];
 		/** Called with the `pending` ones that have come up in the conversation. */
 		onarrived?: (ids: string[]) => void;
+		/** Called with the newest of the others shown, once it is; null when none is. */
+		onnotice?: (id: string | null) => void;
 		/** Who writes the two sides' texts, where they are not the user and the client. With a `user`
 		 *  other than the board's own, there is no list of what the user said. */
 		speakers?: { user: string | null; agent: string } | null;
@@ -202,7 +205,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const translations = new Translations((text, translation) => {
 		if (translation) translated[text] = translation;
 		else delete translated[text];
-	});
+	}, { unsaved: () => feed.startsWith('resident:') });
 	/** Replies whose original the user opened under the translation, by key. */
 	let originals = $state<Record<string, boolean>>({});
 	/** Asking messages whose words above the tag line the user opened in their card, by `seq`. */
@@ -255,6 +258,13 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const givenNotices = $derived(steadyNotices(notices));
 	const arrivedNotices = $derived(new Set(givenNotices.filter((notice) => notice.pending && hasArrived(notice, view?.items ?? [], givenNotices)).map((notice) => notice.id)));
 	const noticeList = $derived(givenNotices.filter((notice) => !arrivedNotices.has(notice.id)));
+	const shownNotices = $derived(view ? noticesInView(view, noticeList) : []);
+	const newestNotice = $derived(shownNotices.findLast((notice) => !notice.pending)?.id ?? null);
+	$effect(() => {
+		const newest = newestNotice;
+		untrack(() => onnotice?.(newest));
+		return () => untrack(() => onnotice?.(null));
+	});
 	$effect(() => {
 		const ids = [...arrivedNotices];
 		if (ids.length) untrack(() => onarrived?.(ids));
@@ -269,7 +279,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	 *  after it was asked, or first. */
 	const shown = $derived.by((): Row[] => {
 		if (!view) return [];
-		const places = datedPlaces(view.items, askList, timed, noticesInView(view, noticeList));
+		const places = datedPlaces(view.items, askList, timed, shownNotices);
 		const breaks = new Set([...places.keys()].filter((seq) => seq !== null));
 		let rows: Row[] = segments(view.items, breaks).toReversed();
 		const datedRows = (seq: number | null): Row[] =>

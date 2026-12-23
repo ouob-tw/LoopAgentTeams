@@ -1,17 +1,18 @@
 // A resident agent's conversations and message box (#1034) on the built board: what an answer has to
 // be, which records may be read and by whom, and that what is said is taken once.
 import { join } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { ResidentChats } from '../../src/lib/board/resident-chats.ts';
 import { morariPass, sleep, until, type Fixture } from '../harness.ts';
-import { conversation, residentBoard } from '../resident-fixture.ts';
+import { conversation, prompt, residentBoard } from '../resident-fixture.ts';
 
 let f: Awaited<ReturnType<typeof residentBoard>>;
 let board: Fixture;
 let cookie: string;
 
-const said = (kind: 'user' | 'assistant', text: string) => ({ kind, time: '2026-12-23T01:00:00Z', text });
+const AT = '2026-12-23T01:00:00Z';
+const said = (kind: 'user' | 'assistant', text: string) => ({ kind, time: AT, text: kind === 'user' ? prompt([{ from: '某人', at: AT, text }], '\n\nDrafts waiting (JSON):\n[{"text":"待同意的草稿"}]') : text });
 const friend = conversation({ id: 's-friend', name: '暗號朋友', own: false, lastUsedAt: '2026-12-22T01:00:00Z' });
 const newer = conversation({ id: 's-newer', name: '較近的人', own: false, lastUsedAt: '2026-12-23T00:30:00Z', waiting: 2 });
 
@@ -30,8 +31,8 @@ const get = (path: string, as: string = cookie, init: RequestInit = {}) => board
 const chats = async (id = 'line'): Promise<ResidentChats> => (await get(`${id}/conversations`)).json();
 const stale = () => sleep(1100);
 const uuid = () => crypto.randomUUID();
-const say = (requestId: unknown, text: unknown, as: string = cookie, id = 'line') =>
-	board.fetch(`/api/residents/${id}/send`, { method: 'POST', cookie: as, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId, text }) });
+const say = (requestId: unknown, text: unknown, as: string = cookie, id = 'line', seen?: unknown) =>
+	board.fetch(`/api/residents/${id}/send`, { method: 'POST', cookie: as, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId, text, seen }) });
 const testDevice = async () => {
 	const issued = await board.cli('test-login', '--url', board.url, '--label', 'qa');
 	const code = issued.stdout.match(/\/login\/test#(\S+)/)![1];
@@ -50,8 +51,8 @@ test('the owner comes first, then the latest used; the general list says only th
 
 test('only a conversation this agent lists now can be read, page, stream and own messages alike', async () => {
 	const page = await (await get('line/transcript?session=s-friend')).json();
-	expect(page.page.items.map((item: { text: string }) => item.text)).toEqual(['暗號問 s-friend', '暗號答 s-friend']);
-	expect((await (await get('line/transcript/mine?session=s-own')).json()).messages.length).toBe(1);
+	expect(page.page.items.map((item: { text: string }) => item.text)).toEqual(['某人：暗號問 s-friend', '暗號答 s-friend']);
+	expect((await (await get('line/transcript/mine?session=s-own')).json()).messages.map((one: { line: string }) => one.line)).toEqual(['暗號問 s-own']);
 	for (const [id, session] of [['line', 's-secret'], ['line', 's-other'], ['line', '../s-own'], ['plain', 's-own'], ['nobody', 's-own']])
 		for (const path of ['transcript', 'transcript/mine', 'transcript/events']) expect([id, session, path, (await get(`${id}/${path}?session=${encodeURIComponent(session)}`)).status]).toEqual([id, session, path, 404]);
 
@@ -72,6 +73,8 @@ test('only a conversation this agent lists now can be read, page, stream and own
 	f.transcript('s-friend', [said('user', '後來說的')]);
 	await until(() => ended, 8000, 'the stream ends');
 	expect(heard).not.toContain('後來說的');
+	expect(heard).toContain('某人：暗號問 s-friend');
+	expect(heard).not.toMatch(/程式的指示|待同意的草稿|Messages, oldest/);
 	abort.abort();
 	expect((await get('line/transcript?session=s-friend')).status).toBe(404);
 	f.converse('line', [friend, conversation(), newer]);
@@ -116,7 +119,11 @@ test('a text is handed over on standard input and taken once, however often the 
 	const id = uuid();
 	expect(await (await say(id, '第一句\n「$HOME」')).json()).toEqual({ ok: true, status: 'accepted', held: null, at: expect.stringMatching(/Z$/) });
 	expect(await (await say(id, '第一句\n「$HOME」')).json()).toMatchObject({ ok: true, status: 'duplicate', held: null });
-	expect(f.sent('line')).toEqual([{ version: 1, requestId: id, text: '第一句\n「$HOME」' }]);
+	expect(f.sent('line')).toEqual([{ version: 1, requestId: id, text: '第一句\n「$HOME」', seen: null }]);
+	// The newest notice the page showed goes along.
+	expect((await say(uuid(), '好', cookie, 'line', 'sent-7')).status).toBe(200);
+	expect(f.sent('line').at(-1)).toMatchObject({ text: '好', seen: 'sent-7' });
+	for (const seen of ['', 7, 'x'.repeat(201)]) expect((await say(uuid(), '好', cookie, 'line', seen)).status).toBe(400);
 
 	for (const held of ['paused', 'stopped', 'quota', 'login', 'service_down', 'a newer word']) {
 		f.write('line.plan', { send: { held } });
@@ -169,6 +176,18 @@ test('a guest gets nothing, a test login reads but does not send, and neither pa
 		expect([sent.status, (await sent.json()).error]).toEqual([403, 'pass_refused']);
 	}
 	expect(f.sent('line').length).toBe(taken);
+});
+
+test('the board keeps no copy of a conversation on disk: neither the own messages nor a translation', async () => {
+	expect(existsSync(f.stateFile('my-messages'))).toBe(false);
+	for (const name of readdirSync(join(board.dir, 'board-state'), { recursive: true, encoding: 'utf8' })) {
+		const file = f.stateFile(name);
+		try {
+			expect([name, /暗號|第一句/.test(readFileSync(file, 'utf8'))]).toEqual([name, false]);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'EISDIR') throw error;
+		}
+	}
 });
 
 test('no text and no name reaches the log or the record of actions', () => {

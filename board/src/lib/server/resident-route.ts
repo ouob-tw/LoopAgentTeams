@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { ResidentAction } from '../board/residents.ts';
 import { getBoard } from './board.ts';
+import type { ResidentSource } from './resident-conversations.ts';
 import { ResidentError } from './residents.ts';
 
 /** One action on a resident agent, for its three routes. The record names where it came from. */
@@ -22,7 +23,7 @@ export async function residentAnswer(answer: () => Promise<unknown>): Promise<Re
 
 /** The conversation a request names, by the agent in its path and `session`: only one the agent
  *  lists. Otherwise the refusal. */
-export async function residentConversation(id: string, url: URL): Promise<{ client: string; sessionId: string } | Response> {
+export async function residentConversation(id: string, url: URL): Promise<ResidentSource | Response> {
 	const session = url.searchParams.get('session');
 	if (!session) return json({ error: 'missing_session' }, { status: 400 });
 	return (await getBoard().residentConversations.source(id, session)) ?? json({ error: 'unknown_conversation' }, { status: 404 });

@@ -58,12 +58,15 @@ export class Translations {
 	#queued: string[] = [];
 	readonly #changed: (text: string, translation: Translation | undefined) => void;
 	readonly #request: Request;
+	/** Whether the texts are of a conversation the board keeps no copy of. */
+	readonly #unsaved: () => boolean;
 
 	constructor(
 		changed: (text: string, translation: Translation | undefined) => void,
-		{ request, unpaired }: { request?: Fetch; unpaired?: () => void } = {}
+		{ request, unpaired, unsaved = () => false }: { request?: Fetch; unpaired?: () => void; unsaved?: () => boolean } = {}
 	) {
 		this.#changed = changed;
+		this.#unsaved = unsaved;
 		this.#request = createRequest({ fetch: request, unpaired });
 	}
 
@@ -113,7 +116,7 @@ export class Translations {
 				{
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ texts }),
+					body: JSON.stringify({ texts, ...(this.#unsaved() && { unsaved: true }) }),
 					signal: abort.signal
 				},
 				async (response) => response

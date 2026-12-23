@@ -38,6 +38,8 @@ export type ResidentSendResult =
 	/** `unknown`: it may have been taken, so a retry has to carry the same request ID. */
 	| { ok: false; reason: string; unknown: boolean };
 
+/** The longest ID of a notice, in characters. */
+export const NOTICE_ID_MAX = 200;
 /** The longest text the agent takes, in characters. */
 export const RESIDENT_TEXT_MAX = 4000;
 export const residentTextLength = (text: string) => [...text].length;

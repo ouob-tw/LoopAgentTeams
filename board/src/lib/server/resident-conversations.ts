@@ -3,6 +3,7 @@
 // only while the newest successful answer of that agent names it. No text, name or reason of the
 // agent's is ever logged.
 import {
+	NOTICE_ID_MAX,
 	orderConversations,
 	RESIDENT_HELD_TEXT,
 	type ResidentChats,
@@ -50,7 +51,7 @@ export function parseConversations(text: string): ResidentConversation[] {
 		if (!Array.isArray(item.notices)) return bad();
 		const notices = item.notices.map((each): ResidentNotice => {
 			const notice = record(each) ?? bad();
-			if (typeof notice.id !== 'string' || !notice.id || typeof notice.text !== 'string') return bad();
+			if (typeof notice.id !== 'string' || !notice.id || notice.id.length > NOTICE_ID_MAX || typeof notice.text !== 'string') return bad();
 			if (notice.from !== 'agent' && notice.from !== 'you') return bad();
 			return { id: notice.id, at: utc(notice.at), from: notice.from, text: notice.text };
 		});
@@ -91,16 +92,24 @@ function parseSent(text: string, at: string): ResidentSendResult {
 	return { ok: true, status, held: held === null ? null : typeof held === 'string' && Object.hasOwn(RESIDENT_HELD_TEXT, held) ? (held as ResidentHeld) : 'other', at };
 }
 
+export interface ResidentSource {
+	client: string;
+	sessionId: string;
+	name: string;
+	own: boolean;
+}
+
 export interface ResidentConversations {
 	/** The agent's conversations, asked for again when older than `freshMs`. */
 	read(id: string): Promise<ResidentChats>;
 	/** The client and session of a conversation, after a read: null unless the newest successful
 	 *  answer of this agent lists it. */
-	source(id: string, session: string): Promise<{ client: string; sessionId: string } | null>;
+	source(id: string, session: string): Promise<ResidentSource | null>;
 	/** Whether it still does, as last read. */
 	lists(id: string, session: string): boolean;
-	/** Hands the text to the agent, for the owner's own conversation. */
-	send(id: string, requestId: string, text: string, source: string): Promise<ResidentSendResult>;
+	/** Hands the text to the agent, for the owner's own conversation; `seen` is the newest notice the
+	 *  page showed then, which a bare word of consent may answer. */
+	send(id: string, requestId: string, text: string, seen: string | null, source: string): Promise<ResidentSendResult>;
 }
 
 export function createResidentConversations(options: { stateDir: string; freshMs: number; now: () => number }): ResidentConversations {
@@ -160,13 +169,13 @@ export function createResidentConversations(options: { stateDir: string; freshMs
 		return entry ? current(entry)?.conversations?.find((each) => each.id === session) : undefined;
 	}
 
-	async function hand(entry: Registration, command: string[], requestId: string, text: string, source: string): Promise<ResidentSendResult> {
+	async function hand(entry: Registration, command: string[], requestId: string, text: string, seen: string | null, source: string): Promise<ResidentSendResult> {
 		const [program, ...args] = command;
 		const run = await runCommand([program], args, {
 			timeoutMs: SEND_TIMEOUT_MS,
 			maxBuffer: SEND_MAX_BYTES,
 			killGroup: true,
-			input: JSON.stringify({ version: 1, requestId, text })
+			input: JSON.stringify({ version: 1, requestId, text, seen })
 		});
 		const refused = run.ended === 'not-started' || (run.ended === 'exit' && run.code !== null);
 		const result: ResidentSendResult = !run.failure
@@ -192,17 +201,17 @@ export function createResidentConversations(options: { stateDir: string; freshMs
 				throw error;
 			}
 			const found = find(id, session);
-			return found ? { client: found.client, sessionId: session } : null;
+			return found ? { client: found.client, sessionId: session, name: found.name, own: found.own } : null;
 		},
 		lists: (id, session) => find(id, session) !== undefined,
-		async send(id, requestId, text, source) {
+		async send(id, requestId, text, seen, source) {
 			const entry = registration(id);
 			if (!entry?.sendCommand) throw new ResidentError(404, '這個常駐 Agent 不接受從看板傳話。');
 			// The same request while it is under way is that one.
 			const key = `${id} ${requestId}`;
 			let run = sending.get(key);
 			if (!run) {
-				run = hand(entry, entry.sendCommand, requestId, text, source).finally(() => sending.delete(key));
+				run = hand(entry, entry.sendCommand, requestId, text, seen, source).finally(() => sending.delete(key));
 				sending.set(key, run);
 			}
 			return run;

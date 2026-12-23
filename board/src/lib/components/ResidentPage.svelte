@@ -82,7 +82,7 @@
 			<p class="warn" data-stale>最後檢查 {time(view.checkedAt)}</p>
 		{/if}
 		{#if status?.needsYou.drafts.length}
-			<p class="warn" data-needs="drafts">! 草稿 {status.needsYou.drafts.length} 則（{status.needsYou.drafts.slice(0, 20).join('、')}{status.needsYou.drafts.length > 20 ? '…' : ''}）{view.sends ? '' : '請到聊天軟體同意'}</p>
+			<p class="warn" data-needs="drafts">! 草稿 {status.needsYou.drafts.length} 則（{status.needsYou.drafts.slice(0, 20).join('、')}{status.needsYou.drafts.length > 20 ? '…' : ''}）{view.chats && view.sends ? '' : '請到聊天軟體同意'}</p>
 		{/if}
 		{#if status?.needsYou.gaveUp}
 			<p class="warn" data-needs="gave-up">! 放棄重試 {status.needsYou.gaveUp} 次</p>
@@ -177,6 +177,7 @@
 			controller={{ id: shown.id ?? '', hcomName: view.name, lastReportAt: null }}
 			feed={`resident:${view.id}`}
 			notices={shown.own ? [...shown.notices, ...residentTalk.box(id).pending] : shown.notices}
+			onnotice={(newest) => (residentTalk.seen = shown.own ? newest : null)}
 			onarrived={(ids) => residentTalk.box(id).arrived(ids)}
 			speakers={{ user: shown.own ? null : shown.name, agent: view.name }}
 		/>

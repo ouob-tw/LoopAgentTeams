@@ -68,6 +68,8 @@ class ResidentBox {
 			this.note = { failed: true, text: `最多 ${RESIDENT_TEXT_MAX} 字，目前 ${residentTextLength(text)} 字。` };
 			return;
 		}
+		// What the user had before them on pressing: a bare 好 answers nothing newer.
+		const seen = residentTalk.id === this.#id ? residentTalk.seen : null;
 		this.sending = true;
 		this.note = null;
 		// Kept before it leaves: a page loaded again meanwhile sends it as the same request.
@@ -76,7 +78,7 @@ class ResidentBox {
 		const result = await request<ResidentSendResult>(`/api/residents/${encodeURIComponent(this.#id)}/send`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ requestId: attempt.requestId, text })
+			body: JSON.stringify({ requestId: attempt.requestId, text, seen })
 		});
 		this.sending = false;
 		if (result.ok && result.value.ok) {
@@ -108,6 +110,8 @@ class ResidentTalk {
 	unreachable = $state(false);
 	/** The session picked in the list; null is the owner's own. */
 	picked = $state<string | null>(null);
+	/** The newest notice of the owner's conversation on screen now. */
+	seen: string | null = null;
 	readonly shown = $derived(shownConversation(this.chats?.conversations ?? [], this.picked));
 	#boxes = new Map<string, ResidentBox>();
 	#reads = 0;
@@ -124,6 +128,7 @@ class ResidentTalk {
 		this.chats = null;
 		this.unreachable = false;
 		this.picked = null;
+		this.seen = null;
 		void this.load();
 		const look = () => {
 			if (!document.hidden) void this.load();

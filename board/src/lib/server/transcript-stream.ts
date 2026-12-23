@@ -1,21 +1,23 @@
 // The event streams an open page follows: a conversation, for a controller or another agent, and
 // an agent's 終端分頁.
 import type { ScreenUpdate } from '../board/screen.ts';
+import type { TranscriptUpdate } from '../board/transcript.ts';
 import type { Board } from './board.ts';
 import { findDevice } from './devices.ts';
 import { followScreen } from './screen.ts';
 import { followTranscript } from './transcript.ts';
 
 /** `transcript` carries the latest page of the conversation, or why it cannot be read; see
- *  `eventStream`. With `allowed`, the stream ends once it says no. */
+ *  `eventStream`. The stream ends once `allowed` says no; `shape` is what of
+ *  an update is sent. */
 export function transcriptEvents(
 	board: Board,
 	source: { client: string; sessionId: string },
 	token: string,
 	signal: AbortSignal,
-	allowed?: () => boolean
+	{ allowed, shape = (update) => update }: { allowed?: () => boolean; shape?: (update: TranscriptUpdate) => TranscriptUpdate } = {}
 ): Response {
-	return eventStream(board, token, signal, (send) => followTranscript(board, source, (update) => send('transcript', JSON.stringify(update))), allowed);
+	return eventStream(board, token, signal, (send) => followTranscript(board, source, (update) => send('transcript', JSON.stringify(shape(update)))), allowed);
 }
 
 /** `screen` carries the agent's screen, or why it cannot be read; see `followScreen` and `eventStream`. */

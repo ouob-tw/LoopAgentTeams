@@ -10,6 +10,7 @@
         "board/src/lib/components/ResidentPage.svelte",
         "board/src/lib/components/ResidentLine.svelte",
         "board/src/lib/server/resident-conversations.ts",
+        "board/src/lib/server/resident-record.ts",
         "board/src/lib/server/resident-route.ts",
         "board/src/lib/server/residents.ts",
         "board/src/routes/api/residents/**",

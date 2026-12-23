@@ -16,7 +16,7 @@
 
 	const box = $derived(residentTalk.box(view.id));
 	const shown = $derived(residentTalk.shown);
-	const blocked = $derived(!view.sends ? '此 Agent 不接受從看板傳話' : view.chats && shown && !shown.own ? '他人的對話只能查看，傳話請切回你的對話' : testDevice.view ? TEST_DEVICE_DENIED : null);
+	const blocked = $derived(!view.sends ? '此 Agent 不接受從看板傳話' : shown && !shown.own ? '他人的對話只能查看，傳話請切回你的對話' : testDevice.view ? TEST_DEVICE_DENIED : null);
 	let sendWidth = $state(0);
 </script>
 

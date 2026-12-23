@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { myMessages, type MyMessage, type MyMessagesUpdate } from '../board/my-messages.ts';
+import type { TranscriptPage } from '../board/transcript.ts';
 import type { BoardConfig } from './config.ts';
 import { readTranscript } from './helper.ts';
 
@@ -50,16 +51,17 @@ const failures = new Map<string, string>();
 const writing = new Map<string, Promise<void>>();
 
 /** The messages the user said in this conversation, newest first. One read per conversation at a
- *  time; callers that arrive meanwhile share it. */
-export async function readMyMessages(config: BoardConfig, client: string, sessionId: string, newest = 0): Promise<MyMessagesUpdate> {
-	const key = `${config.helperCommand.join('\0')}\0${client}\0${sessionId}`;
+ *  time; callers that arrive meanwhile share it. With `shape`, which makes the pages' user side
+ *  what the user said, nothing is kept on disk (a resident agent's, #1034). */
+export async function readMyMessages(config: BoardConfig, client: string, sessionId: string, newest = 0, shape?: (page: TranscriptPage) => TranscriptPage): Promise<MyMessagesUpdate> {
+	const key = `${config.helperCommand.join('\0')}\0${client}\0${sessionId}${shape ? '\0shaped' : ''}`;
 	const failed = failures.get(key);
 	if (failed !== undefined) {
 		failures.delete(key);
 		return { ok: false, reason: failed };
 	}
 	let job = jobs.get(key);
-	if (!job) job = start(config, client, sessionId, key, newest);
+	if (!job) job = start(config, client, sessionId, key, newest, shape);
 	await job.started;
 	return snapshot(job);
 }
@@ -83,7 +85,7 @@ function matches(before: Seen, page: Map<number, MyMessage>, first: number, last
 	return true;
 }
 
-function start(config: BoardConfig, client: string, sessionId: string, key: string, newest: number): Job {
+function start(config: BoardConfig, client: string, sessionId: string, key: string, newest: number, shape?: (page: TranscriptPage) => TranscriptPage): Job {
 	let began!: () => void;
 	const job: Job = { messages: new Map(), before: seen.get(key), lowest: Infinity, failure: null, started: new Promise<void>((resolve) => (began = resolve)), finished: false, newest, stopped: false };
 	jobs.set(key, job);
@@ -95,7 +97,7 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 		let cursor: number | null = null;
 		try {
 			// The first ask after a start: what a read before it kept.
-			job.before ??= await load(path);
+			if (!shape) job.before ??= await load(path);
 			for (;;) {
 				const read = await readTranscript(config, client, sessionId, cursor);
 				if (!read.ok) {
@@ -116,7 +118,7 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 					cursor = null;
 					continue;
 				}
-				const page = new Map(myMessages(read.page.items).map((message) => [message.seq, message]));
+				const page = new Map(myMessages((shape?.(read.page) ?? read.page).items).map((message) => [message.seq, message]));
 				for (const [seq, message] of page) job.messages.set(seq, message);
 				for (const item of read.page.items) last = Math.max(last, item.seq);
 				const first = read.page.items[0]?.seq ?? read.page.before ?? 0;
@@ -149,7 +151,7 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 			job.finished = true;
 			began();
 			if (jobs.get(key) === job) jobs.delete(key);
-			if (!same(job.before, found)) await keep(path, found);
+			if (!shape && !same(job.before, found)) await keep(path, found);
 		} catch (error) {
 			job.failure = `讀取失敗：${error instanceof Error ? error.message : String(error)}`;
 			if (answered) failures.set(key, job.failure);
