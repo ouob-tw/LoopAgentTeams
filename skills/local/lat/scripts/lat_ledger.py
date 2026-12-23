@@ -173,6 +173,24 @@ def same_ticket(doc, ticket):
     return [row for row in doc['items'] if keys & ticket_keys(row['ticket'], own)]
 
 
+def tiny_base(repo, rows):
+    """The base commit, by Git ancestry, that the tiny size check of a ticket starts from: the
+    earliest of its impl rows, cancelled ones included, so no later base hides earlier code."""
+    def git(*args):
+        return subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
+    bases = []
+    for row in rows:
+        if row.get('stage') == 'impl' and row.get('base_commit'):
+            found = git('rev-parse', '--verify', f"{row['base_commit']}^{{commit}}")
+            if found.returncode:
+                raise ValueError(f"unreadable base commit {row['base_commit']}")
+            bases.append(found.stdout.strip())
+    for base in bases:
+        if all(not git('merge-base', '--is-ancestor', base, other).returncode for other in bases):
+            return base
+    raise ValueError('the base commits of its impl rows are unrelated')
+
+
 def leave_tiny(doc, number, reason, by):
     if not 1 <= number <= len(doc['items']):
         raise ValueError('Choose an existing row')
@@ -302,7 +320,8 @@ def check(doc):
         if ticket_ref(doc['workspace'], row['ticket']) in covered:
             continue
         if not tiny_exempt(doc, row):
-            errors.append(f"Add a QA draft or QA row for {row['ticket']} or confirm a docs/test-only tiny change")
+            option = ' or confirm a docs/test-only tiny change' if row.get('tiny') else ''
+            errors.append(f"Add a QA draft or QA row for {row['ticket']}{option}")
     if errors:
         raise ValueError('\n'.join(errors))
 
@@ -494,7 +513,8 @@ def review(doc, row, args):
         size = sys.modules.get('lat_preauth_size')
         if not size:
             raise ValueError('Install the LAT 2 tiny check before confirming')
-        tiny = size.tiny_check(row['worktree'] or doc['workspace'], row['base_commit'],
+        repo = row['worktree'] or doc['workspace']
+        tiny = size.tiny_check(repo, tiny_base(repo, same_ticket(doc, row['ticket'])),
                                'HEAD' if row['worktree'] else row['branch'] or 'HEAD',
                                doc.get('integration_branch'))
         if tiny['problems'] or (tiny['hints'] and not args.tiny_hints):

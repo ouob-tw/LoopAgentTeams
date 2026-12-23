@@ -978,12 +978,13 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
     carries (a row's branch points at it, or a non-merge commit the integration branch lacks
     names the ticket): the tiny check's hard limits from the ticket card's base commit, an impl row the
     orchestrator owns, and the reviewer's four-limit confirmation, which must cover every hint
-    the check shows now, on the same content. Rows are grouped by ticket the way the ledger
+    the check shows now, on the same content. Cancelled rows count only for the base commit
+    (tiny_base). Rows are grouped by ticket the way the ledger
     does (a bare number is the project's own tracker). Each refusal tells the orchestrator to
     return to the normal flow."""
-    from lat_ledger import ticket_keys
-    items = [item for item in (ledger or {}).get('items') or []
-             if isinstance(item, dict) and item.get('status') != 'cancelled']
+    from lat_ledger import ticket_keys, tiny_base
+    recorded = [item for item in (ledger or {}).get('items') or [] if isinstance(item, dict)]
+    items = [item for item in recorded if item.get('status') != 'cancelled']
     own = own_tracker(top) or ''
 
     def keys(item):
@@ -1012,7 +1013,8 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
         try:
             if not impl or not impl.get('base_commit'):
                 raise ValueError('no impl row with a base commit')
-            check = size.tiny_check(top, impl['base_commit'], version, integration)
+            base = tiny_base(top, [item for item in recorded if key in keys(item)])
+            check = size.tiny_check(top, base, version, integration)
         except ValueError as error:
             problems.append(('condition', f'{label}: the tiny check cannot run ({error}); '
                                           f'{back}', TINY_FIX))

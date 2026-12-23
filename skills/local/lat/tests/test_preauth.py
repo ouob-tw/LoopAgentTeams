@@ -229,12 +229,53 @@ class LayerTests(PreauthCase):
 
         def cancelled(doc):
             doc['orchestrator'] = 'orch'
-            # Its base cannot be read and the orchestrator owns it, were it counted.
-            doc['items'].insert(0, dict(doc['items'][0], id=3, agent='orch', status='cancelled',
-                                        base_commit='0' * 40))
-        head = self.ready_merge(tiny=True, mutate=lambda doc: (cancelled(doc), doc['items'][1].update(tiny=False)))
+            doc['items'][0]['tiny'] = False
+            # The orchestrator owns it, were it counted.
+            doc['items'].insert(0, dict(doc['items'][0], id=3, agent='orch', tiny=True, status='cancelled'))
+        head = self.ready_merge(tiny=True, mutate=cancelled)
         verdict = self.check('merge', '--branch', 'dev', '--commit', head)
         self.assertEqual(verdict['verdict'], 'allow', verdict)
+
+    def replaced_row(self, first_base):
+        """A cancelled tiny row from `first_base`, then a live one from HEAD^."""
+        def mutate(doc):
+            doc['items'].append(dict(doc['items'][0], id=3, status='cancelled', base_commit=first_base))
+        return mutate
+
+    def test_a_later_base_does_not_hide_a_cancelled_rows_code(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        start = git(self.repo, 'rev-parse', 'HEAD')
+        self.commit('fix #1', 'other.txt')
+        unrelated = git(self.repo, 'commit-tree', 'HEAD^{tree}', '-m', 'unrelated')
+        self.commit('\n'.join(['x = 1'] * 100), 'code.py')
+        self.commit('fix #1 docs', 'readme.md')
+        for base, reason in ((start, '100 added code lines'), ('0' * 40, 'cannot run'),
+                             (unrelated, 'unrelated')):
+            with self.subTest(reason):
+                head = self.ready_merge(tiny=True, mutate=self.replaced_row(base))
+                verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+                self.assertNotEqual(verdict['verdict'], 'allow')
+                self.assertIn(reason, ' '.join(verdict['reasons']))
+                self.assertNotIn('row 3', ' '.join(verdict['reasons']))
+
+    def test_a_replacement_row_confirms_the_whole_change(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        start = git(self.repo, 'rev-parse', 'HEAD')
+        self.commit('fix #1', 'code.py')
+        self.commit('fix #1 docs', 'readme.md')
+
+        def reopened(doc):
+            self.replaced_row(start)(doc)
+            doc['items'][0].update(status='in_progress', worktree=None, branch=None, history=[])
+            doc['reviews'].clear()
+        head = self.ready_merge(tiny=True, mutate=reopened)
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'lat.py'), 'ledger', 'review-result', '--row', '1',
+                        '--reviewer', 'peer', '--clean', '--tiny-confirm', '--by', 'peer', '--ledger', str(path)],
+                       capture_output=True, text=True, cwd=self.repo, env=GIT_ENV, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reasons = ' '.join(self.check('merge', '--branch', 'dev', '--commit', head)['reasons'])
+        self.assertNotIn('tiny-lane', reasons)
 
     def test_no_settings_anywhere_asks_every_action(self):
         for action, extra in (('merge', ['--branch', 'dev']), ('push', ['--branch', 'dev']),
