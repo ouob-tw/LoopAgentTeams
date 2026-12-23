@@ -8,11 +8,11 @@ import { join } from 'node:path';
 
 const { LAT_BOARD_DEV_SITE_KEY: key, LAT_BOARD_STATE_DIR: stateDir, LAT_BOARD_COOKIE_NAME: cookie } = process.env;
 
-const sha256 = (value) => createHash('sha256').update(value).digest();
+const sha256 = (/** @type {string} */ value) => createHash('sha256').update(value).digest();
 
 /** A device as the board registers one after both login steps (`registerDevice`, devices.ts). */
-function register(label) {
-	const file = join(stateDir, 'devices.json');
+function register(/** @type {string} */ state, /** @type {string} */ label) {
+	const file = join(state, 'devices.json');
 	const token = randomBytes(32).toString('base64url');
 	const at = new Date().toISOString();
 	const device = { id: randomBytes(4).toString('hex'), label: label.slice(0, 200), pairedAt: at, lastSeenAt: at, secondStep: 'totp', tokenHash: sha256(token).toString('hex') };
@@ -23,19 +23,19 @@ function register(label) {
 
 if (key && stateDir && cookie) {
 	const create = http.createServer;
-	http.createServer = (...args) => {
-		const server = create(...args);
+	http.createServer = /** @type {typeof http.createServer} */ ((/** @type {any[]} */ ...args) => {
+		const server = Reflect.apply(create, http, args);
 		const emit = server.emit;
-		server.emit = function (event, ...rest) {
+		server.emit = /** @this {http.Server} */ function (/** @type {string} */ event, /** @type {any[]} */ ...rest) {
 			const [request, response] = rest;
 			const url = event === 'request' ? new URL(request.url, 'http://site') : null;
 			if (url?.pathname !== '/dev-login' || !timingSafeEqual(sha256(url.searchParams.get('k') ?? ''), sha256(key)))
 				return Reflect.apply(emit, this, [event, ...rest]);
 			// Lax, not the board's Strict: the link is opened from a chat or a terminal.
-			response.writeHead(303, { location: '/', 'cache-control': 'no-store', 'set-cookie': `${cookie}=${register(request.headers['user-agent'] ?? '')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400` });
+			response.writeHead(303, { location: '/', 'cache-control': 'no-store', 'set-cookie': `${cookie}=${register(stateDir, request.headers['user-agent'] ?? '')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400` });
 			response.end();
 			return true;
 		};
 		return server;
-	};
+	});
 }

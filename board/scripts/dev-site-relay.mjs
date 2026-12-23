@@ -9,7 +9,7 @@ import net from 'node:net';
 const [side, ...args] = process.argv.slice(2);
 
 /** Pass each connection on to `target`, both ways; either end going closes the other. */
-const relay = (target) =>
+const relay = (/** @type {{ path: string } | { host: string; port: number }} */ target) =>
 	net.createServer({ allowHalfOpen: true }, (from) => {
 		const to = net.connect({ ...target, allowHalfOpen: true });
 		from.on('error', () => to.destroy());
@@ -20,7 +20,7 @@ const relay = (target) =>
 if (side === 'outer') {
 	const [address, port, socket, portFile] = args;
 	const server = relay({ path: socket });
-	server.on('error', (error) => {
+	server.on('error', (/** @type {NodeJS.ErrnoException} */ error) => {
 		console.error(
 			error.code === 'EADDRINUSE'
 				? `dev-site: port ${port} is taken by another server; close it, or set LAT_DEV_SITE_PORT to a free port`
@@ -28,7 +28,7 @@ if (side === 'outer') {
 		);
 		process.exit(1);
 	});
-	server.listen(Number(port), address, () => writeFileSync(portFile, String(server.address().port)));
+	server.listen(Number(port), address, () => writeFileSync(portFile, String(/** @type {net.AddressInfo} */ (server.address()).port)));
 } else {
 	const [socket, port] = args;
 	relay({ host: '127.0.0.1', port: Number(port) }).listen(socket);
