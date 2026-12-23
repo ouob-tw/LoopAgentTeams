@@ -69,6 +69,16 @@ printf "%s\n" "$@"
         self.assertEqual(json.loads((self.root / 'job.md.route.json').read_text()),
                          [['gpt-6.3-astra', 'medium'], ['gpt-6.3-astra', 'high']])
 
+    def test_empty_brief_is_refused_before_anything_launches(self):
+        brief = self.root / 'empty.md'
+        brief.write_text('')
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'spawn', 'review', '--name', 'me',
+                                 '--tag', 'me-review', '--brief', str(brief)],
+                                env=self.env, text=True, capture_output=True, cwd=self.root)
+        self.assertEqual((result.returncode, result.stdout), (2, ''))
+        self.assertIn('empty.md is empty or not a file; write the task there before launching', result.stderr)
+        self.assertFalse(Path(str(brief) + '.route.json').exists())
+
     def test_selection(self):
         for options, expected in [
             ('qa', 'gpt-6.1-terra medium'),
@@ -116,7 +126,7 @@ printf "%s\n" "$@"
             ('review --model gpt-custom --skill-model gpt-6.2-sol', 'codex', 'gpt-custom', 'medium'),
         ]:
             brief = self.root / (model + '.md')
-            brief.touch()
+            brief.write_text('task\n')
             lines = self.cli('spawn', *options.split(), '--name', 'me', '--tag', 'me-job',
                              '--brief', str(brief))
             self.assertEqual(lines[1], tool)
@@ -131,7 +141,7 @@ printf "%s\n" "$@"
 
     def test_agy_gets_its_flag_only_when_host_guard_watches_it(self):
         brief = self.root / 'job.md'
-        brief.touch()
+        brief.write_text('task\n')
         launch = ['spawn', 'backend', '--vendor', 'agy', '--model', 'claude-opus-5-5',
                   '--name', 'me', '--tag', 'me-job', '--brief', str(brief)]
         head = ['1', 'antigravity', '--tag', 'me-job', '--go', '--name', 'me', '--model',
@@ -188,3 +198,67 @@ printf "%s\n" "$@"
                              ['r', 'old', '--go', '--name', 'me'])
         self.env['EVENT'] = '{}'
         self.cli('resume', 'old', '--name', 'me', code=2)
+
+    def quota(self, text):
+        fake = self.root / 'lat-quota'
+        fake.write_text('#!/bin/sh\n[ "$*" = --json ] || exit 2\nprintf "%s\\n" \'' + text + '\'\n')
+        fake.chmod(0o700)
+
+    def launch(self, *extra, tag='me-review'):
+        brief = self.root / 'job.md'
+        brief.write_text('Review')
+        return subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'spawn', 'review', '--name', 'me',
+                               '--tag', tag, '--brief', str(brief), *extra],
+                              env=self.env, text=True, capture_output=True, cwd=self.root)
+
+    def accounts(self, *left, **vendors):
+        return json.dumps(dict(stale=False, codex=dict(accounts=[
+            dict(windows=[dict(remainingPercent=x)]) if isinstance(x, int) else x for x in left]),
+            **{name: dict(accounts=[dict(windows=[dict(remainingPercent=x)])]) for name, x in vendors.items()}))
+
+    def test_launch_on_a_vendor_nearly_out_of_quota_is_refused_with_a_way_out_that_has_room(self):
+        low = dict(windows=[dict(remainingPercent=4), dict(remainingPercent=60)])
+        self.quota(self.accounts(low, 7, claude=88))
+        refused = self.launch()
+        self.assertEqual((refused.returncode, refused.stdout), (2, ''))
+        self.assertIn('codex has 7% of its quota left', refused.stderr)
+        self.assertIn('with --vendor claude (88% left there), or with --low-quota-ok', refused.stderr)
+        self.assertEqual(self.launch('--low-quota-ok').returncode, 0)
+        self.quota(self.accounts(0, claude=3))
+        refused = self.launch()
+        self.assertIn('Run the same command with --low-quota-ok', refused.stderr)
+        self.assertNotIn('--vendor', refused.stderr)
+
+    def test_the_account_in_use_decides_and_a_disabled_account_never_counts(self):
+        spare = dict(state='disabled', windows=[dict(remainingPercent=37)])
+        cooling = dict(state='cooling', windows=[dict(remainingPercent=100), dict(remainingPercent=0)])
+        self.quota(self.accounts(cooling, cooling, cooling, spare, claude=84))  # every usable account spent, one disabled
+        self.assertIn('codex has 0% of its quota left', self.launch().stderr)
+        self.quota(self.accounts(dict(current=True, windows=[dict(remainingPercent=5)]), 90))
+        self.assertIn('codex has 5% of its quota left', self.launch().stderr)
+        self.quota(self.accounts(dict(current=True, windows=[dict(remainingPercent=50)]), 0))
+        allowed = self.launch()
+        self.assertEqual((allowed.returncode, allowed.stderr), (0, ''))
+
+    def test_quota_never_blocks_when_an_account_has_room_or_the_reading_is_unusable(self):
+        self.quota(self.accounts(0, dict(unreadable=True, windows=[]), 34))
+        mixed = self.launch()
+        self.assertEqual(mixed.returncode, 0)
+        self.assertIn('Warning: 1 of 2 codex accounts are under 10%', mixed.stderr)
+        stale = json.dumps(dict(stale=True, codex=dict(accounts=[dict(windows=[dict(remainingPercent=0)])])))
+        for text in (stale, 'not json', '{}'):
+            with self.subTest(text=text[:30]):
+                self.quota(text)
+                self.assertEqual(self.launch().returncode, 0)
+
+    def test_only_codex_launches_check_quota(self):
+        self.quota(self.accounts(90, claude=0, agy=0))
+        fake = self.root / 'lat-quota'
+        fake.write_text(fake.read_text().replace('\n', '\ntouch "$HOME/asked"\n', 1))
+        for tag, extra in (('me-review', ('--vendor', 'claude')),
+                           ('me-job', ('--vendor', 'antigravity', '--model', 'gemini-test'))):
+            with self.subTest(extra[1]):
+                allowed = self.launch(*extra, tag=tag)
+                self.assertEqual(allowed.returncode, 0, allowed.stderr)
+                self.assertNotIn('quota', allowed.stderr)
+        self.assertFalse((self.root / 'asked').exists())

@@ -15,6 +15,29 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 
+QUOTA_FLOOR = 10  # percent left, checked for Codex launches only; launches at 4% and under 10% stopped mid-task (retro #258)
+
+
+def quota_left(tool):
+    """(percent left, accounts under the floor, accounts counted) as the board last read it, each
+    account by its tightest window. The account in use decides when lat-quota marks one; otherwise
+    the best account that is not disabled, since a proxy moves on from an exhausted one. None when
+    lat-quota is missing, stale or unreadable: never a refusal."""
+    try:
+        result = subprocess.run(['lat-quota', '--json'], capture_output=True, text=True, timeout=10)
+        data = json.loads(result.stdout)
+        accounts = data[tool]['accounts']
+        usable = [a for a in accounts if not a.get('unreadable') and a.get('windows')
+                  and a.get('state') != 'disabled']
+        left = [min(w['remainingPercent'] for w in a['windows'])
+                for a in [a for a in usable if a.get('current')] or usable]
+        if data.get('stale') or not left:
+            return None
+        return max(left), sum(x < QUOTA_FLOOR for x in left), len(left)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
 def resume(target, name):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', target):
         raise ValueError('Specify a stopped agent name or session ID')
@@ -63,6 +86,8 @@ def main():
     p.add_argument('--name', required=True)
     p.add_argument('--tag', required=True)
     p.add_argument('--brief', required=True, type=Path)
+    p.add_argument('--low-quota-ok', action='store_true',
+                   help='launch Codex although it is nearly out of quota')
     p = sub.add_parser('resume')
     p.add_argument('target')
     p.add_argument('--name', required=True)
@@ -77,8 +102,8 @@ def main():
             print(json.dumps(steps))
             return 0
         brief = a.brief.resolve(strict=True)
-        if not brief.is_file():
-            parser.error('Pass a task file with --brief')
+        if not brief.is_file() or not brief.stat().st_size:
+            parser.error(f'{brief} is empty or not a file; write the task there before launching')
         skill = Path(__file__).resolve().parents[1]
         lat = skill.parent / 'lat/scripts'
         if (lat / 'lat_dispatch.py').is_file():
@@ -88,6 +113,16 @@ def main():
         Path(str(brief) + '.route.json').write_text(json.dumps(steps) + '\n')
         model, level = steps[0]
         tool = client(model, a.vendor)
+        quota = quota_left(tool) if tool == 'codex' and not a.low_quota_ok else None
+        if quota and quota[0] < QUOTA_FLOOR:
+            there = quota_left('claude')
+            switch = (f'with --vendor claude ({there[0]:g}% left there), or '
+                      if there and there[0] >= QUOTA_FLOOR else '')
+            raise ValueError(f'{tool} has {quota[0]:g}% of its quota left (lat-quota), too little to finish '
+                             f'a task. Run the same command {switch}with --low-quota-ok for a short task')
+        if quota and quota[1]:
+            print(f'Warning: {quota[1]} of {quota[2]} {tool} accounts are under {QUOTA_FLOOR}% (lat-quota); '
+                  'this launch counts on the provider moving to another account.', file=sys.stderr)
         flags = ['--effort', level] if tool != 'codex' else ['-c', f'model_reasoning_effort="{level}"']
         permission = [PERMISSION[tool]]
         if tool == 'antigravity' and not guard.agy_guarded():

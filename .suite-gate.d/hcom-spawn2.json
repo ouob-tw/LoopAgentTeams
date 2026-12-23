@@ -13,6 +13,7 @@
         "skills/local/hcom-spawn/tests/test_mass_resume.py",
         "skills/local/hcom-spawn/tests/test_reap.py",
         "skills/local/hcom-spawn/tests/test_screen.py",
+        "skills/local/hcom-spawn/tests/test_send.py",
         "skills/local/hcom-spawn/tests/test_spawn.py",
         "skills/local/hcom-spawn/tests/test_spawn_guard.py",
         "skills/local/hcom-spawn/tests/test_spawn_watch.py"
