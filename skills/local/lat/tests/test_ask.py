@@ -43,7 +43,7 @@ class Questions(unittest.TestCase):
         real_run = subprocess.run
 
         def guarded_run(command, **kwargs):
-            if Path(command[0]).name in ('codex', 'claude', 'agy'):
+            if 'lat_ask_voter.py' in str(command[1:2]) or Path(command[0]).name in ('codex', 'claude', 'agy'):
                 raise AssertionError('Advisor calls must use fake voters')
             return real_run(command, **kwargs)
 
@@ -96,7 +96,11 @@ class Questions(unittest.TestCase):
         lock = threading.Lock()
 
         def run(command, **kwargs):
-            if command[0] == sys.executable:
+            if Path(command[1]).name == 'lat_ask_voter.py':
+                self.assertEqual(command[2], '120')
+                command = command[4:]
+            else:
+                self.assertEqual(command[0], sys.executable)
                 self.assertEqual(len(command), 4)
                 self.assertEqual(Path(command[1]).name, 'spawn.py')
                 self.assertEqual(command[2], 'plan')
