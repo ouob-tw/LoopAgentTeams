@@ -916,6 +916,16 @@ class AdvisorSettlement(Routing):
         self.answered('OLD-1', 'merge dev', 'B 不要合併', '2026-11-01T00:00:00', offer=False)
         self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
 
+    def test_an_older_unanswered_question_does_not_block_a_newer_yes(self):
+        head = self.unset_merge()
+        self.advisors('human')
+        for _ in ('D1', 'D2'):
+            self.ask(f'merge dev {head}', '--confirm-option', 'A')
+        self.answer('D2', 'A 照樣合併')
+        self.merge_do(head, 'D2')
+        self.ask(f'merge dev {head}', '--confirm-option', 'A')  # asked after that yes
+        self.assertIn('D3 on this is still', self.merge_do(head, 'D2', fail=True))
+
     def same_second(self, *keys):
         """Give these answers one and the same second, as a fast machine can."""
         for key in keys:

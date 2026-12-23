@@ -204,6 +204,20 @@ class HotfixQuestion(ReleaseCase):
     """The question the user reads: asked through the public `ask`, answered in chat."""
     run_cli, cli, answer = routing.Routing.run_cli, routing.Routing.cli, routing.Routing.answer
 
+    def test_an_older_unanswered_question_does_not_block_the_newer_yes_on_a_push(self):
+        head = self.commit('feature (#1)')
+        self.preview(head)
+        ask = ('ask', '--client', 'claude', '--category', 'other', '--subject', 'publish',
+               '--action', f'push main {head}', '--confirm-option', 'A')
+        card = '## 要上線嗎？\n新功能。\n\n- A. 上線\n- B. 不要\n\n➡️ A：已驗過。'
+        for _ in ('D1', 'D2'):
+            printed = self.run_cli(*ask, stdin=card).stderr
+            command = shlex.split(re.search(r'`(uv run [^`]+)`', printed)[1])[5:]
+            self.cli(*(re.sub(r'^(\d+)=<中文>$', r'\1=這是新版本', word) for word in command), stdin=card)
+        self.answer('D2', 'A. 上線')
+        self.push_do(head, '--question', 'D2')
+        self.assertEqual(self.remote_main(), head)
+
     def test_the_card_says_hotfix_and_the_commit_and_its_yes_releases_it(self):
         head = self.hotfix()
         self.ready_merge(passed=None)

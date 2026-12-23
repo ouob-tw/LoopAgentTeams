@@ -1893,17 +1893,20 @@ def answer_time(stamp, said_no):
 
 
 def recorded_order(decisions):
-    """{question ID: its place in the panel journal beside `decisions`}. Answer headings carry whole
-    seconds; the journal's lines are in the order the answers were recorded."""
+    """{(entry, question ID): its place in the panel journal beside `decisions`}, where entry is
+    `upsert_question` (asked) or `recorded_question` (answered). Answer headings carry whole seconds;
+    the journal's lines are in the order things happened."""
     places = {}
     try:
         with open(decisions.parent / 'panel-journal.jsonl', encoding='utf-8') as journal:
             for number, line in enumerate(journal):
-                if '"recorded_question"' not in line:
+                if '_question"' not in line:
                     continue
                 try:
-                    places[json.loads(line)['recorded_question']] = number
-                except (ValueError, KeyError, TypeError):
+                    found = json.loads(line)
+                    places.update({(entry, found[entry]): number
+                                   for entry in ('upsert_question', 'recorded_question') if entry in found})
+                except (ValueError, TypeError):
                     continue
     except (OSError, UnicodeDecodeError):
         return {}
@@ -1919,10 +1922,20 @@ def answered_later(yes, no):
     return yes[1] == no[1] and None not in (yes[2], no[2]) and yes[2] > no[2]
 
 
+def asked_time(header):
+    """When the question was last put to the user; one that does not say counts as after every yes."""
+    try:
+        times = [datetime.fromisoformat(found) for found in
+                 re.findall(r'^- (?:asked|reopened)-at: (\S+)$', header, re.M)]
+        return max(times)
+    except (TypeError, ValueError):
+        return datetime.max.replace(tzinfo=timezone.utc)
+
+
 def user_objection(decisions, top, action, branch, commit):
     """The question that keeps this action with the user, or None. A no, or a question still
     pending, holds the commit it asked about and every later commit containing it, until the user
-    says yes to a commit that contains it. A record without a stored yes option holds only its own
+    says yes, after that no or after that question was asked, to a commit that contains it. A record without a stored yes option holds only its own
     commit, and only when pending or plainly refusing. One about a commit this repository does not
     have holds nothing."""
     def tree(version):
@@ -1973,7 +1986,9 @@ def user_objection(decisions, top, action, branch, commit):
                 said_no = True
             else:
                 continue
-            when = answer_time(stamp, said_no), folder.resolve(), places.get(path.stem)
+            entry = 'upsert_question' if said_no is None else 'recorded_question'
+            when = (asked_time(header) if said_no is None else answer_time(stamp, said_no),
+                    folder.resolve(), places.get((entry, path.stem)))
             if said_no is False:
                 yeses.append((when, asked))
             else:
@@ -1981,10 +1996,9 @@ def user_objection(decisions, top, action, branch, commit):
                 if holds:
                     held.append((when, path.stem, asked, said_no))
     for when, stem, asked, said_no in held:
-        if said_no is None:
-            return f'{stem} on this is still the user\'s to answer'
         if not any(answered_later(later, when) and contains(yes, asked) for later, yes in yeses):
-            return f'the user did not say yes on {stem}'
+            return (f'{stem} on this is still the user\'s to answer' if said_no is None
+                    else f'the user did not say yes on {stem}')
     return None
 
 

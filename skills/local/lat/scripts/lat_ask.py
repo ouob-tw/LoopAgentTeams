@@ -590,6 +590,8 @@ def reopen(workspace, sid, key, number, asked=None):
         # A sweep finishes the publication when this process stops before the card is on the panel.
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: publishing',
                          text, count=1, flags=re.M)
+        # A yes given before this reopening no longer releases the question (lat_preauth.user_objection).
+        updated = updated.replace('\n- question: ', f'\n- reopened-at: {grants.now().isoformat()}\n- question: ', 1)
         if asked:  # The user is asked only now. A failed delivery keeps the time of the reply that asked.
             updated = re.sub(r'^- asked-at: .*', f'- asked-at: {asked.isoformat()}', updated, count=1, flags=re.M)
         replace(path, updated)
