@@ -52,7 +52,10 @@ def end_all(pid):
 
 def main(seconds, lifeline, *command):
     end, lifeline = time.monotonic() + float(seconds), int(lifeline)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(TIMED_OUT))
+    # Only noted, so that it cannot interrupt the start of the program or end_all.
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # Ignored by a caller, it would leave no exit code to read.
     if sys.platform == 'linux':
         ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     if select.select([lifeline], [], [], 0)[0]:
@@ -63,7 +66,7 @@ def main(seconds, lifeline, *command):
         return NOT_FOUND
     try:
         while not ended(program.pid):
-            if time.monotonic() >= end or select.select([lifeline], [], [], 0.05)[0]:
+            if stop or time.monotonic() >= end or select.select([lifeline], [], [], 0.05)[0]:
                 return TIMED_OUT
         code = os.waitid(os.P_PID, program.pid, os.WEXITED | os.WNOWAIT)
         return code.si_status if code.si_code == os.CLD_EXITED else 128 + code.si_status

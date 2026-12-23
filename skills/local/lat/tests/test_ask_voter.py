@@ -13,6 +13,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import lat_ask_votes as votes
+from lat_ask_voter import guarded
 
 TOOLS = ('codex', 'claude', 'agy')
 # Like the codex command: a wrapper whose child does the work. The second child leaves the wrapper's
@@ -101,6 +102,24 @@ class VotersEnd(unittest.TestCase):
                 before = time.monotonic()
                 self.assertEqual(self.vote(['codex'], end, 40), [expected])
                 self.assertLess(time.monotonic() - before, 30)
+
+    def guard(self, end, **options):
+        return subprocess.Popen(guarded(['codex'], 40, self.lifeline), env=dict(os.environ, FAKE_END=end),
+                                pass_fds=[self.lifeline], stdout=subprocess.DEVNULL, start_new_session=True, **options)
+
+    def test_a_caller_that_ignores_sigchld_does_not_break_the_guard(self):
+        guard = self.guard('fail', preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+        self.assertEqual(guard.wait(30), 3)
+        self.assertEqual([len(self.started()), *filter(alive, self.started())], [2])
+
+    def test_a_guard_told_to_stop_still_ends_everything(self):
+        guard = self.guard('hang')
+        self.assertTrue(until((self.pids / 'codex.ready').exists))
+        # Again and again, so that some arrive while it is ending the processes.
+        while guard.poll() is None:
+            guard.terminate()
+            time.sleep(0.001)
+        self.assertEqual([len(self.started()), *filter(alive, self.started())], [2])
 
     def test_a_missing_program_is_a_failed_vote(self):
         with patch.dict(os.environ, PATH='/nonexistent'):
