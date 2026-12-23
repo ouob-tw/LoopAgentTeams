@@ -20,6 +20,7 @@ sys.path.insert(0, str(SKILL / 'scripts'))
 sys.path.insert(0, str(SKILL / 'herdr-panel'))
 import questions
 import lat_ask as ask
+import lat_ask_votes as ask_votes
 
 
 class Questions(unittest.TestCase):
@@ -95,8 +96,11 @@ class Questions(unittest.TestCase):
         replies = {tool: iter(by_tool.get(tool, choices)) for tool in ('codex', 'claude', 'agy')}
         attempt = Counter()
         lock = threading.Lock()
+        previous = subprocess.run
 
         def run(command, **kwargs):
+            if command[0] == 'git':  # spending limits find the project folder
+                return previous(command, **kwargs)
             if Path(command[1]).name == 'lat_ask_voter.py':
                 self.assertEqual(command[2], '120')
                 command = command[4:]
@@ -614,7 +618,7 @@ class Questions(unittest.TestCase):
 
     def test_no_majority_or_one_mandatory_item_still_asks_the_user(self):
         for category, flags in self.on_behalf().items():
-            for item in ('spend', 'delete-user-data', 'account-quota', 'launch-experience'):
+            for item in ('spend', 'delete-user-data', 'launch-experience'):
                 with self.subTest(category=category, declared=item):
                     calls = self.votes('A')
                     self.assertIn('DECIDE:', self.cli('ask', '--subject', item, '--category', category, *flags,
@@ -661,7 +665,7 @@ class Questions(unittest.TestCase):
         self.assertNotIn('cite existing authority', prompt)
         self.assertIn('later steps have their own check and are not launch-experience', prompt)
         items = json.loads(re.search(r'The mandatory items are (\[.*?\])\.', prompt)[1])
-        self.assertEqual(items, ['spend', 'delete-user-data', 'account-quota', 'launch-experience'])
+        self.assertEqual(items, ['spend', 'delete-user-data', 'launch-experience'])
 
     def test_sensitive_consensus_skips_the_vote(self):
         flags = self.on_behalf()['spec-confirmation']
@@ -954,7 +958,7 @@ class Questions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '--subject.*spend.*delete-user-data.*custom'):
                 self.cli('ask', '--category', 'technical', *flags)
         self.assertFalse(self.decisions.exists())
-        for subject in ('spend', 'account-quota', 'launch-experience', 'custom'):
+        for subject in ('spend', 'launch-experience', 'custom'):
             self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical'))
         self.assertFalse(calls)
         self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
@@ -987,7 +991,7 @@ class Questions(unittest.TestCase):
 
     def test_a_ballot_still_broken_after_its_retry_that_names_a_held_item_asks_the_user(self):
         ok = dict(vote='A', reason='fine', must_ask='none')
-        for item in ('spend', 'account-quota', 'delete-user-data'):
+        for item in ('spend', 'delete-user-data'):
             named = f'{{"vote": "A", "must_ask": "{item}", oops}}'.encode()
             with self.subTest(item):
                 self.votes('A', agy=[named, named])

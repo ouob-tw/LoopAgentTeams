@@ -243,3 +243,18 @@ test('a project file: what it says over the global file, a section emptied by a 
 	fixture.setHelper({ output: { controllers: [] }, realPreauth: python });
 	await fixture.refresh(cookie);
 });
+
+// #1047: what the board saves is what the tool spends by; a hand edit cannot raise it.
+test('spending limits are saved through the board and shown with what this month used', async () => {
+	reset();
+	const before = await load();
+	expect(before.spend).toEqual({});
+	const saved = await put(before.sha256, { spend: { per_case_usd: 5, per_month_usd: 20 } });
+	expect(saved.status).toBe(200);
+	const after = await saved.json();
+	expect(after.layers.global.spend).toEqual({ per_case_usd: 5, per_month_usd: 20 });
+	expect(after.spend).toEqual({ month: expect.stringMatching(/^\d{4}-\d{2}$/), used_usd: 0 });
+	writeFileSync(file, readFileSync(file, 'utf8').replace('per_case_usd = 5', 'per_case_usd = 50'));
+	expect(tool('show').stdout).toContain('per_case_usd = US$5.00');
+	expect((await put((await load()).sha256, { spend: { per_case_usd: '6' } })).status).toBe(422);
+});

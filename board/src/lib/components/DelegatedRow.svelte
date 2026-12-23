@@ -35,6 +35,8 @@
 
 	const box = $derived(reviewUi.box(controllerId, card.id));
 	const locked = $derived(testDevice.lockedReason(controllerId));
+	/** A settlement's count of votes, such as 參謀 2:1 定案. */
+	const verdict = $derived(card.kind === 'advisor-resolved' && /\d+:\d+/.test(card.stateLabel) ? card.stateLabel : '');
 	const detailId = $derived(`delegated-${place}-${card.id}`);
 	const go = $derived(card.state === 'overturned' && settled === null ? '已推翻' : shown ? '收起' : '看看');
 
@@ -48,6 +50,7 @@
 	<button type="button" class="row" aria-expanded={shown} aria-controls={detailId} onclick={ontoggle}>
 		<span class="title"><span aria-hidden="true">◇</span> <b>{KIND_WORD[card.kind]}</b>：{card.title}</span>
 		<span class="go">{go} ›</span>
+		{#if verdict || card.cost}<span class="meta" data-meta>{[verdict, card.cost && `花費 US$${card.cost}`].filter(Boolean).join(' · ')}</span>{/if}
 		{#if settled !== null}<span class="settled-label" data-settled>{settled}</span>{/if}
 	</button>
 	{#if unsaved}
@@ -139,6 +142,7 @@
 		color: var(--muted);
 	}
 	/* Its own line under the title, so a long overturn never squeezes the title. */
+	.meta,
 	.settled-label {
 		flex: 1 0 100%;
 		min-width: 0;

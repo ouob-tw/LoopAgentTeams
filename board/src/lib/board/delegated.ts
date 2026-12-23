@@ -34,6 +34,8 @@ export interface DelegatedCard {
 	checks: string[];
 	/** A prototype decision's `- sample:`. */
 	sample: string | null;
+	/** The new charge booked or asked for, in US dollars as the record writes it (#1047). */
+	cost?: string;
 	/** `overturned` once the controller recorded the user's 推翻. */
 	state: 'open' | 'overturned';
 	stateLabel: string;
@@ -80,6 +82,7 @@ export function cardsFrom(value: unknown): DelegatedCard[] {
 				revertTo: textOrNull(given.revert_to),
 				checks: (Array.isArray(given.checks) ? given.checks : []).filter((line): line is string => typeof line === 'string' && line.trim() !== ''),
 				sample: textOrNull(given.sample),
+				...(textOrNull(given.cost) ? { cost: textOrNull(given.cost)! } : {}),
 				state: given.state === 'overturned' ? 'overturned' : 'open',
 				stateLabel: typeof given.state_label === 'string' ? given.state_label : '',
 				seen: false,
@@ -121,7 +124,7 @@ export const reviewCardsOf = (controller: { unattended: UnattendedView }): Deleg
 export const unseenReviewCards = (controller: { unattended: UnattendedView }): number => reviewCardsOf(controller).filter((card) => !card.seen).length;
 
 /** How many settlements the user has not opened yet. */
-export const unseenSettlements = (controller: { unattended: UnattendedView }): number => settlementsOf(controller).filter((card) => !card.seen).length;
+export const unseenSettlements = (controller: { unattended: UnattendedView }): number => settlementsOf(controller).filter((card) => !card.seen && card.state === 'open').length;
 
 /** How many of its cards the user has not opened yet: the roster's 代決 N. */
 export const unseenCount = (controller: { unattended: UnattendedView }): number => delegatedOf(controller).filter((card) => !card.seen).length;
@@ -151,6 +154,7 @@ export function detailRows(card: DelegatedCard): DetailRow[] {
 	const rows: DetailRow[] = [];
 	if (card.question) rows.push({ label: '原本要問', text: card.question });
 	if (card.decision) rows.push({ label: '參謀決定', text: card.decision });
+	if (card.cost) rows.push({ label: '花費', text: `US$${card.cost}` });
 	if (card.opinions.length) rows.push({ label: card.kind === 'advisor-resolved' ? '各參謀理由' : '兩位參謀', lines: card.opinions.map(opinionLine) });
 	if (card.revertTo) rows.push({ label: '可以改成', text: card.revertTo });
 	if (card.checks.length) rows.push({ label: '驗收對照', lines: card.checks });

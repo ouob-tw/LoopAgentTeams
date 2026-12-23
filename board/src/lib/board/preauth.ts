@@ -11,6 +11,16 @@ export const PREAUTH_ACTIONS = [
 	{ name: 'appearance', label: '外觀修改', branches: false, target: false }
 ] as const;
 
+/** The limits on new charges (#1047), in US dollars. */
+export const SPEND_FIELDS = [
+	{ key: 'per_case_usd', label: '單次' },
+	{ key: 'per_month_usd', label: '每月' }
+] as const;
+export type SpendKey = (typeof SPEND_FIELDS)[number]['key'];
+/** What the user agreed to (D173), offered while the global file has no limit; only a press writes it. */
+export const SPEND_SUGGESTED: Record<SpendKey, number> = { per_case_usd: 5, per_month_usd: 20 };
+export const usd = (amount: number) => `US$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
+
 export const ALLOW_CHOICES = [
 	{ value: 'allow', label: '允許', mark: '✓' },
 	{ value: 'ask', label: '要問', mark: '?' },
@@ -29,6 +39,8 @@ export interface PreauthLayer {
 	problems: string[];
 	actions: Record<string, { allow?: boolean; branches?: string[]; target?: string }>;
 	advisor: { may_settle?: string[]; must_ask?: string[] };
+	/** The limits in effect from this file; absent from an older helper, an unset one left out. */
+	spend?: Partial<Record<SpendKey, number>>;
 }
 
 /** One value in effect and the layer it comes from. */
@@ -44,6 +56,8 @@ export interface PreauthSettings {
 	layers: { global: PreauthLayer; project?: PreauthLayer };
 	problems: string[];
 	effective: { actions: Record<string, Record<string, PreauthOrigin>>; advisor: Record<string, PreauthOrigin> };
+	/** This Asia/Taipei month's booked charges; `used_usd` is null when the record cannot be read. */
+	spend?: { month: string; used_usd: number | null };
 	/** The project file has an [advisor] section, which is not in effect. */
 	project_advisor: boolean;
 }
@@ -53,12 +67,16 @@ export interface PreauthForm {
 	target: string;
 	may_settle: string[];
 	must_ask: string[];
+	/** As typed; empty is unset. */
+	spend: Record<SpendKey, string>;
 }
 
 /** What a save sends: only changed keys, where null deletes the key. */
 export interface PreauthChanges {
 	actions?: Record<string, { allow?: boolean | null; branches?: string[] | null; target?: string | null }>;
 	advisor?: { may_settle?: string[] | null; must_ask?: string[] | null };
+	/** A string is what was typed and is no amount: the helper refuses it and says so. */
+	spend?: Partial<Record<SpendKey, number | string | null>>;
 }
 
 export function formFrom(layer: PreauthLayer): PreauthForm {
@@ -69,7 +87,8 @@ export function formFrom(layer: PreauthLayer): PreauthForm {
 		),
 		target: layer.actions['deploy-test']?.target ?? '',
 		may_settle: [...(layer.advisor.may_settle ?? [])],
-		must_ask: [...(layer.advisor.must_ask ?? [])]
+		must_ask: [...(layer.advisor.must_ask ?? [])],
+		spend: Object.fromEntries(SPEND_FIELDS.map(({ key }) => [key, String(layer.spend?.[key] ?? '')])) as Record<SpendKey, string>
 	};
 }
 
@@ -100,6 +119,13 @@ export function changesFrom(layer: PreauthLayer, form: PreauthForm, scope: Preau
 			const list = changedList(layer.advisor[key], form[key]);
 			if (list !== undefined) (changes.advisor ??= {})[key] = list;
 		}
+	}
+	for (const { key } of SPEND_FIELDS) {
+		const text = form.spend[key].trim();
+		const saved = layer.spend?.[key];
+		const amount = Number(text);
+		if (text === '' ? saved === undefined : amount === saved) continue;
+		(changes.spend ??= {})[key] = text === '' ? null : Number.isFinite(amount) ? amount : text;
 	}
 	return changes;
 }
@@ -142,6 +168,7 @@ export function revertedForm(saved: PreauthForm, sent: PreauthForm, now: Preauth
 		if (!same(sent.actions[name].branches, now.actions[name].branches)) form.actions[name].branches = now.actions[name].branches;
 	}
 	if (sent.target !== now.target) form.target = now.target;
+	for (const { key } of SPEND_FIELDS) if (sent.spend[key] !== now.spend[key]) form.spend[key] = now.spend[key];
 	form.may_settle = revertedList(saved.may_settle, sent.may_settle, now.may_settle);
 	form.must_ask = revertedList(saved.must_ask, sent.must_ask, now.must_ask);
 	return form;

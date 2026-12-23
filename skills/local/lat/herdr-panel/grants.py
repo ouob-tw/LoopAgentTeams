@@ -148,13 +148,18 @@ def settled_item(key, data, text, title, since):
     carries no grant, so the round is told by when it was asked."""
     asked_at = parse(data['asked-at']) if re.match(r'\d{4}-', data.get('asked-at', '')) else None
     began = parse(since) if since else None
-    if data.get('status') != 'advisor-resolved' or 'choice' not in data or (began and asked_at and asked_at < began):
+    overturned = 'overturned-at' in data
+    if ((data.get('status') != 'advisor-resolved' and not overturned) or 'choice' not in data
+            or (began and asked_at and asked_at < began)):
         return None
     opinions = ballot_opinions(text, data['choice']) or legacy_opinions(text, data['choice'])
     decision = data['choice'].strip()
     return dict(id=key, title=title, question=data.get('question'), decision=decision, kind='advisor-resolved',
-                grant_version=0, opinions=opinions, checks=[], sample=None, revert_to=None, state='open',
-                state_label=data.get('settled-by', '照這樣做了'), answered_at=None, answer=None)
+                grant_version=0, opinions=opinions, checks=[], sample=None, revert_to=None,
+                state='overturned' if overturned else 'open', cost=data.get('cost-usd'),
+                state_label=data.get('settled-by', '照這樣做了'),
+                answered_at=data.get('overturned-at'),
+                answer=(re.findall(r'^- 答覆：(.+)', text, re.M) or [None])[-1])
 
 
 def review(workspace, sid, number, versions, path, since=None):
@@ -169,7 +174,7 @@ def review(workspace, sid, number, versions, path, since=None):
     kinds = {word: kind for _, kind, word in grants.SCOPES.values()}
     for key, data in sorted(lat_ask.records(workspace, sid)):
         match = re.fullmatch(fr'r{number} v(\d+)', data.get('grant', ''))
-        if not match and data.get('status') != 'advisor-resolved':
+        if not match and data.get('status') != 'advisor-resolved' and 'overturned-at' not in data:
             continue
         text = lat_ask.decision(workspace, key).read_text()
         heading = re.match(r'^# (.+)', text)
@@ -183,6 +188,7 @@ def review(workspace, sid, number, versions, path, since=None):
         dates = re.findall(r'^## 答覆（r\d+，[^，]+，(.+)）$', text, re.M)
         answered_at = dates[-1] if dates and answer else None
         kind = kinds.get(data.get('advisor', '').removeprefix('proxy '))
+        cost = data.get('cost-usd')
         if kind:
             decision = data.get('decision') or data.get('choice')
             opinions = [dict(who=who, stance=stance, text=why) for who, stance, why in
@@ -190,7 +196,7 @@ def review(workspace, sid, number, versions, path, since=None):
             state, label = ('overturned', '已由你推翻') if answer else ('open', '照這樣做了')
             ballots = ballot_opinions(text, data.get('choice', ''))
             items.append(dict(id=key, title=title, ballots=ballots, question=data.get('question'), decision=decision, did=decision,
-                              kind=kind, grant_version=int(match[1]), opinions=opinions,
+                              kind=kind, grant_version=int(match[1]), opinions=opinions, cost=cost,
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
                               revert_to=data.get('revert'), state=state, answered_at=answered_at,
                               state_label=f'{label}（{answered_at}）' if answered_at else label,

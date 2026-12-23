@@ -1,6 +1,6 @@
 """LAT questions. The panel owns answers, including answers after an override."""
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 import fcntl
 import hashlib
 import json
@@ -485,7 +485,11 @@ def ballots(votes, choice):
                      for (tool, model, vote, reason), stance in zip(votes, stances)]
 
 
-def show_settlement(workspace, sid, key, card, choice, votes):
+def title_of(card):
+    return parse(card)[0]
+
+
+def show_settlement(workspace, sid, key, card, choice, votes, cost=None):
     """List the settlement among the controller's answered questions on the board.
 
     It goes to the panel's archive, which holds only settled sections. A reopened question is
@@ -497,8 +501,9 @@ def show_settlement(workspace, sid, key, card, choice, votes):
     label = options[choice].removesuffix('（建議）').rstrip()
     panel = shared(workspace) / 'questions' / f'{panel_name(sid)}.md'
     archive = panel.with_name(f'{panel.stem}-archive.md')
+    spent = f'花費 {cost}。' if cost else ''
     section = (f'## {title}\n{key} · r1 · 已記錄 · {grants.now().isoformat(timespec="seconds")}\n\n'
-               f'**{verdict}**，不是你的答覆。要推翻就告訴主控 {key} 改成什麼。\n\n{reasons}\n\n{body}\n\n'
+               f'**{verdict}**，{spent}不是你的答覆。要推翻就告訴主控 {key} 改成什麼。\n\n{reasons}\n\n{body}\n\n'
                f'答覆：\n\n{verdict}：{choice}. {label}\n\n- [x] 送出\n')
     # The panel moves its own sections to the archive under the panel's lock.
     with locked(panel):
@@ -592,6 +597,8 @@ def reopen(workspace, sid, key, number, asked=None):
                          text, count=1, flags=re.M)
         # A yes given before this reopening no longer releases the question (lat_preauth.user_objection).
         updated = updated.replace('\n- question: ', f'\n- reopened-at: {grants.now().isoformat()}\n- question: ', 1)
+        if asked and 'settled-by' in data:  # `ask --reopen`: the user overruled the settlement.
+            updated = updated.replace('\n- question: ', f'\n- overturned-at: {asked.isoformat()}\n- question: ', 1)
         if asked:  # The user is asked only now. A failed delivery keeps the time of the reply that asked.
             updated = re.sub(r'^- asked-at: .*', f'- asked-at: {asked.isoformat()}', updated, count=1, flags=re.M)
         replace(path, updated)
@@ -600,20 +607,33 @@ def reopen(workspace, sid, key, number, asked=None):
     set_advisor(path, 'publishing', 'needs-human')
 
 
+def broken_settings():
+    """Whether the global file cannot be parsed, so the user's own `must_ask` list is unknown."""
+    import lat_preauth
+    path = lat_preauth.global_path()
+    return path.exists() and not lat_preauth.parses(path.read_text(errors='replace'))
+
+
 def subjects():
     import tomllib
     config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lat/preauth.toml'
     try:
         rules = tomllib.loads(config.read_text()).get('advisor', {}).get('must_ask', [])
-    except FileNotFoundError:
-        rules = []
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        rules = []  # A file that cannot be read sends every question to the user (submit).
     if not isinstance(rules, list) or not all(isinstance(rule, str) and line(rule) != 'none' for rule in rules):
         raise ValueError('Repair global advisor.must_ask before requesting votes')
     return list(dict.fromkeys(['spend', 'delete-user-data', 'account-quota', 'publish', 'launch-experience',
                                *rules]))
 
 
-def keyword_backstop(category, card, rules):
+# A new subscription, plan or payment method is the user's whatever the amount (#1047).
+NEW_PAYMENT = (r'訂閱|信用卡|綁卡|付款方式|綁定付款|升級[^。？?\n]{0,12}(?:方案|版)|月費|年費|續約|自動扣款|'
+               r'\bsubscri|\bpayment method|\bupgrade\b|\brecurring\b')
+
+
+def keyword_backstop(category, card, rules, money=True):
+    """`money`: False for a declared new cost, which the limits and the advisors judge."""
     text = unicodedata.normalize('NFKC', f'{category}\n{card}').casefold()
     if any(unicodedata.normalize('NFKC', rule).casefold() in text for rule in [*rules, 'must-ask']):
         return True
@@ -623,8 +643,10 @@ def keyword_backstop(category, card, rules):
                       ' ', text, flags=re.ASCII)
     # Buyer labels describe the sender, not a purchase. Keep 購買 and other payment verbs.
     spending = re.sub(r'(?<![購添加])買家(?:名稱|姓名|暱稱|頭像|訊息|留言|評價|id)', ' ', spending)
+    # Quota already paid for is not a new charge.
+    spending = re.sub(r'已(?:經)?付費', ' ', spending)
     # Amounts and recurring charges can imply spending without a purchase verb.
-    if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|加值|訂閱|收費|月費|年費|續約|計費|'
+    if money and re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|加值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
                  r'\d\s*(?:元(?!件|素)|塊錢|美元|台幣|美金|dollars?\b|usd\b|twd\b)|'
                  r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|fees?|charged|recurring charges?)\b',
@@ -677,7 +699,7 @@ def keyword_backstop(category, card, rules):
     return False
 
 
-def mislabelled(category, card, action):
+def mislabelled(category, card, action, subject='none'):
     """Whether the title or an option asks for a release, a payment method or an account switch,
     whatever subject the card declares. A Spec or ticket confirmation approves work, not the act."""
     if category in ('spec-confirmation', 'ticket-confirmation'):
@@ -685,8 +707,12 @@ def mislabelled(category, card, action):
     title, selectable, *_ = regions(card)
     single, multi = found(selectable)
     asked = '\n'.join([title, *(label for _, label in single), *multi])
-    # Nothing checks a payment method or an account switch later. An action question has its own check.
-    if re.search(r'信用卡|綁卡|升級[^。？?\n]{0,12}方案|切換[^。？?\n]{0,8}帳號(?!按鈕|頁|畫面|選單)', asked):
+    # Nothing checks a payment method later. An action question has its own check.
+    if re.search(r'信用卡|綁卡|升級[^。？?\n]{0,12}方案', asked) or (
+            subject == 'spend' and re.search(NEW_PAYMENT, asked, re.I)):
+        return True
+    # A switch between the user's accounts must say so in its subject, so the advisors judge it as one.
+    if subject != 'account-quota' and re.search(r'切換[^。？?\n]{0,8}帳號(?!按鈕|頁|畫面|選單)', asked):
         return True
     return not action and bool(re.search(
         r'急修上線|hotfix release|(?:推|併|合併)[^。？?\n]{0,8}\bmain\b|(?:部署|上)[^。？?\n]{0,4}正式站|'
@@ -962,24 +988,66 @@ def issue_order(order, ticket):
     return len(parts) == 2 and all(part.strip() for part in parts)
 
 
-def route(args, card, order, consensus, rules, advisable):
-    """`advisable` is false for an action question only the user may answer."""
-    from lat_ask_votes import OPEN
+def route(args, card, order, consensus, rules, advisable, cost=None):
+    """`advisable` is false for an action question only the user may answer; `cost` is a declared
+    new charge already within the limits."""
+    from lat_ask_votes import OPEN, SETTLEABLE
     evidence = card
     if args.category == 'ticket-confirmation':
         evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])])
     elif args.category == 'spec-confirmation':
         evidence = card + '\n' + consensus
-    if (args.subject[0] not in ('none', *OPEN) or keyword_backstop(args.category, evidence, rules)
-            or mislabelled(args.category, card, args.action)):
+    subject = args.subject[0]
+    settleable = ('none', *OPEN, *SETTLEABLE, *(['spend'] if cost else []))
+    if cost:
+        rules = [rule for rule in rules if rule != 'spend']
+    if (subject not in settleable or keyword_backstop(args.category, evidence, rules, money=not cost)
+            or mislabelled(args.category, card, args.action, subject)):
         return 'must-ask-user'
-    if not advisable or args.category in ('help', 'preauth-ask', 'account-quota', 'user-account'):
+    if not advisable or args.category in ('help', 'preauth-ask', 'user-account'):
         return 'ask-user'
     return 'advisors'
 
 
+# How far back, and how many, of the user's replies an action question carries to the advisors.
+ANSWER_DAYS, ANSWER_LIMIT = 7, 10
+
+
+def recent_user_answers(workspace):
+    """The user's own recent replies to questions without an action, verbatim, newest first: a
+    「不」there covers the action too, and only the advisors can tell whether it is the same matter."""
+    import lat_preauth
+    found, since = [], grants.now() - timedelta(days=ANSWER_DAYS)
+    for path in (shared(workspace) / 'decisions').glob('*.md'):
+        text = path.read_text()
+        data = fields(text)
+        if data.get('status') not in lat_preauth.HUMAN_ANSWERED or 'action' in data:
+            continue
+        replies = []
+        for heading in lat_preauth.ANSWER_HEADINGS:
+            for section in lat_preauth.sections(text, heading):
+                said = [line.removeprefix('- 答覆：') for line in section if line.startswith('- 答覆：')]
+                replies += said
+        asked = lat_preauth.parse_time(data.get('asked-at', ''))
+        if replies and asked and asked >= since:
+            found.append((asked, dict(id=path.stem, question=data.get('question'),
+                                      options=data.get('options'), answer=clip(replies[-1], 500))))
+    return [entry for _, entry in sorted(found, key=lambda x: x[0], reverse=True)[:ANSWER_LIMIT]]
+
+
+def cost_note(card, reason):
+    """The card with why the tool did not let the advisors approve the charge."""
+    line = f'{MARK}{reason}。'
+    option = re.search(SINGLE, card, re.M)
+    at = option.start() if option else len(card)
+    result = card[:at].rstrip('\n') + '\n\n' + line + '\n\n' + card[at:]
+    parse(result)
+    return result.rstrip('\n')
+
+
 def submit(args):
-    from lat_ask_votes import OPEN, consult
+    from lat_ask_votes import OPEN, SETTLEABLE, consult
+    import lat_spend
     workspace, sid, number = session(args)
     if args.publish:
         text = decision(workspace, args.publish).read_text()
@@ -1005,10 +1073,17 @@ def submit(args):
         print(f'DECIDE: {args.reopen} r1')
         return
     rules = subjects()
-    restricted = [rule for rule in rules if rule not in OPEN]
+    restricted = [rule for rule in rules if rule not in (*OPEN, *SETTLEABLE)]
     if not args.subject or len(args.subject) != 1 or args.subject[0] not in ['none', *rules]:
         raise ValueError('Declare exactly one --subject from: none, ' + ', '.join(rules))
     subject = args.subject[0]
+    cost = None
+    if args.cost_usd is not None:
+        if subject != 'spend':
+            raise ValueError('--cost-usd goes with --subject spend')
+        cost = lat_spend.cents(args.cost_usd)
+        if not cost:
+            raise ValueError('--cost-usd is the new charge in dollars, above 0; leave it out when unknown')
     if args.row is not None and args.row < 1:
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
@@ -1033,6 +1108,8 @@ def submit(args):
     card = choices(card, args.category, args.free_text, args.action_only)
     _, _, options = parse(card)
     shown, advisable = [], True
+    if cost and args.confirm_option not in options:
+        raise ValueError('--cost-usd needs --confirm-option LETTER, the card option that spends the money')
     if args.action:
         if args.action.split()[0] == 'install-host':
             from lat_preauth import INSTALL_HOST_WAY
@@ -1080,7 +1157,10 @@ def submit(args):
     else:
         direct = ticket and not grant and direct_ticket(order, card)
     evidence = raw + '\n' + supplied if args.as_requested else order
-    routing = route(args, card, evidence, consensus, restricted, advisable)
+    over = lat_spend.refusal(workspace, cost) if cost else None
+    routing = route(args, card, evidence, consensus, restricted, advisable, cost and not over and lat_spend.dollars(cost))
+    if over or broken_settings():
+        routing = 'must-ask-user'
     if args.replaces and routing == 'advisors':
         # A row blocked for a human answer only unblocks after one.
         routing = 'ask-user'
@@ -1088,6 +1168,10 @@ def submit(args):
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
+    if args.action and (answers := recent_user_answers(workspace)):
+        context['user_answers'] = answers
+    if cost:
+        context['new_cost'] = lat_spend.dollars(cost)
     choice, votes, history = 'human', [], ''
     if order:
         context['user_order'] = order
@@ -1096,8 +1180,9 @@ def submit(args):
     if args.as_requested:
         context['as_requested'] = True
     if routing != 'must-ask-user':
-        behalf = category in ON_BEHALF or bool(args.action) or subject in OPEN
-        choice, votes, history = consult(context, options, bool(grant), restricted, behalf)
+        behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or bool(cost)
+        choice, votes, history = consult(context, options, bool(grant), restricted, behalf,
+                                         cost=cost and lat_spend.dollars(cost))
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
@@ -1111,10 +1196,20 @@ def submit(args):
             extra += (f'- action: {action_line}\n- confirm-option: {args.confirm_option} {label}\n'
                       f'- action-reasons: {json.dumps(keys, ensure_ascii=False)}\n- offer-revision: r1\n'
                       + (f'- action-workspace: {other}\n' if other else ''))
+        if cost:
+            extra += f'- cost-usd: {cost // 100}.{cost % 100:02d}\n'
+        booking = None
+        if routing == 'advisors' and choice == args.confirm_option and cost:
+            # Checked again and recorded in one locked step: the vote took a while.
+            booking, over = lat_spend.book(workspace, cost, title_of(card))
+            if over:
+                choice = 'human'
+        if over:
+            card = cost_note(card, over)
         if routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)
-            if (category in ON_BEHALF or args.action) and choice not in options:
+            if (category in ON_BEHALF or args.action or subject in SETTLEABLE or cost) and choice not in options:
                 choice = 'human'
             elif (grant and not args.action and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]
                     and confirmed):
@@ -1136,8 +1231,16 @@ def submit(args):
             history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
-        key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
-                   args.free_text, replaces=args.replaces, action_only=args.action_only)
+        try:
+            if booking and status == 'pending':  # The vote no longer settles it: nothing is spent yet.
+                lat_spend.unbook(booking)
+                booking = None
+            key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
+                       args.free_text, replaces=args.replaces, action_only=args.action_only)
+        except BaseException:
+            if booking:
+                lat_spend.unbook(booking)
+            raise
     def approved(key):
         return lat_preauth.approved_do_command(
             action_line, key, other, other and (args.controller_workspace or (
@@ -1153,9 +1256,10 @@ def submit(args):
         if args.action and choice == args.confirm_option:
             print('The advisors said yes; run: ' + approved(key))
         if (status == 'advisor-resolved' and choice in options
-                and (category in ON_BEHALF or args.action or subject in OPEN)):
+                and (category in ON_BEHALF or args.action or subject in (*OPEN, *SETTLEABLE) or cost)):
             try:
-                show_settlement(workspace, sid, key, card, choice, votes)
+                show_settlement(workspace, sid, key, card, choice, votes,
+                                cost and lat_spend.dollars(cost))
             except (OSError, ValueError) as error:
                 print(f'{key} is settled but not listed on the board; tell the user: {error}', file=sys.stderr)
 
@@ -1186,6 +1290,8 @@ def register(subparsers):
                      help='Move the --row block from this withdrawn question to the new one')
     ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
                      'delete-user-data, account-quota, publish, launch-experience or one global must_ask item')
+    ask.add_argument('--cost-usd', help='With --subject spend: the new charge in US dollars; leave '
+                     'out when unknown, which asks the user')
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket; a grant needs it')

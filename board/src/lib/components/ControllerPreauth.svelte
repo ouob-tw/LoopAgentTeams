@@ -12,6 +12,7 @@
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import PreauthChips from './PreauthChips.svelte';
 	import PreauthNotices from './PreauthNotices.svelte';
+	import SpendLimits from './SpendLimits.svelte';
 
 	let { controller }: { controller: string } = $props();
 
@@ -117,6 +118,7 @@
 				{/each}
 			</tbody>
 		</table>
+		{#if editable}<div inert={testDevice.view !== null}><SpendLimits {editor} /></div>{/if}
 		</PreviewLock>
 	{/if}
 

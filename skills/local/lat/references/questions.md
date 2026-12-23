@@ -25,12 +25,12 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 - Single choice uses at least two `- A.` items, multiple choice uses `- [ ]` items. Never mix them; `ask` refuses a card without options unless `--free-text` marks a question the user must type, such as an account name. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
 - On a help card, give at least two options that name the outcomes. For example, write `- A. 測試過沒問題` and `- B. 測試過有問題（請寫哪裡）`. For a plain action that only needs a completion signal, leave the options out and pass `--action-only` to get `- A. 已完成`. For a value the user must type, leave the options out and pass `--free-text`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
-- A card with subject `spend` states what one complete attempt costs, counting every call it makes (tool follow-ups, titles, retries, scoring), and keeps one attempt for the final candidate.
+- A card with subject `spend` states what one complete attempt costs, counting every call it makes (tool follow-ups, titles, retries, scoring), and keeps one attempt for the final candidate. Pass that total as `--cost-usd N` with `--confirm-option LETTER`, the option that spends it; leave `--cost-usd` out when the amount is unknown.
 - With `L ask`, pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 
 ## Categories
 
-`--category` decides the route. `--subject` names what the question touches: `none`, `publish` (releasing outside or to a public place), `spend` (also a new subscription or payment method), `delete-user-data`, `account-quota` (changing accounts or quota), `launch-experience` (the user's own trial before a new version goes live) or one global `must_ask` item.
+`--category` decides the route. `--subject` names what the question touches: `none`, `publish` (releasing outside or to a public place), `spend` (also a new subscription or payment method), `delete-user-data`, `account-quota` (switching between the user's existing accounts or using quota already paid for), `launch-experience` (the user's own trial before a new version goes live) or one global `must_ask` item.
 
 | Category | Use for | Route |
 |---|---|---|
@@ -43,12 +43,12 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 | `help` | Ask for hands-on help or its outcome. Pass `--tried TEXT` with the steps already attempted. | User answers |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
 
-A subject other than `none` or `publish`, a card (or Spec consensus) that mentions spending or deleting user data, or a card without `--action` that asks to release to production, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel:
+A subject other than `none`, `publish`, `account-quota` or a `spend` within the limits below, a card (or Spec consensus) that mentions deleting user data or an undeclared new cost, or a card without `--action` that asks to release to production, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel:
 
 - Two matching votes decide, also when the third advisor marks the question as one to ask.
 - Two advisors voting `human` (or marking it `publish`) send it to the user. So does any advisor marking one of the other subjects above.
 - With three different votes, all three see the previous round's reasons and vote again, for up to three debate rounds; no majority then goes to the user with the reasons.
-- A failed, unreadable or malformed ballot gets one retry and then counts as no vote, neither for nor against. If it still names `spend`, `account-quota` or `delete-user-data` as `must_ask`, the user decides. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
+- A failed, unreadable or malformed ballot gets one retry and then counts as no vote, neither for nor against. If it still names `spend` or `delete-user-data` as `must_ask`, the user decides. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
 
 Advisors are told to choose whenever the data lets them judge, and to name what only the user knows when they vote `human`. For the three kinds settled in the user's place, and for publish and action questions, carry out the winning option, also when it asks for changes: revise, then ask again. Advisors see only the card, `--authority` and the whole Spec, so quote there what the user said about the matter. The board lists these settlements among the answered questions as `參謀 2:1 定案` with every reason.
 
@@ -57,6 +57,14 @@ Outside unattended mode, for an unchanged user-supplied issue pipe the verbatim 
 For `other`, pass `--authority` naming the existing authorization you rely on.
 
 The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choice>` for a settlement. Act on a settlement at once.
+
+## New costs
+
+Two votes approve a declared cost within both limits: one charge at most (`per_case_usd`) and one Asia/Taipei month at most (`per_month_usd`, counting every project on the host; a project's own lower month limit also counts that project alone). The tool books the cost before it prints the settlement; spend nothing above what was booked, and start a new question for a further charge. The user decides when a limit is unset, a file or the ledger cannot be read, the cost is unknown or over a limit, or it starts a subscription, plan upgrade or payment method.
+
+The user raises limits on the board's pre-authorization page. After their own answer to a question that names the amounts, add `- grant: global spend per_case_usd=5 per_month_usd=20` under `## 核准範圍` in that record and run `L preauth grant --layer global --action spend --per-case-usd 5 --per-month-usd 20 --source D1`. Editing `[spend]` in `preauth.toml` can only lower a limit.
+
+An action question also shows the advisors the user's replies of the last 7 days to questions without an action; a refusal of the same matter sends it to the user.
 
 ## Answers and settlements
 

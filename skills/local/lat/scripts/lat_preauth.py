@@ -159,7 +159,9 @@ ADVISOR_KEYS = {'extended': bool, 'may_settle': list, 'must_ask': list, 'source'
 UNATTENDED_KEYS = {'mode': str, 'ticket_confirmation': bool, 'assume_defaults': bool,
                    'prototype_decide': bool, 'max_hours': int, 'source': str}
 UNATTENDED_MODES = ('manual', 'unattended', 'follow-global')
-TOP_KEYS = {'version', 'actions', 'advisor', 'integration_branch', 'unattended'}
+TOP_KEYS = {'version', 'actions', 'advisor', 'integration_branch', 'unattended', 'spend'}
+# [spend] limits what two advisors may approve in new charges (lat_spend).
+SPEND_KEYS = ('per_case_usd', 'per_month_usd')
 VERSION = 1
 BRANCH_ACTIONS = ('merge', 'push')
 DEPLOY_ACTIONS = ('deploy-test', 'deploy-preview', 'deploy-prod')
@@ -298,6 +300,18 @@ def validate(data, where):
         problems += section_problems(data['advisor'], ADVISOR_KEYS, f'{where} [advisor]')
     if 'unattended' in data:
         problems += unattended_problems(data['unattended'], f'{where} [unattended]')
+    if 'spend' in data:
+        problems += spend_problems(data['spend'], f'{where} [spend]')
+    return problems
+
+
+def spend_problems(section, where):
+    if not isinstance(section, dict):
+        return [f'{where}: must be a table']
+    problems = [f'{where}: unknown key `{key}`' for key in section.keys() - {*SPEND_KEYS, 'source'}]
+    problems += [f'{where}: `{key}` must be a dollar amount of 0 or more' for key in SPEND_KEYS
+                 if key in section and (type(section[key]) not in (int, float)
+                                        or not 0 <= section[key] <= 1_000_000)]
     return problems
 
 
@@ -1801,6 +1815,13 @@ def cmd_show(args):
               for key, (value, layer, src) in effective.items()]
     if layers[0].present and 'advisor' in layers[0].data:
         lines.append(f'    專案層的 [advisor] 不生效 ({layers[0].location})')
+    import lat_spend
+    try:
+        found = lat_spend.limits(Path(args.workspace or Path.cwd()))
+        lines.append('  [spend] ' + ', '.join(f'{key} = {lat_spend.dollars(value)}'
+                                            for key, value in found.items() if value is not None))
+    except ValueError as error:
+        lines.append(f'  [spend] every new cost asks: {error}')
     print('\n'.join(lines))
     return 0
 
@@ -2322,11 +2343,11 @@ def exempt_basis_problem(category, basis, decisions):
 
 def grant_words(layer, action, values):
     words = [layer, action]
-    for key in GRANT_KEYS:
+    for key in (*GRANT_KEYS, *SPEND_KEYS):
         if key in values:
             value = values[key]
             words.append(f'{key}=' + (','.join(value) if isinstance(value, list)
-                                      else 'true' if value is True else 'false'))
+                                      else str(value).lower() if isinstance(value, bool) else f'{value:g}'))
     return words
 
 
@@ -2448,7 +2469,7 @@ def edit_section(text, path, values):
     return ''.join(lines[:start + 1] + body + lines[end:])
 
 
-def write_file_layer(path, action, values):
+def write_file_layer(path, table, values):
     """Validate the resulting document before replacing any bytes."""
     try:
         original = path.read_bytes()
@@ -2461,22 +2482,29 @@ def write_file_layer(path, action, values):
         raise Refused(f'{path} is not readable TOML ({error}); fix it by hand first') from None
     if problems := validate(data, str(path)):
         raise Refused('; '.join(problems) + '; fix it by hand first')
-    updated = edit_section(text, ('actions', action), values)
-    data.setdefault('actions', {}).setdefault(action, {}).update(values)
+    updated = edit_section(text, table, values)
+    target = data
+    for part in table:
+        target = target.setdefault(part, {})
+    target.update(values)
     try:
         result = tomllib.loads(updated)
     except tomllib.TOMLDecodeError:
         result = None
     if result != data or validate(result, str(path)):
-        raise Refused(f'could not edit [actions.{action}] in {path} without touching other settings')
+        raise Refused(f'could not edit [{".".join(table)}] in {path} without touching other settings')
     return original, write_text_atomic(path, updated, expected=original)
 
 
 def cmd_grant(args):
-    if args.action not in ACTIONS:
+    spend = {key: value for key in SPEND_KEYS if (value := getattr(args, key, None)) is not None}
+    if args.action not in (*ACTIONS, 'spend'):
         raise Refused(f'`{args.action}` is not a pre-authorizable action; known: '
-                      f'{", ".join(ACTIONS)}')
-    values = {}
+                      f'{", ".join(ACTIONS)}, spend')
+    if bool(spend) != (args.action == 'spend') or (spend and (args.allow or args.branches)):
+        raise Refused('spending limits are written with --action spend and --per-case-usd and/or '
+                      '--per-month-usd, and take nothing else')
+    values = dict(spend)
     if args.allow is not None:
         values['allow'] = args.allow == 'true'
     if args.branches:
@@ -2484,7 +2512,7 @@ def cmd_grant(args):
             raise Refused(f'--branches is not for {args.action}')
         values['branches'] = args.branches
     if not values:
-        raise Refused('nothing to write: give --allow and/or --branches')
+        raise Refused('nothing to write: give --allow and/or --branches, or a spending limit')
     top, session = round_owner(args)
     target = global_path() if args.layer == 'global' else shared_lat_dir(top) / 'preauth.toml'
     # The session lock also serializes this round's log; the file lock covers other sessions.
@@ -2500,12 +2528,17 @@ def grant_locked(args, top, session, target, values):
         problems += grant_problems(text, args.layer, args.action, values)
     if problems:
         raise Refused('; '.join(problems))
+    amounts = {key: values[key] for key in SPEND_KEYS if key in values}
     values['source'] = args.source
-    before, written = write_file_layer(target, args.action, values)
+    table = ('spend',) if amounts else ('actions', args.action)
+    before, written = write_file_layer(target, table, values)
     line = ' '.join(grant_words(args.layer, args.action, values))
     try:
         append_record(top, session, round_number,
                       dict(kind='grant', grant=line, source=args.source, file=str(target)))
+        if amounts:
+            import lat_spend
+            lat_spend.approve(target, amounts)
     except (OSError, ValueError) as error:
         # A grant that report cannot list must not stay in effect.
         try:
@@ -3291,8 +3324,10 @@ def register(subparsers):
     sub = commands.add_parser('grant', parents=[common],
                               help='write one rule a human-answered decision record names')
     sub.add_argument('--layer', required=True, choices=('global', 'project'))
-    sub.add_argument('--action', required=True, help=', '.join(ACTIONS))
+    sub.add_argument('--action', required=True, help=', '.join(ACTIONS) + ', spend')
     sub.add_argument('--allow', choices=('true', 'false'))
+    sub.add_argument('--per-case-usd', type=float, help='with --action spend: one charge at most')
+    sub.add_argument('--per-month-usd', type=float, help='with --action spend: one Taipei month at most')
     sub.add_argument('--branches', nargs='+', help='branch names')
     sub.add_argument('--source', required=True, help='decision record ID with the answer')
     commands.add_parser('report', parents=[common, across],
