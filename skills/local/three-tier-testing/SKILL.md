@@ -46,14 +46,14 @@ Gate commands are `suite-gate.py` subcommands.
 | Background timer | `background --repo <project>`. |
 | Cleanup ticket | Follow the steps in the ticket; `suite-gate.py status --json \| cleanup.py` lists what is due. |
 
+Report the passing affected-summary run ID and the fingerprints of the groups it ran. Passed content is reused; do not rerun it. Keep missing real-service evidence explicit even when fixtures pass.
+
 ## Release flow
 
 A registry with `"release_flow": {"integration": "dev", "preview": "preview", "production": "main"}` (`integration` equals `integration_branch`) changes these rules:
 
 - `affected` never starts a full suite. Every run that selects tests, or finds a shared or unmapped file, also runs the files in `affected.core` (paths or globs); only identical content reuses their pass. A change that needs no tests runs nothing. Shared and unmapped files are listed in the summary's `trigger_files`. `affected` fails without `affected.map` and `affected.core`.
 - `install-background` sets the timer to 04:30 Asia/Taipei daily with no catch-up, and `background` skips a suite only when the same content already passed. Run `install-background` again after adding or removing `release_flow`.
-
-Report the passing affected-summary run ID and the fingerprints of the groups it ran. Passed content is reused; do not rerun it. Keep missing real-service evidence explicit even when fixtures pass.
 
 ## Offloaded test environments
 

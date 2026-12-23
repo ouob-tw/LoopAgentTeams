@@ -6152,7 +6152,10 @@ def passed_affected(record):
     return (record.get('kind') == 'affected' and record.get('exit_code') == 0
             and not record.get('content_changed') and not record.get('flaky'))
 
-def earlier_test_passes(fps):
+def earlier_test_passes(fps, core=()):
+    """(passed records, each with the tests it stands for, and the tests left to run). A record
+    counts when every test in it is unchanged; a changed core test does not discard the rest
+    of its record, as a core test's content is the whole repository."""
     left, found = dict(fps), []
     for record in reversed(read_records()):
         ran = record.get('test_fingerprints')
@@ -6160,9 +6163,10 @@ def earlier_test_passes(fps):
             break
         if not isinstance(ran, dict) or not ran or not passed_affected(record):
             continue
-        if all(left.get(test) == fp for test, fp in ran.items()):
-            found.append(record)
-            for test in ran:
+        same = {test: fp for test, fp in ran.items() if left.get(test) == fp}
+        if same and all(test in same or test in core for test in ran):
+            found.append((record, same))
+            for test in same:
                 del left[test]
     return found, sorted(left)
 
@@ -6184,7 +6188,7 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
     and returns what failed, or None; via is recorded as what started the run. Each group
     (a check, a directory's tests or a full suite) is appended to results as group_result()."""
     results = [] if results is None else results
-    groups = {}
+    groups, homeless = {}, []
     release = amap['release'] is not None
     if release:
         triggers = sorted({path for path, _ in fallback})
@@ -6202,18 +6206,17 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
     for test in sorted(selected):
         directory = command_dir(test, amap['commands'])
         if directory is None:
-            fallback.append((test, 'no affected.commands directory holds this test'))
+            (homeless if release else fallback).append(
+                (test, 'no affected.commands directory holds this test'))
         else:
             groups.setdefault(directory, []).append(test)
     code, failed = 0, []
-    if release:
-        # A selected test no command can run must not pass unrun.
-        for test, why in fallback:
-            warn(f'  {test}: {why}; add its directory to affected.commands')
-            results.append(group_result('affected', '.', None, 2, tests=[test], not_run=why))
-            code = 2
-            failed.append(('.', why, [test]))
-        fallback = []
+    # A selected test no command can run must not pass unrun.
+    for test, why in homeless:
+        warn(f'  {test}: {why}; add its directory to affected.commands')
+        results.append(group_result('affected', '.', None, 2, tests=[test], not_run=why))
+        code = 2
+        failed.append(('.', None, [test]))
     checks = due_checks(amap, extra['changed_files'])
 
     def unprepared(cwd, what):
@@ -6240,13 +6243,13 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
     fps = {d: {t: content.test(d, t) for t in tests} for d, tests in groups.items()}
     taken = []  # (reused result, fingerprint it was taken for, fingerprint of MapContent now)
     for directory in list(groups):
-        earlier, left = earlier_test_passes(fps[directory])
-        for record in earlier:
-            warn_reuse(f'{len(record["test_fingerprints"])} test(s) in {directory}', record)
+        earlier, left = earlier_test_passes(fps[directory], content.core)
+        for record, same in earlier:
+            warn_reuse(f'{len(same)} test(s) in {directory}', record)
             results.append(group_result('affected', directory, record.get('command'), 0,
-                                        tests=sorted(record['test_fingerprints']), earlier=record))
-            taken.append((results[-1], record['test_fingerprints'],
-                          lambda now, d=directory, ts=list(record['test_fingerprints']):
+                                        tests=sorted(same), earlier=record))
+            taken.append((results[-1], same,
+                          lambda now, d=directory, ts=list(same):
                           {t: now.test(d, t) for t in ts}))
         if left:
             groups[directory] = left
@@ -7541,6 +7544,12 @@ def cmd_pre_commit():
                      '`git commit --no-verify` skips this check.')
                 return 1
             copy_included(root, checkout, staged)
+            try:
+                core_tests(checkout, amap)
+            except ValueError as exc:
+                warn(f'commit refused: the staged {REGISTRY_NAME}: {exc}. '
+                     '`git commit --no-verify` skips this check.')
+                return 1
             selected, fallback = select_tests(checkout, changed, amap, head)
             if not selected and not fallback and not due_checks(amap, changed):
                 return 0
@@ -7574,7 +7583,7 @@ def cmd_pre_commit():
                 if len(tested) < len(failed) else '')
              + f'To repeat this check on what is staged: cd {shlex.quote(str(root))} && {rerun}')
         for directory, command, tests in tested:
-            if tests:
+            if tests and command:
                 cwd = root if directory == '.' else root / directory
                 warn(f'  the tests in the work tree: cd {shlex.quote(str(cwd))} && {command}')
         warn('`git commit --no-verify` skips this check.')
@@ -7657,7 +7666,7 @@ def failure_ticket(root, suite, commit, fp, code, gate, schedule):
     body = '\n'.join([f'The {schedule} background full suite failed on the integration branch, '
                       'after rerunning the failed tests once.', '', *facts, '', look,
                       'Close this ticket when the suite passes again.'])
-    comment = '\n'.join(['The background full suite failed again on new content.', '', *facts, '', look])
+    comment = '\n'.join(['The background full suite failed again.', '', *facts, '', look])
     return title, body, comment
 
 def post_failure(tracker, title, body, comment, opened):

@@ -983,8 +983,8 @@ class NoMapTests(AffectedCase):
 
 
 class ReleaseFlowTests(AffectedCase):
-    """With release_flow, affected never runs a full suite: shared and unmapped files add the
-    registered core tests, and a large selection runs only what it selected."""
+    """With release_flow, affected never runs a full suite: every change that needs tests adds
+    the registered core tests, and a large selection runs only what it selected."""
 
     def setUp(self):
         super().setUp()
@@ -1057,6 +1057,27 @@ class ReleaseFlowTests(AffectedCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.ran(), self.full_runs()), ([], []))
         self.assertTrue(self.summary()['nothing_selected'])
+
+    def test_after_an_unrelated_merge_only_the_core_tests_run_again(self):
+        self.commit_change('src/app.py')
+        self.assertEqual(self.affected('--purpose', 'pre-merge').returncode, 0)
+        self.commit_change('docs/guide.md')
+        self.log.unlink()
+        result = self.affected('--purpose', 'post-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([tests for _, tests in self.ran()],  # in a temporary checkout
+                         [['tests/test_core.py'], ['tests/core.test.ts']])
+        self.assertEqual(self.covered(), sorted([*self.CORE, 'tests/test_app.py']))
+
+    def test_pre_commit_names_a_deleted_core_file_without_a_traceback(self):
+        git(self.repo, 'checkout', '-qB', 'main')
+        git(self.repo, 'rm', '-q', 'tests/test_core.py')
+        self.touch('src/app.py')
+        git(self.repo, 'add', '-A')
+        result = self.gate('pre-commit')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('affected.core entry tests/test_core.py matches no file', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
 
     def test_without_core_tests_it_fails_naming_the_setting(self):
         for core in (None, [], ['tests/test_gone.py']):
