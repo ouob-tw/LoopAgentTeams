@@ -1,0 +1,4 @@
+{"map": [
+  {"paths": ["board/scripts/dev-site.sh", "board/scripts/deploy.sh", "board/scripts/demo-board.ts", "board/tests/server/dev-site.test.ts"],
+   "tests": ["board/tests/server/dev-site.test.ts"]}
+]}

@@ -620,6 +620,21 @@ bun run demo --css ./proposed.css --port 7111 --host 127.0.0.1
 - **不會把常駐看板登出**：cookie 只認主機名稱、不分連接埠，兩個看板用同一個主機名稱開時，同名的登入 cookie 會互相蓋掉。所以示意看板的登入 cookie 叫 `lat_board_demo`（由設定 `LAT_BOARD_COOKIE_NAME` 指定），常駐看板維持 `lat_board_device`；不管用哪個主機名稱開，兩邊的登入互不影響。
 - 測試：`tests/unit/demo-board.test.ts`（參數）、`tests/server/demo-board.test.ts`（真的啟動：樣式套上、cookie 不帶 Domain 且名稱獨立、SIGTERM 後資料夾刪除）；`tests/server/cookie-name.test.ts`（預設名稱不變、換名後只認新名稱）。
 
+## 看 dev 成果的測試站
+
+常駐看板沒有 `dev` 站。使用者要看剛做好的功能時才開，看完就關：
+
+```bash
+bash board/scripts/dev-site.sh            # 目前的 dev；也可以給提交、分支或標籤
+bash board/scripts/dev-site.sh stop       # 在任何 shell 關掉
+```
+
+- 在前景執行，預設連接埠 7110。指令只用 `deploy.sh` 建置指定提交（`LAT_DEPLOY_BUILD_ONLY`），不動主工作區的分支、`build/` 與任何服務；建置要裝套件，約需一兩分鐘。
+- 印出看板網址與一個測試登入連結，主機名稱取自本機私人設定 `~/.agents/lat-private.md` 的 `ALLOW <名稱,…> domain`（讀不到就用本機主機名稱）。連結只能用一次，是 `board test-login` 的測試裝置：看得到全部，只能操作自己從這個站建立的（假）Agent，不能答題、改已讀或改設定。關站後連結失效；要在第二台裝置看，重開一次。示意看板的固定密碼與 TOTP 在這裡不能登入。走 http，因為只有測試資料。
+- 資料與 Agent 是示意看板的那一套（上一節），資源分頁讀的也是假主機。提供站台的 `demo-board.ts` 與測試框架用的是**執行指令的這份 checkout**，不是被看的提交；它們在暫存 HOME、不含主機 Agent 指令的 PATH 下執行，碰不到真實狀態、Agent、帳號與額度。
+- Ctrl-C、SIGTERM、`stop` 或再開一次都會先把舊站連同暫存資料夾收掉、釋放連接埠。指令被強制結束時，伺服器跟著結束，留下的資料夾由下一次開站或 `stop` 清掉。提交打錯時不動正在跑的站。
+- 要先在這個 `board/` 跑過 `bun install`。其他設定見腳本開頭；測試：`tests/server/dev-site.test.ts`。
+
 測試檔不得寫死 `/tmp/` 之類的固定暫存路徑，要用 `mkdtemp(join(tmpdir(), …))` 開暫存資料夾並在結束時刪掉；`tests/unit/no-hardcoded-tmp.test.ts` 掃描 `tests/` 底下的 `.ts`、`.mjs`、`.js`，發現就失敗並列出檔案與行號。
 
 測試不讀寫真實的 `.lat/`、綁定登記或回報紀錄，也不會對真實的主控輸入文字或送出答案。測試用 Node 啟動伺服器，PATH 上沒有 Node 時改用執行測試的 Bun，所以只有 Bun 的主機也能跑完整套（`bun run test:all`）。瀏覽器測試找不到 Chrome 或 Chromium（`CHROME` 有指定時只找它）就失敗並寫明原因，不會略過。測試伺服器和瀏覽器測試用的 Chrome 都綁連接埠 0，由系統挑一個沒人用的，所以不受主機上其他服務占用的連接埠影響，測試也不需要設定連接埠。瀏覽器測試的 Chrome 不會比開它的測試程式活得久：Linux 上以 `setpriv --pdeathsig KILL` 啟動，測試程式不論怎麼結束（含 SIGKILL），系統都會立刻收掉它；也不給它 D-Bus，讓它留在測試所在的 systemd scope，因此它也讀不到系統的深淺色設定，一律以淺色畫面開啟，要深色的測試自己用 `Emulation.setEmulatedMedia` 指定。它的使用者資料夾（`/tmp/lat-board-test-chrome-*`）裡有 `lat-test-owner.json`，記下測試程式與 Chrome 的程式編號和啟動時間；每個測試程式第一次開 Chrome 前會清掉擁有者已不在的資料夾與 Chrome，只依這些記號辨識，不比對程式名稱，別的測試程式還在用的不動。沒有記號的舊資料夾超過 10 分鐘、且 Chrome 自己的 `SingletonLock` 指向的程式已不在時才清。測試：`tests/browser/chrome-lifetime.test.ts`。

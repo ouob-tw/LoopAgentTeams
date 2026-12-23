@@ -716,7 +716,7 @@ export async function startFixture(
 			const done = logins.then(async () => {
 				if (!totpSecret) throw new Error('login: this fixture has no TOTP secret');
 				saveTotp(join(dir, 'board-state'), totpSecret, Date.now());
-				const first = await fixture.tryLogin(PASSWORD, userAgent);
+				const first = await fixture.tryLogin(options.password || PASSWORD, userAgent);
 				if (!first.ok) throw new Error(`login failed at the password: ${first.status}`);
 				const second = await fixture.tryCode(first.headers.getSetCookie()[0].split(';')[0], fixture.totpCode(), userAgent);
 				if (!second.ok) throw new Error(`login failed at the code: ${second.status}`);
