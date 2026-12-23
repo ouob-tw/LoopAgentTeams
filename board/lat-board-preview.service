@@ -1,0 +1,33 @@
+# LAT 預覽看板的 systemd 使用者服務範例。用法見 docs/lat-board.md「預覽看板」。
+# 複製到 ~/.config/systemd/user/lat-board-preview.service，把 <...> 換成和正式站相同的實際值。
+[Unit]
+Description=LAT 看板（預覽版）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# deploy-preview.sh 維護的目前版本；第一次部署前這個目錄不存在，服務起不來
+WorkingDirectory=%h/.local/share/lat/preview/current
+# 和正式站的 PATH 相同
+Environment=PATH=<node 所在目錄>:<uv、hcom 與 herdr 所在目錄>:/usr/local/bin:/usr/bin:/bin
+Environment=HOST=0.0.0.0
+Environment=PORT=7101
+Environment=LAT_BOARD_PREVIEW=1
+# 自己的狀態目錄（登入、裝置、passkey、送出紀錄）；LAT 技能認定預覽站在正式站目錄名加 -preview
+Environment=LAT_BOARD_STATE_DIR=%h/.local/state/lat/board-preview
+# 唯讀讀正式站的操作紀錄；正式站的服務也要反向指到上面那個目錄
+Environment=LAT_BOARD_PEER_STATE_DIR=%h/.local/state/lat/board
+# 同一主機名稱用連接埠開兩個看板時，登入 Cookie 不互相覆蓋
+Environment=LAT_BOARD_COOKIE_NAME=lat_board_preview_device
+# 和正式站相同的來源限制與信任代理；網址是預覽站自己的
+# Environment=LAT_BOARD_ALLOWED_SOURCES=127.0.0.1,::1,<代理位址>
+# Environment=LAT_BOARD_TRUSTED_PROXIES=<代理位址>
+# Environment=LAT_BOARD_URL=https://<預覽站網址>
+# 不要設 LAT_BOARD_LAT_DIR、LAT_BOARD_HELPER_COMMAND（預覽站用建置內附的 LAT 工具），
+# 也不要設 LAT_BOARD_DEMO_URL（示意網址只轉給一個看板）。
+ExecStart=/usr/bin/env node build
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

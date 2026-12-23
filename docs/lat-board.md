@@ -1105,6 +1105,25 @@ Agent 用 `task-proposal` 技能提出的新自動化任務（任務提案），
 
 變數寫在 `:root` 對深色與淺色主題都生效；只想改其中一個主題時，用 `:root[data-theme='light']` 或 `:root[data-theme='dark']`。內建淺色主題的顏色在白底上的對比都不低於 7:1；自己覆蓋的顏色不會被檢查。
 
+## 預覽看板
+
+預覽看板是第二個常駐服務：連接埠 7101、自己的公開 https 網址與狀態目錄，每一頁標「預覽版」和版本短編號。哪些操作是真的、哪些被拒絕見 [board/README.md](../board/README.md) 的 `LAT_BOARD_PREVIEW`。它用建置內附的 LAT 工具，建立、更新與停止它都不改主機安裝的技能、hook 或 Agent 設定。
+
+**安裝一次**（主機上）：
+
+1. 把 `board/lat-board-preview.service` 複製到 `~/.config/systemd/user/`，換掉 `<...>`，打開來源限制、信任代理與 `LAT_BOARD_URL`（`LAT_BOARD_URL` 是預覽站自己的網址，其餘和正式站相同）。
+2. 正式站的服務加 `Environment=LAT_BOARD_PEER_STATE_DIR=%h/.local/state/lat/board-preview` 後重啟，兩邊才看得到對方做過的事（「[兩個看板一起用](#兩個看板一起用)」）。
+3. `systemctl --user daemon-reload`，跑一次部署（下面），再 `systemctl --user enable lat-board-preview`。
+4. 預覽站有自己的密碼、TOTP 與 passkey：`board` 指令前加 `LAT_BOARD_PREVIEW=1`，例如 `LAT_BOARD_PREVIEW=1 bun run board password`；passkey 登記碼另外要帶和服務相同的 `LAT_BOARD_URL`。撤銷預覽站的裝置也一樣要加，不加會改到正式站的。
+
+**部署一個提交**（也是 `preauth do --action deploy-preview --commit <提交> --` 後面的指令）：
+
+```bash
+bash board/scripts/deploy-preview.sh <提交>
+```
+
+它從該提交的乾淨工作目錄建置到 `~/.local/share/lat/preview/versions/<提交>`，一次改名把 `current` 指過去、重啟服務，再確認登入頁是這個提交的預覽版。建置失敗什麼都不改；重啟或確認失敗就指回上一版並重啟，沒有上一版就停掉服務。只留目前與上一版（失敗那版的目錄下次部署成功時清掉）。從另一份複本演練失敗情形時，用 `LAT_DEPLOY_BOARD_DIR=<複本>/board` 指定來源。目前版本在 `current/build/release-commit`，頁面上方也看得到。要退到更早的版本：腳本接受任何提交，但 `preauth` 只放行遠端 `preview` 最新版，所以退版要先用 `ask --action 'deploy-preview <提交>'` 問過使用者，答應後加 `--question <待決 ID>` 執行；不退版的話，在 `dev` 修好後照一般流程往前送。
+
 ## 從 main 發布與退版
 
 `.suite-gate.json` 的 `release_flow.production_source` 是正式版來源開關，預設關閉；以整合分支上已提交的值為準。關閉時照現在的方式從 `dev` 部署看板與安裝技能。打開後，`lat.py preauth` 的 `deploy-prod` 與 `install-host` 只接受遠端 `main` 最新版（曾成功發布過的較早版本算退版，要另外核准），看板、主機技能與主機檔案用 `scripts/release.py` 一起發布。
