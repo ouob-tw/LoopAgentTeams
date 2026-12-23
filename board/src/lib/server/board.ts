@@ -31,7 +31,8 @@ import { resumeActions } from './wake.ts';
 import { createAgentRoster, createDepartures, LAG_CONFIRM_MS, type HerdrAgentList } from './agents.ts';
 import { awaitsRecord } from './launched-by.ts';
 import { createReadPace } from './read-pace.ts';
-import { createSentWait } from './sent-wait.ts';
+import { createSentWait, SENT_WAIT_MS } from './sent-wait.ts';
+import { createPeerRecords, peerSends } from './peer-records.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
@@ -256,6 +257,9 @@ function createBoard(): Board {
 	let translateMode: TranslateModeState | null = null;
 	/** The open model switches as last read from the sent log. */
 	let lastSwitches: SwitchView[] = [];
+	const peer = createPeerRecords(config.peerStateDir);
+	/** The other board's sends waited on here, by their line's ID; true once its resume's message is told. */
+	const peerWaited = new Map<string, boolean>();
 	/** The board asks as last read from the shared folder. */
 	let lastAsks: BoardAsk[] = [];
 	/** The agents' demo share requests as last read. */
@@ -319,6 +323,7 @@ function createBoard(): Board {
 		// Not the heartbeat the board itself touches.
 		targets.set(config.asksDir, isAskFile);
 		targets.set(config.demoRequestsDir, isRequestFile);
+		if (peer.file) addFile(targets, peer.file);
 		if (helperDirs) {
 			addFile(targets, join(helperDirs.config, 'bindings.json'));
 			addFile(targets, join(helperDirs.state, 'pending-notifications.json'));
@@ -729,11 +734,17 @@ function createBoard(): Board {
 				sentLogError = (error as Error).message;
 			}
 		}
+		const peerLines = peer.lines();
+		// Only to be shown: nothing here continues or settles a switch the other board started.
+		const peerSwitches = openSwitches(peerLines, config.now(), config.launchWaitMs);
+		waitForPeerSends(peerLines);
 		try {
 			if (log instanceof Error) throw log;
 			lastSwitches = openSwitches(log.lines, config.now(), config.launchWaitMs);
 			// With the bindings this read settled: the log keeps the lines appended to it.
 			launchLines = launchLinesOf(log.lines);
+			// Cards go newest first, whichever board started them.
+			if (peerLines.length) launchLines = [...launchLines, ...launchLinesOf(peerLines)].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
 			reading.settled = settleRelaunches(board, log, lastSwitches);
 		} catch {
 			// The last ones read stand in; the sent log's own views say why it cannot be read.
@@ -764,7 +775,7 @@ function createBoard(): Board {
 			running: lastRunning,
 			stops,
 			// One being restarted is off Herdr's list for a moment, and not closed.
-			switching: new Set([...lastSwitches.map((view) => view.controllerId), ...relinking]),
+			switching: new Set([...[...lastSwitches, ...peerSwitches].map((view) => view.controllerId), ...relinking]),
 			now: config.now()
 		});
 		// Closing took time too: the statuses as of now, with no await before they are published.
@@ -777,7 +788,7 @@ function createBoard(): Board {
 			helperError: helper.ok ? null : helper.reason,
 			reportFiles: reports.files,
 			userClosedControllers: log instanceof Error ? sources?.userClosedControllers : new Set(
-				log.lines.flatMap((entry) => entry.kind === 'agent-action' && entry.action === 'close' && entry.ok && entry.controllerClosed ? [entry.agentId] : [])
+				[...log.lines, ...peerLines].flatMap((entry) => entry.kind === 'agent-action' && entry.action === 'close' && entry.ok && entry.controllerClosed ? [entry.agentId] : [])
 			),
 			duties: reports.duties,
 			reportsError: reports.error,
@@ -814,6 +825,20 @@ function createBoard(): Board {
 	}
 
 	const sentWait = createSentWait(config.launchWaitMs);
+	/** Wait for those the other board sent to as for this board's own (`sentTo`), each once. */
+	function waitForPeerSends(lines: readonly Line[]): void {
+		const now = config.now();
+		for (const send of peerSends(lines, now, config.launchWaitMs)) {
+			const told = peerWaited.get(send.id);
+			if (told === undefined && send.arrived === null && now - send.time < (send.wakeId ? config.launchWaitMs : SENT_WAIT_MS)) {
+				sentWait.add(send.controllerId, send.time, send.wakeId);
+				peerWaited.set(send.id, false);
+			} else if (told === false && send.wakeId && send.arrived !== null) {
+				sentWait.told(send.controllerId, send.wakeId, send.arrived);
+				peerWaited.set(send.id, true);
+			}
+		}
+	}
 	/** When the older of the hcom and Herdr lists in `sources` was asked for. */
 	let sourcesListedAt = 0;
 	const listedSince = () => Math.min(newest.agents?.at ?? 0, newest.herdr?.at ?? 0);

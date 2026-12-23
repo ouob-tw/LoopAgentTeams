@@ -1,0 +1,32 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/peer-records.ts",
+        "board/src/lib/server/sent-log.ts",
+        "board/src/lib/server/board.ts",
+        "board/src/lib/server/config.ts"
+      ],
+      "tests": [
+        "board/tests/unit/board-peer-records.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/peer-records.ts",
+        "board/src/lib/server/sent-log.ts",
+        "board/src/lib/server/sent-views.ts",
+        "board/src/lib/server/reports.ts",
+        "board/src/lib/server/usage.ts",
+        "board/src/lib/server/paused.ts",
+        "board/src/lib/server/board-asks.ts",
+        "board/src/lib/server/demo-share-requests.ts",
+        "board/src/lib/server/task-proposals.ts",
+        "board/src/lib/server/quota-file.ts"
+      ],
+      "tests": [
+        "board/tests/unit/shared-data-compat.test.ts"
+      ]
+    }
+  ]
+}

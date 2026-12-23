@@ -22,7 +22,7 @@ import { actingTestDevice, actingVia, actingWithConsent } from './acting.ts';
 import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
 
-const SENT_LOG_FILE = 'sent-log.jsonl';
+export const SENT_LOG_FILE = 'sent-log.jsonl';
 
 /** The lines that start an action, which say when a pass made it (`via`: the Morari pass or the
  *  LINE agent pass), and when it came with the owner's consent mark (`ownerConsent`); what became of
@@ -335,6 +335,14 @@ function readRows(stateDir: string, now: number): Cached | null {
 		if (cached) cached = prune(stateDir, cached, now);
 	}
 	return cached;
+}
+
+/**
+ * Every line of another board's log, which only that board writes: nothing is cleaned or changed.
+ * Throws when it cannot be read; none while there is no file.
+ */
+export function readPeerLines(peerStateDir: string): readonly Line[] {
+	return readCached(peerStateDir)?.lines ?? [];
 }
 
 /** The lines one read of the board works from (`openLog`), and how it adds one; `append` throws
