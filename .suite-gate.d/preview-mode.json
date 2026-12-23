@@ -1,0 +1,27 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/preview.ts",
+        "board/src/lib/server/preview-rules.ts",
+        "board/src/lib/server/config.ts",
+        "board/src/lib/server/board.ts",
+        "board/src/lib/server/automation.ts",
+        "board/src/lib/server/task-proposals.ts",
+        "board/src/lib/server/quota.ts",
+        "board/src/lib/server/codex-reserve.ts",
+        "board/src/lib/server/paused.ts",
+        "board/src/lib/server/closed-agents.ts",
+        "board/src/hooks.server.ts",
+        "board/src/routes/+layout.server.ts",
+        "board/src/routes/api/launches/+server.ts",
+        "board/vite.config.ts",
+        "board/static/preview.webmanifest"
+      ],
+      "tests": [
+        "board/tests/server/preview.test.ts",
+        "board/tests/unit/board-preview-config.test.ts"
+      ]
+    }
+  ]
+}
