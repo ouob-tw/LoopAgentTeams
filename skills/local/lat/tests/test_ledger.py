@@ -675,6 +675,24 @@ exit 2
         self.add()
         self.assertIn('Give a done row', self.run_ledger('amend', '2', '--reason', 'x', '--file', later, fail=True))
 
+    def test_repeated_evidence_is_kept_once_and_each_amend_stays_in_the_history(self):
+        good = 'ab12' * 16
+        self.gate(dict(fingerprint=good, exit_code=0))
+        later = self.root / 'later.md'
+        later.write_text('evidence')
+        self.add('--agent', 'worker')
+        self.run_ledger('start', '1', '--by', 'worker')
+        # A gate given by its first characters and in full is one gate.
+        self.run_ledger('done', '1', '--by', 'worker', '--file', self.report, '--file', self.report,
+                        '--gate', good[:12], '--gate', good)
+        self.assertEqual(self.doc()['items'][0]['evidence'], dict(file=[str(self.report)], gate=[good]))
+        self.run_ledger('amend', '1', '--reason', 'same report', '--file', self.report, '--gate', good[:12])
+        self.run_ledger('amend', '1', '--reason', 'given twice', '--file', later, '--file', later, '--file', self.report)
+        row, = self.doc()['items']
+        self.assertEqual(row['evidence'], dict(file=[str(self.report), str(later)], gate=[good]))
+        self.assertEqual([h['reason'] for h in row['history'] if h['action'] == 'amend'], ['same report', 'given twice'])
+        self.run_ledger('check')
+
     def test_missing_evidence_file_of_a_done_row_is_replaced_and_the_session_closes(self):
         gone, other, later = self.root / 'gone.md', self.root / 'other.md', self.root / 'later.md'
         for path in (gone, other, later):
