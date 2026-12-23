@@ -866,6 +866,56 @@ class AdvisorSettlement(Routing):
         third = self.ready_merge()
         self.assertIn('DECIDE:', self.ask(f'merge dev {third}', '--confirm-option', 'A'))
 
+    def test_a_no_or_a_pending_question_holds_every_later_commit_that_contains_it(self):
+        for number, status in enumerate(('answered', 'pending'), 1):
+            with self.subTest(status):
+                self.advisors()
+                head = self.unset_merge()
+                self.answered(f'D{number * 10}', f'merge dev {head}', 'B 不要', f'2026-11-0{number}T00:00:00')
+                if status == 'pending':
+                    path = self.decisions / f'D{number * 10}.md'
+                    path.write_text(path.read_text().replace('- status: answered', '- status: pending'))
+                self.commit(f'contains {status}')
+                later = self.ready_merge()
+                self.assertIn('DECIDE:', self.ask(f'merge dev {later}', '--confirm-option', 'A'))
+                for path in self.decisions.glob('D*.md'):
+                    path.unlink()
+
+    def test_a_no_never_holds_a_commit_that_does_not_contain_it(self):
+        self.advisors()
+        old = self.unset_merge()
+        ledger = (self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json')
+        saved = ledger.read_bytes(), (self.gate_state / 'ledger.jsonl').read_bytes()
+        self.commit('refused work')
+        newer = git(self.repo, 'rev-parse', 'HEAD')
+        self.answered('D1', f'merge dev {newer}', 'B 不要', '2026-11-01T00:00:00')
+        ledger.write_bytes(saved[0])
+        (self.gate_state / 'ledger.jsonl').write_bytes(saved[1])
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {old}', '--confirm-option', 'A'))
+
+    def test_a_record_without_a_stored_yes_option_holds_only_its_own_commit(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.answered('OLD-1', f'merge dev {head}', 'B 不要合併', '2026-10-25T00:30:34', offer=False)
+        self.commit('later')
+        later = self.ready_merge()
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {later}', '--confirm-option', 'A'))
+
+    def test_a_record_about_a_commit_this_repository_does_not_have_holds_nothing(self):
+        self.advisors()
+        head = self.unset_merge()
+        for number, (status, offer) in enumerate((('answered', True), ('answered', False), ('pending', True)), 1):
+            self.answered(f'D{number}', f'merge dev {"5" * 40}', 'B 不要', f'2026-11-0{number}T00:00:00', offer)
+            path = self.decisions / f'D{number}.md'
+            path.write_text(path.read_text().replace('- status: answered', f'- status: {status}'))
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_a_record_that_names_no_commit_holds_nothing(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.answered('OLD-1', 'merge dev', 'B 不要合併', '2026-11-01T00:00:00', offer=False)
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
 
 if __name__ == '__main__':
     unittest.main()

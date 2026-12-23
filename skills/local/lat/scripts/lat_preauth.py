@@ -1772,15 +1772,26 @@ def answer_time(stamp, said_no):
 
 
 def user_objection(decisions, top, action, branch, commit):
-    """The question on this action that the user still has or answered no to, or None. A no also
-    holds for later commits, until the user says yes to the same action. An answer to a question
-    that stored no yes option counts only when it plainly refuses."""
+    """The question that keeps this action with the user, or None. A no, or a question still
+    pending, holds the commit it asked about and every later commit containing it, until the user
+    says yes to a commit that contains it. A record without a stored yes option holds only its own
+    commit, and only when pending or plainly refusing. One about a commit this repository does not
+    have holds nothing."""
     def tree(version):
-        return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}') if version else None
+        return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}')
 
+    def same(one, other):
+        return one == other or tree(one) is not None and tree(one) == tree(other)
+
+    def contains(later, earlier):
+        return same(later, earlier) or git(top, 'merge-base', '--is-ancestor', earlier, later) is not None
+
+    version = commit and resolve_version(top, commit)
+    if not version:
+        return None
     # The controller's records, and those of the repository the action runs in.
     folders = {folder.resolve(): folder for folder in (Path(decisions), shared_lat_dir(top) / 'decisions')}
-    answers = []
+    held, yeses = [], []
     for folder in folders.values():
         for path in sorted(folder.glob('*.md')):
             try:
@@ -1794,18 +1805,16 @@ def user_objection(decisions, top, action, branch, commit):
                 where = Path(elsewhere[1]) if elsewhere else folder.parent.parent
                 if shared_lat_dir(where).resolve() != shared_lat_dir(top).resolve():
                     continue
-                same = bool(commit and found[2]) and (
-                    same_commit(found[2], commit)
-                    or tree(found[2]) is not None and tree(found[2]) == tree(commit))
-                if status == 'pending':
-                    if same:
-                        return f'{path.stem} on this is still the user\'s to answer'
-                    continue
-                text, stamp = answer_line(path, header)
+                asked = found[2] and resolve_version(top, found[2])
+                text, stamp = ('', None) if status == 'pending' else answer_line(path, header)
             except (OSError, UnicodeDecodeError):
                 continue
+            if not asked:
+                continue
             offer = read_offer(path)
-            if offer:
+            if status == 'pending':
+                said_no = None
+            elif offer:
                 try:
                     require_yes(path, offer)
                     said_no = False
@@ -1815,10 +1824,18 @@ def user_objection(decisions, top, action, branch, commit):
                 said_no = True
             else:
                 continue
-            answers.append((answer_time(stamp, said_no), path.stem, said_no, same))
-    for chosen in ([a for a in answers if a[3]], answers):
-        if chosen and max(chosen)[2]:
-            return f'the user did not say yes on {max(chosen)[1]}'
+            when = answer_time(stamp, said_no)
+            if said_no is False:
+                yeses.append((when, asked))
+            else:
+                holds = contains(version, asked) if offer else same(version, asked)
+                if holds:
+                    held.append((when, path.stem, asked, said_no))
+    for when, stem, asked, said_no in held:
+        if said_no is None:
+            return f'{stem} on this is still the user\'s to answer'
+        if not any(later > when and contains(yes, asked) for later, yes in yeses):
+            return f'the user did not say yes on {stem}'
     return None
 
 

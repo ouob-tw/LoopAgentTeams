@@ -93,7 +93,7 @@ The user alone answers:
 - a production deploy of any other commit or target (a first production deploy) and a hotfix release,
 - a merge, push or test deploy that a written `allow=false` refuses,
 - an action stopped by a gate: tests, review, QA, holds, hours and the checkout keep the rules above,
-- an action on which the user still has a question, or whose last answer was not the yes option. A no also covers later commits until the user says yes to that action.
+- an action the user was asked about and did not say yes to, or has not answered yet. This holds the commit asked about and every later commit that contains it, for the same action and target, until the user says yes to a commit that contains it. It never holds a commit without that work, such as a rollback to an earlier one. A record from before questions stored their yes option holds only its own commit, and only when pending or plainly refusing.
 
 ## Unattended mode
 
