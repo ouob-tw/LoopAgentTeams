@@ -13,6 +13,7 @@ import type { ProposalsSnapshot } from './task-proposals.ts';
 import { EMPTY_AUTOMATION, type AutomationSnapshot } from './automation.ts';
 import { readAutomation } from './automation-actions.ts';
 import { EMPTY_ALERTS, type AlertsSnapshot } from './alerts.ts';
+import { EMPTY_RESIDENTS, type ResidentsSnapshot } from './residents.ts';
 import { readAlerts } from './alert-actions.ts';
 import type { QuotaSnapshot } from './quota.ts';
 import { translatePref } from './translate-pref.svelte.ts';
@@ -51,6 +52,8 @@ export class LiveBoard {
 	automation = $state.raw<AutomationSnapshot>(EMPTY_AUTOMATION);
 	/** The automation red cards. */
 	alerts = $state.raw<AlertsSnapshot>(EMPTY_ALERTS);
+	/** The 常駐 Agent tab; revision 0 until the stream has sent it. */
+	residents = $state.raw<ResidentsSnapshot>(EMPTY_RESIDENTS);
 	/** The processed items loaded so far, newest first; null until loaded, 'failed' when the newest
 	 *  page could not be read: then only the retry button, or opening the view again, reads it. */
 	archive = $state<ArchivePage | 'failed' | null>(null);
@@ -117,6 +120,9 @@ export class LiveBoard {
 			onProposals: (proposals) => (this.proposals = proposals),
 			onTrust: (waiting) => (this.trust = waiting),
 			onUsageStyle: (style) => (appearance.usageStyle = style),
+			onResidents: (residents) => {
+				if (residents.revision > this.residents.revision) this.residents = residents;
+			},
 			onAlerts: (alerts) => {
 				if (alerts.revision > this.alerts.revision) this.alerts = alerts;
 			},

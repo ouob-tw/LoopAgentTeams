@@ -2,6 +2,7 @@
 // records) into the board's data model. A controller's status comes from LAT; the agent lists only
 // tell that an idle or delivered one, or an agent it launched, is really at work, and which bound
 // controllers' clients are gone. The Herdr 分頁's list is made apart (`agents.ts`) and passed through, its agents on the controller roster marked so.
+import { isConsentClass } from '../board/answers.ts';
 import { basename } from 'node:path';
 import type {
 	Agent,
@@ -400,7 +401,8 @@ function questionItems(binding: HelperController, file: ReportFile | undefined, 
 			// The pending notification belongs to the question file, so to every answer sent from it.
 			notifyFailed: question.status === 'submitted' && binding.notification_pending === true && !eventWait,
 			...(question.status === 'submitted' && eventWait && { readOnReturn: true }),
-			question,
+			// A helper that does not class its questions leaves each one unclassified (ADR 0018).
+			question: { ...question, consent_class: isConsentClass(question.consent_class) ? question.consent_class : 'unclassified' },
 			askedIn: toAskingMessage(askingReport(binding.session_id, question, file?.reports ?? []))
 		}));
 }

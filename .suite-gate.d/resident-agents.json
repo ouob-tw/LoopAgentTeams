@@ -1,0 +1,23 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/resident-actions.ts",
+        "board/src/lib/board/residents.ts",
+        "board/src/lib/components/ResidentList.svelte",
+        "board/src/lib/components/ResidentPage.svelte",
+        "board/src/lib/server/resident-route.ts",
+        "board/src/lib/server/residents.ts",
+        "board/src/routes/api/residents/**",
+        "board/tests/fake-resident.mjs",
+        "board/tests/resident-fixture.ts",
+        "board/tests/server/residents.test.ts",
+        "board/tests/browser/residents-page.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/residents.test.ts",
+        "board/tests/browser/residents-page.test.ts"
+      ]
+    }
+  ]
+}

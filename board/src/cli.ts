@@ -1,7 +1,7 @@
 // Host commands for the board: start the built server, set the login password, list and revoke
 // logged-in devices, print what the inbox holds. Runs under Bun, or under Node 22.18+ (22.17 with --experimental-strip-types).
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -22,6 +22,7 @@ import type { BoardConfig } from './lib/server/config.ts';
 import { formatInboxStatus, readInboxStatus } from './lib/server/inbox-status.ts';
 import { readLoginSettings, startAdvice } from './lib/server/login-setup.ts';
 import { isFileStale, quotaJson, quotaText, readQuotaFile } from './lib/server/quota-file.ts';
+import { addResident, listRegistrations, removeResident } from './lib/server/residents.ts';
 import { hasPassword, setPassword } from './lib/server/password.ts';
 import { deletePasskey, ENROLL_CODE_MINUTES, issueEnrollCode, listPasskeys } from './lib/server/passkeys.ts';
 import { clearTotp, hasTotp, matchingStep, newTotpSecret, otpauthUrl, saveTotp } from './lib/server/totp.ts';
@@ -35,6 +36,10 @@ const USAGE = `用法：
   passkey code                              產生登記 passkey 用的一次性登記碼（10 分鐘內、用一次）
   passkey list                              列出已登記的 passkey
   passkey delete <passkey ID>               刪除一把 passkey，它從此不能登入
+  resident add <設定檔.json>                登記常駐 Agent（欄位：id、name、service、
+                                            statusCommand、pauseCommand、resumeCommand）
+  resident remove <id>                      移除常駐 Agent
+  resident list                             列出常駐 Agent
   devices                                   列出已登入的裝置（含測試裝置）
   revoke <裝置 ID>                          撤銷一台裝置
   test-login [--hours <時數>] [--label <名稱>] [--url <看板網址>]
@@ -313,6 +318,28 @@ async function main(argv: string[]): Promise<number> {
 		if (!isFileStale(quota, now)) return 0;
 		console.error('注意：看板已超過 5 分鐘沒有更新額度，以上可能過舊。');
 		return 1;
+	}
+
+	if (command === 'resident' && args[0] === 'add' && args[1] && args.length === 2) {
+		const entry = await addResident(config.stateDir, config.systemctlCommand, JSON.parse(readFileSync(args[1], 'utf8')));
+		console.log(`已登記常駐 Agent ${entry.id}（${entry.name}）。`);
+		return 0;
+	}
+
+	if (command === 'resident' && args[0] === 'remove' && args[1] && args.length === 2) {
+		if (!removeResident(config.stateDir, args[1])) {
+			console.error(`找不到常駐 Agent ${args[1]}。`);
+			return 1;
+		}
+		console.log(`已移除常駐 Agent ${args[1]}。`);
+		return 0;
+	}
+
+	if (command === 'resident' && args[0] === 'list' && args.length === 1) {
+		const listed = listRegistrations(config.stateDir);
+		if (!listed.length) console.log('沒有登記的常駐 Agent。');
+		for (const { id, entry, broken } of listed) console.log([id, entry ? entry.name : `登記檔有問題：${broken}`, entry?.service ?? ''].join('\t'));
+		return 0;
 	}
 
 	console.error(USAGE);

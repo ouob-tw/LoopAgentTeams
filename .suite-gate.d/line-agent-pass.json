@@ -1,0 +1,68 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/line-requests.ts",
+        "board/src/lib/server/line-codes.ts",
+        "board/src/lib/server/line-gate.ts",
+        "board/src/lib/server/line-pass-rules.ts",
+        "board/src/lib/server/line-requests.ts",
+        "board/src/routes/api/line-agent-pass/**",
+        "board/src/routes/api/line-agent/**",
+        "board/src/lib/server/morari-pass.ts",
+        "board/src/lib/server/pass-gate.ts",
+        "board/src/lib/server/pass-rules.ts",
+        "board/src/hooks.server.ts",
+        "board/src/lib/server/acting.ts",
+        "board/src/lib/server/trust-gate.ts",
+        "board/src/lib/server/answer.ts",
+        "board/src/lib/server/helper.ts",
+        "board/src/routes/api/answers/**",
+        "board/tests/fake-helper.mjs",
+        "board/tests/server/line-agent-pass.test.ts",
+        "board/tests/server/line-agent-actions.test.ts",
+        "board/tests/unit/line-requests.test.ts",
+        "board/tests/unit/line-codes.test.ts",
+        "board/tests/unit/fake-helper-strict.test.ts",
+        "board/tests/server/line-agent-expiry.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/line-agent-expiry.test.ts",
+        "board/tests/server/line-agent-pass.test.ts",
+        "board/tests/server/line-agent-actions.test.ts",
+        "board/tests/unit/line-requests.test.ts",
+        "board/tests/unit/line-codes.test.ts",
+        "board/tests/unit/fake-helper-strict.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/routes/**"
+      ],
+      "tests": [
+        "board/tests/server/line-agent-pass.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/line-codes.ts",
+        "board/src/lib/server/line-gate.ts",
+        "board/src/lib/server/line-pass-rules.ts",
+        "board/src/lib/server/trust-gate.ts"
+      ],
+      "tests": [
+        "board/tests/server/launch.test.ts",
+        "board/tests/server/wake.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/MorariPassSettings.svelte",
+        "board/src/routes/api/line-agent-pass/**"
+      ],
+      "tests": [
+        "board/tests/browser/morari-pass-settings-page.test.ts"
+      ]
+    }
+  ]
+}

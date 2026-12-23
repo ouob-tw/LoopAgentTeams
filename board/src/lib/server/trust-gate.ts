@@ -439,6 +439,28 @@ export type TrustOutcome = { ok: true } | { ok: false; reason: string };
 
 const trustOfFiles = new Map<string, ReturnType<typeof createFolderTrust>>();
 
+function trustReader(files: BoardConfig['trustFiles']) {
+	const key = `${files.claude}\0${files.codex}\0${files.agy ?? ''}`;
+	let trustOf = trustOfFiles.get(key);
+	if (!trustOf) trustOfFiles.set(key, (trustOf = createFolderTrust(files)));
+	return trustOf;
+}
+
+/** Whether the client's own settings say, as they are now, that it trusts this folder: a launch
+ *  that may trust nothing (the LINE agent pass, ADR 0018) starts only then. Settings that cannot be
+ *  read, or do not tell, are not a yes; neither is a folder agy would ask about in its own tab.
+ *  Reads only: nothing is written and nothing asked. */
+export function folderIsTrusted(config: Pick<BoardConfig, 'trustFiles'>, client: TrustClient, folder: string): boolean {
+	if (!isAbsolute(folder)) return false;
+	const where = resolve(folder);
+	if (client === 'agy' && !insideHome(where, config.trustFiles.home)) return false;
+	try {
+		return trustReader(config.trustFiles)(client, where) === 'trusted';
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Make the folder trusted before a client starts in it. `ok: true` means start the client:
  * the folder was already trusted, could not be told, was trusted now, or trusting failed (the
@@ -455,9 +477,7 @@ export async function ensureFolderTrust(
 ): Promise<TrustOutcome> {
 	const files = config.trustFiles;
 	if (!config.trustWrite || !isAbsolute(folder)) return { ok: true };
-	const key = `${files.claude}\0${files.codex}\0${files.agy ?? ''}`;
-	let trustOf = trustOfFiles.get(key);
-	if (!trustOf) trustOfFiles.set(key, (trustOf = createFolderTrust(files)));
+	const trustOf = trustReader(files);
 	const where = resolve(folder);
 	// agy asks in its own tab for any other folder, and the board must not answer for it.
 	if (client === 'agy' && !insideHome(where, files.home)) return { ok: false, reason: AGY_OUTSIDE_HOME_REASON };

@@ -22,7 +22,10 @@ export type AuthEvent =
 	| 'logout'
 	| 'morari_pass'
 	| 'morari_pass_create'
-	| 'morari_pass_disable';
+	| 'morari_pass_disable'
+	| 'line_agent_pass'
+	| 'line_agent_pass_create'
+	| 'line_agent_pass_disable';
 
 type AuthResult = 'start' | 'success' | 'failure';
 

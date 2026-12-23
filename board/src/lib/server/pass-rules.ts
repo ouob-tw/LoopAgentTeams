@@ -46,6 +46,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/preauth': ['pass', '讀預先授權'],
 	'GET /api/quota': ['pass', '讀額度與可兌換的重置'],
 	'GET /api/reports': ['pass', '讀主控最近回報'],
+	'GET /api/residents': ['pass', '讀常駐 Agent'],
 	'GET /api/resources': ['pass', '讀資源'],
 	'GET /api/review': ['pass', '讀審查'],
 	'GET /api/skills': ['pass', '讀技能'],
@@ -72,6 +73,8 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	// answered through the pass is marked Morari 助理 in that agent's operation record (#874).
 	'POST /api/answers': ['pass', '回答待答題'],
 	'GET /api/answers/request': ['pass', '依請求編號查答覆'],
+	// What became of a request the LINE agent pass sent (line-requests.ts): a read like the logs.
+	'GET /api/line-agent/requests': ['pass', '依請求編號查 LINE agent 的請求'],
 	'POST /api/answers/notify': ['pass', '重新通知主控答覆'],
 	'POST /api/asks/answer': ['pass', '回答 Agent 提問或權限請求'],
 	'POST /api/asks/resend': ['pass', '重送 Agent 提問'],
@@ -125,6 +128,9 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/automation/[id]/dismiss-missed': ['pass', '略過錯過的執行'],
 	'POST /api/automation/[id]/trigger': ['pass', '觸發事件任務'],
 	'POST /api/automation/[id]/retry': ['pass', '重試週期任務'],
+	'POST /api/residents/[id]/pause': ['pass', '暫停常駐 Agent'],
+	'POST /api/residents/[id]/resume': ['pass', '恢復常駐 Agent'],
+	'POST /api/residents/[id]/restart': ['pass', '啟動或重新啟動常駐 Agent'],
 	'POST /api/alerts/[id]/dismiss': ['pass', '關掉紅卡'],
 	'POST /api/pd/deny': ['pass', '拒絕密碼庫請求'],
 	'POST /api/task-proposals/[id]/reject': ['pass', '拒絕任務提案'],
@@ -182,11 +188,16 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/morari-pass': ['login', '讀通行證'],
 	'POST /api/morari-pass': ['login', '產生通行證'],
 	'DELETE /api/morari-pass': ['login', '停用通行證'],
+	// The LINE agent pass (ADR 0018) is managed by a logged-in device alone, as this one is.
+	'GET /api/line-agent-pass': ['login', '讀 LINE agent 通行證'],
+	'POST /api/line-agent-pass': ['login', '產生 LINE agent 通行證'],
+	'DELETE /api/line-agent-pass': ['login', '停用 LINE agent 通行證'],
 };
 
 /** What the refusal says, by why: no host path, account, address or command in any of them. */
 export const PASS_REFUSALS = {
 	invalid: '通行證無效或已停用。',
+	unreadable: '看板讀不出通行證設定。',
 	later: '通行證還不能做這個動作。',
 	passkey: '這個動作要使用者本人在看板用 passkey 完成。',
 	login: '通行證不能管理登入、裝置、passkey 或通行證本身。',
@@ -198,7 +209,7 @@ export const passAction = (method: string, routeId: string | null): string | nul
 	routeId === null ? null : `${method === 'HEAD' ? 'GET' : method} ${routeId}`;
 
 /** Why the pass may not make this request, or null when it may. */
-export function passRefusal(action: string | null): Exclude<keyof typeof PASS_REFUSALS, 'invalid'> | null {
+export function passRefusal(action: string | null): Exclude<keyof typeof PASS_REFUSALS, 'invalid' | 'unreadable'> | null {
 	const rule = action === null ? undefined : PASS_RULES[action]?.[0];
 	if (rule === 'pass') return null;
 	return rule ?? 'unlisted';

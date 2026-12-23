@@ -85,6 +85,9 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_PD_COMMAND` | pd 指令（JSON 字串陣列），看板只會在後面加上 `pending --json`（讀待核准請求）、`deny <編號>`（拒絕），或 passkey 轉送的 `passkey challenge <編號>`、`passkey approve <編號>`（簽章從標準輸入給）；不會執行要確認碼的 pd 指令。正式環境指向以 pdclient 群組執行 pd 的包裝指令 | `["pd"]` |
 | `LAT_BOARD_PD_TIMEOUT_SECONDS` | 上一項多久沒結束就放棄 | `5` |
 | `LAT_BOARD_PD_SECONDS` | pd 待核准請求多久讀一次，所有瀏覽器共用 | `5` |
+| `LAT_BOARD_RESIDENTS_SECONDS` | 有頁面開著時多久檢查一次常駐 Agent，也是 API 讀取時資料的有效期 | `10` |
+| `LAT_BOARD_SYSTEMCTL_COMMAND` | 查詢與重新啟動常駐 Agent 服務的指令（JSON 字串陣列） | `["systemctl"]` |
+| `LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS` | 多久檢查一次 LINE agent 通行證超過 30 天的請求紀錄；測試用較短的值 | `3600` |
 | `LAT_BOARD_AUTOMATION_TICK_SECONDS` | 「自動化」排程多久檢查一次（到點的任務、結束的期別、執行上限）；測試用較短的值 | `60` |
 | `LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS` | 主控執行「為事件任務暫停並關閉自己」後，看板回覆完隔多久關掉它；測試用較短的值 | `3` |
 | `LAT_BOARD_SELF_CLOSE_SECONDS` | Agent 請看板關閉自己（`closed-when-done` 技能）後，看板回覆完隔多久關掉它；測試用較短的值 | `3` |
@@ -177,6 +180,17 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - 經看板送出的答案記在 `sent-log.jsonl`，和傳話紀錄一起顯示在該主控的資訊頁，狀態會從「已送出，等主控記錄」變成「已記錄」；送出後題目被主控改版則顯示「題目已改版」。在 Herdr 面板作答的不在這份紀錄裡。
 - 主控停用 LAT 時還在等記錄的答覆，看板會再讀一次它留下的問題檔：已記錄就顯示「已記錄」，題目已改版照樣顯示「題目已改版」，沒有記錄則顯示「主控已停用 LAT，沒有記錄這份答覆」；問題檔或那一題讀不到時顯示「主控已停用 LAT，無法確認這份答覆有沒有被記錄」。之後不再重讀，除非同一個主控再次啟用。
 
+## LINE agent 通行證
+
+接口、參數與錯誤代碼見[使用說明](../docs/lat-board.md#line-agent-通行證)，決定見 ADR 0018。實作上：
+
+- 兩張通行證共用 `src/lib/server/morari-pass.ts` 的儲存（`MORARI_PASS`、`LINE_PASS` 各有標頭、檔案與開頭字串）與 `pass-gate.ts` 的驗證 `admitPass`；`hooks.server.ts` 先看 LINE agent 的標頭，兩個標頭都帶就回 401。
+- `line-gate.ts` 依 `line-pass-rules.ts` 的清單放行：`read` 直接進接口；`act` 先讀內容（複本）核對 `requestId` 與 `ownerConsent`，在 `line-requests.ts` 登記後才檢查 `lineLimit`、`needsConsent` 並進接口，結束時記下狀態與內容。登記與查重在同一段同步程式裡完成，中間不等待任何東西。
+- `line-requests.ts` 把 `start`、`end` 兩種行附加到狀態目錄的 `line-agent-requests.jsonl`，第一次用到時讀進記憶體；只有 `start` 的編號在重啟後是 `unknown`。超過 30 天的在看板啟動時與之後每小時（`board.ts` 的計時器呼叫 `expireLineRequests`，間隔是 `LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS`；寫檔失敗的下次檢查重寫）改寫成一行 `used`（只留編號、接口、時間、雜湊、同意標記與狀態），記憶體裡的內容也清掉，狀態是 `expired`，編號仍算用過。`line-codes.ts` 依接口回的原因常數替傳話、喚醒與新建的拒絕加上 `code`：閘門對這四個接口的每個回應都經 `coded` 送出，存進紀錄前也先加好；喚醒要重新啟動 client 時，`wake.ts` 的 `resume` 在開工作區前先查 `folderIsTrusted`；文字上限在 `line-pass-rules.ts` 的 `LINE_TEXT_MAX_BYTES`。
+- `locals.via` 是 `'morari'`、`'line'` 或 `null`；`acting.ts` 另帶同意標記，`sent-log.ts` 寫 `via` 與 `ownerConsent`。新建主控經 `startLaunch` 的 `existingOnly` 擋下不存在或無法確認已信任的資料夾（`trust-gate.ts` 的 `folderIsTrusted`，只讀設定）：請求進來時、排隊輪到時（`attempt`）各查一次，`launchAgent` 的 `noTrust` 在啟動 client 前再查一次，而且不經過會寫入信任的 `ensureFolderTrust`。
+- 題目分類由面板輔助工具算（`skills/local/lat/herdr-panel/questions.py` 的 `consent_class`）：`board list` 每題帶 `consent_class`，`board answer` 收 `--expected-class` 與 `--owner-consent`，在問題檔的鎖內、寫入前重算。看板對沒帶分類的題目補上 `unclassified`（`model.ts`）。
+- 測試：`tests/server/line-agent-pass.test.ts`（產生、停用、互不影響、允許清單、未登入者的回應、鎖定）、`tests/server/line-agent-actions.test.ts`（請求編號、同意標記、分類、重啟）、`tests/server/launch.test.ts` 與 `tests/server/wake.test.ts` 的 LINE agent 測試、`tests/unit/line-requests.test.ts`、`tests/unit/line-codes.test.ts`、`tests/unit/fake-helper-strict.test.ts`、`tests/browser/morari-pass-settings-page.test.ts`（兩個設定區塊）；輔助工具在 `skills/local/lat/tests/panel/test_autorecord.py`。
+
 ## 部署
 
 使用說明：[更新](../docs/lat-board.md#更新)。
@@ -194,6 +208,10 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_DEPLOY_WAIT` | 等登入頁回 200、等 `inbox` 印完各自的秒數 | `60` |
 
 測試在 `tests/unit/deploy-script.test.ts`：用暫存的 git 倉庫與看板目錄、複製檔案當建置、寫紀錄當重啟、測試內的假伺服器當登入頁，不碰正在跑的服務與 7100。
+
+## 常駐 Agent
+
+使用方式與狀態格式見[使用說明](../docs/lat-board.md#常駐-agent-分頁)。實作在 `server/residents.ts`（登記檔在狀態目錄的 `residents/`、檢查、操作與紀錄）與 `board/residents.ts`（狀態優先順序與顯示文字）；每次檢查以 `residents` 事件推給所有頁面。指令的輸出與錯誤訊息不寫進紀錄，也不送到頁面。
 
 ## 資料怎麼更新
 

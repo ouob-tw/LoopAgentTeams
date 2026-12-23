@@ -158,8 +158,13 @@ export interface BoardConfig {
 	pdTimeoutMs: number;
 	/** How often pd's waiting requests are read. */
 	pdIntervalMs: number;
+	/** How often the resident agents are checked while a page is open, and how old their data may be. */
+	residentsIntervalMs: number;
+	systemctlCommand: string[];
 	/** How often the 自動化 scheduler checks for tasks due, ended periods and run limits. */
 	automationTickMs: number;
+	/** How often the board looks for requests of the LINE agent pass past their 30 days. */
+	lineExpiryCheckMs: number;
 	/** How long after answering 為事件任務暫停並關閉自己 the board closes the controller (#764), so the
 	 *  answer reaches its command first. */
 	eventAwayCloseMs: number;
@@ -465,7 +470,10 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		pdCommand: commandFrom(env, 'LAT_BOARD_PD_COMMAND') ?? ['pd'],
 		pdTimeoutMs: seconds(env.LAT_BOARD_PD_TIMEOUT_SECONDS, 5_000),
 		pdIntervalMs: seconds(env.LAT_BOARD_PD_SECONDS, 5_000),
+		residentsIntervalMs: seconds(env.LAT_BOARD_RESIDENTS_SECONDS, 10_000),
+		systemctlCommand: commandFrom(env, 'LAT_BOARD_SYSTEMCTL_COMMAND') ?? ['systemctl'],
 		automationTickMs: seconds(env.LAT_BOARD_AUTOMATION_TICK_SECONDS, 60_000),
+		lineExpiryCheckMs: seconds(env.LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS, 60 * 60 * 1000),
 		eventAwayCloseMs: seconds(env.LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS, 3_000),
 		selfCloseMs: seconds(env.LAT_BOARD_SELF_CLOSE_SECONDS, 3_000),
 		automationAgentPollMs: seconds(env.LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS, 10_000),

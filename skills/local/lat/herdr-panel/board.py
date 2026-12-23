@@ -25,7 +25,11 @@ from questions import (
     _sections,
     _submit_question_answers_locked,
     _write_question_answer_locked,
+    ANSWER_SOURCES,
+    CLASS_CHECKED_SOURCES,
+    CONSENT_CLASSES,
     answer_via,
+    consent_class,
     find_request_answer,
     panel_journal_path,
     parse_question_answer,
@@ -38,6 +42,7 @@ from questions import (
 )
 from bindings import (
     _binding_decisions_path,
+    _bound_decisions_path,
     _notification_path,
     _read_pending,
     _send_notification,
@@ -228,6 +233,8 @@ def board_controllers(*, config_dir=None, state_dir=None):
     ``notification_pending`` is true for a stored pending notification and for
     a submitted answer that no delivered notification covers, so an answer
     whose pending notification could not be stored still shows as not notified.
+    Each question carries its ``consent_class`` (``questions.consent_class``), read here with
+    its revision; without a session record every one is ``unclassified``.
     """
     state_path = _notification_path(state_dir)
     try:
@@ -254,6 +261,12 @@ def board_controllers(*, config_dir=None, state_dir=None):
             controller["questions"] = board_questions(binding["questions_path"])
         except (OSError, ValueError) as error:
             controller["error"] = str(error)
+        try:
+            decisions = _binding_decisions_path(binding)
+        except (KeyError, TypeError, ValueError, OSError):
+            decisions = None
+        for question in controller["questions"]:
+            question["consent_class"] = consent_class(decisions, question["id"], question["revision"])
         controllers.append(controller)
     return controllers
 
@@ -530,6 +543,7 @@ def _board_answer(section, selections, text, note):
 def answer_question(
     questions_path, question_id, revision, expected_section_sha256,
     *, selections=(), text="", note="", via=None, request_id=None,
+    expected_class=None, owner_consent=False, config_dir=None,
 ):
     """Write and submit one answer exactly as the Herdr panel would.
 
@@ -540,12 +554,36 @@ def answer_question(
     ``submitted``, or refuses without writing as ``question_changed`` (stale
     revision or section hash), ``not_pending`` (already submitted or recorded)
     or ``invalid_answer`` (does not fit the question kind).
+
+    ``expected_class`` is the ``consent_class`` the caller was shown; a source of
+    ``CLASS_CHECKED_SOURCES`` must give it. The class is read again here, with the revision,
+    right before the write: another class now is ``question_changed``, and one other than
+    ``ordinary`` without ``owner_consent`` is ``consent_required``; nothing is written. Every
+    refusal of such a caller adds ``consent_class``: the class of the question's revision as it
+    is now, or None when the question is no longer in the file. The class and the consent mark go into the
+    journal entry with the source.
     """
     questions_path = Path(questions_path)
     sent_by = answer_via(via, request_id)
+    if expected_class is None and via in CLASS_CHECKED_SOURCES:
+        raise ValueError(f"an answer sent by {via} must say the consent class it was shown")
+    if expected_class is not None and expected_class not in CONSENT_CLASSES:
+        raise ValueError(f"unknown consent class: {expected_class}")
 
-    def refused(status, reason):
-        return {"status": status, "id": question_id, "reason": reason}
+    def decisions():
+        try:
+            return _bound_decisions_path(questions_path, config_dir=config_dir)
+        except ValueError:
+            return None
+
+    def refused(status, reason, current=None):
+        """A refusal. A caller that gave a class also learns the class of the question as it
+        is now (``current``: its revision), or None when it is no longer in the file."""
+        result = {"status": status, "id": question_id, "reason": reason}
+        if expected_class is not None:
+            result["consent_class"] = (
+                None if current is None else consent_class(decisions(), question_id, current))
+        return result
 
     with _path_lock(questions_path):
         document = _read_text_exact(questions_path)
@@ -556,16 +594,23 @@ def answer_question(
         if not matches:
             return refused("question_changed", "question is no longer in the file")
         section = matches[0]
-        if section["revision"] != revision:
-            return refused(
-                "question_changed", f"question is now at revision {section['revision']}"
-            )
+        current = section["revision"]
+        if current != revision:
+            return refused("question_changed", f"question is now at revision {current}", current)
         if section["status_label"] != "待答" or section["checked"]:
-            return refused("not_pending", "question is already submitted or recorded")
+            return refused("not_pending", "question is already submitted or recorded", current)
         if _section_sha256(section) != expected_section_sha256:
-            return refused("question_changed", "question changed since it was loaded")
+            return refused("question_changed", "question changed since it was loaded", current)
         if section["answer_start"] is None:
             raise ValueError(f"question has no writable answer area: {question_id}")
+        if expected_class is not None:
+            actual = consent_class(decisions(), question_id, revision)
+            if actual != expected_class:
+                return refused("question_changed", f"question is now classed {actual}", current)
+            if actual != "ordinary" and not owner_consent:
+                return refused("consent_required",
+                               f"a question classed {actual} takes the owner's consent", current)
+            sent_by = {**sent_by, "consent_class": actual, "owner_consent": bool(owner_consent)}
         try:
             answer = _board_answer(section, tuple(selections), text, note)
             start = section["start"] + section["answer_start"]
@@ -574,7 +619,7 @@ def answer_question(
             if parse_question_answer(_question_section(draft, question_id)) is None:
                 raise ValueError("answer would be read back as empty")
         except ValueError as error:
-            return refused("invalid_answer", str(error))
+            return refused("invalid_answer", str(error), current)
         saved = _write_question_answer_locked(
             questions_path, question_id, revision, expected_section_sha256, answer
         )
@@ -611,7 +656,7 @@ def notify_controller(questions_path, *, config_dir=None, state_dir=None):
 def answer_and_notify(
     questions_path, question_id, revision, expected_section_sha256,
     *, selections=(), text="", note="", via=None, request_id=None, config_dir=None,
-    state_dir=None,
+    state_dir=None, expected_class=None, owner_consent=False,
 ):
     """Answer, record and notify one question, as a panel submit does.
 
@@ -623,6 +668,7 @@ def answer_and_notify(
     result = answer_question(
         questions_path, question_id, revision, expected_section_sha256,
         selections=selections, text=text, note=note, via=via, request_id=request_id,
+        expected_class=expected_class, owner_consent=owner_consent, config_dir=config_dir,
     )
     if result["status"] != "submitted":
         return result
@@ -643,8 +689,10 @@ def answer_and_notify(
     return result
 
 
-def board_find_answer(request_id, *, config_dir=None):
-    """The answer the bound controllers' decision records keep under ``request_id``.
+def board_find_answer(request_id, *, via=None, config_dir=None):
+    """The answer the bound controllers' decision records keep under ``request_id``; with
+    ``via`` (a service of ``ANSWER_SOURCES``) only one that service sent, since two services may
+    give the same ID.
 
     ``found`` adds the record's ``id``, ``revision``, ``answer``, ``note`` and ``source``, and the
     controller's ``session_id`` and ``hcom_name``; ``not_found`` when no record keeps it. A
@@ -663,7 +711,7 @@ def board_find_answer(request_id, *, config_dir=None):
         if decisions in seen:
             continue
         seen.add(decisions)
-        found, missed = find_request_answer(decisions, request_id)
+        found, missed = find_request_answer(decisions, request_id, source=ANSWER_SOURCES.get(via))
         name = binding.get("hcom_name", "")
         unreadable += [name if record == "*" else f"{name}:{record}" for record in missed]
         if found:

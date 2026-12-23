@@ -6,7 +6,7 @@ import { ledgerFrom, type LedgerRounds, type LedgerView } from '../board/ledger.
 import { forgetEvidence, linkEvidence } from './ledger-evidence.ts';
 import type { HelperController, HelperQuestion } from '../board/types.ts';
 import type { PreauthSettings } from '../board/preauth.ts';
-import type { ActingVia } from '../board/answers.ts';
+import type { ActingVia, ConsentClass } from '../board/answers.ts';
 import { fixedModel, type CurrentSettings } from '../board/models.ts';
 import type { TranscriptItem, TranscriptPage } from '../board/transcript.ts';
 import { usageFrom } from '../board/usage.ts';
@@ -168,11 +168,13 @@ interface HelperResult {
 	reason: string | null;
 	/** Only on a submitted answer: whether the controller was notified. */
 	notified: boolean | null;
+	/** Only on an answer refused for the question's class: the class it has now. */
+	consent_class?: unknown;
 }
 
 async function writeCommand(config: BoardConfig, args: string[]): Promise<HelperResult> {
 	const written = await run(config, args);
-	const parsed = parseJsonOutput<{ status?: unknown; reason?: unknown; notified?: unknown } | null>(written, '輔助工具的輸出不是預期的格式');
+	const parsed = parseJsonOutput<{ status?: unknown; reason?: unknown; notified?: unknown; consent_class?: unknown } | null>(written, '輔助工具的輸出不是預期的格式');
 	const payload = parsed.ok ? parsed.value : null;
 	if (typeof payload?.status !== 'string') {
 		// Nothing usable was printed: a timeout, a usage error, or a helper that could not start.
@@ -181,7 +183,8 @@ async function writeCommand(config: BoardConfig, args: string[]): Promise<Helper
 	return {
 		status: payload.status,
 		reason: typeof payload.reason === 'string' ? payload.reason : null,
-		notified: typeof payload.notified === 'boolean' ? payload.notified : null
+		notified: typeof payload.notified === 'boolean' ? payload.notified : null,
+		consent_class: payload.consent_class
 	};
 }
 
@@ -195,6 +198,9 @@ interface HelperAnswer {
 	note: string;
 	/** Sent through the Morari pass: its decision record names that source and keeps the ID. */
 	via?: { source: ActingVia; requestId: string };
+	/** The class the sender was shown, checked again with the revision, and the owner's consent
+	 *  mark: the LINE agent pass (ADR 0018). */
+	consent?: { expectedClass: ConsentClass; owner: boolean };
 }
 
 /** Write and submit one answer, as the Herdr panel does. */
@@ -211,6 +217,7 @@ export function answerQuestion(config: BoardConfig, answer: HelperAnswer): Promi
 	if (answer.text.trim()) args.push(`--text=${answer.text}`);
 	if (answer.note.trim()) args.push(`--note=${answer.note}`);
 	if (answer.via) args.push(`--via=${answer.via.source}`, `--request-id=${answer.via.requestId}`);
+	if (answer.consent) args.push(`--expected-class=${answer.consent.expectedClass}`, ...(answer.consent.owner ? ['--owner-consent'] : []));
 	return writeCommand(config, args);
 }
 
@@ -220,8 +227,8 @@ export type FoundAnswer =
 	| { ok: true; found: { id: string; revision: number; answer: string; note: string; sessionId: string; hcomName: string } | null; unreadable: number }
 	| { ok: false; reason: string };
 
-export async function findAnswer(config: BoardConfig, requestId: string): Promise<FoundAnswer> {
-	const read = await run(config, ['find-answer', `--request-id=${requestId}`]);
+export async function findAnswer(config: BoardConfig, requestId: string, via: ActingVia): Promise<FoundAnswer> {
+	const read = await run(config, ['find-answer', `--request-id=${requestId}`, `--via=${via}`]);
 	const parsed = parseJsonOutput<Record<string, unknown> | null>(read, '輔助工具的輸出不是 JSON');
 	if (!parsed.ok) return parsed;
 	const out = parsed.value;

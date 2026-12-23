@@ -98,6 +98,9 @@ export interface HelperQuestion {
 	asked_at: string | null;
 	recorded_at: string | null;
 	section_sha256: string;
+	/** Whether answering it through the LINE agent pass needs the owner's consent (`ConsentClass`
+	 *  in answers.ts). The board fills in `unclassified` for a helper that does not say. */
+	consent_class?: 'ordinary' | 'consent' | 'unclassified';
 }
 
 /** One bound controller as the panel helper's `board list` prints it. */

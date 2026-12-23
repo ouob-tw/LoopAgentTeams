@@ -11,6 +11,8 @@ const FAKE_REFRESH = `(() => { const fetch = window.fetch; window.fetch = async 
 const SHOWN = `[...document.querySelectorAll('button.tool.icon')].filter((button) => /重新整理|讀取中/.test(button.ariaLabel ?? '') && button.getClientRects().length && getComputedStyle(button).visibility === 'visible')`;
 const NOTICES = `(document.querySelector('.dock .toasts')?.innerText ?? '').trim()`;
 const FAILED = '重新整理失敗，請稍後再試。';
+/** A whole turn; the page's clock reads in steps of 0.1 ms, so two readings can come out a little under it. */
+const TURN = 999;
 
 let fixture: Fixture, cookie: string, browser: Browser, tab: Tab, controller: ReturnType<Fixture['bound']>;
 
@@ -69,6 +71,8 @@ beforeAll(async () => {
 }, TEST_MS);
 afterEach(async () => {
 	if (down) await startBoard();
+	// Also after a failure, so the tests after it see the icon turn.
+	await tab.send('Emulation.setEmulatedMedia', { features: [] });
 }, TEST_MS);
 afterAll(async () => {
 	await browser?.close();
@@ -84,7 +88,7 @@ test('a reload of the page turns the icon too, and it stops', async () => {
 test('the icon makes at least a whole turn for a quick answer, and stops; with reduced motion it does not turn', async () => {
 	await idle();
 	const { turned, turning } = await spin();
-	expect(turned).toBeGreaterThanOrEqual(1_000);
+	expect(turned).toBeGreaterThanOrEqual(TURN);
 	expect(turning).toBe(0);
 
 	await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -104,16 +108,14 @@ test('the icon makes at least a whole turn for a quick answer, and stops; with r
 	const busyFor = await tab.eval<number>(`window.busyFor`);
 	// The end of the whole turn the answer fell in (the answer's own time, read in the page).
 	const answered = await tab.eval<number>(`(() => { const read = performance.getEntriesByType('resource').filter((entry) => entry.name.endsWith('/api/refresh')).at(-1); return read.responseEnd - read.startTime; })()`);
-	expect(busyFor).toBeGreaterThanOrEqual(1_000);
+	expect(busyFor).toBeGreaterThanOrEqual(TURN);
 	expect(busyFor).toBeLessThan(Math.max(1, Math.ceil(answered / 1_000)) * 1_000 + 500);
-	await idle();
-	await tab.send('Emulation.setEmulatedMedia', { features: [] });
 }, TEST_MS);
 
 test('a late first frame does not shorten the turn: the icon still makes a whole one', async () => {
 	await idle();
 	const { turned } = await spin(150);
-	expect(turned).toBeGreaterThanOrEqual(1_000);
+	expect(turned).toBeGreaterThanOrEqual(TURN);
 }, TEST_MS);
 
 test('an icon that is taken out of sight while it turns still stops once the answer is in', async () => {
@@ -132,7 +134,7 @@ test('a slow refresh stops the icon at the end of a turn', async () => {
 	await tab.eval(`window.slowRefresh = 3_200`);
 	const { turned } = await spin();
 	await tab.eval(`window.slowRefresh = undefined`);
-	expect(turned).toBeGreaterThanOrEqual(4_000);
+	expect(turned).toBeGreaterThanOrEqual(3_000 + TURN);
 	expect(turned).toBeLessThan(4_150);
 }, TEST_MS);
 
@@ -177,7 +179,7 @@ test('while the link is down the button is red on every layout, nothing else say
 
 	// A refresh now, whether the request gets no answer or an answer of a broken proxy.
 	const { turned } = await spin();
-	expect(turned).toBeGreaterThanOrEqual(1_000);
+	expect(turned).toBeGreaterThanOrEqual(TURN);
 	await tab.eval(`window.failRefresh = 'http'`);
 	await spin();
 	await tab.eval(`window.failRefresh = undefined`);

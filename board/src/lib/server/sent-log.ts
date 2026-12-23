@@ -18,13 +18,14 @@ import type { WakeLine } from './wake-record.ts';
 import type { SwitchLine } from './switch-record.ts';
 import type { LaunchLine } from './launch-record.ts';
 import type { ResumeLine } from './resume-record.ts';
-import { actingTestDevice, actingVia } from './acting.ts';
+import { actingTestDevice, actingVia, actingWithConsent } from './acting.ts';
 import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
 
 const SENT_LOG_FILE = 'sent-log.jsonl';
 
-/** The lines that start an action, which say when the Morari pass made it (`via`); what became of
+/** The lines that start an action, which say when a pass made it (`via`: the Morari pass or the
+ *  LINE agent pass), and when it came with the owner's consent mark (`ownerConsent`); what became of
  *  one is a later line, whatever made it. An answer says so itself, with its request ID (answer.ts);
  *  so does an automation save (automation.ts). An unattended form's request is the user's too. */
 const VIA_KINDS: ReadonlySet<Line['kind']> = new Set(['message', 'launch', 'wake', 'switch', 'agent-action', 'unattended-request']);
@@ -188,11 +189,11 @@ export function appendSent(stateDir: string, entry: Line): void {
 	try {
 		ensureStateDir(stateDir);
 		const path = join(stateDir, SENT_LOG_FILE);
-		// A test device's action says so, with its login's label (`board test-login`); one the Morari
-		// pass made says that it came through the assistant.
+		// A test device's action says so, with its login's label (`board test-login`); one a pass
+		// made says which pass it came through.
 		const by = actingTestDevice();
 		const via = VIA_KINDS.has(entry.kind) ? actingVia() : null;
-		const raw = JSON.stringify({ ...entry, ...(by && { testDevice: { id: by.id, label: by.test!.label } }), ...(via && { via }) });
+		const raw = JSON.stringify({ ...entry, ...(by && { testDevice: { id: by.id, label: by.test!.label } }), ...(via && { via }), ...(via && actingWithConsent() && { ownerConsent: true }) });
 		const cached = cache.get(stateDir);
 		// Kept only while the file is as the board left it: someone else's write is read whole next time.
 		const keep = unchanged(cached, stamp(path)) && cached!.whole;

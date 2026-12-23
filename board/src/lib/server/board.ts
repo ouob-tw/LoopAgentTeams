@@ -38,6 +38,7 @@ import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
 import { createBindingsCheck, helperDirectories } from './sources.ts';
 import { addFile, addMatching, createSourceWatcher, type WatchTargets } from './watch.ts';
+import { expireLineRequests } from './line-requests.ts';
 import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, settleAsks, touchHeartbeat } from './board-asks.ts';
 import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
@@ -58,6 +59,7 @@ import { createTaskProposals, type AcceptorReply, type TaskProposals } from './t
 import { proposalPush, type ProposalsSnapshot, type Proposer } from '../board/task-proposals.ts';
 import { boardAgentHost } from './automation-host.ts';
 import { createAlerts, type Alerts } from './alerts.ts';
+import { createResidents, type Residents } from './residents.ts';
 import { createPush, type Push } from './push.ts';
 import { pushOf, type AutomationAlert } from '../board/alerts.ts';
 import type { TranslateMode } from '../board/translate-mode.ts';
@@ -151,6 +153,8 @@ export interface Board {
 	proposals(): ProposalsSnapshot;
 	/** The automation red cards; every change goes to the open pages as an `alerts` event. */
 	readonly alerts: Alerts;
+	/** The resident agents; every check goes to the open pages as a `residents` event. */
+	readonly residents: Residents;
 	/** The devices' Web Push subscriptions and the board's VAPID key. */
 	readonly push: Push;
 	/** Read pd's waiting requests now, as after a denial; resolves once every open page was told. */
@@ -380,6 +384,16 @@ function createBoard(): Board {
 			for (const stream of streams) stream.send('alerts', JSON.stringify(snapshot));
 		}
 	});
+	const residents = createResidents({
+		stateDir: config.stateDir,
+		systemctl: config.systemctlCommand,
+		intervalMs: config.residentsIntervalMs,
+		now: config.now,
+		watched: () => streams.size > 0,
+		publish: (snapshot) => {
+			for (const stream of streams) stream.send('residents', JSON.stringify(snapshot));
+		}
+	});
 	const push = createPush({
 		dir: join(config.stateDir, 'push'),
 		now: config.now,
@@ -574,6 +588,18 @@ function createBoard(): Board {
 	// Tells the board-ask hook a board runs: without it the hook leaves the client's own menu.
 	touchHeartbeat(config.asksDir);
 	const askHeartbeat = setInterval(() => touchHeartbeat(config.asksDir), ASK_HEARTBEAT_MS);
+
+	// The LINE agent pass's requests lose their text after 30 days whether or not the pass is used
+	// (ADR 0018): looked at now and at every check. One that fails is logged once, until it works.
+	let lineExpiryFailed = false;
+	const expireLine = () => {
+		const reason = expireLineRequests(config.stateDir, config.now());
+		if (reason && !lineExpiryFailed) log('ERROR', 'board.line', 'line_request_expiry_failed', { reason });
+		lineExpiryFailed = reason !== null;
+	};
+	expireLine();
+	const lineExpiry = setInterval(expireLine, config.lineExpiryCheckMs);
+	lineExpiry.unref?.();
 
 	const heartbeat = setInterval(() => {
 		dropRevoked();
@@ -1220,6 +1246,7 @@ function createBoard(): Board {
 		taskProposals,
 		proposals: proposalsNow,
 		alerts,
+		residents,
 		push,
 		refreshPd: () => pdPoller.refresh(),
 		usageStyle: () => (usageStyle ??= { style: loadUsageStyle(config.stateDir), revision: Date.now() }),
@@ -1248,6 +1275,7 @@ function createBoard(): Board {
 			quotaPoller.close();
 			pdPoller.close();
 			automation.close();
+			residents.close();
 			taskProposals.close();
 			clearTimeout(debounce);
 			clearTimeout(fallback);
@@ -1257,6 +1285,7 @@ function createBoard(): Board {
 			clearTimeout(confirmTimer);
 			clearInterval(heartbeat);
 			clearInterval(askHeartbeat);
+			clearInterval(lineExpiry);
 			sourceWatcher.close();
 			deviceWatcher.close();
 			for (const stream of streams) stream.close();

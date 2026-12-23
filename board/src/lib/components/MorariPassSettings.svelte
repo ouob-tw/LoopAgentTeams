@@ -1,7 +1,8 @@
 <script lang="ts">
-	// The Morari pass in the settings dialog's 帳號與分享 (ADR 0017): whether there is one and it is on,
-	// its last use, and making, replacing or disabling it. A new pass shows once, until the dialog
-	// reads the list again; the board keeps only its hash. A test device sees it and changes nothing.
+	// One of the board's passes in the settings dialog's 帳號與分享: the Morari pass (ADR 0017) or the
+	// LINE agent pass (ADR 0018), each a block of its own. Whether there is one and it is on, its last
+	// use, and making, replacing or disabling it. A new pass shows once, until the dialog reads the
+	// list again; the board keeps only its hash. A test device sees it and changes nothing.
 	import Check from '@lucide/svelte/icons/check';
 	import Copy from '@lucide/svelte/icons/copy';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -10,6 +11,14 @@
 	import { TIME_ZONE } from '#lib/board/automation.ts';
 	import { passUseText, type PassStatus } from '#lib/board/morari-pass.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
+
+	/** Which pass, where it is kept, and who it is given to and stops. */
+	const KINDS = {
+		morari: { title: 'Morari 通行證', api: '/api/morari-pass', holder: 'Morari', stopped: '助理' },
+		line: { title: 'LINE agent 通行證', api: '/api/line-agent-pass', holder: 'LINE agent', stopped: ' LINE agent ' }
+	} as const;
+	let { kind = 'morari' }: { kind?: keyof typeof KINDS } = $props();
+	const pass = $derived(KINDS[kind]);
 
 	let status = $state.raw<PassStatus | null>(null);
 	/** The pass just made: shown until the dialog opens again. */
@@ -29,7 +38,7 @@
 		failure = '';
 		confirming = null;
 		const mine = ++read;
-		const result = await request<PassStatus>('/api/morari-pass');
+		const result = await request<PassStatus>(pass.api);
 		if (mine !== read) return;
 		if (result.ok) status = result.value;
 		else if (!result.unpaired) failure = refusal(result);
@@ -49,7 +58,7 @@
 		failure = '';
 		copied = false;
 		read++;
-		const result = await request<{ pass: string; status: PassStatus }>('/api/morari-pass', { method: 'POST', ...JSON_BODY });
+		const result = await request<{ pass: string; status: PassStatus }>(pass.api, { method: 'POST', ...JSON_BODY });
 		if (result.ok) {
 			fresh = result.value.pass;
 			status = result.value.status;
@@ -63,7 +72,7 @@
 		busy = true;
 		failure = '';
 		read++;
-		const result = await request<PassStatus>('/api/morari-pass', { method: 'DELETE', ...JSON_BODY });
+		const result = await request<PassStatus>(pass.api, { method: 'DELETE', ...JSON_BODY });
 		if (result.ok) {
 			status = result.value;
 			fresh = null;
@@ -86,8 +95,8 @@
 	const at = (iso: string) => dayAndTime.format(Date.parse(iso));
 </script>
 
-<section class="pass" aria-label="Morari 通行證">
-	<h4>Morari 通行證</h4>
+<section class="pass" aria-label={pass.title}>
+	<h4>{pass.title}</h4>
 	{#if status}
 		{#if status.state !== 'none'}
 			<div class="box" data-pass-state={status.state}>
@@ -118,13 +127,13 @@
 						{#if copied}<Check size="1em" aria-hidden="true" />{:else}<Copy size="1em" aria-hidden="true" />{/if}
 					</button>
 				</div>
-				<p class="warn">只顯示這一次，請現在填進 Morari。</p>
+				<p class="warn">只顯示這一次，請現在填進 {pass.holder}。</p>
 			</div>
 		{/if}
 
 		{#if confirming}
 			<div class="confirm" role="group" aria-label={confirming === 'replace' ? '確認換新' : '確認停用'}>
-				<p class="warn">{confirming === 'replace' ? '舊通行證會立刻失效，Morari 要改填新的。' : '停用後助理不能再操作看板。'}</p>
+				<p class="warn">{confirming === 'replace' ? `舊通行證會立刻失效，${pass.holder} 要改填新的。` : `停用後${pass.stopped}不能再操作看板。`}</p>
 				<div class="choices">
 					<button class="danger" disabled={busy} onclick={() => void (confirming === 'replace' ? create() : disable())}>
 						{busy ? '處理中…' : confirming === 'replace' ? '確認換新' : '確認停用'}

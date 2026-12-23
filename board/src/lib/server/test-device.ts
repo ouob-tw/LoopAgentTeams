@@ -91,6 +91,8 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'DELETE /api/push/subscription': 'deny',
 	'POST /api/morari-pass': 'deny',
 	'DELETE /api/morari-pass': 'deny',
+	'POST /api/line-agent-pass': 'deny',
+	'DELETE /api/line-agent-pass': 'deny',
 
 	'POST /api/launches': 'open',
 	'POST /api/refresh': 'open',
@@ -100,6 +102,9 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'PUT /api/uploads/[id]': 'open',
 	'POST /api/client-error': 'open',
 	'DELETE /api/device': 'open',
+	'POST /api/residents/[id]/pause': 'deny',
+	'POST /api/residents/[id]/resume': 'deny',
+	'POST /api/residents/[id]/restart': 'deny',
 	'POST /api/login': 'open',
 	'POST /api/login/test': 'open',
 	'POST /api/login/totp': 'open',

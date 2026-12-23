@@ -66,6 +66,7 @@
 	let unattended = $state() as UnattendedSettings;
 	let passkeys = $state() as PasskeySettings;
 	let morariPass = $state() as MorariPassSettings;
+	let linePass = $state() as MorariPassSettings;
 	let demoShare = $state() as DemoShareSettings;
 	let push = $state() as PushSettings;
 
@@ -81,6 +82,7 @@
 		void unattended.load();
 		void passkeys.load();
 		void morariPass.load();
+		void linePass.load();
 		void demoShare.load();
 		void push.load();
 		void preauth.opened().then(() => {
@@ -258,6 +260,7 @@
 							<TestDenied />
 							<PasskeySettings bind:this={passkeys} />
 							<MorariPassSettings bind:this={morariPass} />
+							<MorariPassSettings bind:this={linePass} kind="line" />
 							<DemoShareSettings bind:this={demoShare} onopen={() => (dialog.close(), ondemos())} />
 						{/if}
 					</div>

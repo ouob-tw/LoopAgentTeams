@@ -49,13 +49,21 @@ const plan = JSON.parse(readFileSync(planFile, 'utf8'));
 const command = args[1];
 
 /** Options as `--name value` or `--name=value`; a repeated option keeps every value. */
+const FLAGS = new Set(['owner-consent']);
+/** As argparse ends on arguments it does not take: exit 2. */
+function usage(/** @type {string} */ reason) {
+	process.stdout.write(JSON.stringify({ status: 'error', reason }));
+	process.exit(2);
+}
 function options() {
 	/** @type {Record<string, string[]>} */
 	const found = {};
 	const rest = args.slice(2);
 	while (rest.length) {
 		const [, name, joined] = /^--([^=]+)(?:=([\s\S]*))?$/.exec(rest.shift() ?? '') ?? [];
-		if (name) (found[name] ??= []).push(joined ?? rest.shift() ?? '');
+		// A flag takes no value, as in the real command, which refuses one given with `=`.
+		if (name && FLAGS.has(name) && joined !== undefined) usage(`argument --${name}: ignored explicit argument '${joined}'`);
+		if (name) (found[name] ??= []).push(FLAGS.has(name) ? '' : (joined ?? rest.shift() ?? ''));
 	}
 	return found;
 }
@@ -76,16 +84,29 @@ const refused = (status, id, reason) => ({ output: { status, id, reason }, exit:
 
 /** As the real `answer_via`: a source and a well-formed request ID together, or neither. */
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SOURCES = { morari: 'Morari 助理', line: '經 LINE agent' };
+const CLASSES = ['ordinary', 'consent', 'unclassified'];
 const badVia = (/** @type {Record<string, string[]>} */ given) =>
-	(given.via || given['request-id']) && (given.via?.[0] !== 'morari' || !REQUEST_ID.test(given['request-id']?.[0] ?? ''));
+	(given.via || given['request-id']) && (!Object.hasOwn(SOURCES, given.via?.[0] ?? '') || !REQUEST_ID.test(given['request-id']?.[0] ?? ''));
+/** As the real `answer_question`: the LINE agent must say the class it was shown, and a class is one of three. */
+const badClass = (/** @type {Record<string, string[]>} */ given) =>
+	given['expected-class'] ? !CLASSES.includes(given['expected-class'][0]) : given.via?.[0] === 'line';
 
 async function answer() {
 	const given = options();
 	const id = given.id?.[0];
+	if (given.via && !Object.hasOwn(SOURCES, given.via[0])) usage(`argument --via: invalid choice: '${given.via[0]}'`);
+	if (given['expected-class'] && !CLASSES.includes(given['expected-class'][0])) usage(`argument --expected-class: invalid choice: '${given['expected-class'][0]}'`);
 	if (badVia(given)) return { output: { status: 'error', reason: 'an answer sent through a service needs a request ID' }, exit: 1 };
+	if (badClass(given)) return { output: { status: 'error', reason: 'an answer sent by line must say the consent class it was shown' }, exit: 1 };
 	const controller = listed(given.questions?.[0]);
 	if (!controller) return { output: { status: 'error', reason: 'questions file not found' }, exit: 1 };
 	const question = controller.questions.find((/** @type {any} */ candidate) => candidate.id === id);
+	// As the real helper: a caller that gave a class learns, with every refusal, the class of the
+	// question as it is now (one that names none is unclassified), or null when it is gone.
+	const shown = given['expected-class']?.[0];
+	const actual = question ? (question.consent_class ?? 'unclassified') : null;
+	const refused = (/** @type {string} */ status, /** @type {string | undefined} */ id, /** @type {string} */ reason) => ({ output: { status, id, reason, ...(shown && { consent_class: actual }) }, exit: 1 });
 	if (!question) return refused('question_changed', id, 'question is no longer in the file');
 	if (question.revision !== Number(given.revision?.[0])) {
 		return refused('question_changed', id, `question is now at revision ${question.revision}`);
@@ -93,6 +114,10 @@ async function answer() {
 	if (question.status !== 'pending') return refused('not_pending', id, 'question is already submitted or recorded');
 	if (question.section_sha256 !== given['expected-section-sha256']?.[0]) {
 		return refused('question_changed', id, 'question changed since it was loaded');
+	}
+	if (shown) {
+		if (actual !== shown) return refused('question_changed', id, `question is now classed ${actual}`);
+		if (actual !== 'ordinary' && !given['owner-consent']) return refused('consent_required', id, `a question classed ${actual} takes the owner's consent`);
 	}
 
 	const select = (given.select ?? []).map(Number);
@@ -130,7 +155,7 @@ async function answer() {
 	}
 	const requestId = given['request-id']?.[0];
 	if (requestId) {
-		plan.requests = { ...plan.requests, [requestId]: { id, revision: question.revision, answer: question.answer, note: question.note, source: 'Morari 助理', session_id: controller.session_id, hcom_name: controller.hcom_name } };
+		plan.requests = { ...plan.requests, [`${given.via[0]}:${requestId}`]: { id, revision: question.revision, answer: question.answer, note: question.note, source: SOURCES[/** @type {keyof typeof SOURCES} */ (given.via[0])], session_id: controller.session_id, hcom_name: controller.hcom_name } };
 	}
 	save();
 	return { output, sleepMs: await late(controller.questions_path) };
@@ -192,9 +217,14 @@ function closeController() {
 
 /** The answer kept under a request ID. */
 function findAnswer() {
-	const requestId = options()['request-id']?.[0];
+	const given = options();
+	const requestId = given['request-id']?.[0];
 	if (requestId === undefined) return { output: { status: 'error', reason: 'the following arguments are required: --request-id' }, exit: 2 };
-	const found = plan.requests?.[requestId];
+	const via = given.via?.[0];
+	if (via !== undefined && !Object.hasOwn(SOURCES, via)) usage(`argument --via: invalid choice: '${via}'`);
+	// As the real command: with `--via` only that service's answer, else whichever has the ID.
+	const kept = plan.requests ?? {};
+	const found = via ? kept[`${via}:${requestId}`] : Object.entries(kept).find(([key]) => key.endsWith(`:${requestId}`))?.[1];
 	return { output: found ? { status: 'found', ...found } : { status: 'not_found', unreadable: plan.requestsUnreadable ?? [] } };
 }
 

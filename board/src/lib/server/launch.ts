@@ -11,7 +11,7 @@
 // moved to the front of its workspace, as soon as hcom lists its pane.
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
-import { ensureFolderTrust } from './trust-gate.ts';
+import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import type { TrustOrigin } from '../board/trust-confirm.ts';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -27,8 +27,7 @@ import {
 	type LaunchView,
 	type Project,
 	type SentLaunch,
-	type WorkspacePick
-} from '../board/launch.ts';
+	type WorkspacePick, FOLDER_MISSING_REASON, FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import type { HelperController } from '../board/types.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
@@ -213,9 +212,24 @@ export async function frontWhileLaunching(
 	}
 }
 
+/** Why a launch that may create and trust nothing (`existingOnly`) cannot start here, or null: the
+ *  folder must be there already, and the client's settings must say it trusts it (`folderIsTrusted`:
+ *  not known is a no). Asked when the request comes in and again by `attempt`, once the launch has
+ *  waited its turn in the queue; `launchAgent` looks a last time right before the client starts. */
+function existingOnlyStop(config: BoardConfig, request: LaunchRequest): string | null {
+	if (!isFolderThere(request.folder)) return FOLDER_MISSING_REASON;
+	const resolved = resolveFolder(request.folder);
+	if ('reason' in resolved) return FOLDER_MISSING_REASON;
+	return folderIsTrusted(config, request.client, resolved.folder) ? null : FOLDER_UNTRUSTED_REASON;
+}
+
 /** Start a launch. A test device's request makes it the owner of the agent once it runs.
- *  `retryWaitsMs`: the waits before each retry of one hcom failed for a moment, else the board's. */
-export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string; retryWaitsMs?: readonly number[] } = {}): Promise<{ status: number; body: LaunchResponse }> {
+ *  `retryWaitsMs`: the waits before each retry of one hcom failed for a moment, else the board's.
+ *  `existingOnly` (the LINE agent pass, ADR 0018): refused, with nothing started or logged, unless
+ *  the folder is there and already trusted, so the launch creates no folder and trusts none. */
+export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string; retryWaitsMs?: readonly number[]; existingOnly?: boolean } = {}): Promise<{ status: number; body: LaunchResponse }> {
+	const stop = from.existingOnly ? existingOnlyStop(board.config, request) : null;
+	if (stop) return { status: 409, body: { ok: false, reason: stop, entry: null, logError: null } };
 	const owner = actingTestDevice()?.id ?? null;
 	const id = randomUUID();
 	// A controller's card is on the roster from the moment it is sent (#689), also while launches
@@ -233,9 +247,10 @@ export async function startLaunch(board: Board, request: LaunchRequest, from: { 
 			: controller
 				? { kind: 'controller', launchId: id }
 				: { kind: 'agent', launchId: id, workspace: request.agent?.from ?? (request.workspace?.kind === 'existing' ? request.workspace.id : null) };
-		const trustStop = await askTrustFirst(board, request, origin);
+		// One that may trust nothing asks nothing either.
+		const trustStop = from.existingOnly ? null : await askTrustFirst(board, request, origin);
 		return await inLaunchQueue(async () => {
-			const made = await attempt(board, request, owner, id, from.retryWaitsMs ?? board.config.launchRetryWaitsMs, trustStop);
+			const made = await attempt(board, request, owner, id, from.retryWaitsMs ?? board.config.launchRetryWaitsMs, trustStop, from.existingOnly === true);
 			return { value: { status: made.status, body: made.body }, follow: made.follow };
 		});
 	} finally {
@@ -261,7 +276,9 @@ async function attempt(
 	owner: string | null,
 	id: string,
 	retryWaitsMs: readonly number[],
-	trustStop: string | null = null
+	trustStop: string | null = null,
+	/** Create no folder and trust none (`startLaunch`). */
+	existingOnly = false
 ): Promise<{ status: number; body: LaunchResponse; follow?: Promise<void> }> {
 	const config = board.config;
 	const agent = request.agent ?? null;
@@ -295,7 +312,10 @@ async function attempt(
 	// A folder that is not there is created only once the launch is about to go ahead.
 	const create = !isFolderThere(request.folder);
 	const refused = create ? cannotCreate(normalizePath(request.folder)) : null;
-	const prepared: Stop | Prepared = trustStop
+	const stopped = existingOnly ? existingOnlyStop(config, request) : null;
+	const prepared: Stop | Prepared = stopped
+		? { reason: stopped, refused: true }
+		: trustStop
 		? { reason: trustStop }
 		: refused
 			? { reason: `資料夾不存在，${refused}；沒有建立資料夾，也沒有${agent ? '開新 Agent' : '啟動主控'}。`, refused: true }
@@ -333,6 +353,7 @@ async function attempt(
 				herdrWorkspace: workspace,
 				prompt: agent ? entry.text : latCommand(entry.client, entry.text),
 				...(agent?.tag ? { tag: agent.tag } : {}),
+				noTrust: existingOnly,
 				// A new Claude starts in bypass-permissions mode, and agy with its approvals off when host-guard watches it. Not in modelArgs: hcom repeats it on resumes (see permission.ts).
 				extraArgs: [...(skipApprovals ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
 				onName: (name) => {

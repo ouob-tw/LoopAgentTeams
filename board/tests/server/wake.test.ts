@@ -16,7 +16,7 @@ import {
 	type WakeResponse,
 	type WakeView
 } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, sleep, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, linePass, morariPass, named, NODE, sleep, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-wake-'));
 const commandEnv = {
@@ -238,6 +238,46 @@ test('through the Morari pass a running client is typed into and a gone one resu
 	expect((await wakes(gone.id)).map((entry) => entry.via)).toEqual(['morari']);
 	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual(Array(2).fill(['喚醒主控', 'ok']));
 	expect(JSON.stringify(assistant.uses())).not.toContain('接著做');
+});
+
+test('through the LINE agent pass a controller is woken once for a request ID, with no model of its own, marked LINE agent (ouob-tw/LoopAgentTeams-work#1015)', async () => {
+	const agentPass = await linePass(fixture, cookie);
+	const gone = await ended();
+	hcomPlan({ agents: [agent('other', 'someone-else')], resumed: agent(gone.name, null, 'wP:p7') });
+
+	for (const more of [{ model: 'opus' }, { effort: 'high' }]) {
+		const refused = await agentPass.post('/api/wake', { controllerId: gone.id, text: '接著做', requestId: `line-wake-${Object.keys(more)[0]}`, ...more });
+		expect([more, refused.status, refused.body.error]).toEqual([more, 403, 'line_pass_limit']);
+	}
+	expect(resumes()).toEqual([]);
+
+	// A resume starts the client in the controller's folder: only where Claude's settings say, as
+	// they are now, that it is trusted. Asked before a workspace may be opened for it.
+	const settings = join(fixture.dir, 'home', '.claude.json');
+	mkdirSync(join(fixture.dir, 'home'), { recursive: true });
+	const herdrCalls = () => readLog<string[]>('herdr-calls.jsonl');
+	const herdrBefore = herdrCalls().length;
+	for (const [n, text] of [null, 'not json', JSON.stringify({ projects: {} })].entries()) {
+		if (text === null) rmSync(settings, { force: true });
+		else writeFileSync(settings, text);
+		const refused = await agentPass.post('/api/wake', { controllerId: gone.id, text: '接著做', requestId: `line-wake-untrusted-${n}` });
+		expect([text, refused.status < 500, refused.body.ok, refused.body.code]).toEqual([text, true, false, 'folder_untrusted']);
+		if (text !== null) expect(readFileSync(settings, 'utf8')).toBe(text);
+	}
+	expect(resumes()).toEqual([]);
+	expect(herdrCalls().slice(herdrBefore).filter((args) => args.includes('workspace') && args.includes('create'))).toEqual([]);
+	writeFileSync(settings, JSON.stringify({ projects: { [gone.workspace]: { hasTrustDialogAccepted: true } } }));
+
+	const body = { controllerId: gone.id, text: '接著做', requestId: 'line-wake-1' };
+	const resumed = await agentPass.post('/api/wake', body);
+	expect(resumed).toMatchObject({ status: 200, replayed: false, body: { ok: true, entry: { route: 'resume', outcome: 'started', pane: 'wP:p7' } } });
+	expect(await agentPass.post('/api/wake', body)).toEqual({ ...resumed, replayed: true });
+	expect(resumes()).toHaveLength(1);
+	// The three refused for the folder's trust are in the log too, marked the same.
+	expect((await wakes(gone.id)).map((entry) => [entry.via, entry.outcome])).toEqual([['line', 'started'], ['line', 'refused'], ['line', 'refused'], ['line', 'refused']]);
+	expect((await agentPass.lookup('line-wake-1')).body).toMatchObject({ found: true, state: 'done', action: 'POST /api/wake', status: 200 });
+	expect(await agentPass.lastUse()).toMatchObject({ action: '依請求編號查 LINE agent 的請求', result: 'ok' });
+	rmSync(settings);
 });
 
 /** The session's record, last with this permission mode; and the arguments hcom kept from its

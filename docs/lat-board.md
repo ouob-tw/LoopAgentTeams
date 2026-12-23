@@ -120,6 +120,8 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | `logout` | 在瀏覽器登出 |
 | `morari_pass_create`、`morari_pass_disable` | 在設定頁產生（含換新）或停用 Morari 通行證 |
 | `morari_pass` | 帶通行證的請求被擋在驗證：`reason` 是 `pass_invalid`（錯誤、停用或已換新）、`locked` 或 `pass_unreadable` |
+| `line_agent_pass_create`、`line_agent_pass_disable` | 在設定頁產生（含換新）或停用 LINE agent 通行證 |
+| `line_agent_pass` | 帶 LINE agent 通行證的請求被擋在驗證，`reason` 同上 |
 | `login_locked` | 同一位址輸錯太多次被鎖（`WARNING`，`during` 是觸發鎖定的動作，`lock_seconds` 是鎖多久） |
 
 每行都有 `result`（`start`、`success` 或 `failure`）、瀏覽器的真實位址 `client_ip`（經信任代理時是代理轉來的位址）、`user_agent`，有裝置時另有 `device_id`（登入成功的那行是新登入的裝置），用到 passkey 時另有 `passkey_id`（同 `bun run board passkey list` 的 ID）。失敗的那行有 `reason`：伺服器回給頁面的錯誤碼，例如 `wrong_password`、`wrong_code`、`wrong_enroll_code`、`passkey_failed`、`enroll_expired`，被鎖時是 `locked`；passkey 驗證沒通過時 `cause` 再寫原因（`passkey_unavailable` 看板沒有設定網址、`unknown_passkey` 看板上沒有這把、`not_verified` 簽章或持有人檢查沒過、`no_challenge` 沒有先拿題目、`counter_rejected` 計數器倒退）。瀏覽器自己拒絕建立或使用 passkey 時（例如使用者取消、或這台裝置已經有看板的 passkey），頁面會回報錯誤名稱，記成該動作的 `failure`，`source` 是 `browser`，`reason` 是錯誤名稱，例如 `NotAllowedError`（取消或逾時）、`InvalidStateError`（這台裝置已經登記過）；不在已知清單的名稱記成 `other`。這種回報同一位址每分鐘最多記 10 行。密碼、數字、登記碼、cookie、token 與 passkey 的內容一律不記。
@@ -131,7 +133,7 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 讓 Morari 助理代替你使用看板（ADR 0017）。在「設定 → 帳號與分享 → Morari 通行證」產生；原文只顯示這一次，看板只存雜湊，請立刻填進 Morari 的設定。同一處可以停用或換新，停用或換新後舊通行證的下一個請求就回 401。
 
 - Morari 以標頭 `X-Morari-Pass` 送出通行證。看板把它當成一種連線身分：不建立登入裝置、不發 Cookie，錯誤的通行證和輸錯密碼共用同一個登入失敗計數與鎖定。
-- 能做什麼由 `board/src/lib/server/pass-rules.ts` 的分類表決定：每個接口標成「通行證可用」（`pass` 已開放、`later` 尚未開放）、「需要 passkey」或「登入管理」；表上沒有的一律拒絕，新增接口沒分類時測試失敗。目前開放的是讀取（主控、Agent、待答題、回報（含主控最近各種回報：完成、DECIDE、NO REPLY、求助）、工作總表、額度與可兌換的重置等）、答題（待答題、Agent 提問與工具權限請求、重送通知、回報已讀）、操作 Agent（傳話、中斷、新建主控或一般 Agent、喚醒與接回、關閉、換模型、暫停通訊、分頁與工作區等），以及設定與其他動作（預先授權；無人模式設定與開啟、修改、關閉；自動化任務的新增、修改、刪除、暫停與恢復、立即執行等；關掉紅卡；拒絕密碼庫請求、任務提案與 demo 分享請求；直接公開或收回 demo；用量列與翻譯設定；兌換額度、重新整理、翻譯、語音轉文字、上傳附件、回報頁面錯誤）。還沒開放的只剩看板頁面本身與即時更新串流：串流在通行證停用後還會繼續送，而頁面是給瀏覽器的，它的資料就是已開放的讀取。
+- 能做什麼由 `board/src/lib/server/pass-rules.ts` 的分類表決定：每個接口標成「通行證可用」（`pass` 已開放、`later` 尚未開放）、「需要 passkey」或「登入管理」；表上沒有的一律拒絕，新增接口沒分類時測試失敗。目前開放的是讀取（主控、Agent、待答題、回報（含主控最近各種回報：完成、DECIDE、NO REPLY、求助）、工作總表、額度與可兌換的重置等）、答題（待答題、Agent 提問與工具權限請求、重送通知、回報已讀）、操作 Agent（傳話、中斷、新建主控或一般 Agent、喚醒與接回、關閉、換模型、暫停通訊、分頁與工作區等），以及設定與其他動作（預先授權；無人模式設定與開啟、修改、關閉；自動化任務的新增、修改、刪除、暫停與恢復、立即執行等；關掉紅卡；讀常駐 Agent 與暫停、恢復、啟動、重新啟動它；拒絕密碼庫請求、任務提案與 demo 分享請求；直接公開或收回 demo；用量列與翻譯設定；兌換額度、重新整理、翻譯、語音轉文字、上傳附件、回報頁面錯誤）。還沒開放的只剩看板頁面本身與即時更新串流：串流在通行證停用後還會繼續送，而頁面是給瀏覽器的，它的資料就是已開放的讀取。
 - 操作 Agent 與回覆 Agent 提問、工具權限請求，經通行證時走和看板上一樣的路徑、得到一樣的結果；送出紀錄與 Agent 操作紀錄的那一筆標「Morari 助理」（看板之後自己寫的紀錄，例如交回終端機的註記，不標）。
 - 設定經通行證時走和看板上一樣的路徑：預先授權與無人模式設定照樣經輔助工具寫入，之後推送或部署時的分支、版本與測試證據條件照舊檢查，不因設定是助理改的而跳過。拒絕任務提案的結果檔以 `via: "morari"` 代替裝置；自動化任務的儲存紀錄與無人模式開啟、修改的請求紀錄也標 `via: "morari"`，助理儲存的任務設定一樣可作為無人模式執行的依據。
 - demo 直接公開：某個 demo 有 Agent 送來、等使用者核准的分享請求時，通行證直接公開回 409 `share_request_waiting`；請求檔讀不出來（壞掉、不是檔案、沒有權限）時回 409 `share_request_unknown`，說明看板無法確認請求狀態。兩種情況 demo 都維持不公開、請求原封不動。收回不受影響；使用者自己在看板直接公開照舊會一併結掉該請求。
@@ -139,6 +141,125 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 - 查詢：`GET /api/answers/request?id=<請求編號>` 回傳有沒有記下（`found`）、記下的題號與答案、在主控那邊的狀態，以及主控通知狀態（`delivered`、`failed`、`unknown`）。先看送出紀錄，沒有時從目前綁定中主控的待決紀錄找，所以送出紀錄寫入失敗也查得到（主控之後停用 LAT 就查不到）；別人送的答覆沒有這個編號，查不到。`found: false` 且 `complete: false` 表示有主控的待決紀錄讀不到，不能斷定沒記下；讀不出待決紀錄時回 502 `lookup_failed`，結果仍不明。
 - 請使用者處理：需要 passkey 的核准（任務提案、密碼庫請求、Agent 送來的 demo 分享請求）通行證一律被拒（403），只能用 `POST /api/ask-user` 請看板推播給使用者本人。內容 `{"kind": "task-proposal" | "pd" | "demo-share", "id": …}`，`id` 分別是提案編號、pd 請求編號（數字）與 demo 名稱；要讀到這些編號，可用 `GET /api/task-proposals`、`GET /api/pd` 與 `GET /api/board` 的 `demoShareRequests`。回應：200 `{"ok": true, "devices": N}`（N 台裝置的推播服務收下；手機有沒有顯示看板無從得知）、404 `not_waiting`（這一筆不在待處理清單）、409 `no_devices`（「沒有可推播的裝置。」：沒有裝置允許通知，或看板推播暫停）、502 `push_failed`（有裝置但推播服務都沒收下）、400 `bad_request`。推播寫「Morari 助理請你處理…」，不帶任務名稱、密碼庫項目或指令；點開直接定位到那一筆（見「通知點開定位」）。
 - 設定頁顯示啟用／停用狀態與最近一次使用（時間、動作、結果，動作是分類表每一列寫的簡短名稱，例如「讀任務總表」）；每次使用另在服務紀錄留一行 `"logger":"board.pass"`、`"message":"pass_used"`（含接口 `route` 與動作名稱），不含題目內容或傳話全文。
+
+## LINE agent 通行證
+
+讓常駐的 LINE agent 代替你查看板、傳話、開主控、喚醒主控與回答待決題（ADR 0018）。在「設定 → 帳號與分享 → LINE agent 通行證」產生；原文只顯示這一次，看板只存雜湊。同一處可以停用或換新，停用或換新後舊通行證的下一個請求就回 401。它與 Morari 通行證各自獨立：產生、停用或換新其中一張，另一張不受影響。
+
+- 以標頭 `X-Line-Agent-Pass` 送出。不建立登入裝置、不發 Cookie；錯誤的通行證和輸錯密碼共用同一個登入失敗計數與鎖定。同時帶兩張通行證的標頭一律回 401。
+- 權限比 Morari 通行證小，由獨立的允許清單 `board/src/lib/server/line-pass-rules.ts` 決定；清單上沒有的一律拒絕，新增接口沒分類時測試失敗。
+- 經這張通行證做的事，送出紀錄標「LINE agent」；待決題的答覆算你本人的，待決紀錄的來源寫「經 LINE agent」與請求編號。
+- 設定頁顯示啟用／停用狀態與最近一次使用；每次使用另在服務紀錄寫一行 `line_pass_used`（動作與結果，不含內容）。
+
+固定回應（不論呼叫哪個接口，內容都不含主機路徑、帳號名稱、內部位址或主機指令）：
+
+| 情況 | 狀態 | 內容 |
+|---|---|---|
+| 沒帶通行證 | 401 | `{"error":"unpaired"}` |
+| 錯誤、已停用或已換新 | 401 | `{"error":"pass_invalid","reason":…}` |
+| 來源被鎖定 | 429 | `{"error":"locked","retryAfterSeconds":N}` |
+| 看板讀不出通行證設定 | 500 | `{"error":"pass_unreadable","reason":…}` |
+| 接口不在允許清單 | 403 | `{"error":"pass_refused","reason":…}` |
+
+### 讀取
+
+| 接口 | 內容 |
+|---|---|
+| `GET /api/board` | 看板狀態：`controllers`（主控）與 `inbox`（待決題與回報） |
+| `GET /api/agents` | Agent 清單 |
+| `GET /api/reports[?controller=<主控 ID>]` | 主控最近的各種回報 |
+| `GET /api/launches` | 可新建的資料夾與新建紀錄 |
+| `GET /api/messages?controller=<主控 ID>` | 傳給該主控的紀錄 |
+| `GET /api/line-agent/requests?id=<請求編號>` | 某個請求的結果（見「請求編號」） |
+
+待決題是 `inbox` 裡 `kind` 為 `question` 的項目，它的 `question` 帶 `id`、`revision`、`section_sha256`、`kind`、`options` 與分類 `consent_class`：
+
+| `consent_class` | 意思 | 判定 |
+|---|---|---|
+| `ordinary` | 一般 | 待決紀錄寫明 `subject: none`，而且沒有記錄動作 |
+| `consent` | 需要同意 | 紀錄的 `subject` 不是 `none`（花錢、刪資料、帳號或額度、對外公開，或你自訂的主題），或有記錄動作（合併、推送、部署、安裝到主機等） |
+| `unclassified` | 無法分類 | 沒有紀錄、讀不出來、紀錄不是這個版本，或沒寫 `subject`；一律當作需要同意 |
+
+分類由面板輔助工具從待決紀錄算出，`category` 不影響分類。
+
+### 動作
+
+內容是 JSON 物件，一律帶 `requestId`（英數字與 `. _ : -`，開頭是英數字，最長 128 字）；擁有者同意過的請求再加 `"ownerConsent": true`。
+
+| 接口 | 參數（另加 `requestId`） | 這張通行證的限制 |
+|---|---|---|
+| `POST /api/messages` | `controllerId`、`text` | |
+| `POST /api/agents/send` | `session`、`text` | |
+| `POST /api/wake` | `controllerId`、`text` | 不能帶 `model`、`effort` |
+| `POST /api/launches` | `client`（`claude`、`codex`、`agy`）、`folder`（絕對路徑）、`text`、`gitInit: false`、`mode`（`manual` 或 `unattended`，預設 `manual`） | 只能新建主控（不能帶 `agent`）；不能帶 `workspace`、`model`、`effort`；`gitInit` 必須是 `false`；資料夾必須已存在，而且看板能從該 client 的設定確認它已受信任；`mode: "unattended"` 必須帶 `ownerConsent: true` |
+| `POST /api/answers` | `controllerId`、`questionId`、`revision`、`sectionSha256`、`select`（選項位置，從 1 起）、`text`、`note`、`consentClass`（讀到題目時的 `consent_class`） | `consentClass` 不是 `ordinary` 時必須帶 `ownerConsent: true` |
+
+新建主控時看板照平常的做法把主控放進該專案的 Herdr 工作區，專案還沒有工作區時由看板開一個；通行證不能自己選或新建。
+
+資料夾的信任只讀不寫：該 client 的設定寫明已信任才啟動；設定讀不出來、無法判斷或沒有信任時都回 409（`folder_untrusted`），看板不會替它信任，也不會跳出確認。請求進來時查一次，輪到它啟動前再查一次。要用這個資料夾，請先在看板上從它新建一次。
+
+`text`（與回答的 `note`）最長 100,000 位元組（UTF-8，中文一字 3 位元組），超過回 413 `text_too_long`。看板把文字當成一個指令參數交給 client，作業系統對單一參數的上限是 131,072 位元組；從看板頁面或 Morari 通行證送的文字沒有這道檢查，超過系統上限時送出失敗。整個請求另受 `BODY_SIZE_LIMIT` 限制（預設 512K）。
+
+喚醒已關閉的主控會在它的資料夾重新啟動 client，所以同樣要能確認資料夾已受信任，否則拒絕（`folder_untrusted`），而且不會為它開工作區；主控的 client 還在執行、只是把文字打進去時不檢查。
+
+回答待決題時，輔助工具在寫入答案的同一次讀取中再核對一次題號、版本與分類：分類已和 `consentClass` 不同就拒絕，帶了同意標記也一樣。
+
+答案寫入了但主控沒收到通知時，回應仍是 200 `status: "submitted"`，另有 `notified: false`、`outcome: "answered_with_problems"`、`problems` 含 `notify_failed`，`reason` 是原因；例如題目沒有待決紀錄、無法確認是哪個 session 問的，答覆會保留待送（`reason` 以「答覆保留待送」結尾）。請求紀錄照樣是 `done`、200，所以要看 `notified` 才知道主控有沒有收到。通行證不能重新通知，請告訴擁有者到看板按「重新通知」或直接告訴主控。
+
+這張通行證另外會回的錯誤（接口原本的回應不變）：
+
+| 狀態 | 代碼 | 意思 |
+|---|---|---|
+| 400 | `invalid_request` | 內容不是 JSON 物件 |
+| 400 | `invalid_request_id` | 沒帶 `requestId` 或格式錯誤 |
+| 400 | `invalid_owner_consent` | `ownerConsent` 不是布林值（編號可用時，這次拒絕也用掉編號） |
+| 413 | `text_too_long` | `text` 或 `note` 超過 100,000 位元組 |
+| 400 | `invalid_consent_class` | 回答時沒帶有效的 `consentClass` |
+| 403 | `line_pass_limit` | 帶了上表「限制」不允許的內容 |
+| 403 | `consent_required` | 無人模式新建主控沒帶同意標記 |
+| 403 | `status: "consent_required"`（附 `consentClass`） | 回答「需要同意」或「無法分類」的題目沒帶同意標記 |
+| 409 | `status: "question_changed"`（附 `consentClass`） | 題目的分類、版本或內容已和送來的不同，什麼都沒寫。`consentClass` 是題目目前這一版的分類；題目已不在問題檔時是 `null` |
+| 409 | `status: "not_pending"`、422 `status: "invalid_answer"`（附 `consentClass`） | 已有人答過，或答案不符題型；`consentClass` 同上 |
+| 409 | `status: "ended"` | 主控已停用或關閉；沒有問輔助工具，所以不帶 `consentClass` |
+| 409 | `request_id_reused` | 這個請求編號已用在另一個請求 |
+| 409 | `request_running` | 這個編號的請求還在執行 |
+| 409 | `request_unknown` | 看板在那個請求執行時停止了，結果不明，不會重做 |
+| 409 | `request_expired` | 這個編號在 30 天前用過，不會重做 |
+| 500 | `request_log_failed` | 請求紀錄讀寫失敗，沒有執行 |
+| 500 | `request_failed` | 執行時出錯，結果不明 |
+
+傳話、喚醒與新建（`/api/messages`、`/api/agents/send`、`/api/wake`、`/api/launches`）被拒或失敗時，回應除了原本給人看的 `reason`，多一個固定的 `code`；有 `error` 的回應，`code` 與 `error` 相同。通行證驗證通過後，這四個接口的每一種拒絕都帶 `code`，包括上表的 `invalid_request`、`invalid_request_id`、`request_id_reused`、`request_running`、`request_unknown`、`request_expired`、`request_log_failed` 與 `request_failed`，重送同一編號得到的舊回應也一樣。驗證沒過的固定回應（`unpaired`、`pass_invalid`、`locked`、`pass_unreadable`）與 `pass_refused` 只有 `error`。Morari 通行證與看板頁面的回應沒有這個欄位。
+
+| `code` | 意思 |
+|---|---|
+| `controller_ended` | 主控已停用 LAT |
+| `controller_closed` | 主控已關閉 |
+| `controller_unknown` | 看板的資料裡沒有這個主控 |
+| `controller_running` | 主控還在執行，沒有接回 |
+| `event_wait` | 主控在等事件任務 |
+| `wake_busy` | 前一次接回還沒結束，或無法確認已結束 |
+| `state_unknown` | 無法確認主控是否還在 |
+| `agent_gone` | 這個 Agent 已不在 Herdr 的清單上 |
+| `folder_missing` | 資料夾不存在 |
+| `folder_untrusted` | 無法確認資料夾已受信任（新建，或喚醒時要重新啟動 client） |
+| `not_git` | 資料夾不在 Git 專案裡 |
+| `refused` | 其他拒絕（狀態低於 500）：沒有執行，`reason` 說明原因 |
+| `failed` | 其他失敗（狀態 500 以上）：試過了但沒成功，`reason` 說明原因 |
+
+怎麼判斷有沒有執行：
+
+- 一定沒有執行：401、429、403（`pass_refused`、`line_pass_limit`、`consent_required`）、400、413、409 的 `request_id_reused` 與 `request_expired`、500 的 `pass_unreadable` 與 `request_log_failed`，以及其他低於 500 的拒絕（上表 `failed` 以外的 `code`）。
+- 結果不明：其他 500 以上的狀態（含 `failed`：文字可能已打進去一部分），以及 409 `request_unknown`。
+- 409 `request_running`：還在執行，稍後再查詢。
+
+### 請求編號
+
+- 看板在執行前先寫下編號與請求內容，所以同一個編號只執行一次，看板重啟後仍然有效。被拒絕、失敗或接口回 4xx 的請求也用掉編號；要再試請換新編號。只有編號本身無法登記時不算用掉：內容不是 JSON 物件（`invalid_request`）、沒帶或格式錯誤的編號（`invalid_request_id`），以及通行證驗證沒過。
+- 同一編號、同一接口、同樣內容（鍵的順序不拘）再送一次，回上次的狀態與內容，並帶標頭 `X-Lat-Replayed: 1`，不會再執行。喚醒的回應裡，`message`（文字有沒有送到：`waiting` 還在等、`lost` 沒送到，沒有要追蹤的文字時是 `null`）是喚醒當下的狀態，重送與查詢拿到的也是當時那一份；之後的狀態看 `GET /api/messages?controller=<id>`。
+- Morari 通行證的 `GET /api/answers/request` 只找經 Morari 送的答覆；兩邊剛好用了同一個編號也不會查到對方的。
+- 查詢 `GET /api/line-agent/requests?id=<請求編號>`：`{"requestId", "found": false}` 表示看板沒收過這個編號，也就是沒有執行；找到時回 `state`（`running` 執行中、`done` 已結束、`unknown` 結果不明、`expired` 超過 30 天）、`action`、`ownerConsent`、`time`、`endedAt`，以及結束時的 `status` 與 `body`。`done` 但 `status` 是 500 以上時，無法確定有沒有做。讀不出紀錄時回 500 `lookup_failed`。
+- 逾時或斷線後先查詢：`found: false` 可以用同一個編號重送；`unknown` 請告訴擁有者結果不明。
+- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀）；同意標記與請求內容都記在裡面。請求內容與回應保留 30 天，之後只留編號、接口、開始與結束時間、狀態與同意標記（查詢回 `state: "expired"`、`body: null`；檔案裡另留一個內容雜湊）：編號永遠算用過，再送回 409 `request_expired`。看板啟動時與執行中每小時自己檢查一次，不必重啟、也不必有 LINE agent 的請求進來就會過期；清除寫不進檔案時記一筆 `line_request_expiry_failed`，之後每次檢查都重寫，直到寫成功。所以 `found: false` 不論隔多久都表示沒執行過。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
 
 ## 通知點開定位
 
@@ -468,7 +589,7 @@ Antigravity 的設定同樣只需把原本的指令接在記錄程式後面，�
 
 ## Herdr 分頁
 
-中間欄上方有「待辦」「Herdr」「額度」「週期任務」「事件任務」「資源」與「示意頁」七個分頁（後五個見下方各自的段落），點「Herdr」（舊稱「所有 Agent」）改列出 Herdr 所有工作區裡的每一個 Agent，包括 LAT 主控、主控派出的 Agent，以及你在其他專案自己開、沒有接 HCOM 的 Claude 與 Codex。分頁列在欄寬放得下至少三顆按鈕時維持按鈕（再窄時列內可左右滑）；放不下三顆時整列換成一顆切換鈕，寫目前的分頁名（Herdr 帶數量）和 ▾，點開列出全部分頁、目前的打勾，選一個就切換並收起，按 Esc 或點選單外面也會收起。拖欄寬時兩種樣子即時切換。按鈕與選單項文字至少 16px、至少 44px 高。看板記得你上次看的是哪一個分頁；主控名冊、待辦與主控資訊頁不受影響。這個分頁可以開新 Agent、檢視、傳話、中斷、關閉、切換模型，以及調整 Herdr 的分頁順序與改分頁名稱。
+中間欄上方有「待辦」「Herdr」「常駐 Agent」「額度」「週期任務」「事件任務」「資源」與「示意頁」八個分頁（後六個見下方各自的段落），點「Herdr」（舊稱「所有 Agent」）改列出 Herdr 所有工作區裡的每一個 Agent，包括 LAT 主控、主控派出的 Agent，以及你在其他專案自己開、沒有接 HCOM 的 Claude 與 Codex。分頁列在欄寬放得下至少三顆按鈕時維持按鈕（再窄時列內可左右滑）；放不下三顆時整列換成一顆切換鈕，寫目前的分頁名（Herdr 帶數量）和 ▾，點開列出全部分頁、目前的打勾，選一個就切換並收起，按 Esc 或點選單外面也會收起。拖欄寬時兩種樣子即時切換。按鈕與選單項文字至少 16px、至少 44px 高。看板記得你上次看的是哪一個分頁；主控名冊、待辦與主控資訊頁不受影響。這個分頁可以開新 Agent、檢視、傳話、中斷、關閉、切換模型，以及調整 Herdr 的分頁順序與改分頁名稱。
 
 - **列出哪些**：以 Herdr 的 Agent 清單為準，依 Herdr 工作區分組，組內照 Herdr 裡的分頁與窗格順序排列，狀態改變不會讓位置移動。Herdr 的每個工作區都會列出標題，沒有 Agent 的工作區在標題下寫「沒有 Agent」。只在 hcom 裡、不在 Herdr 裡的 Agent（例如 tmux 裡的或子 Agent）不列出；Agent 從 Herdr 消失後也會從清單消失。
 - **每一筆顯示什麼**：標題是 Herdr 分頁名稱，後面以小字接著 HCOM 名稱（例如「2 · sema」；分頁名稱已含 HCOM 名稱時省略，分頁名稱太長放不下時也省略），以及狀態、client 種類與專案資料夾；卡片上的「HCOM」標示只在沒連上時才出現，已連上的不標；LAT 主控（綁定中，包括 client 已關閉、回報都已封存而不在主控名冊上的；或已停用 LAT 但還有未封存回報）旁標「主控」，點開是主控頁。沒有分頁名稱時用 HCOM 名稱，沒接 HCOM 的只顯示分頁名稱（沒有時用終端機標題）。Agent 頁面的標題是名稱，後面以小字接著「· 分頁名稱」。
@@ -714,6 +835,74 @@ Agent 頁與主控頁的分頁列在「對話紀錄」後面有「終端」（�
 - **推播**：設定裡「通知」一節按「允許通知」，為這台已登入的裝置建立推播訂閱並記在看板上，之後每張紅卡都推播到這台裝置，看板沒開也收得到；瀏覽器早就允許看板通知、這台又還沒登記時，打開設定就自動登記，不用再按；在這台按過「關閉通知」後不再自動登記，要再按「允許通知」才恢復（這個記號只存在這台的瀏覽器）；測試用登入的裝置不自動登記，自動登記失敗時顯示和手動按失敗時相同的錯誤字句。按「關閉通知」只關這一台，其他裝置不受影響。推播內容只有任務名稱與一句結果（例如「這次執行失敗」），不含輸出或路徑；黃卡的推播只有「任務名稱 等你回覆」與問題第一行的開頭（最多 40 字），只在提出問題時推一次；點推播打開看板並顯示那張紅卡，看板已開著時就在那個分頁打開。推播只在 https 網址可用：網址不是 https、瀏覽器不支援推播（iPhone 要先把看板加入主畫面）或已封鎖通知時，設定裡寫出原因。測試用登入的裝置不能開推播，也不能關紅卡。
 - **金鑰與訂閱**：看板第一次啟動時產生推播用的 VAPID 金鑰，存在看板狀態目錄的 `push/vapid.json`，訂閱存在 `push/subscriptions.json`（每台裝置一筆），看板重啟後照常可用。看板只送到瀏覽器的推播服務（Google、Mozilla、Apple、Microsoft），不接受其他網址。推播服務回答訂閱已失效（404、410）時刪掉那筆訂閱；裝置被登出、移除，或登入過期（7 天沒用、登入滿 30 天、測試登入到期）後，下一次推播前刪掉它的訂閱，和看板頁面一樣不再收到；其他推播失敗只寫日誌，紅卡照常留著。看板沒有設定自己的 https 網址（`LAT_BOARD_URL`）或推播金鑰檔讀不出來時，推播暫停，設定裡寫出原因，看板其他功能照常。
 
+## 常駐 Agent 分頁
+
+「常駐 Agent」分頁（在 Herdr 之後）列出一直待命、有事才處理的 agent。每個 agent 一張固定卡片，點開看內容；分頁名稱旁的數字是需要你處理的 agent 數（有草稿等同意或放棄重試的訊息），0 時不顯示。
+
+**卡片狀態**依序取第一個符合的：
+
+| 狀態 | 什麼時候 |
+|---|---|
+| ✕ 異常 | 服務沒在跑，或任一連線不正常（寫明哪一項） |
+| ? 無法讀取 | 狀態指令失敗、超過 5 秒、超過 64 KB 或格式不符；寫上次成功檢查的時間 |
+| ‖ 已暫停 | 已要求暫停；還在處理時寫「暫停中，正在完成這一批」 |
+| ! 額度用完／登入失效 | 寫下次再試的時間 |
+| ▶ 處理中 | |
+| ! 需要你 | 有草稿等你同意，或有訊息放棄重試 |
+| ○ 待命 | |
+
+**內容頁**：暫停或恢復、重新啟動（服務停止時是「啟動」）、各連線與 Agent 服務、等同意的草稿編號、放棄重試次數，以及最近 20 次處理的時間、結果、花費時間與失敗分類。看板不顯示聊天內容、對象名稱或草稿全文，草稿要在聊天軟體裡同意。
+
+- 有頁面開著時每 10 秒檢查一次，所有頁面共用；沒有頁面時不定期檢查。資料超過 30 秒沒更新會寫出最後檢查時間。
+- 暫停與恢復以操作後重新檢查到的結果為準，失敗會寫原因；正在處理的那一批照常做完。同一個 agent 一次只能做一個操作。
+- 重新啟動只重啟登記的那個服務。
+- 每次操作記在看板狀態目錄的 `resident-actions.jsonl`（時間、動作、結果、來源裝置；Morari 通行證寫「Morari 助理」）。
+- 測試用登入的裝置只能看，不能操作。
+
+**登記與移除**只能在主機上做（登記內容包含看板會執行的指令），網頁與 API 都不行。在 `board/` 目錄：
+
+```bash
+bun run board resident add <設定檔.json>
+bun run board resident list
+bun run board resident remove <id>
+```
+
+設定檔：
+
+```json
+{
+  "id": "example",
+  "name": "顯示名稱",
+  "service": "example-agent.service",
+  "statusCommand": ["/絕對路徑/agent", "status", "--json"],
+  "pauseCommand": ["/絕對路徑/agent", "pause"],
+  "resumeCommand": ["/絕對路徑/agent", "resume"]
+}
+```
+
+`service` 是 systemd 使用者服務；指令是參數陣列，不經 shell，執行檔寫完整路徑。同一個 `id` 再 `add` 一次是更新。登記檔壞掉或權限不是 0600 時，只有它自己的卡片顯示錯誤。
+
+**狀態指令**在 5 秒內印出一份 JSON 並以 0 結束（服務停著時也一樣）；暫停與恢復指令存下要求就以 0 結束，10 秒內。時間一律 UTC（`2026-01-02T03:04:05Z`），看板顯示台灣時間。`null` 表示 agent 無法得知；只有 `since`、`waiting`、`model`、`lastDoneAt`、各連線的 `since`，以及 `recent` 每筆的 `draft`、`ms`、`failure` 可以是 `null`。`activity` 為 `blocked` 時 `reason` 與 `retryAt` 都要有值，否則卡片顯示「無法讀取」。
+
+```json
+{
+  "version": 1,
+  "activity": "idle | working | blocked",
+  "since": "UTC 時間或 null",
+  "reason": "quota | login（只在 blocked，必填）",
+  "retryAt": "UTC 時間（只在 blocked，必填）",
+  "paused": false,
+  "waiting": 0,
+  "needsYou": { "drafts": [1, 2], "gaveUp": 0 },
+  "connections": [{ "name": "連線名稱", "ok": true, "since": null }],
+  "model": "模型名或 null",
+  "lastDoneAt": null,
+  "recent": [{ "at": "UTC 時間", "result": "replied | draft_pending | draft_sent | draft_dropped | failed | unknown", "draft": null, "ms": 6000, "failure": null }]
+}
+```
+
+`recent` 新的在前，最多 20 筆；`failure` 是固定代碼（小寫英數字、`_`、`-`，最長 40 字）。看板只取上列欄位，其餘丟棄。
+
 ## 資源分頁
 
 中間欄的「資源」分頁（在事件任務之後）看主機忙不忙、誰在用：上方是 CPU、負載、記憶體與每個磁碟的長條和數字，下方是各 Agent 用的 CPU 與記憶體，用最多的排最前。
@@ -789,7 +978,7 @@ Agent 用 `task-proposal` 技能提出的新自動化任務（任務提案），
 
 **分享給沒有帳號的人**：到中間欄的「示意頁」分頁管理（「設定」→「帳號與分享」只顯示已分享幾頁，按「前往示意頁管理」會關掉設定並切到這個分頁）。每頁一個「公開分享」開關，預設全部關閉。打開某一頁後，任何拿到那頁網址的人不必登入就能看（有示意網址時是示意網址上的那頁，否則是 `<看板網址>/demo/<名稱>/`）；其他沒打開的頁、看板本身與 `/api` 照舊要登入。只開放讀那一頁資料夾裡的檔案，不能改任何東西。改了立刻生效、不用重啟，設定存在看板的狀態目錄、所有已登入裝置共用，重啟後保留。分享只對打開開關時的那一版有效：同一個名稱重新發布（更新內容），或舊頁被清掉後別的頁用了同一個名稱，都會回到不分享，要再打開一次。
 
-**示意頁分頁**（中間欄第七個分頁，網址 `?tab=demos`，選中一頁時是 `?demo=<名稱>`；分頁標籤顯示已分享的頁數）：
+**示意頁分頁**（中間欄第八個分頁，網址 `?tab=demos`，選中一頁時是 `?demo=<名稱>`；分頁標籤顯示已分享的頁數）：
 
 - 清單：上方「全部（N）」「已分享（M）」兩顆篩選鈕，下面是搜尋框（只要清單不是空的就顯示，不分大小寫，同時比對中文標題與英文名稱）。每列顯示標題（頁面的 `<title>`，沒有就取第一個 `<h1>`，都沒有就只顯示英文名稱）、英文名稱、發布時間（台灣時間）、保留還剩幾天（未分享保留 14 天、已分享 90 天，從發布時間起算，不足一天進位成一天）與「已公開」標記；已過保留期限的顯示「即將清理」，未分享且剩 3 天以內的也加警示，警示除了顏色還有「⚠」。已分享的排最前，其餘新的在前。
 - 右側（手機是點清單進入的單頁，按「←」回清單）：標題、英文名稱、已公開標記、發布時間與保留說明；操作列有「公開分享」開關（儲存中暫時停用，失敗時開關退回並顯示「沒有改到，請檢查網路後再按一次。」，測試用登入裝置只能看、開關停用）、「複製網址」（把對外網址放進剪貼簿並顯示「已複製」；沒設示意網址也沒設看板網址時，清單給的是相對路徑，複製時補上目前網址的來源；瀏覽器拒絕使用剪貼簿時顯示網址讓你自己複製）與「新分頁開啟 ↗」（開 `/demo/<名稱>/`）。

@@ -6,6 +6,7 @@ import {
 	answerText,
 	CLOSED_ANSWER_REASON,
 	ENDED_ANSWER_REASON,
+	isConsentClass,
 	type AnswerNotification,
 	type AnswerOutcome,
 	type AnswerRequest,
@@ -31,6 +32,7 @@ import { marksOf } from './sent-views.ts';
 
 const ANSWER_HTTP: Record<string, number> = {
 	submitted: 200,
+	consent_required: 403,
 	question_changed: 409,
 	not_pending: 409,
 	invalid_answer: 422
@@ -72,12 +74,15 @@ const OUTCOME: Record<AnswerStatus, AnswerOutcome> = {
 	question_changed: 'refused',
 	not_pending: 'refused',
 	invalid_answer: 'refused',
+	consent_required: 'refused',
 	ended: 'refused',
 	error: 'error'
 };
 
-/** Answer one question. `via`: sent through the Morari pass, with `request.requestId`, which the
- *  decision record and the sent log keep with the answer. */
+/** Answer one question. `via`: sent through a pass, with `request.requestId`, which the decision
+ *  record and the sent log keep with the answer. Through the LINE agent pass the helper also reads
+ *  the question's class again, with its revision and right before it writes: `request.consentClass`
+ *  must still be it, and any class but `ordinary` takes `request.ownerConsent`. */
 export async function submitAnswer(board: Board, request: AnswerRequest, via: ActingVia | null = null): Promise<{ status: number; body: AnswerResponse }> {
 	const refused = (status: AnswerStatus, reason: string | null): AnswerResponse => ({
 		status,
@@ -102,7 +107,8 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: Ac
 		select: request.select,
 		text: request.text,
 		note: request.note,
-		via: sentBy ? { source: sentBy.via, requestId: sentBy.requestId } : undefined
+		via: sentBy ? { source: sentBy.via, requestId: sentBy.requestId } : undefined,
+		consent: via === 'line' && request.consentClass ? { expectedClass: request.consentClass, owner: request.ownerConsent === true } : undefined
 	});
 
 	let body: AnswerResponse;
@@ -120,6 +126,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: Ac
 			answer: answerText(question ?? { kind: 'text', options: [] }, request.select, request.text),
 			note: request.note.trim(),
 			...sentBy,
+			...(via === 'line' && request.ownerConsent === true ? { ownerConsent: true as const } : {}),
 			notified: result.notified === true
 		};
 		const entry: SentAnswer = { ...sent, state: 'waiting', settledAt: null };
@@ -135,6 +142,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: Ac
 	} else {
 		const status = result.status in ANSWER_HTTP ? (result.status as AnswerStatus) : 'error';
 		body = refused(status, result.reason ?? `輔助工具回報 ${result.status}`);
+		if (isConsentClass(result.consent_class) || result.consent_class === null) body.consentClass = result.consent_class;
 	}
 	// Whatever happened, the pages get the question as it is now: the answer just sent, the newer
 	// version that refused it, or what a failed write left behind. This read also notes in the sent
@@ -158,17 +166,18 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: Ac
 }
 
 /**
- * The answer sent with this request ID through the Morari pass, as the board recorded it: from the
+ * The answer sent with this request ID through the pass `via` (the Morari pass), as the board
+ * recorded it; another pass's answer with the same ID is not it: from the
  * sent log, else (its line was not written) from the bound controllers' decision records, which the
  * helper writes the ID into with the answer. Whether the controller was told: `notificationOf`.
  * `null` when the records could not be looked in: not known.
  */
-export async function findRequestAnswer(board: Board, requestId: string): Promise<RequestLookup | null> {
+export async function findRequestAnswer(board: Board, requestId: string, via: ActingVia = 'morari'): Promise<RequestLookup | null> {
 	let line: StoredAnswer | undefined;
 	let state: AnswerState | null = null;
 	try {
 		const lines = readLines(board.config.stateDir, board.config.now());
-		line = lines.findLast((candidate): candidate is StoredAnswer & { kind: 'answer' } => candidate.kind === 'answer' && candidate.via !== undefined && candidate.requestId === requestId);
+		line = lines.findLast((candidate): candidate is StoredAnswer & { kind: 'answer' } => candidate.kind === 'answer' && candidate.via === via && candidate.requestId === requestId);
 		if (line) state = marksOf(lines).get(line.id)?.state ?? 'waiting';
 	} catch (error) {
 		// The decision records still tell.
@@ -178,7 +187,7 @@ export async function findRequestAnswer(board: Board, requestId: string): Promis
 	if (line) {
 		found = { controllerId: line.controllerId, hcomName: line.hcomName, questionId: line.questionId, revision: line.revision, answer: line.answer, note: line.note };
 	} else {
-		const kept = await findAnswer(board.config, requestId);
+		const kept = await findAnswer(board.config, requestId, via);
 		if (!kept.ok) return null;
 		if (!kept.found) return { requestId, found: false, complete: kept.unreadable === 0 };
 		const { id, revision, answer, note, sessionId, hcomName } = kept.found;
