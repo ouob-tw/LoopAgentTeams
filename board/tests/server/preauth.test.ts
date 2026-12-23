@@ -253,7 +253,7 @@ test('spending limits are saved through the board and shown with what this month
 	expect(saved.status).toBe(200);
 	const after = await saved.json();
 	expect(after.layers.global.spend).toEqual({ per_case_usd: 5, per_month_usd: 20 });
-	expect(after.spend).toEqual({ month: expect.stringMatching(/^\d{4}-\d{2}$/), used_usd: 0 });
+	expect(after.spend).toEqual({ month: expect.stringMatching(/^\d{4}-\d{2}$/), used_usd: 0, unknown: [] });
 	writeFileSync(file, readFileSync(file, 'utf8').replace('per_case_usd = 5', 'per_case_usd = 50'));
 	expect(tool('show').stdout).toContain('per_case_usd = US$5.00');
 	expect((await put((await load()).sha256, { spend: { per_case_usd: '6' } })).status).toBe(422);

@@ -632,8 +632,9 @@ NEW_PAYMENT = (r'訂閱|信用卡|綁卡|付款方式|綁定付款|升級[^。�
                r'\bsubscri|\bpayment method|\bupgrade\b|\brecurring\b')
 
 
-def keyword_backstop(category, card, rules, money=True):
-    """`money`: False for a declared new cost, which the limits and the advisors judge."""
+def keyword_backstop(category, card, rules, money=True, paid=False):
+    """`money`: False for a declared new cost, which the limits and the advisors judge. `paid`: the
+    card declares account quota, so quota already paid for is no new charge."""
     text = unicodedata.normalize('NFKC', f'{category}\n{card}').casefold()
     if any(unicodedata.normalize('NFKC', rule).casefold() in text for rule in [*rules, 'must-ask']):
         return True
@@ -643,8 +644,8 @@ def keyword_backstop(category, card, rules, money=True):
                       ' ', text, flags=re.ASCII)
     # Buyer labels describe the sender, not a purchase. Keep 購買 and other payment verbs.
     spending = re.sub(r'(?<![購添加])買家(?:名稱|姓名|暱稱|頭像|訊息|留言|評價|id)', ' ', spending)
-    # Quota already paid for is not a new charge.
-    spending = re.sub(r'已(?:經)?付費', ' ', spending)
+    if paid:
+        spending = re.sub(r'已(?:經)?付費', ' ', spending)
     # Amounts and recurring charges can imply spending without a purchase verb.
     if money and re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|加值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
@@ -697,6 +698,42 @@ def keyword_backstop(category, card, rules, money=True):
             if stored(headings) or (re.fullmatch(pronoun, line[verb.end():], re.ASCII) and stored(text)):
                 return True
     return False
+
+
+AMOUNT = (r'(?:US\$|NT\$|\$|(?:USD|NTD|TWD)\s*)\s*(\d[\d,]*(?:\.\d+)?)|'
+          r'(\d[\d,]*(?:\.\d+)?)\s*(?:美元|美金|台幣|塊錢|元(?!件|素)|USD|TWD|[Dd]ollars?\b)')
+
+
+def card_exceeds(card, costs):
+    """Why the card's own text asks for more than was declared, or None."""
+    import lat_spend
+    text = unicodedata.normalize('NFKC', card)
+    if re.search(NEW_PAYMENT, text, re.I):
+        return '卡片提到新訂閱、升級方案或付款方式'
+
+    def amounts(part):
+        return [lat_spend.cents((a or b).replace(',', '')) for a, b in re.findall(AMOUNT, part)]
+
+    options = dict(found(regions(card)[1])[0])
+    stated = [(amounts(text), max(value or 0 for value in costs.values())),
+              *((amounts(unicodedata.normalize('NFKC', label)), costs.get(letter) or 0)
+                for letter, label in options.items())]
+    for named, limit in stated:
+        if any(value > limit for value in named):
+            return f'卡片寫到 {lat_spend.dollars(max(named))}，高於申報的金額'
+
+
+def option_costs(items):
+    """{letter: cents, or None for unknown} from --option-cost LETTER=USD|unknown."""
+    import lat_spend
+    costs = {}
+    for item in items or []:
+        letter, _, amount = item.partition('=')
+        if not re.fullmatch('[A-Z]', letter) or letter in costs or not amount:
+            raise ValueError('Give --option-cost LETTER=USD (0 when it spends nothing, or unknown) once '
+                             'for every option')
+        costs[letter] = None if amount == 'unknown' else lat_spend.cents(amount)
+    return costs
 
 
 def mislabelled(category, card, action, subject='none'):
@@ -988,9 +1025,9 @@ def issue_order(order, ticket):
     return len(parts) == 2 and all(part.strip() for part in parts)
 
 
-def route(args, card, order, consensus, rules, advisable, cost=None):
-    """`advisable` is false for an action question only the user may answer; `cost` is a declared
-    new charge already within the limits."""
+def route(args, card, order, consensus, rules, advisable, cost=False):
+    """`advisable` is false for an action question only the user may answer; `cost`: every option's
+    new charge is declared and the yes option's is known and within the limits."""
     from lat_ask_votes import OPEN, SETTLEABLE
     evidence = card
     if args.category == 'ticket-confirmation':
@@ -998,10 +1035,11 @@ def route(args, card, order, consensus, rules, advisable, cost=None):
     elif args.category == 'spec-confirmation':
         evidence = card + '\n' + consensus
     subject = args.subject[0]
+    from lat_ask_votes import LIMIT_RULE
     settleable = ('none', *OPEN, *SETTLEABLE, *(['spend'] if cost else []))
-    if cost:
-        rules = [rule for rule in rules if rule != 'spend']
-    if (subject not in settleable or keyword_backstop(args.category, evidence, rules, money=not cost)
+    rules = [rule for rule in rules if rule != LIMIT_RULE and not (cost and rule == 'spend')]
+    if (subject not in settleable or keyword_backstop(args.category, evidence, rules, money=not cost,
+                                                      paid=subject == 'account-quota')
             or mislabelled(args.category, card, args.action, subject)):
         return 'must-ask-user'
     if not advisable or args.category in ('help', 'preauth-ask', 'user-account'):
@@ -1009,30 +1047,46 @@ def route(args, card, order, consensus, rules, advisable, cost=None):
     return 'advisors'
 
 
-# How far back, and how many, of the user's replies an action question carries to the advisors.
-ANSWER_DAYS, ANSWER_LIMIT = 7, 10
+# How far back the user's replies reach an action question, and how much of them.
+ANSWER_DAYS, ANSWER_BUDGET = 7, 20000
+# Errs toward refusal: such a reply is never left out.
+NO_WORDS = r'不|別|勿|暫緩|先停|取消|維持|拒|否|(?i:\bno\b|\bnot\b|don\'t)'
 
 
 def recent_user_answers(workspace):
-    """The user's own recent replies to questions without an action, verbatim, newest first: a
-    「不」there covers the action too, and only the advisors can tell whether it is the same matter."""
+    """The user's own replies of the last days to questions without an action, verbatim, newest
+    answer first: a 「不」there covers the action too, and only the advisors can tell whether it is
+    the same matter. Returns (entries, how many were left out, whether a refusal was among them)."""
     import lat_preauth
     found, since = [], grants.now() - timedelta(days=ANSWER_DAYS)
     for path in (shared(workspace) / 'decisions').glob('*.md'):
         text = path.read_text()
         data = fields(text)
-        if data.get('status') not in lat_preauth.HUMAN_ANSWERED or 'action' in data:
+        if 'action' in data:
             continue
-        replies = []
+        options = dict(re.findall(r'(?:^| / )([A-Z]) (.*?)(?= / [A-Z] |$)', data.get('options', '')))
         for heading in lat_preauth.ANSWER_HEADINGS:
             for section in lat_preauth.sections(text, heading):
+                when = lat_preauth.parse_time(section[0].rstrip('）').rsplit('，', 1)[-1])
                 said = [line.removeprefix('- 答覆：') for line in section if line.startswith('- 答覆：')]
-                replies += said
-        asked = lat_preauth.parse_time(data.get('asked-at', ''))
-        if replies and asked and asked >= since:
-            found.append((asked, dict(id=path.stem, question=data.get('question'),
-                                      options=data.get('options'), answer=clip(replies[-1], 500))))
-    return [entry for _, entry in sorted(found, key=lambda x: x[0], reverse=True)[:ANSWER_LIMIT]]
+                if not said or (when and when < since):
+                    continue
+                letter = re.match(r'([A-Z])(?![A-Za-z0-9])', said[-1])
+                label = options.get(letter[1], '') if letter else ''
+                entry = dict(id=path.stem, question=data.get('question'), options=data.get('options'),
+                             answer=said[-1])
+                # A reply whose time cannot be read counts as recent.
+                found.append((when or grants.now(), bool(re.search(NO_WORDS, f'{said[-1]} {label}')), entry))
+    found.sort(key=lambda item: item[0], reverse=True)
+    kept, used, lost = [], 0, []
+    for when, refused, entry in sorted(found, key=lambda item: not item[1]):
+        size = len(json.dumps(entry, ensure_ascii=False))
+        if used + size > ANSWER_BUDGET:
+            lost.append(refused)
+            continue
+        used += size
+        kept.append((when, entry))
+    return [entry for _, entry in sorted(kept, key=lambda item: item[0], reverse=True)], len(lost), any(lost)
 
 
 def cost_note(card, reason):
@@ -1077,13 +1131,9 @@ def submit(args):
     if not args.subject or len(args.subject) != 1 or args.subject[0] not in ['none', *rules]:
         raise ValueError('Declare exactly one --subject from: none, ' + ', '.join(rules))
     subject = args.subject[0]
-    cost = None
-    if args.cost_usd is not None:
-        if subject != 'spend':
-            raise ValueError('--cost-usd goes with --subject spend')
-        cost = lat_spend.cents(args.cost_usd)
-        if not cost:
-            raise ValueError('--cost-usd is the new charge in dollars, above 0; leave it out when unknown')
+    costs = option_costs(args.option_cost)
+    if costs and subject != 'spend':
+        raise ValueError('--option-cost goes with --subject spend')
     if args.row is not None and args.row < 1:
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
@@ -1108,8 +1158,14 @@ def submit(args):
     card = choices(card, args.category, args.free_text, args.action_only)
     _, _, options = parse(card)
     shown, advisable = [], True
-    if cost and args.confirm_option not in options:
-        raise ValueError('--cost-usd needs --confirm-option LETTER, the card option that spends the money')
+    single = found(regions(card)[1])[0]
+    if subject == 'spend' and (costs or single) and args.confirm_option not in options:
+        raise ValueError('A spend question needs --confirm-option LETTER, the card option that spends the '
+                         'money: the user\'s yes is booked by it')
+    if costs and set(costs) != set(options):
+        raise ValueError(f'State the cost of every option with --option-cost, {", ".join(options)}; 0 for '
+                         'one that spends nothing')
+    cost = costs.get(args.confirm_option)  # of the yes option; None when unknown or not stated
     if args.action:
         if args.action.split()[0] == 'install-host':
             from lat_preauth import INSTALL_HOST_WAY
@@ -1157,8 +1213,9 @@ def submit(args):
     else:
         direct = ticket and not grant and direct_ticket(order, card)
     evidence = raw + '\n' + supplied if args.as_requested else order
-    over = lat_spend.refusal(workspace, cost) if cost else None
-    routing = route(args, card, evidence, consensus, restricted, advisable, cost and not over and lat_spend.dollars(cost))
+    over = (card_exceeds(card, costs) if costs else None) or (lat_spend.refusal(workspace, cost) if cost else None)
+    declared = cost is not None and not over
+    routing = route(args, card, evidence, consensus, restricted, advisable, declared)
     if over or broken_settings():
         routing = 'must-ask-user'
     if args.replaces and routing == 'advisors':
@@ -1168,10 +1225,19 @@ def submit(args):
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
-    if args.action and (answers := recent_user_answers(workspace)):
-        context['user_answers'] = answers
-    if cost:
-        context['new_cost'] = lat_spend.dollars(cost)
+    if args.action:
+        answers, left_out, lost_refusal = recent_user_answers(workspace)
+        if answers or left_out:
+            context['user_answers'] = answers
+        if left_out:
+            context['user_answers_left_out'] = left_out
+        if lost_refusal:
+            routing = 'must-ask-user'
+    charges = None
+    if declared:
+        charges = ', '.join(f"{letter} {'unknown' if value is None else lat_spend.dollars(value)}"
+                            for letter, value in sorted(costs.items()))
+        context['option_costs'] = charges
     choice, votes, history = 'human', [], ''
     if order:
         context['user_order'] = order
@@ -1180,9 +1246,8 @@ def submit(args):
     if args.as_requested:
         context['as_requested'] = True
     if routing != 'must-ask-user':
-        behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or bool(cost)
-        choice, votes, history = consult(context, options, bool(grant), restricted, behalf,
-                                         cost=cost and lat_spend.dollars(cost))
+        behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or declared
+        choice, votes, history = consult(context, options, bool(grant), restricted, behalf, cost=charges)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
@@ -1196,20 +1261,30 @@ def submit(args):
             extra += (f'- action: {action_line}\n- confirm-option: {args.confirm_option} {label}\n'
                       f'- action-reasons: {json.dumps(keys, ensure_ascii=False)}\n- offer-revision: r1\n'
                       + (f'- action-workspace: {other}\n' if other else ''))
-        if cost:
-            extra += f'- cost-usd: {cost // 100}.{cost % 100:02d}\n'
-        booking = None
-        if routing == 'advisors' and choice == args.confirm_option and cost:
-            # Checked again and recorded in one locked step: the vote took a while.
-            booking, over = lat_spend.book(workspace, cost, title_of(card))
+        if args.confirm_option in options and not args.action:
+            extra += f'- yes-option: {args.confirm_option} {RECOMMENDATION_SUFFIX.sub("", options[args.confirm_option])}\n'
+        if costs:
+            stated = {letter: 'unknown' if value is None else f'{value // 100}.{value % 100:02d}'
+                      for letter, value in costs.items()}
+            extra += f'- option-costs: {json.dumps(stated)}\n'
+        booking, shown_cost = None, cost
+        if routing == 'advisors' and declared and choice in options:
+            # The winner is what is checked and booked, in one locked step: the vote took a while.
+            shown_cost = costs[choice]
+            if shown_cost is None:
+                over = f'選項 {choice} 的金額不明'
+            elif shown_cost:
+                booking, over = lat_spend.book(workspace, shown_cost, title_of(card))
             if over:
-                choice = 'human'
+                choice, shown_cost = 'human', cost
+        if shown_cost:
+            extra += f'- cost-usd: {shown_cost // 100}.{shown_cost % 100:02d}\n'
         if over:
             card = cost_note(card, over)
         if routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)
-            if (category in ON_BEHALF or args.action or subject in SETTLEABLE or cost) and choice not in options:
+            if (category in ON_BEHALF or args.action or subject in SETTLEABLE or declared) and choice not in options:
                 choice = 'human'
             elif (grant and not args.action and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]
                     and confirmed):
@@ -1237,6 +1312,8 @@ def submit(args):
                 booking = None
             key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
                        args.free_text, replaces=args.replaces, action_only=args.action_only)
+            if booking:
+                lat_spend.tag(booking, key)
         except BaseException:
             if booking:
                 lat_spend.unbook(booking)
@@ -1256,10 +1333,10 @@ def submit(args):
         if args.action and choice == args.confirm_option:
             print('The advisors said yes; run: ' + approved(key))
         if (status == 'advisor-resolved' and choice in options
-                and (category in ON_BEHALF or args.action or subject in (*OPEN, *SETTLEABLE) or cost)):
+                and (category in ON_BEHALF or args.action or subject in (*OPEN, *SETTLEABLE) or declared)):
             try:
                 show_settlement(workspace, sid, key, card, choice, votes,
-                                cost and lat_spend.dollars(cost))
+                                shown_cost and lat_spend.dollars(shown_cost))
             except (OSError, ValueError) as error:
                 print(f'{key} is settled but not listed on the board; tell the user: {error}', file=sys.stderr)
 
@@ -1290,8 +1367,8 @@ def register(subparsers):
                      help='Move the --row block from this withdrawn question to the new one')
     ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
                      'delete-user-data, account-quota, publish, launch-experience or one global must_ask item')
-    ask.add_argument('--cost-usd', help='With --subject spend: the new charge in US dollars; leave '
-                     'out when unknown, which asks the user')
+    ask.add_argument('--option-cost', action='append', metavar='LETTER=USD', help='With --subject spend, '
+                     'once per option: its new charge in US dollars, 0 for none, or unknown')
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket; a grant needs it')

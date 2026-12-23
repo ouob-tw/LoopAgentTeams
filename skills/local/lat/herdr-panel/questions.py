@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import textwrap
 import time
 from typing import NamedTuple
@@ -1125,8 +1126,19 @@ def record_chat_answer(questions_path, decisions_path, question_id, text, source
                 raise ValueError(f"the question could not be marked recorded: {error}; "
                                  f"{decision_path} already has the answer") from error
             raise
+    _book_approved_charge(decision_path)
     return {"id": question_id, "revision": section["revision"], "status": ANSWERED_STATUS,
             "section_sha256": section_sha256}
+
+
+def _book_approved_charge(decision_path):
+    """Count a charge the answer approves (lat_spend). The answer stays recorded when this fails."""
+    try:
+        import lat_spend
+        lat_spend.book_user(decision_path)
+    except (ImportError, OSError, ValueError) as error:
+        print(f"{decision_path.stem}: the approved charge was not booked: {error}; "
+              f"run preauth book-spend --source {decision_path.stem}", file=sys.stderr)
 
 
 def _record_submitted_answers(questions_path, question_ids, decisions_path, unknown, *, now=None):
@@ -1216,6 +1228,7 @@ def _record_answer_locked(questions_path, journal_path, question_id, decisions_p
         )
         return outcome
     outcome["recorded"] = True
+    _book_approved_charge(decision_path)
     return outcome
 
 

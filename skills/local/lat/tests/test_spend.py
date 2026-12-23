@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import test_ask  # also puts the skill's scripts on the path
@@ -42,7 +42,7 @@ class Spending(unittest.TestCase):
         return Path(settings.board_settings(self.root)['layers'][layer]['path'])
 
     def buy(self, cost='3', card=CARD, confirm='A', subject='spend'):
-        flags = ['--cost-usd', cost] if cost is not None else []
+        flags = ['--option-cost', f'A={cost}', '--option-cost', 'B=0'] if cost is not None else []
         return self.cli('ask', '--subject', subject, '--category', 'other', '--confirm-option', confirm,
                         *flags, card=card)
 
@@ -61,7 +61,8 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.buy('3.5'), 'D1 advisor-resolved A\n')
         self.assertEqual(self.used(), 3.5)
         self.assertIn('- cost-usd: 3.50\n', self.stored('D1'))
-        self.assertIn('new charge of US$3.50', calls[0][1])
+        self.assertIn('charges per option: A US$3.50, B US$0.00', calls[0][1])
+        self.assertNotIn('Use spend for any cost', calls[0][1])
         archive = next((self.lat / 'questions').glob('*-archive.md')).read_text()
         self.assertIn('花費 US$3.50', archive)
         [card] = board_grants.review(self.root, 'sid', 1, [], self.root / 'x')['view']['settlements']
@@ -119,7 +120,8 @@ class Spending(unittest.TestCase):
         self.assertIn('DECIDE:', self.buy())  # no limit yet: the tool has no default
         self.limits()
         self.assertIn('DECIDE:', self.buy(cost=None))
-        for bad in ('unknown', '-1', '0'):
+        self.assertIn('DECIDE:', self.buy(cost='unknown'))
+        for bad in ('-1', '$5'):
             with self.assertRaises(ValueError):
                 self.buy(cost=bad)
         for text in ('[spend]\nper_case_usd = "5"\nper_month_usd = 20\n', '[spend\n', '[spend]\nper_case_usd = 5\n'):
@@ -166,7 +168,7 @@ class Spending(unittest.TestCase):
         self.assertTrue(lat_spend.book(self.root, 500, 'x', december)[0])
         self.assertIsNone(lat_spend.book(self.root, 1, 'x', december)[0])
         self.assertTrue(lat_spend.book(self.root, 500, 'x', january)[0])
-        self.assertEqual(lat_spend.summary(january), dict(month='2027-01', used_usd=5.0))
+        self.assertEqual(lat_spend.summary(january), dict(month='2027-01', used_usd=5.0, unknown=[]))
 
     def test_new_subscriptions_and_payment_methods_stay_with_the_user(self):
         self.limits()
@@ -198,7 +200,7 @@ class Spending(unittest.TestCase):
     def test_only_the_users_own_answer_raises_a_limit_from_the_command_line(self):
         self.votes('A')
         self.cli('ask', '--subject', 'none', '--category', 'requirement', card=CARD.replace('要買', '上限提高到 50？要買'))
-        self.cli('ask', '--subject', 'spend', '--category', 'other', card='## 上限設多少？\n\n- A. 5 與 20\n- B. 不要')
+        self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A', card='## 上限設多少？\n\n- A. 單次 5 美元、每月 20 美元\n- B. 不要')
         grant = '\n## 核准範圍\n\n- grant: global spend per_case_usd=5 per_month_usd=20\n'
         for key in ('D1', 'D2'):
             (self.decisions / f'{key}.md').write_text(self.stored(key) + grant)
@@ -212,9 +214,9 @@ class Spending(unittest.TestCase):
 
     def test_an_action_question_carries_the_users_recent_replies(self):
         self.votes('A')
-        self.cli('ask', '--subject', 'spend', '--category', 'other', card='## 現在上線嗎？\n\n- A. 上線\n- B. 先不要')
+        self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A', card='## 現在上線嗎？\n\n- A. 上線\n- B. 先不要')
         questions.record_chat_answer(self.panel, self.decisions, 'D1', 'B. 先不要，等我試過', 'chat')
-        [entry] = ask.recent_user_answers(self.root)
+        [entry], _, _ = ask.recent_user_answers(self.root)
         self.assertEqual((entry['id'], entry['answer']), ('D1', 'B. 先不要，等我試過'))
         calls = self.votes('A', agy=[dict(vote='A', reason='x', must_ask='user-refused')])
         context = dict(direct_ticket=False, action='deploy-prod abc', user_answers=[entry])
@@ -231,6 +233,162 @@ class Spending(unittest.TestCase):
         self.assertEqual((card['state'], card['answer'], card['state_label']),
                          ('overturned', 'B. 不換', '參謀 3:0 定案'))
         self.assertTrue(card['answered_at'])
+
+
+    def answer(self, key, text):
+        questions.record_chat_answer(self.panel, self.decisions, key, text, 'chat')
+
+    def command(self, *words):
+        parser = test_ask.argparse.ArgumentParser()
+        lat_preauth.register(parser.add_subparsers(required=True))
+        args = parser.parse_args(['preauth', words[0], '--session-id', 'sid', '--workspace', str(self.root), *words[1:]])
+        with contextlib.redirect_stdout(io.StringIO()):
+            return lat_preauth.cmd_spend(args)
+
+    def test_a_charge_the_user_approves_is_booked_once_even_over_the_limits(self):
+        self.limits(case=5, month=8)
+        self.votes('A')
+        self.buy('30')
+        self.assertEqual(self.used(), 0)
+        self.answer('D1', 'A')
+        self.assertEqual(self.used(), 30)
+        self.assertEqual([entry['by'] for entry in lat_spend.entries()], ['user'])
+        self.command('book-spend', '--source', 'D1')  # already counted
+        self.assertEqual(self.used(), 30)
+        self.buy('30')
+        self.answer('D2', 'B')  # no
+        self.assertEqual(self.used(), 30)
+        self.buy('2')  # over the month now
+        self.answer('D3', '好，買')
+        self.assertEqual(self.used(), 30)
+        self.command('book-spend', '--source', 'D3')
+        self.assertEqual(self.used(), 32)
+
+    def test_an_approved_charge_of_unknown_amount_is_listed_beside_the_total(self):
+        self.votes('A')
+        self.buy(cost=None)
+        self.answer('D1', 'A')
+        found = lat_spend.summary()
+        self.assertEqual((found['used_usd'], found['unknown']), (0, ['要買這一次的額度嗎？']))
+
+    def test_an_overruled_booking_is_released_with_its_reason(self):
+        self.limits()
+        self.votes('A')
+        self.buy('3')
+        with self.assertRaisesRegex(ValueError, 'not reopened'):
+            self.command('release-spend', '--source', 'D1', '--reason', '沒有買')
+        self.cli('ask', '--reopen', 'D1')
+        self.answer('D1', 'B')
+        self.command('release-spend', '--source', 'D1', '--reason', '還沒付款就取消')
+        self.assertEqual(self.used(), 0)
+        self.assertIn('US$3.00 不計入本月；還沒付款就取消', self.stored('D1'))
+        self.assertEqual(lat_spend.entries()[0]['released']['reason'], '還沒付款就取消')
+        with self.assertRaisesRegex(ValueError, 'no advisor booking'):
+            self.command('release-spend', '--source', 'D1', '--reason', '再一次')
+
+    def test_a_settled_charge_approved_again_after_reopening_stays_booked_once(self):
+        self.limits()
+        self.votes('A')
+        self.buy('3')
+        self.cli('ask', '--reopen', 'D1')
+        self.answer('D1', 'A')
+        self.assertEqual(self.used(), 3)
+        with self.assertRaisesRegex(ValueError, 'approved'):
+            self.command('release-spend', '--source', 'D1', '--reason', 'x')
+
+
+    def choose(self, card, *costs, vote):
+        self.votes(vote)
+        flags = [word for cost in costs for word in ('--option-cost', cost)]
+        return self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                        *flags, card=card)
+
+    two = '## 要買哪一個服務？\n\n- A. 買甲服務\n- B. 買乙服務\n- C. 不買'
+
+    def test_the_winning_option_is_the_one_checked_and_booked(self):
+        self.limits()
+        self.assertIn('DECIDE:', self.choose(self.two, 'A=4', 'B=50', 'C=0', vote='B'))
+        self.assertIn('超過單次上限', self.card_of('D1'))
+        self.assertEqual(self.used(), 0)
+        self.assertIn('advisor-resolved B', self.choose(self.two, 'A=4', 'B=2', 'C=0', vote='B'))
+        self.assertEqual(self.used(), 2)
+        self.assertIn('- cost-usd: 2.00\n', self.stored('D2'))
+        self.assertIn('DECIDE:', self.choose(self.two, 'A=4', 'B=unknown', 'C=0', vote='B'))
+        with self.assertRaisesRegex(ValueError, 'every option'):
+            self.choose(self.two, 'A=4', vote='A')
+        self.answer('D3', 'B')
+        self.assertEqual(lat_spend.summary()['unknown'], ['要買哪一個服務？'])
+
+    def test_a_card_that_names_more_than_declared_asks_the_user(self):
+        self.limits()
+        for card in (CARD.replace('需要加購', '要花 100 美元'), CARD.replace('需要加購', '之後每月自動續約，會扣信用卡'),
+                     CARD.replace('加購（建議）', '加購 US$4.5')):
+            self.assertIn('DECIDE:', self.buy('3', card=card))
+        self.assertEqual(self.used(), 0)
+
+    def test_the_users_money_entry_is_checked_against_the_limits_by_the_tool(self):
+        policy = self.file()
+        self.limits()
+        policy.write_text(policy.read_text() + '[advisor]\nmust_ask = ["超過花費上限或金額不明的花費"]\n')
+        mark = dict(vote='A', reason='x', must_ask='超過花費上限或金額不明的花費')
+        self.votes(codex=[mark], claude=[mark], agy='A')
+        self.assertIn('advisor-resolved A', self.buy('3'))
+
+    def test_paid_quota_wording_needs_the_account_subject(self):
+        self.votes('A')
+        card = '## 要用已付費的額度嗎？\n\n- A. 用\n- B. 不用'
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'other', card=card))
+
+    def test_every_recent_refusal_reaches_the_advisors_by_answer_time(self):
+        self.decisions.mkdir(parents=True)
+        now = lat_spend.now()
+        for number in range(1, 16):
+            answered = (now - timedelta(hours=number)).isoformat()
+            asked = (now - timedelta(days=30)).isoformat()
+            (self.decisions / f'D{number}.md').write_text(
+                f'# D{number}\n\n- status: answered\n- asked-at: {asked}\n- options: A 做 / B 先不要\n\n'
+                f'## 答覆（r1，面板，{answered}）\n\n- 答覆：{"B" if number == 15 else "A"}\n')
+        entries, left_out, lost = ask.recent_user_answers(self.root)
+        self.assertEqual((len(entries), left_out, lost, entries[0]['id']), (15, 0, False, 'D1'))
+        with patch.object(ask, 'ANSWER_BUDGET', 200):
+            entries, left_out, lost = ask.recent_user_answers(self.root)
+            self.assertEqual(([entry['id'] for entry in entries][-1], lost), ('D15', False))
+            self.assertEqual(len(entries) + left_out, 15)
+        with patch.object(ask, 'ANSWER_BUDGET', 10):
+            self.assertEqual(ask.recent_user_answers(self.root)[1:], (15, True))
+
+    def test_a_no_never_writes_a_limit(self):
+        self.votes('A')
+        self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                 card='## 上限提高到 100 與 500？\n\n- A. 提高\n- B. 不要')
+        (self.decisions / 'D1.md').write_text(
+            self.stored('D1') + '\n## 核准範圍\n\n- grant: global spend per_case_usd=100 per_month_usd=500\n')
+        self.answer('D1', 'B. 不要')
+        with self.assertRaisesRegex(ValueError, 'not a yes'):
+            self.grant('D1', '100', '500')
+
+
+    # D173 as it stands on this host: the one existing source of the limits.
+    D173 = ('# D173 參謀可以自己決定花多少錢？\n\n- status: answered\n- subject: account-quota\n'
+            '- options: A 單次 5 美元、每月 20 美元以內（建議） / B 單次 20 美元、每月 100 美元以內 / '
+            'C 不能產生新費用，只能用已付費的額度 / D 做法要改（請寫哪裡）\n\n'
+            '## 答覆（r1，面板，2026-12-23T09:06:57+00:00）\n\n- 答覆：其他：A 然後PREAUTH 可以調整限額 如何\n'
+            '- 來源：面板，x\n\n## 核准範圍\n\n- grant: global spend per_case_usd={} per_month_usd={}\n')
+
+    def test_a_limit_must_be_named_by_the_option_the_user_chose(self):
+        self.decisions.mkdir(parents=True)
+        record = self.decisions / 'D173.md'
+        for case, month in (('20', '100'), ('20', '5'), ('5', '100')):
+            record.write_text(self.D173.format(case, month))
+            with self.assertRaisesRegex(ValueError, 'does not name'):
+                self.grant('D173', case, month)
+        record.write_text(self.D173.format('5', '20').replace(
+            '單次 5 美元、每月 20 美元以內（建議）', '藍色'))  # an unrelated question, the line added by hand
+        with self.assertRaisesRegex(ValueError, 'does not name'):
+            self.grant('D173')
+        record.write_text(self.D173.format('5', '20'))
+        self.grant('D173')
+        self.assertEqual(list(lat_spend.limits(self.root).values()), [500, 2000, None])
 
 
 if __name__ == '__main__':

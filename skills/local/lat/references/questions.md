@@ -25,7 +25,7 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 - Single choice uses at least two `- A.` items, multiple choice uses `- [ ]` items. Never mix them; `ask` refuses a card without options unless `--free-text` marks a question the user must type, such as an account name. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
 - On a help card, give at least two options that name the outcomes. For example, write `- A. 測試過沒問題` and `- B. 測試過有問題（請寫哪裡）`. For a plain action that only needs a completion signal, leave the options out and pass `--action-only` to get `- A. 已完成`. For a value the user must type, leave the options out and pass `--free-text`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
-- A card with subject `spend` states what one complete attempt costs, counting every call it makes (tool follow-ups, titles, retries, scoring), and keeps one attempt for the final candidate. Pass that total as `--cost-usd N` with `--confirm-option LETTER`, the option that spends it; leave `--cost-usd` out when the amount is unknown.
+- A card with subject `spend` states what one complete attempt costs, counting every call it makes (tool follow-ups, titles, retries, scoring), and keeps one attempt for the final candidate. Pass `--confirm-option LETTER`, the option that spends, and each option's own total once as `--option-cost LETTER=USD` (`0` when it spends nothing, `unknown` when you cannot tell).
 - With `L ask`, pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 
 ## Categories
@@ -60,11 +60,13 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 
 ## New costs
 
-Two votes approve a declared cost within both limits: one charge at most (`per_case_usd`) and one Asia/Taipei month at most (`per_month_usd`, counting every project on the host; a project's own lower month limit also counts that project alone). The tool books the cost before it prints the settlement; spend nothing above what was booked, and start a new question for a further charge. The user decides when a limit is unset, a file or the ledger cannot be read, the cost is unknown or over a limit, or it starts a subscription, plan upgrade or payment method.
+Two votes approve the winning option's declared cost within both limits: one charge at most (`per_case_usd`) and one Asia/Taipei month at most (`per_month_usd`, counting every project on the host; a project's own lower month limit also counts that project alone). The tool books the cost before it prints the settlement; spend nothing above what was booked, and start a new question for a further charge. The user decides when a limit is unset, a file or the ledger cannot be read, a cost is unknown or over a limit, the card names a higher amount than declared, or it mentions a subscription, plan upgrade or payment method. The global `advisor.must_ask` entry for money is `超過花費上限或金額不明的花費`: for a declared cost the tool checks the limits itself, whatever an advisor marks.
 
-The user raises limits on the board's pre-authorization page. After their own answer to a question that names the amounts, add `- grant: global spend per_case_usd=5 per_month_usd=20` under `## 核准範圍` in that record and run `L preauth grant --layer global --action spend --per-case-usd 5 --per-month-usd 20 --source D1`. Editing `[spend]` in `preauth.toml` can only lower a limit.
+The user raises limits on the board's pre-authorization page. Only a yes writes a setting. After their own yes to an option that itself names each new amount in dollars (單次 N 美元、每月 M 美元), add `- grant: global spend per_case_usd=5 per_month_usd=20` under `## 核准範圍` in that record and run `L preauth grant --layer global --action spend --per-case-usd 5 --per-month-usd 20 --source D1`. Editing `[spend]` in `preauth.toml` can only lower a limit.
 
-An action question also shows the advisors the user's replies of the last 7 days to questions without an action; a refusal of the same matter sends it to the user.
+A charge the user approves is booked when the answer is recorded and starts with the letter of an option that spends; an unknown amount is listed beside the month total. When they said yes in other words, run `L preauth book-spend --source D1`. When the user overrules a settlement and its charge has not happened, run `L preauth release-spend --source D1 --reason '<why>'`; never release a charge that was made.
+
+An action question also shows the advisors every reply the user gave in the last 7 days to questions without an action; a refusal of the same matter sends it to the user.
 
 ## Answers and settlements
 

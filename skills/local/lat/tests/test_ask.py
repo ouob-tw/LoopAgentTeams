@@ -191,7 +191,7 @@ class Questions(unittest.TestCase):
         policy.parent.mkdir()
         policy.write_text('[advisor]\nmust_ask=["custom"]\n')
         for action in ('spend', 'delete-user-data', 'custom'):
-            self.cli('ask', '--subject', action, '--category', 'technical')
+            self.cli('ask', '--subject', action, '--category', 'technical', '--confirm-option', 'A')
         self.assertEqual(len(calls), 15)
         self.assertEqual(len(ask.pending(self.root, 'sid')), 4)
 
@@ -621,7 +621,7 @@ class Questions(unittest.TestCase):
             for item in ('spend', 'delete-user-data', 'launch-experience'):
                 with self.subTest(category=category, declared=item):
                     calls = self.votes('A')
-                    self.assertIn('DECIDE:', self.cli('ask', '--subject', item, '--category', category, *flags,
+                    self.assertIn('DECIDE:', self.cli('ask', '--subject', item, '--category', category, '--confirm-option', 'A', *flags,
                                                       card=self.confirm_card))
                     self.assertEqual(calls, [])
                 with self.subTest(category=category, flagged=item):
@@ -959,7 +959,7 @@ class Questions(unittest.TestCase):
                 self.cli('ask', '--category', 'technical', *flags)
         self.assertFalse(self.decisions.exists())
         for subject in ('spend', 'launch-experience', 'custom'):
-            self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical'))
+            self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical', '--confirm-option', 'A'))
         self.assertFalse(calls)
         self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
         self.assertIn('custom', calls[0][1])

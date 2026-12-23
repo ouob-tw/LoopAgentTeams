@@ -3,11 +3,13 @@
 A limit is written in preauth.toml ([spend]) and confirmed by the user's save on the board, which
 keeps its own copy here. The lower of the two applies, so editing the file can lower a limit and
 never raise it. Both files are per host, whichever project or board asks."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 import json
 import os
 from pathlib import Path
+import re
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -126,17 +128,33 @@ def booked(month, project=None):
         lines = ledger_path().read_text(encoding='utf-8').splitlines()
     except FileNotFoundError:
         return 0
-    total = 0
+    return sum(entry['cents'] or 0 for entry in month_entries(month)
+               if project in (None, entry['project']))
+
+
+def entries():
+    """Every booking, released ones too."""
+    try:
+        lines = ledger_path().read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError:
+        return []
+    found = []
     for number, line in enumerate(lines, 1):
         try:
             entry = json.loads(line)
-            if month_of(datetime.fromisoformat(entry['at'])) == month:
-                if type(entry['cents']) is not int or entry['cents'] < 0:
-                    raise ValueError
-                total += entry['cents'] if project in (None, entry['project']) else 0
+            datetime.fromisoformat(entry['at']), entry['id'], entry['project']
+            amount = entry['cents']  # None: a charge the user approved whose amount nobody gave
+            if amount is not None and (type(amount) is not int or amount < 0):
+                raise ValueError
         except (ValueError, KeyError, TypeError):
             raise ValueError(f'{ledger_path()} line {number} cannot be read') from None
-    return total
+        found.append(entry)
+    return found
+
+
+def month_entries(month):
+    return [entry for entry in entries() if 'released' not in entry
+            and month_of(datetime.fromisoformat(entry['at'])) == month]
 
 
 def over(cost, found, used, own):
@@ -160,37 +178,129 @@ def refusal(workspace, cost, moment=None):
         return f'花費上限或紀錄無法使用：{error}'
 
 
-def book(workspace, cost, note, moment=None):
-    """Check and record in one locked step: (booking ID, None) or (None, why not)."""
+@contextmanager
+def ledger_lock():
     path = ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    moment = moment or now()
     with preauth.locked(path.with_name(f'.{path.name}.lock')):
+        yield
+
+
+def rewrite(found):
+    preauth.write_text_atomic(ledger_path(), ''.join(json.dumps(entry, ensure_ascii=False) + '\n' for entry in found))
+
+
+def add(moment, amount, project, note, by, decision=None):
+    """Append one booking; the caller holds the ledger lock."""
+    entry = dict(id=uuid.uuid4().hex, at=moment.isoformat(), cents=amount, project=project, note=note,
+                 by=by, decision=decision)
+    rewrite([*entries(), entry])
+    return entry['id']
+
+
+def held(found, project, decision):
+    """The booking of one question that still counts, or None."""
+    return next((entry for entry in found if entry['project'] == project
+                 and entry.get('decision') == decision and 'released' not in entry), None)
+
+
+def book(workspace, cost, note, moment=None):
+    """Check and record what the advisors approve in one locked step: (booking ID, None) or
+    (None, why not)."""
+    moment = moment or now()
+    with ledger_lock():
         reason = refusal(workspace, cost, moment)
         if reason:
             return None, reason
-        entry = dict(id=uuid.uuid4().hex, at=moment.isoformat(), cents=cost, project=project_of(workspace), note=note)
-        try:
-            old = path.read_text(encoding='utf-8')
-        except FileNotFoundError:
-            old = ''
-        preauth.write_text_atomic(path, old + json.dumps(entry, ensure_ascii=False) + '\n')
-    return entry['id'], None
+        return add(moment, cost, project_of(workspace), note, 'advisors'), None
+
+
+def tag(identifier, decision):
+    """Name the question an advisor booking belongs to, once it has its ID."""
+    with ledger_lock():
+        rewrite([dict(entry, decision=decision) if entry['id'] == identifier else entry for entry in entries()])
 
 
 def unbook(identifier):
     """Take back a booking whose question could not be saved."""
-    path = ledger_path()
-    with preauth.locked(path.with_name(f'.{path.name}.lock')):
-        kept = [line for line in path.read_text(encoding='utf-8').splitlines(keepends=True)
-                if f'"id": "{identifier}"' not in line]
-        preauth.write_text_atomic(path, ''.join(kept))
+    with ledger_lock():
+        rewrite([entry for entry in entries() if entry['id'] != identifier])
+
+
+def answered_cost(data, text):
+    """(whether the record's latest answer spends, the cents or None when unknown), read from the
+    option letter it starts with and the cost the card stated for that option."""
+    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1].strip()
+    letter = re.match(r'([A-Z])(?![A-Za-z0-9])', answer)
+    if not letter:
+        return False, None
+    costs = json.loads(data.get('option-costs', '{}'))
+    if letter[1] in costs:
+        stated = costs[letter[1]]
+        if stated == 'unknown':
+            return True, None
+        return cents(stated) > 0, cents(stated)
+    # No costs stated: only the yes option is known to spend.
+    return data.get('yes-option', '').split(' ', 1)[0] == letter[1], None
+
+
+def book_user(record, *, force=False, moment=None):
+    """Count a charge the user approved by answering the spend question in `record`, once, over the
+    limits or not. True when this call booked it. `force`: the controller read an answer that does
+    not start with the option's letter as a yes."""
+    record = Path(record)
+    text = record.read_text(encoding='utf-8')
+    head = text.split('\n## ', 1)[0]
+    data = dict(re.findall(r'^- ([\w -]+): (.+)$', head, re.M))
+    if data.get('subject') != 'spend' or data.get('status') not in preauth.HUMAN_ANSWERED:
+        return False
+    spends, amount = answered_cost(data, text)
+    if not spends:
+        if not force:
+            return False
+        # A yes in other words: the option the question offered as the yes.
+        spends, amount = answered_cost(data, f"- 答覆：{data.get('yes-option', '')}")
+    project, key = str(record.parent.parent.resolve()), record.stem
+    with ledger_lock():
+        if held(entries(), project, key):
+            return False
+        add(moment or now(), amount, project, data.get('question', key), 'user', key)
+    return True
+
+
+def release(record, reason, moment=None):
+    """Stop counting what the advisors booked for a settlement the user sent back, whose charge never
+    happened. The booking and the reason stay, in the ledger and in the decision record."""
+    record, moment = Path(record), moment or now()
+    if not reason.strip():
+        raise ValueError('--reason is required')
+    text = record.read_text(encoding='utf-8')
+    head = text.split('\n## ', 1)[0]
+    data = dict(re.findall(r'^- ([\w -]+): (.+)$', head, re.M))
+    if 'reopened-at' not in data:
+        raise ValueError(f'{record.stem} was not reopened: only an overruled settlement can be released')
+    if data.get('status') != 'pending' and answered_cost(data, text)[0]:
+        raise ValueError(f'the user approved the charge of {record.stem} again')
+    project = str(record.parent.parent.resolve())
+    with ledger_lock():
+        found = entries()
+        entry = held(found, project, record.stem)
+        if not entry or entry['by'] != 'advisors':
+            raise ValueError(f'{record.stem} has no advisor booking to release')
+        entry['released'] = dict(at=moment.isoformat(), reason=' '.join(reason.split()))
+        rewrite(found)
+    preauth.write_text_atomic(record, text.rstrip('\n') + f"\n\n## 花費釋放\n\n- {moment.isoformat()}："
+                              f"{dollars(entry['cents'])} 不計入本月；{entry['released']['reason']}\n")
+    return entry['cents']
 
 
 def summary(moment=None):
-    """This month and what is booked in it, for the board; `used_usd` is null when unreadable."""
+    """This month, what is booked in it and the approved charges of unknown amount, for the board;
+    `used_usd` is null when the ledger cannot be read."""
     month = month_of(moment or now())
     try:
-        return dict(month=month, used_usd=booked(month) / 100)
+        found = month_entries(month)
     except ValueError:
-        return dict(month=month, used_usd=None)
+        return dict(month=month, used_usd=None, unknown=[])
+    return dict(month=month, used_usd=sum(entry['cents'] or 0 for entry in found) / 100,
+                unknown=[entry['note'] for entry in found if entry['cents'] is None])

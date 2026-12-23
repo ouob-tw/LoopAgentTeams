@@ -29,6 +29,14 @@
 			<h4>花費上限（US$）</h4>
 			{#if spend}<p data-used>本月已用 <b>{spend.used_usd === null ? '無法讀取' : usd(spend.used_usd)}</b></p>{/if}
 		</div>
+		{#if spend?.unknown?.length}
+			<details>
+				<summary>另有 {spend.unknown.length} 筆金額不明</summary>
+				<ul>
+					{#each spend.unknown as title}<li>{title}</li>{/each}
+				</ul>
+			</details>
+		{/if}
 		<div class="fields">
 			{#each SPEND_FIELDS as { key, label } (key)}
 				<label>
@@ -55,6 +63,14 @@
 {/if}
 
 <style>
+	details {
+		font-size: max(1rem, var(--min-font, 0px));
+	}
+	summary {
+		min-height: 44px;
+		align-content: center;
+		cursor: pointer;
+	}
 	.spend {
 		display: flex;
 		flex-direction: column;

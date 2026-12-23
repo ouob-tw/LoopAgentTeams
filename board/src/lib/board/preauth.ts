@@ -57,7 +57,7 @@ export interface PreauthSettings {
 	problems: string[];
 	effective: { actions: Record<string, Record<string, PreauthOrigin>>; advisor: Record<string, PreauthOrigin> };
 	/** This Asia/Taipei month's booked charges; `used_usd` is null when the record cannot be read. */
-	spend?: { month: string; used_usd: number | null };
+	spend?: { month: string; used_usd: number | null; unknown?: string[] };
 	/** The project file has an [advisor] section, which is not in effect. */
 	project_advisor: boolean;
 }

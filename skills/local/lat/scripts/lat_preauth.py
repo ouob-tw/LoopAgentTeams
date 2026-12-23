@@ -2262,6 +2262,43 @@ def sections(text, heading):
     return found
 
 
+def chosen_option(text):
+    """(answer, the option letter it starts with, that option's label as the user saw it, the
+    record's fields) of the latest answer; letter and label are '' without one."""
+    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1].strip().removeprefix('其他：').strip()
+    data = dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
+    offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
+    letter = re.match(r'(?:選\s*)?([A-Z])(?![A-Za-z])', answer)
+    label = dict(re.findall(r'(?:^| / )([A-Z]) (.*?)(?= / [A-Z] |$)', data.get('options', ''))).get(
+        letter[1], '') if letter else ''
+    return answer, letter[1] if letter else '', label, data
+
+
+def yes_problems(text):
+    """Why the record's latest answer is not a yes, which alone may write a setting."""
+    answer, letter, label, data = chosen_option(text)
+    offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
+    said_yes = (letter and (not offered or letter == offered)) or re.match(r'同意|好|可以|允許|(?i:yes|ok)\b', answer)
+    if said_yes and not REFUSAL.match(answer) and not REFUSAL.match(label) and '要改' not in label:
+        return []
+    return [f'the answer「{answer}」 is not a yes, so it writes nothing']
+
+
+def named_limit_problems(text, amounts):
+    """A spending limit needs more than a `- grant:` line, which the controller writes: the option
+    the user chose, as they saw it, names each new amount in dollars."""
+    _, _, label, _ = chosen_option(text)
+    named = [float(a or b) for a, b in re.findall(r'(?:US\$|\$|USD\s*)\s*(\d+(?:\.\d+)?)|'
+                                                  r'(\d+(?:\.\d+)?)\s*(?:美元|美金|USD)', label)]
+    problems = []
+    for key, value in amounts.items():
+        word = '單次' if key == 'per_case_usd' else '每月'
+        after = re.search(rf'{word}\D{{0,6}}(\d+(?:\.\d+)?)', label)
+        if value not in named or (after and float(after[1]) != value):
+            problems.append(f'the option the user chose does not name {key} = {value:g} US dollars')
+    return problems
+
+
 def human_answer_problems(path):
     """Why the decision record holds no human answer; an empty list means it does."""
     try:
@@ -2525,7 +2562,9 @@ def grant_locked(args, top, session, target, values):
     source = decision_path(top, record, args.source)
     problems, text = human_answer_problems(source)
     if text:
-        problems += grant_problems(text, args.layer, args.action, values)
+        problems += yes_problems(text) + grant_problems(text, args.layer, args.action, values)
+        if args.action == 'spend':
+            problems += named_limit_problems(text, values)
     if problems:
         raise Refused('; '.join(problems))
     amounts = {key: values[key] for key in SPEND_KEYS if key in values}
@@ -2548,6 +2587,25 @@ def grant_locked(args, top, session, target, values):
                              f'undo it ({undo}); remove it by hand') from None
         raise ValueError(f'could not log the grant ({error}); {target} was restored') from None
     print(f'granted {line} (source {args.source}) → {target}')
+    return 0
+
+
+def cmd_spend(args):
+    """Book a charge the user approved in words the tool could not read, or release an advisor
+    booking of an overruled settlement."""
+    import lat_spend
+    top, session = round_owner(args)
+    record, _ = current_round(top, session)
+    path = decision_path(top, record, args.source)
+    if args.command == 'release-spend':
+        amount = lat_spend.release(path, args.reason)
+        print(f'released {lat_spend.dollars(amount)} booked for {args.source}')
+        return 0
+    problems, _ = human_answer_problems(path)
+    if problems:
+        raise Refused('; '.join(problems))
+    booked = lat_spend.book_user(path, force=True)
+    print(f'booked {args.source}' if booked else f'{args.source} is not a spend question or is already booked')
     return 0
 
 
@@ -3330,6 +3388,12 @@ def register(subparsers):
     sub.add_argument('--per-month-usd', type=float, help='with --action spend: one Taipei month at most')
     sub.add_argument('--branches', nargs='+', help='branch names')
     sub.add_argument('--source', required=True, help='decision record ID with the answer')
+    for name, text in (('book-spend', 'count a charge the user approved, when recording the answer did not'),
+                       ('release-spend', 'stop counting an overruled settlement whose charge never happened')):
+        sub = commands.add_parser(name, parents=[common], help=text)
+        sub.add_argument('--source', required=True, help='decision record ID of the spend question')
+        if name == 'release-spend':
+            sub.add_argument('--reason', required=True)
     commands.add_parser('report', parents=[common, across],
                         help="this round's records, grouped for the delivery report")
     hold = commands.add_parser('hold', help='commits the user chose to merge but not push: '
@@ -3376,7 +3440,7 @@ def register(subparsers):
     sub.add_argument('url', nargs='?')
 
 COMMANDS = dict(check=cmd_check, show=cmd_show, grant=cmd_grant, report=cmd_report,
-                do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push})
+                do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push, 'book-spend': cmd_spend, 'release-spend': cmd_spend})
 
 
 def dispatch(args):
