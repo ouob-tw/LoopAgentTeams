@@ -716,7 +716,7 @@ export async function startFixture(
 			const done = logins.then(async () => {
 				if (!totpSecret) throw new Error('login: this fixture has no TOTP secret');
 				saveTotp(join(dir, 'board-state'), totpSecret, Date.now());
-				const first = await fixture.tryLogin(PASSWORD, userAgent);
+				const first = await fixture.tryLogin(options.password || PASSWORD, userAgent);
 				if (!first.ok) throw new Error(`login failed at the password: ${first.status}`);
 				const second = await fixture.tryCode(first.headers.getSetCookie()[0].split(';')[0], fixture.totpCode(), userAgent);
 				if (!second.ok) throw new Error(`login failed at the code: ${second.status}`);
@@ -837,7 +837,8 @@ export async function startFixture(
 			}
 		},
 		async stop(signal = 'SIGKILL') {
-			if (!server || server.exitCode !== null) return;
+			// Ended by a signal it has no exit code, and its exit would not come again.
+			if (!server || server.exitCode !== null || server.signalCode !== null) return;
 			const exited = new Promise((resolve) => server!.once('exit', resolve));
 			server.kill(signal);
 			await exited;
