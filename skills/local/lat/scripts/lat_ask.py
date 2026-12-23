@@ -308,7 +308,7 @@ def chinese_reasons(args, reasons, cannot_fix):
     given = {}
     for item in args.reason_zh or []:
         number, _, text = item.partition('=')
-        if re.search(r'[\u4e00-\u9fff]', text) and number.isdigit():
+        if re.search(r'[\u4e00-\u9fff]', text) and '<中文>' not in text and number.isdigit():
             given[int(number)] = ' '.join(text.split())
     if args.reason_set == seen and set(given) == set(range(1, len(originals) + 1)):
         return [given[number] for number in sorted(given)]
@@ -1002,6 +1002,9 @@ def submit(args):
     _, _, options = parse(card)
     shown = []
     if args.action:
+        if args.action.split()[0] == 'install-host':
+            from lat_preauth import INSTALL_HOST_WAY
+            raise ValueError(INSTALL_HOST_WAY)
         if args.confirm_option not in options:
             command = shlex.join(['uv', 'run', '--no-project', 'python', str(Path(__file__).with_name('lat.py')),
                                   *sys.argv[1:]]) + ' --confirm-option <LETTER>'

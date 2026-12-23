@@ -390,6 +390,48 @@ class Routing(WriteCase):
         self.assertIsNone(verdict['reason_fixes'][reason])
         self.assertEqual(verdict['verdict'], 'ask')
 
+    def test_an_answer_in_the_second_of_the_escalation_counts_as_after_it(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
+                      'no reviewer is available', moment='2026-11-02T09:00:00.500000+08:00')
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        text = path.read_text().replace('- status:', self.offered(head), 1)
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question', 'D2',
+                 '--', sys.executable, '-c', 'open("ran", "w").close()')
+        for answered, code in (('08:59:59', 1), ('09:00:00.400000', 1), ('09:00:00', 0)):
+            with self.subTest(answered):
+                path.write_text(text.replace('2026-10-25T00:30:34', f'2026-11-02T{answered}'))
+                result = self.run_tool(*flags, moment='2026-11-03T00:00:00+08:00')
+                self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_the_printed_placeholder_is_not_a_chinese_line(self):
+        head, _ = self.exception()
+        args = ('ask', '--client', 'claude', '--category', 'other', '--subject', 'publish', '--action',
+                f'merge dev {head}', '--confirm-option', 'A')
+        first = self.cli(*args, stdin=self.CARD, fail=True)
+        command = shlex.split(re.search(r'`(uv run [^`]+)`', first)[1])[5:]
+        self.assertIn('--reason-zh', self.cli(*command, stdin=self.CARD, fail=True))
+        half = [word.replace('=<中文>', '=原因是<中文>') for word in command]
+        self.assertIn('--reason-zh', self.cli(*half, stdin=self.CARD, fail=True))
+        self.assertFalse(list(self.decisions.glob('D*.md')))
+
+    def test_install_host_is_never_asked_as_an_exception(self):
+        self.write(self.project_file, '[actions.install-host]\nallow = false\n')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        refused = self.run_tool('do', '--action', 'install-host', '--commit', head, '--', sys.executable, '-c', 'pass')
+        self.assertEqual(refused.returncode, 1)
+        declared = self.run_tool('check', '--action', 'install-host', '--commit', head, '--cannot-fix', 'nobody can')
+        for text in (refused.stderr, declared.stdout):
+            self.assertNotIn(' ask --', text)
+        self.assertNotIn('--cannot-fix', refused.stderr)
+        asked = self.ask(f'install-host {head}', '--confirm-option', 'A', fail=True)
+        self.assertIn('install-host never takes --question', asked)
+        self.assertIn('ask the user to allow it', asked)
+        self.assertFalse(list(self.decisions.glob('D*.md')))
+
     def test_an_approved_mixed_ask_still_needs_the_agent_fixes(self):
         self.write(self.global_file, MERGE)
         self.write(self.project_file, '[actions.merge]\nallow = false\n')

@@ -155,6 +155,8 @@ VERSION = 1
 BRANCH_ACTIONS = ('merge', 'push')
 DEPLOY_ACTIONS = ('deploy-test', 'deploy-prod')
 MAIN_CHECKOUT_ACTIONS = (*DEPLOY_ACTIONS, 'install-host')
+INSTALL_HOST_WAY = ('install-host never takes --question: fix what the check lists until it says allow; if only '
+                    'a missing setting blocks it, ask the user to allow it and name the setting.')
 GATE_ACTIONS = ('push', *MAIN_CHECKOUT_ACTIONS)
 NEEDS_GIT = (*BRANCH_ACTIONS, *MAIN_CHECKOUT_ACTIONS)  # always ask outside a Git repository
 SKILLS = Path(__file__).resolve().parents[2]
@@ -1549,7 +1551,7 @@ def cmd_check(args):
             print(line)
         if 'next_steps' in result:
             print('Next steps: ' + result['next_steps'])
-        if args.cannot_fix and result['verdict'] != 'allow' and args.action not in ALWAYS_ASK:
+        if args.cannot_fix and result['verdict'] != 'allow' and args.action not in (*ALWAYS_ASK, 'install-host'):
             line = ' '.join(filter(None, (args.action, args.branch, args.commit)))
             print('Then ask the user with ' + ask_again(line, workspace=args.workspace,
                                                         sid=session_of(args)))
@@ -2154,9 +2156,11 @@ def answered_after(path, moment):
     `moment`, an ISO time; False without a moment or a readable time."""
     try:
         since = datetime.fromisoformat(moment)
-        times = [datetime.fromisoformat(found) for found in re.findall(
-            r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)]
-        return bool(times) and max(times) >= since
+        headings = re.findall(r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)
+        # A heading in whole seconds cannot tell the order within one: compare it at that precision.
+        # The yes still has to be to a card that showed every reason.
+        return any(datetime.fromisoformat(found) >= (since if '.' in found else since.replace(microsecond=0))
+                   for found in headings)
     except (TypeError, ValueError, OSError):
         return False
 
@@ -2372,15 +2376,16 @@ def cmd_do(args):
     elif result['verdict'] == 'fix':
         raise Refused(f'check sent {action} back to the agent, so the command was not run: '
                       f'{verdict_line(result)}. Fix each reason, then check again; do not ask '
-                      f'the user. If no agent can fix one, run {declare()}. ' + ' '.join(check_lines(result)))
-    elif result['verdict'] == 'escalate':
-        raise Refused(f'{action} was not run: {verdict_line(result)}. Get it fixed, or ask the '
-                      f'user and add --question <ID> after their answer; ask with {again()}. '
+                      'the user. ' + ('' if action == 'install-host' else f'If no agent can fix one, run {declare()}. ')
                       + ' '.join(check_lines(result)))
+    elif result['verdict'] == 'escalate':
+        way = INSTALL_HOST_WAY if action == 'install-host' else (
+            f'Get it fixed, or ask the user and add --question <ID> after their answer; ask with {again()}.')
+        raise Refused(f'{action} was not run: {verdict_line(result)}. {way} ' + ' '.join(check_lines(result)))
     else:
         step = ('Resolve the install conditions first' if action == 'install-host'
                 else f'After human approval add --question <ID>; ask with {again()}')
-        if any(result['reason_fixes']):
+        if any(result['reason_fixes']) and action != 'install-host':
             step += f'. If no agent can fix an agent reason, first run {declare()}'
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
