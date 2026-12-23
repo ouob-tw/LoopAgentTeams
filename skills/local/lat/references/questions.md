@@ -43,12 +43,12 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 | `help` | Ask for hands-on help or its outcome. Pass `--tried TEXT` with the steps already attempted. | User answers |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
 
-A subject other than `none` or `publish`, or a card (or Spec consensus) that mentions spending or deleting user data, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel:
+A subject other than `none` or `publish`, a card (or Spec consensus) that mentions spending or deleting user data, or a card without `--action` that asks to release to production, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel:
 
 - Two matching votes decide, also when the third advisor marks the question as one to ask.
 - Two advisors voting `human` (or marking it `publish`) send it to the user. So does any advisor marking one of the other subjects above.
 - With three different votes, all three see the previous round's reasons and vote again, for up to three debate rounds; no majority then goes to the user with the reasons.
-- A failed or unreadable ballot gets one retry. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
+- A failed, unreadable or malformed ballot gets one retry and then counts as no vote, neither for nor against. If it still names `spend`, `account-quota` or `delete-user-data` as `must_ask`, the user decides. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
 
 Advisors are told to choose whenever the data lets them judge, and to name what only the user knows when they vote `human`. For the three kinds settled in the user's place, and for publish and action questions, carry out the winning option, also when it asks for changes: revise, then ask again. Advisors see only the card, `--authority` and the whole Spec, so quote there what the user said about the matter. The board lists these settlements among the answered questions as `參謀 2:1 定案` with every reason.
 
@@ -76,16 +76,24 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 - `fix` means every reason has an agent fix (`Fix:` lines): hand it back to the owning agent and check again; never ask the user. From the fourth send-back of the same action and commit it escalates: get it fixed, or ask the user (showing every reason); only an answer given after the escalation lets `do --question` waive the `Fix` items. Before that the verdict line of a mixed ask names only the user's reasons, while a question card lists every reason, and `do --question` refuses while any `Agent fix first` line remains.
 - When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. `ask --action` also needs `--confirm-option LETTER`, the option that means yes: the tool writes every current reason on the card (it first prints them numbered; give a Traditional Chinese line for each with `--reason-zh N=…`, and the original wording goes into the details), and `do --question` runs only the action and commit the question named, when the user picked that option and no reason has appeared that the card did not show; pass `ask` the same `--workspace` as `do`. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
 
-### Action questions
-
-`ask --action` goes to the advisors when two votes may approve it; `preauth do --question <ID>` then runs it and records `參謀代決`. They may approve a merge, a push to a branch other than `main`, a test or preview deploy, and a production deploy (also a rollback) of a commit that already has a successful full `deploy-prod` record in the project's deploy history. The user alone answers:
-
-- a push of a new version to `main`,
-- a production deploy of any other commit (a first production deploy) and a hotfix release,
-- an action stopped by anything but a setting that is unset or `allow=false`: tests, review, QA, holds, hours and branch conditions keep the rules above.
-
 - The push check reads ticket references (`#N`, `owner/repo#N`) anywhere in each unpushed commit message. An `owner/repo#N` whose owner and repo have no lowercase letter (`CRLF/PKCS#8`, `TCP/IP#1`) is plain text, not a ticket, unless that repo is the project's own tracker or a repo a ledger ticket names. The commit-msg hook's `cites()` does not apply this exception.
 - When the user chooses merge but not push, run `preauth hold add` right after the merge; later push and deploy questions list the held commits.
+
+### Action questions
+
+`ask --action` goes to the advisors when two votes may approve it; `preauth do --question <ID>` then runs it and records `參謀代決`. They may approve:
+
+- a merge or a push to any branch that does not release, also one `actions.*.branches` does not list,
+- a test or preview deploy,
+- a redeploy or rollback in production: a commit with a successful full `deploy-prod` record for the same project and target, also under `allow=false`.
+
+The user alone answers:
+
+- a push or merge into `main`, `master` or a branch in `actions.deploy-prod.branches`, in any spelling,
+- a production deploy of any other commit or target (a first production deploy) and a hotfix release,
+- a merge, push or test deploy that a written `allow=false` refuses,
+- an action stopped by a gate: tests, review, QA, holds, hours and the checkout keep the rules above,
+- an action on which the user still has a question, or whose last answer was not the yes option. A no also covers later commits until the user says yes to that action.
 
 ## Unattended mode
 

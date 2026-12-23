@@ -15,6 +15,9 @@ from lat_ask_voter import NOT_FOUND, TIMED_OUT, guarded
 VOTE_SECONDS = 120
 # Subjects the advisors may settle (#1046): one advisor's mark no longer holds them back.
 OPEN = ('publish',)
+# A ballot still broken after its retry that names one of these goes to the user while they stay with
+# the user (#1047, #1048).
+HELD = ('spend', 'account-quota', 'delete-user-data')
 
 
 def plan(tool, unattended):
@@ -87,24 +90,23 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
             }[tool]
             stdout = run_voter(command, '' if tool == 'agy' else prompt, cwd, lifeline)
         reply = ballot_object(stdout)
-        if reply.get('must_ask') in ['none', *rules, *OPEN]:
-            flag = reply['must_ask']
         choice, reason = reply['vote'], ' '.join(reply['reason'].split())
         if (not reason or not isinstance(choice, str) or not choice.strip()
                 or choice != ' '.join(choice.split())):
             raise ValueError('Malformed vote')
         if options and choice not in options and choice != 'human':
             raise ValueError('Unknown option')
+        if reply.get('must_ask') not in ['none', *rules, *OPEN]:
+            raise ValueError('Unlisted mandatory item')
+        flag = reply['must_ask']
         if direct and reply.get('clear_order') is not True:
             return 'human', reason, flag
         return choice, reason, flag
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        # An unreadable reply that still names a mandatory item counts as that declaration.
-        if flag in ('invalid', 'none') and (
-                any(value not in ('none', *OPEN) for value in re.findall(r'"must_ask"\s*:\s*"([^"]*)"', stdout))
-                or re.search(r'"vote"\s*:\s*"human"', stdout)):
-            flag = 'invalid-declared'
-        return None, type(error).__name__, flag
+        # A broken ballot is only a failed vote, unless its mandatory field names a held item.
+        marks = re.findall(r'"must_ask"\s*:\s*(\[[^\]]*\]?|"[^"]*"?)', stdout)
+        named = any(item in mark for mark in marks for item in HELD)
+        return None, type(error).__name__, 'invalid-declared' if named else 'invalid'
 
 
 def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
@@ -116,8 +118,7 @@ def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
         except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError) as error:
             model, choice, reason, flag = 'unavailable', None, type(error).__name__, 'invalid'
         attempts.append((model, choice, reason, flag))
-        # A readable mandatory declaration survives an otherwise unusable ballot.
-        if choice or flag not in ('invalid', 'none'):
+        if choice:
             break
     return attempts
 
@@ -128,7 +129,8 @@ BEHALF = ('You are deciding this in the user\'s place: the majority is carried o
           'and check the whole ticket or Spec against it. An option that asks for changes is a normal vote. '
           'A false direct_ticket means no user order covers the whole ticket. ')
 # Appended to both: when to leave the question to the user.
-JUDGE = ('Choose an option whenever the data lets you judge it; publishing or releasing is yours to decide too. '
+JUDGE = ('Choose an option whenever the data lets you judge it; publishing is yours to decide too, except putting '
+         'a new version into production. '
          'Vote "human" only when the options depart from an intent the user already stated, or when '
          'only the user can supply a fact the choice depends on, and name the missing information in '
          'your reason. ')
@@ -157,6 +159,8 @@ def consult(context, options, unattended, rules, on_behalf=False):
               'account-quota for changing accounts or quota, and launch-experience when the user must try '
               'a new version before it goes live: pushing it to main, its first production deploy or a '
               'hotfix release. A new subscription or payment method is spend. '
+              'Merges, pushes and deployments that only appear as later steps have their own check and '
+              'are not launch-experience. '
               'Vote an option letter (or a concrete answer for free text). '
               + (BEHALF if on_behalf else DELEGATED) + JUDGE + check
               + 'Vote "human" if spending or deletion of user data is possible.\n'
@@ -180,11 +184,15 @@ def consult(context, options, unattended, rules, on_behalf=False):
                 last = []
                 flagged, asking = False, 0
                 for tool, future in zip(tools, pending):
-                    for model, choice, reason, flag in future.result():
+                    attempts = future.result()
+                    for model, choice, reason, flag in attempts:
                         history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
-                    # A mandatory item from any advisor outranks the count.
-                    flagged |= flag not in ('none', *OPEN) and (choice is not None or flag != 'invalid')
-                    asking += choice == 'human' or flag in OPEN
+                    if choice is None:
+                        flagged |= any(attempt[3] == 'invalid-declared' for attempt in attempts)
+                    else:
+                        # A mandatory item from any advisor outranks the count.
+                        flagged |= flag in rules
+                        asking += choice == 'human' or flag in OPEN
                     last.append((tool, model, choice, reason))
                 # Two advisors saying the user should be asked outrank any count.
                 if flagged or asking >= 2:

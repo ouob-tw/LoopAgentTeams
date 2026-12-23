@@ -123,18 +123,21 @@ ALWAYS_ASK = {'change-acceptance': 'changing or cutting confirmed acceptance cri
               'spend': 'spending money or account quota',
               'delete-user-data': "deleting the user's data or shredding it",
               'new-ticket': 'opening new tickets that widen the work'}
-# Each ask reason's kind. Only allow-false and condition leave nothing for an advisor to
-# settle: a layer said no, or a condition the tool enforces does not hold.
+# Each ask reason's kind. ADVISOR_KINDS says which of them two advisors may answer for.
 REASON_KINDS = {'allow-false': 'a layer sets allow=false',
+                'branch-list': 'the branch is not in actions.*.branches',
+                'rollback': 'the commit is an earlier production version',
                 'condition': 'a condition the tool enforces does not hold',
                 'unset': 'no layer sets allow or branches',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
-USER_ONLY_KINDS = ('allow-false', 'condition')
-# What two advisors may answer for (#1046): a permission no layer gave or one layer refused. A
-# condition is a gate, so it stays with the user. So does a push to a release branch.
-ADVISOR_KINDS = ('unset', 'allow-false')
+USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback')
+# What two advisors may answer for (#1046): a permission no layer gave, a branch the list does not
+# name, and for production a redeploy of a deployed commit, also under allow=false. A condition is a
+# gate, so it stays with the user. So does anything that releases.
+ADVISOR_KINDS = ('unset', 'branch-list', 'rollback')
 RELEASE_BRANCHES = ('main', 'master')
+ADVISOR_STATUSES = ('advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided')
 # Each reason also carries a fix (reason_fixes) when the agent can settle it alone; a reason
 # without one needs the user. When every reason has a fix the verdict is `fix`: the check sends
 # the action back to the agent instead of asking the user. Each `check` or `do` that sends the
@@ -455,7 +458,7 @@ def describe(key, value, name, source, path):
     return f'{key}={json.dumps(value, ensure_ascii=False)} from {origin(name, source)} [{path}]'
 
 
-def main_checkout_problems(top, branch):
+def main_checkout_problems(top, branch, redeploy=False):
     """Deploy and install run only in the main checkout at the integration branch's tip.
     Each problem is a (kind, reason) pair; the kinds are REASON_KINDS."""
     if top is None:
@@ -472,6 +475,9 @@ def main_checkout_problems(top, branch):
     tip = git(top, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}')
     if tip is None:
         reasons.append(('condition', f'integration branch `{branch}` does not exist'))
+    elif head != tip and redeploy:
+        reasons.append(('rollback', f'HEAD is an earlier production version, not the tip of `{branch}`; '
+                                    'redeploying it is a rollback'))
     elif head != tip:
         reasons.append(('condition', f'HEAD is not the tip of integration branch `{branch}`',
                         f'check out the tip of `{branch}` in the main checkout, then check '
@@ -1202,7 +1208,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         elif branches is None:
             ask('unset', f'no layer sets {label}.branches')
         elif branch not in branches[0]:
-            ask('condition', f'branch `{branch}` is not in {label}.branches '
+            ask('branch-list', f'branch `{branch}` is not in {label}.branches '
                              f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
         else:
             result['basis'].append(describe('branches', *branches, label))
@@ -1210,7 +1216,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     version = None
     if action in MAIN_CHECKOUT_ACTIONS:
         found = integration_branch(ledger, layers)
-        ask_each(main_checkout_problems(top, found and found[0]))
+        redeploy = action == 'deploy-prod' and deployed_to_production(
+            top, git(top, 'rev-parse', 'HEAD'), deploy_target(effective))
+        ask_each(main_checkout_problems(top, found and found[0], redeploy))
         if found:
             result['basis'].append(f'integration branch `{found[0]}` from {found[1]}')
         version = resolve_version(top, 'HEAD')
@@ -1705,38 +1713,102 @@ def open_reasons(action_line, workspace, sid):
             [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'))
 
 
-def deployed_to_production(top, commit):
-    """Whether the project's deploy history has a successful full production deploy of `commit`."""
+def deployed_to_production(top, commit, target):
+    """Whether the project's deploy history has a successful full production deploy of `commit` to
+    `target`."""
     try:
         entries = read_deploy_history(top)
     except (OSError, ValueError):
         return False
-    return any(entry.get('action') == 'deploy-prod' and full_success(entry)
-               and isinstance(entry.get('commit'), str) and same_commit(entry['commit'], commit)
+    return any(entry.get('action') == 'deploy-prod' and full_success(entry) and entry.get('target') == target
+               and isinstance(entry.get('commit'), str) and commit and same_commit(entry['commit'], commit)
                for entry in entries)
 
 
-def advisor_blocker(action_line, workspace, sid):
+def branch_name(branch):
+    """A branch without the ref, remote or force spelling around it."""
+    return re.sub(r'^\+?(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?', '', branch or '').casefold()
+
+
+def releases(workspace, branch):
+    """Whether pushing or merging into `branch` releases: main, a configured production branch, or a
+    refspec that may name either."""
+    configured = action_settings(load_layers(workspace)[0], 'deploy-prod').get('branches')
+    return ':' in branch or branch_name(branch) in {
+        *RELEASE_BRANCHES, *map(branch_name, configured[0] if configured else [])}
+
+
+def user_objection(decisions, top, action, branch, commit):
+    """The question on this action that the user still has or answered no to, or None. A no also
+    holds for later commits, until the user says yes to the same action."""
+    def tree(version):
+        return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}') if version else None
+
+    def number(path):
+        digits = re.sub(r'\D', '', path.stem)
+        return int(digits or 0)
+
+    last_answer = last_same = None
+    for path in sorted(Path(decisions).glob('*.md'), key=number):
+        try:
+            found = read_decision_action(path)
+            status = read_decision_status(path).status
+            header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
+        except (OSError, UnicodeDecodeError):
+            continue
+        if (not found or found[0] != action or branch_name(found[1]) != branch_name(branch)
+                or status in ADVISOR_STATUSES):
+            continue
+        elsewhere = re.search(r'^- action-workspace: (.+)$', header, re.M)
+        where = Path(elsewhere[1]) if elsewhere else Path(decisions).parent.parent
+        if shared_lat_dir(where).resolve() != shared_lat_dir(top).resolve():
+            continue
+        same = bool(commit and found[2]) and (same_commit(found[2], commit)
+                                              or tree(found[2]) is not None and tree(found[2]) == tree(commit))
+        if status not in HUMAN_ANSWERED:
+            if same:
+                return f'{path.stem} on this is still the user\'s to answer'
+            continue
+        offer = read_offer(path)
+        try:
+            yes = bool(offer) and require_yes(path, offer) is not None
+        except (Refused, IndexError, OSError, UnicodeDecodeError):
+            yes = False
+        last_answer = (path.stem, yes)
+        if same:
+            last_same = (path.stem, yes)
+    for answer in (last_same, last_answer):
+        if answer and not answer[1]:
+            return f'the user did not say yes on {answer[0]}'
+    return None
+
+
+def advisor_blocker(action_line, workspace, sid, decisions):
     """Why only the user may approve this action now, or None when two advisors' yes is enough."""
     words = action_line.split() + [None, None]
     action = words[0]
     if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
         return f'{action} is not an action advisors settle'
     branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
-    if action == 'push' and branch in RELEASE_BRANCHES:
-        return f'a push to `{branch}` releases a new version, which the user confirms'
     try:
-        if action == 'deploy-prod':
-            top = git(workspace, 'rev-parse', '--show-toplevel')
-            version = top and resolve_version(Path(top), commit or 'HEAD')
-            if not version or not deployed_to_production(Path(top), version):
-                return ('no successful deploy-prod of this commit is in the deploy history, so it is a '
-                        'first production deploy, which the user confirms')
+        top = git(workspace, 'rev-parse', '--show-toplevel')
+        if not top:
+            return f'{workspace} is not in a Git repository'
+        top = Path(top)
+        if action in BRANCH_ACTIONS and branch and releases(workspace, branch):
+            return f'{action} into `{branch}` releases a new version, which the user confirms'
+        version = resolve_version(top, commit or 'HEAD')
+        if action == 'deploy-prod' and not deployed_to_production(
+                top, version, deploy_target(action_settings(load_layers(top)[0], action))):
+            return ('no successful deploy-prod of this commit to this target is in the deploy history, '
+                    'so it is a first production deploy, which the user confirms')
+        if objection := user_objection(decisions, top, action, branch, version or commit):
+            return objection
         result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
     except DO_ERRORS as error:
         return f'cannot check what stops {action}: {error}'
-    other = [reason for reason, kind in zip(result['reasons'], result['reason_kinds'])
-             if kind not in ADVISOR_KINDS]
+    kinds = (*ADVISOR_KINDS, 'allow-false') if action == 'deploy-prod' else ADVISOR_KINDS
+    other = [reason for reason, kind in zip(result['reasons'], result['reason_kinds']) if kind not in kinds]
     return f'advisors cannot waive: {"; ".join(other)}' if other else None
 
 
@@ -2425,7 +2497,8 @@ def cmd_do(args):
                           f'with {again()}')
         by_advisors = settled_by_advisors(path)
         if by_advisors:
-            require_advisor_yes(path, offer, advisor_blocker(target, args.workspace or Path.cwd(), sid))
+            require_advisor_yes(path, offer, advisor_blocker(target, args.workspace or Path.cwd(), sid,
+                                                             path.parent))
         else:
             require_human_answer(top, record, args.question)
             if note := require_yes(path, offer):

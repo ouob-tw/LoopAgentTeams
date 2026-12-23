@@ -970,7 +970,8 @@ class AutomaticDeploy(WriteCase):
         history = self.repo / '.lat/deploy-history.jsonl'
         other = dict(action='deploy-prod', target=None, commit=commit)
         for text in ('', json.dumps(dict(other, result='failed')), json.dumps(dict(other, action='deploy-test',
-                                                                                    result='succeeded'))):
+                                                                                    result='succeeded')),
+                     json.dumps(dict(other, target='another-site', result='succeeded'))):
             with self.subTest(history=text):
                 self.write(history, text + '\n' if text else '')
                 result = self.run_tool(*flags)
@@ -982,6 +983,21 @@ class AutomaticDeploy(WriteCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         last = json.loads(history.read_text().splitlines()[-1])
         self.assertEqual((last['approval'], last['question']), ('advisor', 'D1'))
+
+    def test_advisors_roll_production_back_to_an_older_deployed_commit(self):
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-prod]\nallow=false\n')
+        old = git(self.repo, 'rev-parse', 'HEAD')
+        self.commit('newer')
+        git(self.repo, 'checkout', '-q', old)
+        history = self.repo / '.lat/deploy-history.jsonl'
+        self.write(history, json.dumps(dict(action='deploy-prod', target=None, commit=old, result='succeeded')) + '\n')
+        self.approval('D1', old, 'deploy-prod', '--commit', old)
+        path = self.decisions / 'D1.md'
+        path.write_text(path.read_text().replace('- status: answered', '- status: advisor-resolved\n- choice: A 可以'))
+        result = self.run_tool('do', '--action', 'deploy-prod', '--commit', old, '--question', 'D1', '--',
+                               sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
 
     def test_each_requested_deploy_commit_has_its_own_count(self):
         commits = [self.commit(f'c{n}', f'c{n}.txt') for n in range(4)]

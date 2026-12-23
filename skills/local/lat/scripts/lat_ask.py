@@ -612,6 +612,9 @@ def keyword_backstop(category, card, rules):
                       ' ', text, flags=re.ASCII)
     # Buyer labels describe the sender, not a purchase. Keep 購買 and other payment verbs.
     spending = re.sub(r'(?<![購添加])買家(?:名稱|姓名|暱稱|頭像|訊息|留言|評價|id)', ' ', spending)
+    # A payment method or an account switch has no later check, whatever the card's subject says.
+    if re.search(r'信用卡|綁卡|升級[^。？?\n]{0,12}方案|切換[^。？?\n]{0,8}帳號(?!按鈕|頁|畫面|選單)', spending):
+        return True
     # Amounts and recurring charges can imply spending without a purchase verb.
     if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|加值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
@@ -664,6 +667,15 @@ def keyword_backstop(category, card, rules):
             if stored(headings) or (re.fullmatch(pronoun, line[verb.end():], re.ASCII) and stored(text)):
                 return True
     return False
+
+
+def release_card(card):
+    """Whether the question or its options ask to release to production. An action question has its
+    own check; this catches a card that only says so."""
+    title, selectable, *_ = regions(card)
+    return bool(re.search(r'急修上線|hotfix release|(?:推|併|合併)[^。？?\n]{0,8}\bmain\b|'
+                          r'(?:部署|上)[^。？?\n]{0,4}正式站|\bdeploy\w* [^.?\n]{0,20}production|'
+                          r'\bpush\w* [^.?\n]{0,20}\bmain\b', f'{title}\n{selectable}', re.I))
 
 
 def spec_review(workspace, sid, args):
@@ -943,7 +955,8 @@ def route(args, card, order, consensus, rules, advisable):
         evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])])
     elif args.category == 'spec-confirmation':
         evidence = card + '\n' + consensus
-    if args.subject[0] not in ('none', *OPEN) or keyword_backstop(args.category, evidence, rules):
+    if (args.subject[0] not in ('none', *OPEN) or keyword_backstop(args.category, evidence, rules)
+            or not args.action and release_card(card)):
         return 'must-ask-user'
     if not advisable or args.category in ('help', 'preauth-ask', 'account-quota', 'user-account'):
         return 'ask-user'
@@ -1022,7 +1035,8 @@ def submit(args):
             raise ValueError(f'--controller-workspace is not the workspace of this session ({workspace})')
         action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid)
         card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
-        advisable = not lat_preauth.advisor_blocker(action_line, other or workspace, sid)
+        advisable = not lat_preauth.advisor_blocker(action_line, other or workspace, sid,
+                                                    shared(workspace) / 'decisions')
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
@@ -1156,7 +1170,7 @@ def register(subparsers):
     ask.add_argument('--replaces', metavar='ID',
                      help='Move the --row block from this withdrawn question to the new one')
     ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
-                     'delete-user-data, account-quota, publish or one global must_ask item')
+                     'delete-user-data, account-quota, publish, launch-experience or one global must_ask item')
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket; a grant needs it')
@@ -1170,7 +1184,7 @@ def register(subparsers):
                         help='For --category help, mark a plain one-action card with 已完成')
     answer.add_argument('--free-text', action='store_true',
                         help='Allow a card without options when the user must type the answer, e.g. an account name')
-    ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
+    ask.add_argument('--action', type=line, help='Preauthorization action that needs approval')
     ask.add_argument('--workspace', help="with --action: the action's repository, as for preauth do")
     ask.add_argument('--controller-workspace', help="with --action: the controller's own repo")
     ask.add_argument('--reason-zh', action='append', help='with --action: N=<one Chinese line> per listed reason')

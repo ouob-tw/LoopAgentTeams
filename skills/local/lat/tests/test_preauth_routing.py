@@ -692,9 +692,8 @@ class AdvisorSettlement(Routing):
             self.write(self.bin / name, f"#!/bin/sh\ncat >/dev/null\necho '{reply}'\n")
             (self.bin / name).chmod(0o755)
 
-    def refused_by_setting(self, **ready):
-        self.write(self.global_file, MERGE)
-        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+    def unset_merge(self, **ready):
+        """A finished merge that only asks because no layer says anything about merging."""
         return self.ready_merge(**ready)
 
     def merge_do(self, head, key='D1', fail=False):
@@ -705,7 +704,7 @@ class AdvisorSettlement(Routing):
 
     def test_two_votes_run_a_merge_and_the_record_says_advisors(self):
         self.advisors()
-        head = self.refused_by_setting()
+        head = self.unset_merge()
         out = self.ask(f'merge dev {head}', '--confirm-option', 'A')
         self.assertIn('D1 advisor-resolved A', out)
         self.assertIn('--question D1', out)
@@ -718,14 +717,14 @@ class AdvisorSettlement(Routing):
 
     def test_an_advisors_no_runs_nothing(self):
         self.advisors('B')
-        head = self.refused_by_setting()
+        head = self.unset_merge()
         self.assertIn('advisor-resolved B', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
         self.merge_do(head, fail=True)
         self.assertFalse((self.repo / 'ran').exists())
 
     def test_the_user_overrules_the_settlement(self):
         self.advisors()
-        head = self.refused_by_setting()
+        head = self.unset_merge()
         self.ask(f'merge dev {head}', '--confirm-option', 'A')
         self.cli('ask', '--client', 'claude', '--reopen', 'D1')
         self.merge_do(head, fail=True)
@@ -735,24 +734,74 @@ class AdvisorSettlement(Routing):
 
     def test_advisors_never_waive_a_gate_condition(self):
         self.advisors()
-        head = self.refused_by_setting(reviewer=None)
+        head = self.unset_merge(reviewer=None)
         self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
                       'no reviewer is available')
         self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
 
     def test_a_condition_that_appeared_after_the_settlement_needs_a_new_question(self):
         self.advisors()
-        head = self.refused_by_setting()
+        head = self.unset_merge()
         self.ask(f'merge dev {head}', '--confirm-option', 'A')
         self.gate_state.joinpath('ledger.jsonl').unlink()
         self.merge_do(head, fail=True)
         self.assertFalse((self.repo / 'ran').exists())
 
-    def test_a_push_to_main_always_goes_to_the_user(self):
+    def test_a_push_or_merge_into_a_release_branch_goes_to_the_user_in_any_spelling(self):
         self.advisors()
-        self.write(self.project_file, '[actions.push]\nallow = false\nbranches = ["main"]\n')
+        head = self.unset_merge()
         git(self.repo, 'branch', 'main')
-        self.assertIn('DECIDE:', self.ask('push main', '--confirm-option', 'A'))
+        git(self.repo, 'branch', 'live')
+        self.write(self.project_file, '[actions.deploy-prod]\nbranches = ["live"]\n')
+        for number, action in enumerate((f'push main {head}', f'push refs/heads/main {head}',
+                                         f'push heads/main {head}', f'merge main {head}', f'push live {head}'), 1):
+            with self.subTest(action):
+                self.assertIn('DECIDE:', self.ask(action, '--confirm-option', 'A'))
+
+    def test_two_votes_settle_a_branch_the_settings_do_not_list(self):
+        self.advisors()
+        self.write(self.global_file, MERGE)
+        head = self.ready_merge()
+        self.assertIn('advisor-resolved A', self.ask(f'merge preview {head}', '--confirm-option', 'A'))
+
+    def test_a_written_allow_false_keeps_the_action_with_the_user(self):
+        self.advisors()
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge()
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_a_question_the_user_has_or_refused_is_never_settled_again(self):
+        head = self.unset_merge()
+        self.advisors('human')
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))  # D1, pending
+        self.advisors()
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head[:10]}', '--confirm-option', 'B'))  # D2
+        self.answer('D1', 'B 不要合併')
+        self.answer('D2', 'A 照樣合併')  # D2 meant no by its own yes letter B
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'same content')
+        same = self.ready_merge()
+        self.assertIn('DECIDE:', self.ask(f'merge dev {same}', '--confirm-option', 'A'))  # D3
+        self.answer('D3', 'B 不要合併')
+        self.commit('more')
+        later = self.ready_merge()
+        self.assertIn('DECIDE:', self.ask(f'merge dev {later}', '--confirm-option', 'A'))  # D4
+        self.answer('D4', 'A 照樣合併')
+        self.commit('most', 'c.txt')
+        after_yes = self.ready_merge()
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {after_yes}', '--confirm-option', 'A'))
+
+    def test_a_later_no_from_the_user_stops_an_earlier_settlement(self):
+        head = self.unset_merge()
+        self.advisors()
+        self.ask(f'merge dev {head}', '--confirm-option', 'A')  # D1, settled
+        self.advisors('human')
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        path.write_text(path.read_text().replace('- 答覆：A. 可以', '- 答覆：B 不要').replace(
+            '- status:', f'- action: merge dev {head}\n- status:', 1))
+        self.merge_do(head, fail=True)
+        self.assertFalse((self.repo / 'ran').exists())
 
 
 if __name__ == '__main__':
