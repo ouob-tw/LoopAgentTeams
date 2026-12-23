@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -222,7 +224,8 @@ printf "%s\n" "$@"
         refused = self.launch()
         self.assertEqual((refused.returncode, refused.stdout), (2, ''))
         self.assertIn('codex has 7% of its quota left', refused.stderr)
-        self.assertIn('with --vendor claude (88% left there), or with --low-quota-ok', refused.stderr)
+        self.assertIn('Claude has 88% left', refused.stderr)
+        self.assertIn('with --low-quota-ok', refused.stderr)
         self.assertEqual(self.launch('--low-quota-ok').returncode, 0)
         self.quota(self.accounts(0, claude=3))
         refused = self.launch()
@@ -262,3 +265,18 @@ printf "%s\n" "$@"
                 self.assertEqual(allowed.returncode, 0, allowed.stderr)
                 self.assertNotIn('quota', allowed.stderr)
         self.assertFalse((self.root / 'asked').exists())
+
+    def test_the_printed_claude_command_launches(self):
+        self.quota(self.accounts(0, claude=88))
+        for extra in (('--model', 'gpt-6.3-astra'), ('--skill-model', 'gpt-6.3-astra', '--effort', 'medium'), ()):
+            with self.subTest(extra):
+                refused = self.launch(*extra)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                command = shlex.split(re.search(r'`([^`]+)`', refused.stderr)[1])
+                self.assertEqual(command[:4], ['uv', 'run', '--no-project', 'python'])
+                self.assertNotIn('--model', command)
+                self.assertNotIn('--skill-model', command)
+                again = subprocess.run([sys.executable, *command[4:]], env=self.env, text=True,
+                                       capture_output=True, cwd=self.root)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertEqual(again.stdout.split()[1], 'claude')

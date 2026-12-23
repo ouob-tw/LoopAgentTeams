@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 import re
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +37,27 @@ def quota_left(tool):
         return max(left), sum(x < QUOTA_FLOOR for x in left), len(left)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
+
+
+def quota_way_out(args, brief, left):
+    """How to do the same work on Claude. A LAT row names its model and client, so it is dispatched
+    again; elsewhere the same spawn command runs without the Codex model."""
+    row = re.fullmatch(r'row-\d+-.*\.brief\.md', brief.name) and re.search(
+        r'^(.+ ledger) start (\d+) --ledger (.+) --by "\$HCOM_INSTANCE_NAME"', brief.read_text(), re.M)
+    if row:
+        cli, number, ledger = row.groups()
+        return (f'Claude has {left:g}% left: cancel this row with `{cli} cancel {number} --ledger {ledger} '
+                f'--by {shlex.quote(args.name)} --reason "Codex is out of quota"`, then run the same lat.py '
+                'dispatch command again with --vendor claude and without --model or --skill-model. ')
+    command = ['uv', 'run', '--no-project', 'python', str(Path(__file__).resolve()), 'spawn', args.task,
+               '--vendor', 'claude', '--cap', args.cap, '--name', args.name, '--tag', args.tag,
+               '--brief', str(brief)]
+    for key in ('effort', 'qa', 'complex_reason'):
+        if value := getattr(args, key):
+            command += ['--' + key.replace('_', '-'), value]
+    if args.unavailable:
+        command.append('--unavailable')
+    return f'Claude has {left:g}% left: run `{shlex.join(command)}`. '
 
 
 def resume(target, name):
@@ -116,10 +138,10 @@ def main():
         quota = quota_left(tool) if tool == 'codex' and not a.low_quota_ok else None
         if quota and quota[0] < QUOTA_FLOOR:
             there = quota_left('claude')
-            switch = (f'with --vendor claude ({there[0]:g}% left there), or '
-                      if there and there[0] >= QUOTA_FLOOR else '')
+            switch = quota_way_out(a, brief, there[0]) if there and there[0] >= QUOTA_FLOOR else ''
             raise ValueError(f'{tool} has {quota[0]:g}% of its quota left (lat-quota), too little to finish '
-                             f'a task. Run the same command {switch}with --low-quota-ok for a short task')
+                             f'a task. {switch}{"Or run" if switch else "Run"} the same command with '
+                             '--low-quota-ok for a short task')
         if quota and quota[1]:
             print(f'Warning: {quota[1]} of {quota[2]} {tool} accounts are under {QUOTA_FLOOR}% (lat-quota); '
                   'this launch counts on the provider moving to another account.', file=sys.stderr)
