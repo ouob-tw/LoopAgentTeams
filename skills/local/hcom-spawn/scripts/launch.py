@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 
+import workspace
+
 spec = importlib.util.spec_from_file_location('spawn_watch', Path(__file__).with_name('spawn-watch.py'))
 watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
@@ -64,12 +66,13 @@ def outcome(name, tag):
         time.sleep(POLL)
 
 
-def attempt(command, tag, on_started):
+def attempt(command, tag, on_started, env=None):
     """Run the launch command, passing its output on; (exit code, state, reason, name, batch id).
     on_started is called as soon as the client runs, while hcom may still wait for it."""
     state, reason, name, batch, said = 'unknown', None, None, None, ''
     with tempfile.TemporaryFile('w+') as errors:
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
+                              env=env) as process:
             for line in process.stdout:
                 print(line, end='', flush=True)
                 said += line
@@ -126,9 +129,49 @@ def clean(name, tag, tool, batch):
     return left
 
 
+def landed(name, tag, tool, batch, space):
+    """False, with a line saying why, when the started agent's pane is not in the workspace."""
+    wanted, pane, row = space['workspace_id'], None, None
+    end = time.monotonic() + CHECK
+    while True:
+        rows = watch.listing()
+        row = row_of(rows, name, tag)
+        pane = ((row or {}).get('launch_context') or {}).get('pane_id') or (
+            batch and watch.launch_pane(name, tool, {'data': {'batch_id': batch}}))
+        if pane or time.monotonic() >= end:
+            break
+        time.sleep(POLL)
+    found = pane and workspace.pane_workspace(pane)
+    if found == wanted:
+        return True
+    where = f'is in workspace {found}, not {wanted}' if found else (
+        f'has no pane that could be found in workspace {wanted}' if row and not pane else None)
+    if not where:
+        say(f'could not confirm that {name} opened in workspace {wanted}')
+        return True
+    say(f'{name} {where}. It is running, so do not launch it again: check it with '
+        f'`hcom list {name} -v`.')
+    return False
+
+
+def resume(command, snapshot):
+    """Run `hcom r <target> ...` in the workspace of the stopped session's project; the exit code."""
+    command, env, space = workspace.place(command, snapshot.get('directory'))
+    if not space:
+        return subprocess.call(command)
+    code, state, _, name, batch = attempt(command, snapshot.get('tag'), lambda: None, env)
+    name = name or snapshot.get('name') or command[2]
+    tag, tool = snapshot.get('tag'), snapshot.get('tool')
+    if state != 'failed' and not code and not landed(name, tag, tool, batch, space):
+        return 1
+    return code or (1 if state == 'failed' else 0)
+
+
 def launch(command, *, tool, tag, event_id, start_watch):
     """Launch, retrying a momentary failure; the exit code. start_watch(event id) starts the
-    background check of the launch that stands: one that is retried is never reported by it."""
+    background check of the launch that stands: one that is retried is never reported by it.
+    The agent opens in the Herdr workspace of the project of --dir, or of the current folder."""
+    command, env, space = workspace.place(command)
     for retries, wait in enumerate((*WAITS, None)):
         after, watched = event_id(), []
 
@@ -140,11 +183,14 @@ def launch(command, *, tool, tag, event_id, start_watch):
                 except OSError as error:  # the launch itself is fine; only its check is lost
                     say(f'background check not started: {error}')
 
-        code, state, reason, name, batch = attempt(command, tag, check)
+        code, state, reason, name, batch = attempt(command, tag, check, env)
         if state != 'failed' or not transient(reason):
             check()
             if state == 'failed' and not code:
                 say(f'launch failed: {reason}')
+            if (space and name and state != 'failed' and not code
+                    and not landed(name, tag, tool, batch, space)):
+                return 1
             return code or (1 if state == 'failed' else 0)
         left = clean(name, tag, tool, batch) if name else None
         if left:

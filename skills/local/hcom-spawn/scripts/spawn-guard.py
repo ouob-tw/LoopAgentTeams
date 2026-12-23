@@ -17,12 +17,16 @@ from routing import ROUTES, check_reason, client, route
 _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-broadcast.py')
 shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
+import workspace
 
 # Words hcom takes for a client -> the tool name it records.
 CLIENTS = {'claude': 'claude', 'codex': 'codex', 'agy': 'antigravity',
            'antigravity': 'antigravity'}
 HCOM_VALUE_OPTIONS = {'--tag', '--terminal', '--dir', '--hcom-prompt', '--hcom-system-prompt',
                       '--device', '--name'}
+# Every word after `hcom` that opens an agent in a terminal: the clients, resume and fork.
+OPENERS = set(CLIENTS) | {'gemini', 'opencode', 'kilo', 'pi', 'omp', 'hermes', 'cursor', 'kimi',
+                          'copilot', 'qoder', 'grok', 'r', 'f'}
 EXAMPLES = {
     'claude': ('hcom 1 claude --tag <name>-<topic> --go --name <name> '
                '--model claude-opus-5-6 --effort medium --dangerously-skip-permissions'),
@@ -144,21 +148,47 @@ def hcom_launch(args):
     left over must be the client, optionally after a count. Options before the client count
     as launch arguments too.
     """
+    index = verb_at(args, CLIENTS)
+    return None if index is None else read_launch(CLIENTS[args[index]], args[:index] + args[index + 1:])
+
+
+def verb_at(args, verbs):
     index = 0
     while index < len(args):
         word, following = args[index], args[index + 1:index + 2]
-        if word in CLIENTS:
-            return read_launch(CLIENTS[word], args[:index] + args[index + 1:])
-        if word.isdigit() and following and following[0] in CLIENTS:
+        if word in verbs:
+            return index
+        if word.isdigit() and following and following[0] in verbs:
             index += 1
         elif word.startswith('-'):
             takes_value = '=' not in word and (word in HCOM_VALUE_OPTIONS or (
                 following and not following[0].startswith('-')
-                and not following[0].isdigit() and following[0] not in CLIENTS))
+                and not following[0].isdigit() and following[0] not in verbs))
             index += 2 if takes_value else 1
         else:
             return None
     return None
+
+
+def opening(args):
+    """What a `hcom` call that opens an agent says about where it goes, or None."""
+    index = verb_at(args, OPENERS)
+    if index is None:
+        return None
+    verb, rest = args[index], args[:index] + args[index + 1:]
+    if '--go' not in rest or {'--help', '-h'} & set(rest):
+        return None
+    if workspace.option(rest, '--terminal') not in (None, 'herdr'):
+        return None  # the caller chose where it goes
+    found = {'verb': verb, 'dir': workspace.option(rest, '--dir'), 'session': None, 'unsure': None}
+    if verb in ('r', 'f'):
+        found['session'] = next((word for word in args[index + 1:] if not word.startswith('-')), '')
+    if ({'--headless', '--run-here'} & set(rest)
+            or (verb == 'claude' and {'-p', '--print'} & set(rest))):
+        found['unsure'] = 'it opens no new tab'
+    elif workspace.option(rest, '--device') or ':' in (found['session'] or ''):
+        found['unsure'] = 'it runs on another device'
+    return found
 
 
 def starts_loop(words):
@@ -166,19 +196,19 @@ def starts_loop(words):
     return next((word for word in words if word not in shell.KEYWORDS - LOOPS), '') in LOOPS
 
 
-def text_launches(text):
+def text_launches(text, parse=hcom_launch):
     """Launches in shell text; each is marked `repeat` when the text has a loop, since one
     launch command may then start several batches."""
     found, loop = [], False
     for words in shell.commands(text):
         loop |= starts_loop(words)
-        found += launches(words)
+        found += launches(words, parse)
     for launch in found:
         launch['repeat'] |= loop
     return found
 
 
-def launches(words):
+def launches(words, parse=hcom_launch):
     """Launches in one simple command; behind a wrapper or `bash -c`, look inside it too."""
     original = words
     words = shell.executable(words)
@@ -190,7 +220,7 @@ def launches(words):
         following = words[index + 1:]
         xargs |= name == 'xargs'
         if name == 'hcom':
-            launch = hcom_launch(following)
+            launch = parse(following)
             if launch:
                 launch['repeat'] = xargs
                 launch['policy'] = dict(w.split('=', 1) for w in original[:-len(following)-1]
@@ -200,8 +230,130 @@ def launches(words):
         shell_flag = (shell_seen and word.startswith('-') and not word.startswith('--')
                       and 'c' in word)
         if following and (shell_flag or word in ('-S', '--split-string')):
-            found += text_launches(following[0])
+            found += text_launches(following[0], parse)
     return found
+
+
+def session_folder(target):
+    """The folder hcom has for a running or stopped agent or session, or None."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', target or ''):
+        return None
+    lookup = (f"(instance = '{target}' OR json_extract(data, '$.snapshot.tag') || '-' || "
+              f"instance = '{target}' OR json_extract(data, '$.snapshot.session_id') = '{target}')")
+    try:
+        listed = subprocess.run(['hcom', 'list', '--json'], capture_output=True, text=True, timeout=10)
+        for row in json.loads(listed.stdout):
+            if target in (row.get('name'), row.get('session_id')) and row.get('directory'):
+                return row['directory']
+        out = subprocess.run(['hcom', 'events', '--sql', lookup, '--type', 'life', '--full',
+                              '--last', '1'], capture_output=True, text=True, timeout=10).stdout
+        return json.loads(out.strip().splitlines()[-1])['data']['snapshot']['directory']
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+PLAIN_CD = re.compile(r'\s*cd[ \t]+("[^"$`\\]*"|\'[^\']*\'|[^\s;&|<>()$`"\']+)[ \t]*(&&|;|\n)')
+ASSIGNMENT = re.compile(r'[A-Za-z_]\w*=')
+
+
+def plain_launch(command, cwd):
+    """(folder, the `cd` text, unset names, variables, words after `hcom`) when the whole command
+    is one `hcom` call, at most after one `cd` and `env -u NAME` / VAR=value prefixes, all of it
+    literal; else None. $HCOM_INSTANCE_NAME counts as literal: it is this agent's own name."""
+    me = os.environ.get('HCOM_INSTANCE_NAME', '')
+    if SPAWNER.match(me):
+        command = re.sub(r'"\$HCOM_INSTANCE_NAME"|(?<=\s)\$HCOM_INSTANCE_NAME(?=\s|$)', me, command)
+    command, changed = command.replace('\\\n', ' ').strip(), ''
+    if found := PLAIN_CD.match(command):
+        changed, folder = f'cd {found[1]} && ', shlex.split(found[1])[0]
+        cwd, command = os.path.join(cwd, os.path.expanduser(folder)), command[found.end():].strip()
+    if re.search(r'[$`]|\S#', command) or len(shell.commands(command)) != 1:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    words = list(lexer)
+    if any(word and set(word) <= set('();<>|&') for word in words):
+        return None
+    unset, variables = [], {}
+    if words[:1] == ['env']:
+        words = words[1:]
+        while words[:1] == ['-u'] and len(words) > 1:
+            unset.append(words[1])
+            words = words[2:]
+    while words and ASSIGNMENT.match(words[0]):
+        name, value = words.pop(0).split('=', 1)
+        variables[name] = value
+    if words[:1] != ['hcom']:
+        return None
+    return cwd, changed, unset, variables, words[1:]
+
+
+def not_checked(reason):
+    return (f"{workspace.PREFIX}workspace not checked ({reason}); spawn.py and `workspace.py lead` "
+            "open in the project's workspace by themselves")
+
+
+def wrong_workspace(command, cwd, said, again=False):
+    """The refusal of a launch that would open in another project's workspace, or None. Only one
+    plain `hcom` launch is judged; anything else that opens an agent passes with one line.
+    Lines for the user are added to said."""
+    if (not text_launches(command, opening)
+            or re.search(r'HERDR_WORKSPACE_ID="\$\(uv run [^)]*workspace\.py ensure ', command)):
+        return None  # nothing opens, or this is the command this check printed
+    parsed = plain_launch(command, cwd)
+    if not parsed:
+        if workspace.inside_herdr(os.environ):
+            said.append(not_checked('not one plain hcom command'))
+        return None
+    start, (cwd, changed, unset, variables, args) = cwd, parsed
+    env = {name: value for name, value in os.environ.items() if name not in unset}
+    env.update(variables)
+    one = opening(args)
+    if not one or env.get('HCOM_WORKSPACE') == 'current' or not workspace.inside_herdr(env):
+        return None
+    folder = os.path.join(cwd, os.path.expanduser(one['dir'])) if one['dir'] else None
+    # hcom goes back to the session's folder for `r` only; `f` runs in the caller's or --dir.
+    if not one['unsure'] and not folder and one['verb'] == 'r':
+        folder = session_folder(one['session'])
+        if not folder:
+            one['unsure'] = "the session's folder is not known"
+    if one['unsure']:
+        said.append(not_checked(one['unsure']))
+        return None
+    space, root, notes = workspace.target(folder or cwd, env, make=False)
+    # Why the agent stays put (home, temporary folder) needs no telling; what went wrong does.
+    said += [workspace.PREFIX + note for note in notes
+             if not note.endswith('staying in the current workspace')]
+    current = env.get('HERDR_WORKSPACE_ID')
+    if not space or (current and space['workspace_id'] == current):
+        return None
+    ensure = shlex.join(['uv', 'run', '--no-project', 'python', str(HERE / 'workspace.py'),
+                         'ensure', str(root)])
+    where = space['workspace_id'] or f'"$({ensure})"'
+    kept = [f'{name}={shlex.quote(value)}' for name, value in variables.items()
+            if name not in ('HERDR_WORKSPACE_ID', 'HCOM_TERMINAL')]
+    at = verb_at(args, OPENERS) + 1
+    if one['session']:  # `hcom r` and `hcom f` take their target before any option
+        at = args.index(one['session'], at) + 1
+    if folder and one['dir']:  # quoting would keep a `~` from being read, so print the folder itself
+        full = str(Path(folder).resolve())
+        for index in reversed(range(len(args))):
+            if args[index].startswith('--dir='):
+                args[index:index + 1] = ['--dir', full]
+            elif index and args[index - 1] == '--dir':
+                args[index] = full
+    dropped = dict.fromkeys(['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_ENV', *unset])
+    terminal = [] if workspace.option(args, '--terminal') else workspace.TERMINAL
+    fixed = changed + ' '.join(
+        ['env', *(f'-u {shlex.quote(name)}' for name in dropped), f'HERDR_WORKSPACE_ID={where}', *kept,
+         shlex.join(['hcom', *args[:at], *terminal, *args[at:]])])
+    if not again and wrong_workspace(fixed, start, [], True):
+        said.append(not_checked('no command to run instead could be written'))
+        return None
+    return (f"Blocked: this agent works on {root}, whose Herdr workspace is {space['label']}"
+            f"{'' if space['workspace_id'] else ' (not created yet)'}, but it would open in "
+            f'{current or "another one"}. To keep it in the current workspace, prefix the hcom '
+            f'command with HCOM_WORKSPACE=current. Run this instead:\n{fixed}')
 
 
 def allowed(launch):
@@ -257,7 +409,8 @@ def start_watch(launch, after_id):
 
 def main():
     try:
-        command = json.load(sys.stdin).get('tool_input', {}).get('command', '')
+        payload = json.load(sys.stdin)
+        command = payload.get('tool_input', {}).get('command', '')
     except (ValueError, AttributeError):
         return 0
     try:
@@ -289,6 +442,20 @@ def main():
               'HCOM_COMPLEX_REASON=modules|interface|unknown-cause. Use spawn.py plan TASK '
               'or --model for a verified user override.', file=sys.stderr)
         return 2
+    said = []
+    try:
+        text = shlex.join(map(str, command)) if isinstance(command, list) else str(command)
+        refusal = wrong_workspace(text, payload.get('cwd') or os.getcwd(), said)
+        if not workspace.inside_herdr(os.environ) and text_launches(text, opening):
+            said.append(f'{workspace.PREFIX}not inside Herdr; launching as before')
+    except Exception as error:  # the workspace choice never keeps an agent from starting
+        refusal = None
+        said.append(not_checked(error))
+    if refusal:
+        print('\n'.join([*said, refusal]), file=sys.stderr)
+        return 2
+    if said:  # stderr of a passing hook is shown to nobody; this field is
+        print(json.dumps({'systemMessage': '\n'.join(said)}))
     started = [launch for launch in found if launch['go']]  # without --go hcom only previews
     if started:
         after_id = latest_event_id()

@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from launch import launch
+from launch import launch, resume as resume_placed
 from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('spawn-guard.py'))
@@ -94,7 +94,7 @@ def resume(target, name):
     elif not saved or not saved['model']:
         raise ValueError('Cannot verify the original model. Inspect the stopped session.')
     # hcom r already replays launch_args. Duplicating options breaks Codex.
-    return subprocess.call(['hcom', 'r', target, '--go', '--name', name])
+    return resume_placed(['hcom', 'r', target, '--go', '--name', name], snapshot)
 
 
 def main():

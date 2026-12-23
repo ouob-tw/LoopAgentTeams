@@ -277,7 +277,7 @@ def manual_commands(stops, operator):
         elif conflict := live_conflict(stop, rows):
             note = conflict[1]
         else:
-            listed.append(replace(stop, command=f'hcom r {stop.name} --go'))
+            listed.append(replace(stop, command=f'HCOM_WORKSPACE=current hcom r {stop.name} --go'))
             continue
         listed.append(replace(stop, skip='; '.join(filter(None, [stop.skip, note]))))
     return listed
