@@ -156,6 +156,8 @@ async function attempt(board: Board, request: SwitchRequest): Promise<Result<Swi
 	const refused = (reason: string) => finish(board, entry, { reason });
 
 	if (!controller) return refused(UNKNOWN_CONTROLLER_REASON);
+	const busy = board.peerBusy(controller.id, controller.hcomName);
+	if (busy) return refused(busy);
 	const client = controller.client;
 	if (!isSwitchClient(client)) return refused(client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered(config.modelOptions[client], choice)) return refused(NOT_OFFERED_REASON);
@@ -402,6 +404,8 @@ async function recheck(
 	}
 	// Stopping closes the pane hcom has for the client; never the one the board itself runs in.
 	if (isOwnPane(board.config, agent.pane)) return { refuse: OWN_PANE_REASON };
+	const busy = board.peerBusy(controller.id, controller.hcomName);
+	if (busy) return { refuse: busy };
 	return { agent };
 }
 
@@ -513,6 +517,8 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 	const checked = await untrackedChecks(board, controller, view, agent, first);
 	if ('refuse' in checked) return refused(checked.refuse);
 	const { found, args } = checked;
+	const busy = board.peerBusy(controller.id, controller.hcomName);
+	if (busy) return refused(busy);
 	// In the log before anything is done: a board stopped halfway knows what must be gone.
 	const ending = { shellPid: found.shellPid, processes: found.processes };
 	const logError = step(board, switchId, { state: 'stopping', error: null, untracked: true, pane: found.pane, ending, ...args });

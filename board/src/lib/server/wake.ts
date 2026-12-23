@@ -115,6 +115,8 @@ async function typeThroughHerdr(board: Board, pane: string, entry: SentWake): Pr
 async function deliver(board: Board, controller: Controller | undefined, request: WakeRequest, entry: SentWake): Promise<Delivery> {
 	const refuse = (reason: string, abandon: string | null = null): Delivery => ((entry.error = reason), { abandon, logged: false, logError: null });
 	if (!controller) return refuse(UNKNOWN_CONTROLLER_REASON);
+	const busy = board.peerBusy(controller.id, controller.hcomName);
+	if (busy) return refuse(busy);
 	const client = controller.client;
 	entry.text = forClient(client, entry.text);
 	const choice = { model: request.model, effort: request.effort };
@@ -368,6 +370,13 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	entry.workspaceCreated = workspace.created;
 	entry.outcome = 'pending';
 	if (client && entry.text.trim() && !entry.switchId) entry.messageClient = client;
+	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
+	const busy = board.peerBusy(entry.controllerId, entry.hcomName);
+	if (busy) {
+		entry.outcome = 'refused';
+		entry.error = busy;
+		return { logged: false, logError: null };
+	}
 	try {
 		appendWake(appendTo(stateDir), entry);
 	} catch (error) {

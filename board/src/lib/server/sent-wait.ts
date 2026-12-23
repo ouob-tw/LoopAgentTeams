@@ -4,7 +4,7 @@ import { sessionsAtWork } from './launched-by.ts';
 import { isClosed, type Sources } from './model.ts';
 
 /** How long after a message went in: a turn that short may also be over between two reads. */
-const SENT_WAIT_MS = 15_000;
+export const SENT_WAIT_MS = 15_000;
 
 export interface SentWait {
 	/** A message reached this controller's client, or its closed client is being resumed with one by the

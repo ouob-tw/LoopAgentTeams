@@ -31,6 +31,10 @@ export interface BoardConfig {
 	trustConfirmMs: number;
 	/** Where the board keeps its own state (logged-in devices, password hash, sent log). */
 	stateDir: string;
+	/** Another board's state folder (`LAT_BOARD_PEER_STATE_DIR`, an absolute path other than this
+	 *  board's own), whose action log this board reads and never writes: the preview board and the
+	 *  live one name each other's. Null when not set, and the board reads its own alone. */
+	peerStateDir: string | null;
 	/** Where the turn-end hook appends controller report records. */
 	reportsDir: string;
 	/** Where the status line recorder keeps each Claude session's context use, quota and cache. */
@@ -384,8 +388,12 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 	);
 	const board = passkeySite(env);
 	const proposalsDir = env.LAT_BOARD_PROPOSALS_DIR && isAbsolute(env.LAT_BOARD_PROPOSALS_DIR) ? env.LAT_BOARD_PROPOSALS_DIR : join(stateHome(env), 'lat/task-proposals');
+	const stateDir = env.LAT_BOARD_STATE_DIR || join(stateHome(env), 'lat/board');
+	const peer = env.LAT_BOARD_PEER_STATE_DIR;
 	return {
-		stateDir: env.LAT_BOARD_STATE_DIR || join(stateHome(env), 'lat/board'),
+		stateDir,
+		// Its own folder named as the other one would list every one of its records twice.
+		peerStateDir: peer && isAbsolute(peer) && resolve(peer) !== resolve(stateDir) ? resolve(peer) : null,
 		// 須與 `skills/local/lat/scripts/lat_duty.py` 一致
 		reportsDir: env.LAT_REPORTS_DIR || join(stateHome(env), 'lat/reports'),
 		usageDir: env.LAT_USAGE_DIR || join(stateHome(env), 'lat/usage'),

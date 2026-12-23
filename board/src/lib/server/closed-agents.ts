@@ -363,6 +363,9 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		const { logError } = logResume(board, { id: sessionId, hcomName: row?.hcomName ?? '' }, null, null, reason);
 		return { value: { status: 409, body: { ok: false, reason, logError, abandon: null } } };
 	};
+	// Before the row is looked for: what the other board is switching is not listed.
+	const busy = board.peerBusy(sessionId, row?.hcomName ?? null);
+	if (busy) return refuse(busy);
 	if (!row) return refuse(CLOSED_GONE_REASON);
 	if (await eventWaitRead(board, sessionId)) return refuse(EVENT_WAIT_REASON);
 	// A row kept from earlier lists does not show it is not running again, or was not stopped
