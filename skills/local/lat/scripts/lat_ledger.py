@@ -343,6 +343,11 @@ def verify(doc, row):
                 raise ValueError(f"Row {row['id']} has invalid {kind} evidence: {value}{why}")
 
 
+def keep_one_of_each(row):
+    """Drop repeated evidence, first one kept; run after verify, which writes gate prefixes out in full."""
+    row['evidence'] = {kind: list(dict.fromkeys(values)) for kind, values in row['evidence'].items()}
+
+
 def split_report(row):
     """A worker report keeps what was seen apart from what was concluded (retro #190, #517)."""
     if row.get('stage') not in SPLIT_REPORT_STAGES or not row.get('brief'):
@@ -730,6 +735,7 @@ def transition(doc, args):
         for kind, values in added.items():
             row['evidence'][kind] = row['evidence'].get(kind, []) + values
         verify(doc, row)
+        keep_one_of_each(row)
         row['history'].append(dict(at=now(), action='amend', by=args.by, reason=args.reason.strip(), added=added,
                                    **(dict(replaced=swaps) if swaps else {})))
         return
@@ -807,6 +813,7 @@ def transition(doc, args):
             row['qa_counts'] = dict(zip(('pass', 'fail', 'unproven'), args.qa_counts))
         row.update(evidence={k: getattr(args, k) for k in KINDS if getattr(args, k)})
         verify(doc, row)
+        keep_one_of_each(row)
         split_report(row)
         row.update(status='done', done_at=now())
     else:

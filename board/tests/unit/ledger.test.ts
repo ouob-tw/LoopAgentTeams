@@ -66,6 +66,16 @@ test('a row keeps its reasons, progress, settings, times and evidence', () => {
 	expect(rows.get(1)).toMatchObject({ doneAt: null, changeSize: '', tests: null });
 });
 
+test('evidence a row names more than once is listed once, in the order first named', () => {
+	const evidence = { commit: ['bbb', 'aaa', 'bbb'], file: ['/w/r.md', '/w/a.md', '/w/r.md', '/w/r.md'], gate: ['g2', 'g1', 'g2'] };
+
+	expect(ok({ items: [item(1, '#1', { evidence })], tickets: [] }).items[0].evidence).toEqual({
+		commits: [{ text: 'bbb', href: null }, { text: 'aaa', href: null }],
+		files: [{ text: '/w/r.md', href: null }, { text: '/w/a.md', href: null }],
+		gates: ['g2', 'g1']
+	});
+});
+
 test('test execution as lat-ledger writes it, reuses apart', () => {
 	expect([secondsText(45.9), secondsText(200.4), secondsText(3900)]).toEqual(['45 秒', '3 分 20 秒', '1 小時 5 分']);
 	expect(testsText({ seconds: 200.4, runs: 2, reuses: 1 })).toBe('3 分 20 秒・2 次・沿用先前結果 1 次');
