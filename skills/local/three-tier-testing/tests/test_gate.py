@@ -798,6 +798,18 @@ class EnvironmentFirstTests(AffectedCase):
         self.assertEqual(self.gate('affected').returncode, 0)
         self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
 
+    def test_run_registered_makes_the_same_check(self):
+        self.registry['remote_checks'] = {'.': ['command -v no-such-tool-xyz >/dev/null 2>&1']}
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'needs a tool')
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('環境錯誤 (environment error)', result.stderr)
+        self.assertIn('command -v no-such-tool-xyz', result.stderr)
+        self.assertNotIn('recorded exit 0', result.stderr)
+        self.assertFalse([r for r in self.records() if r.get('exit_code') == 0])
+
     def test_an_evidence_run_under_a_temporary_home_is_not_started(self):
         # A passing pre-merge summary was written under a temporary HOME; the merge check never saw it.
         del self.env['SUITE_GATE_STATE_DIR']
@@ -806,8 +818,13 @@ class EnvironmentFirstTests(AffectedCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(f"records of this run go to {self.tmp / 'xdg-state/suite-gate'}", result.stderr)
         self.assertIn('SUITE_GATE_STATE_DIR=', result.stderr)
-        self.assertIn('suite-gate.py affected --purpose pre-merge', result.stderr)
         self.assertEqual(self.ran(), [])
+        printed = next(line.strip() for line in result.stderr.splitlines() if 'SUITE_GATE_STATE_DIR=' in line)
+        pasted = subprocess.run(['bash', '-c', printed], cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=60)  # the printed line runs as it is
+        self.assertEqual(pasted.returncode, 0, pasted.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+        self.log.unlink()
         warned = self.gate('affected')  # not evidence: it runs and says where the record went
         self.assertEqual(warned.returncode, 0, warned.stderr)
         self.assertIn('records of this run go to', warned.stderr)

@@ -5494,6 +5494,9 @@ def cmd_run_registered(names, rerun, purpose, reason):
                 warn(f"full suite in {suite['cwd']}: {suite['command']}")
                 cwd = suite_cwd(checkout, suite)
                 prep_failure = prepare(cwd)
+                if not prep_failure and (rerun or not reusable_record(
+                        fingerprint(cwd, [suite['command']])['fingerprint'])):
+                    prep_failure = missing_here(checkout, cwd)
                 if prep_failure:
                     prepare_failed(suite['cwd'], prep_failure)
                     results.append((suite, None))
@@ -7937,7 +7940,7 @@ def main(argv=None):
              f'{moved[1]}: HOME or XDG_STATE_HOME points at a temporary folder. Run the gate in the '
              'normal environment and set the temporary home inside the test command, or keep the '
              f'records in the usual place:\n  SUITE_GATE_STATE_DIR={shlex.quote(str(moved[1]))} '
-             + shlex.join(['suite-gate.py', *sys.argv[1:]]))
+             + shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), *sys.argv[1:]]))
         if args.purpose:
             warn(f'not started: a --purpose {args.purpose} run is evidence, and nothing would find it there')
             return 2
