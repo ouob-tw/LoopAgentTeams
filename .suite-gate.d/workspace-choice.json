@@ -1,0 +1,8 @@
+{
+  "map": [
+    {
+      "paths": ["board/src/lib/server/herdr.ts", "board/src/lib/server/git.ts", "board/src/lib/server/config.ts", "skills/local/hcom-spawn/scripts/workspace.py", "board/tests/fixtures/workspace-choice-cases.json"],
+      "tests": ["board/tests/server/workspace-choice.test.ts", "board/tests/server/launch.test.ts"]
+    }
+  ]
+}

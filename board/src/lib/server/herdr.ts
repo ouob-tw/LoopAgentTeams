@@ -3,7 +3,8 @@
 // agent Herdr detects, and shows Herdr's state for those hcom does not reach (ADR 0003).
 import { randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
-import { basename } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, normalize, resolve } from 'node:path';
 import type { WorkspaceContents } from '../board/agent-actions.ts';
 import type { HerdrPlace } from '../board/format.ts';
 import type { KeyInput } from '../board/screen.ts';
@@ -11,7 +12,8 @@ import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
 import { listAgents } from './hcom.ts';
-import { log } from './log.ts';
+import { mainProject } from './git.ts';
+import { exceptionFields, log } from './log.ts';
 
 export type WorkspaceChoice =
 	| { ok: true; id: string; label: string; created: boolean }
@@ -20,6 +22,7 @@ export type WorkspaceChoice =
 interface Pane {
 	workspace_id: string;
 	cwd: string;
+	foreground_cwd?: string;
 }
 
 interface Workspace {
@@ -50,42 +53,137 @@ function inScope(cwd: string, scope: string): boolean {
 	return cwd === scope || cwd.startsWith(scope.endsWith('/') ? scope : `${scope}/`);
 }
 
-/**
- * The workspace for a project scope (a Git project root, or a folder that is not in one): the
- * workspace holding the most panes whose working folder is inside the scope, the lowest numbered
- * one on a tie. When no pane is inside it, a new workspace named after the scope folder is
- * created without taking the focus. A `prefer`red workspace that Herdr still lists comes first.
- */
-export async function chooseWorkspace(config: BoardConfig, scope: string, prefer?: string): Promise<WorkspaceChoice> {
+const resolved = (path: string): string => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+};
+
+const isDirectory = (path: string): boolean => {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+};
+
+const fold = (text: string): string => text.toUpperCase().toLowerCase();
+
+/** The workspace label or id the user set for this project (the spawn tool's mapping file), a key
+ *  being the project's folder path, or else its folder name. A file that cannot be read sets none. */
+function mappedWorkspace(config: BoardConfig, project: string): string | null {
+	const { mapFile, home } = config.workspaceChoice;
+	try {
+		const table: unknown = JSON.parse(readFileSync(mapFile, 'utf8'));
+		if (typeof table !== 'object' || table === null || Array.isArray(table)) throw new Error('不是物件');
+		let byPath: unknown;
+		let byName: unknown;
+		for (const [key, value] of Object.entries(table)) {
+			if (!key.includes('/')) {
+				if (fold(key) === fold(basename(project))) byName = value;
+			} else if (normalize(key.replace(/^~(?=\/)/, home)).replace(/(?<=.)\/+$/, '') === project) byPath = value;
+		}
+		const value = byPath || byName;
+		return value ? String(value) : null;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log('WARNING', 'board.herdr', 'workspace_mapping_unreadable', { path: mapFile, ...exceptionFields(error) });
+		return null;
+	}
+}
+
+/** The project's own workspace among those listed, in the spawn tool's order: the user's mapping,
+ *  one named like the project folder, then the one holding the most of the project's panes where
+ *  they are at least half of it, and at least two. The lowest numbered wins a tie. */
+async function projectWorkspace(config: BoardConfig, project: string, workspaces: Workspace[], panes: Pane[]): Promise<Workspace | undefined> {
+	const ordered = [...workspaces].sort((a, b) => a.number - b.number);
+	const wanted = mappedWorkspace(config, project);
+	if (wanted !== null) {
+		const mapped = ordered.find((workspace) => wanted === workspace.workspace_id || fold(wanted) === fold(workspace.label));
+		if (mapped) return mapped;
+		log('WARNING', 'board.herdr', 'mapped_workspace_missing', { project, workspace: wanted });
+	}
+	const named = ordered.find((workspace) => fold(workspace.label) === fold(basename(project)));
+	if (named) return named;
+
+	// A pane counts by the folder of the program in front, and by that folder's main project.
+	const projects = new Map<string, Promise<string | null>>();
+	const projectOf = (folder: string) => {
+		let found = projects.get(folder);
+		if (!found) projects.set(folder, (found = isDirectory(folder) ? mainProject(folder).then((main) => main ?? resolved(folder)) : Promise.resolve(null)));
+		return found;
+	};
+	const paneProjects = await Promise.all(panes.map((pane) => projectOf(pane.foreground_cwd || pane.cwd)));
+	const total = new Map<string, number>();
+	const ours = new Map<string, number>();
+	panes.forEach((pane, index) => {
+		total.set(pane.workspace_id, (total.get(pane.workspace_id) ?? 0) + 1);
+		if (paneProjects[index] === project) ours.set(pane.workspace_id, (ours.get(pane.workspace_id) ?? 0) + 1);
+	});
+	const count = (workspace: Workspace) => ours.get(workspace.workspace_id) ?? 0;
+	return ordered
+		.filter((workspace) => count(workspace) >= 2 && count(workspace) * 2 >= total.get(workspace.workspace_id)!)
+		.sort((a, b) => count(b) - count(a))[0];
+}
+
+/** Herdr's pane and workspace lists, or why either cannot be used. */
+async function paneAndWorkspaceLists(config: BoardConfig): Promise<{ panes: Pane[]; workspaces: Workspace[] } | { reason: string }> {
 	const [panes, workspaces] = await Promise.all([herdr(config, ['pane', 'list']), herdr(config, ['workspace', 'list'])]);
-	if ('reason' in panes) return { ok: false, reason: `讀不到 Herdr 的窗格清單：${panes.reason}` };
-	if ('reason' in workspaces) return { ok: false, reason: `讀不到 Herdr 的工作區清單：${workspaces.reason}` };
+	if ('reason' in panes) return { reason: `讀不到 Herdr 的窗格清單：${panes.reason}` };
+	if ('reason' in workspaces) return { reason: `讀不到 Herdr 的工作區清單：${workspaces.reason}` };
 	// A list that is not in the expected shape tells nothing about where the project's panes are:
 	// taking it as empty would create a workspace the project may already have.
 	const paneList = panes.result.panes;
 	const workspaceList = workspaces.result.workspaces;
-	if (!Array.isArray(paneList) || !paneList.every(isPane)) return { ok: false, reason: '讀不到 Herdr 的窗格清單：輸出不是預期的格式' };
+	if (!Array.isArray(paneList) || !paneList.every(isPane)) return { reason: '讀不到 Herdr 的窗格清單：輸出不是預期的格式' };
 	if (!Array.isArray(workspaceList) || !workspaceList.every(isWorkspace)) {
-		return { ok: false, reason: '讀不到 Herdr 的工作區清單：輸出不是預期的格式' };
+		return { reason: '讀不到 Herdr 的工作區清單：輸出不是預期的格式' };
 	}
+	return { panes: paneList, workspaces: workspaceList };
+}
 
-	const preferred = prefer === undefined ? undefined : workspaceList.find((workspace) => workspace.workspace_id === prefer);
+const UNLISTED_REASON = '讀不到 Herdr 的工作區清單：窗格所在的工作區不在清單裡，請再試一次';
+
+/**
+ * The workspace a controller or agent of this folder opens in. A `prefer`red workspace that Herdr
+ * still lists comes first. In a project (a Git main project, or a plain folder) it is otherwise the
+ * one the spawn tool would choose (`projectWorkspace`), else a new one named after the project
+ * folder, created without taking the focus. The home folder and temporary folders are no project,
+ * nor is a folder that is gone, and the board has no current workspace to stay in: there it is the
+ * one holding the most panes inside the folder, else a new one.
+ */
+export async function chooseWorkspace(config: BoardConfig, folder: string, prefer?: string): Promise<WorkspaceChoice> {
+	const lists = await paneAndWorkspaceLists(config);
+	if ('reason' in lists) return { ok: false, reason: lists.reason };
+	const { panes, workspaces } = lists;
+	const preferred = prefer === undefined ? undefined : workspaces.find((workspace) => workspace.workspace_id === prefer);
 	if (preferred) return { ok: true, id: preferred.workspace_id, label: preferred.label, created: false };
 
-	const counts = new Map<string, number>();
-	for (const pane of paneList) {
-		if (inScope(pane.cwd, scope)) counts.set(pane.workspace_id, (counts.get(pane.workspace_id) ?? 0) + 1);
-	}
-	const listed = new Set(workspaceList.map((workspace) => workspace.workspace_id));
-	if ([...counts.keys()].some((id) => !listed.has(id))) {
-		return { ok: false, reason: '讀不到 Herdr 的工作區清單：窗格所在的工作區不在清單裡，請再試一次' };
-	}
-	const best = workspaceList
-		.filter((workspace) => counts.has(workspace.workspace_id))
-		.sort((a, b) => counts.get(b.workspace_id)! - counts.get(a.workspace_id)! || a.number - b.number)[0];
-	if (best) return { ok: true, id: best.workspace_id, label: best.label, created: false };
+	const main = await mainProject(folder);
+	const real = resolved(folder);
+	const { home, temporary } = config.workspaceChoice;
+	const noProject = !isDirectory(folder) || (!main && (real === resolved(home) || temporary.some((place) => inScope(real, resolved(place)))));
+	const project = noProject ? folder : (main ?? real);
+	// The panes of the folder whose workspace the list does not have: the two lists were read at
+	// different moments, and the missing one may be the project's.
+	const listed = new Set(workspaces.map((workspace) => workspace.workspace_id));
+	const unlisted = () => panes.some((pane) => !listed.has(pane.workspace_id) && inScope(pane.cwd, project));
 
-	return createWorkspace(config, scope, basename(scope) || scope);
+	let best: Workspace | undefined;
+	if (noProject) {
+		if (unlisted()) return { ok: false, reason: UNLISTED_REASON };
+		const counts = new Map<string, number>();
+		for (const pane of panes) {
+			if (inScope(pane.cwd, project)) counts.set(pane.workspace_id, (counts.get(pane.workspace_id) ?? 0) + 1);
+		}
+		best = workspaces
+			.filter((workspace) => counts.has(workspace.workspace_id))
+			.sort((a, b) => counts.get(b.workspace_id)! - counts.get(a.workspace_id)! || a.number - b.number)[0];
+	} else best = await projectWorkspace(config, project, workspaces, panes);
+	if (best) return { ok: true, id: best.workspace_id, label: best.label, created: false };
+	if (unlisted()) return { ok: false, reason: UNLISTED_REASON };
+	return createWorkspace(config, project, basename(project) || project);
 }
 
 /** A new workspace with this label, its first tab in `cwd`, created without taking the focus. */

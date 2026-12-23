@@ -78,6 +78,9 @@ export interface BoardConfig {
 	modelOptions: ModelOptions;
 	/** Command that runs the Herdr CLI; the board appends e.g. `pane list`. */
 	herdrCommand: string[];
+	/** What the automatic workspace choice reads besides Herdr's lists, as the spawn tool does: the
+	 *  user's project-to-workspace mapping, and the home and temporary folders, which are no project. */
+	workspaceChoice: { mapFile: string; home: string; temporary: string[] };
 	herdrTimeoutMs: number;
 	/** Herdr's socket, for the requests its CLI does not offer (moving a tab). */
 	herdrSocket: string;
@@ -454,6 +457,11 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		hcomListTimeoutMs: seconds(env.LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS, 15_000),
 		modelOptions: parseModelOptions(env.LAT_BOARD_MODEL_OPTIONS),
 		herdrCommand: commandFrom(env, 'LAT_BOARD_HERDR_COMMAND') ?? ['herdr'],
+		workspaceChoice: {
+			mapFile: join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'hcom-spawn/workspaces.json'),
+			home: env.HOME || homedir(),
+			temporary: ['/tmp', env.TMPDIR || env.TEMP || env.TMP || '/tmp']
+		},
 		herdrTimeoutMs: seconds(env.LAT_BOARD_HERDR_TIMEOUT_SECONDS, 10_000),
 		herdrSocket: env.HERDR_SOCKET_PATH || join(configHome(env), 'herdr/herdr.sock'),
 		launchWaitMs: seconds(env.LAT_BOARD_LAUNCH_WAIT_SECONDS, 180_000),
