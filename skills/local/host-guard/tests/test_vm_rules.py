@@ -102,7 +102,7 @@ class PowerTests(VmCase):
 
     def test_unrelated_docker_commands_pass(self):
         (self.work / 'compose.yml').write_text('services:\n  db:\n    image: postgres\n')
-        for command in ['docker ps', 'docker ps -a', 'docker inspect vm-win-1',
+        for command in ['docker ps', 'docker ps -a', 'docker inspect --format {{.State.Status}} vm-win-1',
                         'docker logs vm-win-1', 'docker stop postgres-test',
                         'docker start my-app', 'docker rm -f old-test', 'docker compose up -d',
                         'docker compose stop db', 'docker run --rm alpine echo hi',
@@ -407,7 +407,7 @@ class MissingDataTests(VmCase):
         (self.root / 'leases.json').write_text('not json')
         self.blocked(f'docker create --name vm-win-1 {KVM} -v {self.root}/win:/s x',
                      'nobody has borrowed')
-        self.allowed('docker inspect vm-win-1')
+        self.allowed('docker inspect --format {{.State.Status}} vm-win-1')
 
     def test_missing_data_root(self):
         result = self.bash('docker ps', VM_HOME=str(self.tmp / 'nowhere'))

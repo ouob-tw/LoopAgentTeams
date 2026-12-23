@@ -7,6 +7,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+import lat_ledger
 from lat_ask import shared
 from lat_preauth import prior_promise_problem
 
@@ -135,7 +136,10 @@ def close_problem(record, issue, body, comment, new):
     decision record holding a human answer for that revision."""
     body = re.sub(r'^[ \t]*```.*?^[ \t]*```', '', body, flags=re.MULTILINE | re.DOTALL)
     unchecked = [item.strip() or '(blank)' for item in UNCHECKED_ITEM.findall(body)]
-    if not unchecked:
+    number = re.search(r'([0-9]+)/?$', issue)
+    number = number[1] if number else issue
+    gaps = qa_gaps(record, number)
+    if not unchecked and not gaps:
         return None
     decisions = shared(Path(record['workspace'])) / 'decisions'
     cited = [f'{name} r{revision}' for name, revision in CITED_DECISION.findall(comment)
@@ -143,9 +147,19 @@ def close_problem(record, issue, body, comment, new):
     problems = []
     for basis in cited:
         problem = prior_promise_problem(basis, decisions)
+        if problem is None and not lat_ledger.names_ticket(decisions / f"{basis.split(' r')[0]}.md", number):
+            problem = (f'{basis} does not mention #{number}; ask again naming #{number}, or revise the '
+                       'card to list it')
         if problem is None:
             return None
         problems.append(problem)
+    if not unchecked:
+        return (f'Blocked: issue {issue} has unsettled QA results:\n'
+                + ''.join(f'  {gap}\n' for gap in gaps)
+                + 'Prove them in a new QA row, or record the decision where the user agreed to go on '
+                  "without them: `ledger qa-waive <row> --decision '<ID> r<N>'` (the decision must mention "
+                  f'#{number}), or cite it in the close comment.'
+                + (' ' + '；'.join(problems) if problems else ''))
     items = '\n'.join(f'  - [ ] {item}' for item in unchecked)
     why = ('；'.join(problems) if problems else
            'the close comment (-c/--comment) cites no decision record as `<ID> r<N>`')
@@ -154,6 +168,15 @@ def close_problem(record, issue, body, comment, new):
     return (f'Blocked: issue {issue} still has unchecked acceptance items:\n{items}\n'
             f'Check them off once they have evidence, or close with a comment that cites the '
             f'decision record where the user agreed to drop them ({why}).{note}')
+
+
+def qa_gaps(record, number):
+    """Unsettled QA results of this ticket on the controller's ledger; a ledger that cannot be read blocks nothing."""
+    try:
+        doc = lat_ledger.load(Path(record['ledger']))[1]
+        return [lat_ledger.qa_gap_text(row) for row in lat_ledger.qa_gaps(doc, number)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def close_check(record, payload):

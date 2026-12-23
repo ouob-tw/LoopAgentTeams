@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -225,9 +226,14 @@ CARD = ('model', 'branch', 'worktree', 'base-commit', 'owned-resources', 'live-a
         'preflight', 'visual-acceptance', 'full-suite', 'runs', 'temp-paths', 'tag')
 STAGES = 'impl review qa-draft qa merge spec-review research advisor other'.split()
 KINDS = ('file', 'commit', 'gate')
+# Review and QA reports have their own required formats (findings table, result per requirement).
+SPLIT_REPORT_STAGES = ('impl', 'research', 'other')
+REPORT_HEADINGS = ('. Give it two headings: `## Observed` (each line with the command, file:line or screenshot '
+                   'that showed it) and `## Inferred` (causes and conclusions you did not see directly, each with '
+                   'the check that would disprove it; `none` if empty)')
 
 
-def add(doc, args, split_at=None):
+def add(doc, args, split_at=None, announce=True):
     data = issue(doc['workspace'], args.ticket)
     if data and not re.search(r'^\s*- \[ \]\s+\S', data['body'], re.M):
         raise ValueError('Add a - [ ] acceptance criterion to the ticket first')
@@ -243,7 +249,10 @@ def add(doc, args, split_at=None):
         if normal:
             raise ValueError(f'{args.ticket} is already on the normal flow (rows {normal}): '
                              'add this row without --tiny, then have it reviewed and QA\'d')
+    mine = [r for r in same_ticket(doc, args.ticket) if r['stage'] == 'impl' and r['status'] != 'cancelled']
     fields = {key.replace('-', '_'): getattr(args, key.replace('-', '_')) for key in CARD}
+    if args.stage == 'review' and mine and all(r.get('tiny') for r in mine):
+        fields['tiny_impl'] = mine[-1]['id']
     row = dict(id=doc['next_id'], ticket=args.ticket, agent=args.agent, stage=args.stage,
                status='assigned' if args.agent else 'unassigned', assigned_at=now(),
                started_at=None, estimate=None, deadline=None, blocked_reason=None,
@@ -256,7 +265,18 @@ def add(doc, args, split_at=None):
                        blocked_reason=cause['reason'])
     doc['items'].append(row)
     doc['next_id'] += 1
-    print(row['id'])
+    if announce:
+        print(row['id'])
+    return data  # the ticket as read, so a caller does not ask the tracker again
+
+
+def gone_files(doc, row):
+    return [value for value in row['evidence'].get('file', []) if not (Path(doc['workspace']) / value).exists()]
+
+
+def replace_command(row, pairs):
+    swaps = ' '.join(f'--replace-file {shlex.quote(old)} {shlex.quote(new)}' for old, new in pairs)
+    return f"ledger amend {row['id']} {swaps} --reason WHY"
 
 
 def verify(doc, row):
@@ -264,30 +284,78 @@ def verify(doc, row):
         values = row['evidence'].get(kind)
         if not values:
             raise ValueError(f"Row {row['id']} needs --{kind} evidence")
-        for value in values:
+        for index, value in enumerate(values):
+            why = ''
             if kind == 'file':
                 path = Path(doc['workspace']) / value
                 ok = path.is_file() and path.stat().st_size
+                if row['status'] == 'done' and not path.exists():
+                    why = (': it is gone. Replace every gone file in one command: '
+                           + replace_command(row, [(gone, 'NEW') for gone in gone_files(doc, row)]))
             elif kind == 'commit':
                 present = row['worktree'] and Path(row['worktree']).is_dir()
                 repo = row['worktree'] if present else doc['workspace']
-                branches = [doc.get('integration_branch') or 'HEAD']
+                try:  # the branch the merge check uses: the ledger's, else the project's preauth.toml
+                    import lat_preauth
+                    named = lat_preauth.integration_branch(doc, lat_preauth.load_layers(Path(doc['workspace']))[0])
+                except Exception:  # noqa: BLE001 - unreadable settings leave the old behaviour
+                    named = None
+                branches = [named[0] if named else 'HEAD']
                 if row['branch'] and (present or not row['worktree']):
                     branches.append('refs/heads/' + row['branch'])
+                elif present:  # a detached QA checkout, before the merge: what it holds or started on
+                    branches += ['HEAD', *filter(None, [row.get('candidate')])]
                 ok = re.fullmatch('[a-fA-F0-9]{7,64}', value) and any(
                     subprocess.run(['git', 'merge-base', '--is-ancestor', value, branch],
                                    cwd=repo, capture_output=True).returncode == 0 for branch in branches)
+                if not ok and not re.fullmatch('[a-fA-F0-9]{7,64}', value):
+                    why = ': give a commit ID of 7 to 64 hex characters'
+                elif not ok and named:
+                    why = (f': it is not on `{named[0]}`, the integration branch, or anything else this row '
+                           f'is checked against in {repo}')
+                elif not ok:
+                    here = subprocess.run(['git', 'branch', '--show-current'], cwd=repo,
+                                          capture_output=True, text=True).stdout.strip() or 'a detached HEAD'
+                    why = (': neither the ledger nor .lat/preauth.toml names an integration branch, so the '
+                           f'commit was looked for on the current branch of {repo} ({here}) and is not there')
             else:
                 gate = Path.home() / '.agents/skills/three-tier-testing/scripts/suite-gate.py'
                 result = subprocess.run([sys.executable, gate, 'status', '--json', '--fingerprint', value],
                                         capture_output=True, cwd=doc['workspace'])
                 records = json.loads(result.stdout)['records'] if not result.returncode else []
+                found = {r['fingerprint'] for r in records if len(value) >= 12
+                         and str(r.get('fingerprint') or '').startswith(value)}
+                # The gate prints the first 12 characters; the row keeps the whole fingerprint.
+                value = values[index] = found.pop() if len(found) == 1 else value
                 latest = next((r for r in reversed(records) if r.get('fingerprint') == value), {})
                 ack = any(value in r['rerun_acks'] for r in doc['reviews'] if r['row'] == row['id'])
                 ok = (latest.get('exit_code') == 0 and not latest.get('content_changed')
                       and (not latest.get('rerun_only') or ack))
+                why = (': several gate records start with it, give more characters' if found
+                       else ': no gate record of this project has that fingerprint (give at least its first '
+                            '12 characters, as suite-gate.py status prints them)' if not latest
+                       else f": that run failed with exit code {latest.get('exit_code')}"
+                       if latest.get('exit_code') != 0
+                       else ': files changed after that run, run the gate again' if latest.get('content_changed')
+                       else ': that run only repeated failed tests; the reviewer accepts it with '
+                            f"ledger review-result --row {row['id']} --rerun-ack {value}")
             if not ok:
-                raise ValueError(f"Row {row['id']} has invalid {kind} evidence: {value}")
+                raise ValueError(f"Row {row['id']} has invalid {kind} evidence: {value}{why}")
+
+
+def split_report(row):
+    """A worker report keeps what was seen apart from what was concluded (retro #190, #517)."""
+    if row.get('stage') not in SPLIT_REPORT_STAGES or not row.get('brief'):
+        return
+    report = Path(row['brief'] + '.report.md')
+    if not report.is_file():
+        return
+    text = report.read_text(errors='replace')
+    missing = [name for name in ('Observed', 'Inferred') if not re.search(rf'^#+ *{name}\b', text, re.M)]
+    if missing:
+        raise ValueError(f"Add a '## {missing[0]}' heading to {report}: Observed lists what you saw with its "
+                         "command or file:line, Inferred lists conclusions you did not see directly "
+                         "(write none if there are none). Then run this command again.")
 
 
 def tiny_exempt(doc, row):
@@ -295,6 +363,45 @@ def tiny_exempt(doc, row):
     return row['tiny'] and row['evidence'].get('gate') and len(commits) == 1 and any(
         r['row'] == row['id'] and (tiny := r.get('tiny')) and not tiny['files']['code']
         and tiny['commit'].startswith(commits[0]) for r in doc['reviews'])
+
+
+def qa_gaps(doc, number=None):
+    """Done QA rows that ended with FAIL or UNPROVEN and carry no user waiver (retro B02)."""
+    latest = {ticket_ref(doc['workspace'], row['ticket']): row for row in doc['items']
+              if row['stage'] == 'qa' and row['status'] == 'done'}  # a later QA of the ticket replaces an earlier one
+    return [row for (_, ticket), row in latest.items()
+            if not row.get('qa_waiver') and number in (None, ticket)
+            and (row.get('qa_counts') or {}).get('fail', 0) + (row.get('qa_counts') or {}).get('unproven', 0)]
+
+
+def qa_gap_text(row):
+    counts = row['qa_counts']
+    return f"QA row {row['id']} for {row['ticket']} ended with {counts['fail']} FAIL and {counts['unproven']} UNPROVEN"
+
+
+def names_ticket(path, number):
+    """Whether a decision record names ticket N (#N, N 號, issue N), so an answer about one ticket
+    cannot waive another."""
+    from lat_ask import named
+    try:
+        return named(Path(path).read_text(), number)
+    except (OSError, UnicodeError):
+        return False
+
+
+def qa_waive(doc, row, basis):
+    from lat_preauth import prior_promise_problem, shared_lat_dir
+    decisions = shared_lat_dir(doc['workspace']) / 'decisions'
+    number = ticket_ref(doc['workspace'], row['ticket'])[1]
+    if row not in qa_gaps(doc):
+        raise ValueError(f"Row {row['id']} is not a done QA row with FAIL or UNPROVEN left")
+    if problem := prior_promise_problem(basis, decisions):
+        raise ValueError(problem)
+    if not names_ticket(decisions / f"{basis.split(' r')[0]}.md", number):
+        raise ValueError(f"{basis} does not mention #{number}. Ask the user about this ticket's unproven "
+                         f"items with ask --row {row['id']} (or revise the card to name #{number}), then "
+                         'cite that decision')
+    row['qa_waiver'] = basis
 
 
 def check(doc):
@@ -489,6 +596,23 @@ def review(doc, row, args):
             row['stage'] == 'impl' and not independent(row, args.reviewer)):
         raise ValueError('Use an independent reviewer other than the implementer')
     sha = candidate(doc, row) if row['stage'] == 'impl' and args.action == 'review-result' else None
+    if getattr(args, 'commit', None) and not sha:
+        raise ValueError('--commit is only read on an implementation row whose branch or worktree can be read; '
+                         'leave it out')
+    if sha and getattr(args, 'commit', None):
+        # The branch may have moved since the review: bind the record to what was read.
+        repo = row['worktree'] or doc['workspace']
+        named = subprocess.run(['git', 'rev-parse', '--verify', f'{args.commit}^{{commit}}'], cwd=repo,
+                               capture_output=True, text=True).stdout.strip()
+        if not named or subprocess.run(['git', 'merge-base', '--is-ancestor', named, sha], cwd=repo,
+                                       capture_output=True).returncode:
+            raise ValueError(f'--commit {args.commit} is not a commit of this row (its branch is at {sha[:12]})')
+        if row['base_commit'] and not subprocess.run(
+                ['git', 'merge-base', '--is-ancestor', named, row['base_commit']], cwd=repo,
+                capture_output=True).returncode:
+            raise ValueError(f'--commit {args.commit} is not newer than the base this row started from '
+                             f"({row['base_commit'][:12]}): it holds none of the row's changes")
+        sha = named
     for finding in args.finding:
         level, _, description = finding.partition(':')
         if level not in ('甲', '乙', '丙') or not description.strip():
@@ -515,7 +639,8 @@ def review(doc, row, args):
             raise ValueError('Install the LAT 2 tiny check before confirming')
         repo = row['worktree'] or doc['workspace']
         tiny = size.tiny_check(repo, tiny_base(repo, same_ticket(doc, row['ticket'])),
-                               'HEAD' if row['worktree'] else row['branch'] or 'HEAD',
+                               sha if getattr(args, 'commit', None)
+                               else 'HEAD' if row['worktree'] else row['branch'] or 'HEAD',
                                doc.get('integration_branch'))
         if tiny['problems'] or (tiny['hints'] and not args.tiny_hints):
             raise ValueError(f"Review tiny limits and give --tiny-hints: {tiny['problems']} {tiny['hints']}")
@@ -538,11 +663,76 @@ def review(doc, row, args):
         print(f"DECIDE: {result['decision']} r1")
 
 
+def eta_fields(text):
+    match = re.fullmatch(r'\+(\d+)([mhd])', text)
+    if not match:
+        raise ValueError('Give --eta +30m, +2h or +1d')
+    eta = datetime.now(timezone.utc) + timedelta(minutes=int(match[1]) * dict(m=1, h=60, d=1440)[match[2]])
+    return dict(estimate=eta.isoformat(), deadline=(eta + timedelta(hours=1)).isoformat())
+
+
+def replace_files(doc, row, swaps):
+    """Swap file evidence that no longer exists for a file that does; the history keeps the old path."""
+    gone = gone_files(doc, row)
+    for old, new in swaps:
+        files = row['evidence'].get('file', [])
+        if old not in files:
+            raise ValueError(f"{old} is not a file entry of row {row['id']}; its entries: {', '.join(files) or 'none'}")
+        if (Path(doc['workspace']) / old).exists():
+            raise ValueError(f'{old} still exists; only an entry that is gone is replaced. Add another with --file')
+        path = Path(doc['workspace']) / new
+        if not (path.is_file() and path.stat().st_size):
+            raise ValueError(f'{new} is not an existing nonempty file')
+        row['evidence']['file'] = list(dict.fromkeys(new if value == old else value for value in files))
+    named = dict(swaps)
+    if set(gone) - set(named):  # one at a time, each would be refused for the others
+        raise ValueError(f"Row {row['id']} has more gone files; replace them all in one command: "
+                         + replace_command(row, [(old, named.get(old, 'NEW')) for old in gone]))
+
+
+def late_fix_route(row):
+    """A commit added to a closed impl row has no review and no way to get one, so it takes a new row."""
+    base = (row['evidence'].get('commit') or [row.get('candidate')])[-1]
+    command = ['ledger', 'add', '--stage', 'impl', '--ticket', str(row['ticket']), '--agent', str(row['agent']),
+               '--evidence', 'commit']
+    for flag, value in (('--base-commit', base), ('--branch', row.get('branch')), ('--worktree', row.get('worktree'))):
+        if value:
+            command += [flag, value]
+    return (f"Row {row['id']} is an implementation row: a commit added after it closed has no final review, so the "
+            f'merge check would refuse it for good. Open a row for the follow-up fix with `{shlex.join(command)}`, '
+            'have it reviewed and QA\'d, and close it with that commit')
+
+
 def transition(doc, args):
     if not 1 <= args.row <= len(doc['items']):
         raise ValueError('Choose an existing row')
     row = doc['items'][args.row - 1]
     action = args.action
+    if action == 'amend':
+        # More evidence for work that stays done: nothing that reads the row sees it reopened.
+        added = {k: getattr(args, k) for k in KINDS if getattr(args, k)}
+        swaps = args.replace_file
+        if args.by not in (doc['orchestrator'], row['agent']):
+            raise ValueError(f"Only the controller {doc['orchestrator']} or the row's agent {row['agent']} amends it")
+        if 'commit' in added and row['stage'] == 'impl':
+            raise ValueError(late_fix_route(row))
+        if 'commit' in added and args.by != row['agent']:
+            # A commit on a row says its agent reviewed, built or tested that commit: only that agent can say so.
+            raise ValueError(f"Only {row['agent']}, who did row {args.row}, can add a commit to it: ask it to run "
+                             f'ledger amend {args.row} --commit SHA --reason WHY. You can add --file and --gate')
+        if row['status'] != 'done' or not (added or swaps) or not args.reason.strip():
+            raise ValueError('Give a done row, a nonempty --reason and the evidence to add (--file, --commit or '
+                             '--gate) or a gone file to replace (--replace-file OLD NEW)')
+        if swaps:
+            replace_files(doc, row, swaps)
+        if added.get('commit') and not row['evidence'].get('commit') and row.get('candidate'):
+            row['covers_candidate'] = True  # the merge check still counts the commit it closed on
+        for kind, values in added.items():
+            row['evidence'][kind] = row['evidence'].get(kind, []) + values
+        verify(doc, row)
+        row['history'].append(dict(at=now(), action='amend', by=args.by, reason=args.reason.strip(), added=added,
+                                   **(dict(replaced=swaps) if swaps else {})))
+        return
     if row['status'] == 'blocked' and action == 'cancel' and withdrawn(doc, row):
         # Cancelling drops this row's work and never answers the question. Rows this row's own
         # question blocked stop waiting; a block from another row stays on that row.
@@ -552,11 +742,25 @@ def transition(doc, args):
         if own:
             release(doc, str(row['id']))
         row.update(status=row['blocked_from'], blocked_from=None, blocked_reason=None)
+    if action == 'qa-waive':
+        qa_waive(doc, row, args.decision)
+        row['history'].append(dict(at=now(), action=action, by=args.by))
+        return
     if row['status'] in ('done', 'cancelled') or row['status'] == 'blocked' and action != 'unblock':
         raise ValueError(f"Row {args.row} is {row['status']} {row['blocked_reason'] or ''}")
-    if action == 'start':
+    if action == 'estimate':
+        if row['status'] != 'in_progress':
+            raise ValueError('Start this row first')
+        if row['agent'] != args.by:
+            raise ValueError(f"Assigned to {row['agent']}")
+        if not args.eta or not args.reason.strip():
+            raise ValueError('Give --eta +30m, +2h or +1d and a nonempty --reason')
+        row.setdefault('estimates', []).append(dict(at=now(), was=row['estimate'], reason=args.reason.strip()))
+        row.update(eta_fields(args.eta))
+    elif action == 'start':
         if row['status'] == 'in_progress':
-            raise ValueError('Already started')
+            raise ValueError(f'Already started. To move the estimate: ledger estimate {args.row} '
+                             '--eta +30m --reason TEXT')
         if any(doc['items'][i - 1]['status'] != 'done' for i in row['depends_on']):
             raise ValueError('Finish dependencies first')
         check_overlap(doc, row)
@@ -566,11 +770,7 @@ def transition(doc, args):
             row['candidate'] = candidate(doc, row)
         row.update(status='in_progress', agent=args.by, started_at=now())
         if args.eta:
-            match = re.fullmatch(r'\+(\d+)([mhd])', args.eta)
-            if not match:
-                raise ValueError('Give --eta +30m, +2h or +1d')
-            eta = datetime.now(timezone.utc) + timedelta(minutes=int(match[1]) * dict(m=1, h=60, d=1440)[match[2]])
-            row.update(estimate=eta.isoformat(), deadline=(eta + timedelta(hours=1)).isoformat())
+            row.update(eta_fields(args.eta))
     elif action == 'cancel':
         row.update(status='cancelled', cancel_reason=args.reason)
     elif action == 'block':
@@ -581,7 +781,8 @@ def transition(doc, args):
         raise ValueError('Start this row first')
     elif action == 'done':
         if row['agent'] != args.by:
-            raise ValueError(f"Assigned to {row['agent']}")
+            raise ValueError(f"Assigned to {row['agent']}. The controller can hand it over: "
+                             f'ledger reassign {args.row} --to {args.by} --reason TEXT')
         if row['stage'] == 'impl':
             if not args.commit:
                 row['candidate'] = candidate(doc, row)
@@ -593,12 +794,40 @@ def transition(doc, args):
                                               for sha in commits)
                    for p in doc['problems']):
                 raise ValueError('Resolve blocking final review findings before done')
+        if row['stage'] == 'qa' and not args.commit and (head := candidate(doc, row)) != row.get('candidate'):
+            first = str(row.get('candidate'))
+            raise ValueError(f'The checkout was at {first[:12]} when this row started and is at {str(head)[:12]} '
+                             f'now. Say which commit you tested: ledger done {args.row} --commit {first} (you '
+                             f'tested the earlier one and only added evidence since) or --commit {head} (you '
+                             'switched to the candidate after starting), with the same evidence')
+        if row['stage'] == 'qa':
+            if not args.qa_counts or min(args.qa_counts) < 0 or not sum(args.qa_counts):
+                raise ValueError('Give the QA result counts (count NOT_EXECUTED as unproven): '
+                                 f"ledger done {row['id']} --qa-counts <PASS> <FAIL> <UNPROVEN>")
+            row['qa_counts'] = dict(zip(('pass', 'fail', 'unproven'), args.qa_counts))
         row.update(evidence={k: getattr(args, k) for k in KINDS if getattr(args, k)})
         verify(doc, row)
+        split_report(row)
         row.update(status='done', done_at=now())
     else:
         review(doc, row, args)
     row['history'].append(dict(at=now(), action=action, by=args.by))
+
+
+def reassign(doc, args):
+    """The controller hands an open row to another agent, for example when its agent ran out of quota."""
+    if not 1 <= args.row <= len(doc['items']):
+        raise ValueError('Choose an existing row')
+    row = doc['items'][args.row - 1]
+    if args.by != doc['orchestrator']:
+        raise ValueError(f"Only the controller {doc['orchestrator']} reassigns rows; report to it instead")
+    if row['status'] not in ('assigned', 'unassigned', 'in_progress'):
+        raise ValueError(f"Row {args.row} is {row['status']}; only an open row moves")
+    if not args.to.strip() or args.to == row['agent'] or not args.reason.strip():
+        raise ValueError('Give another agent with --to and a nonempty --reason')
+    row['history'].append(dict(at=now(), action='reassign', by=args.by, was=row['agent'], to=args.to,
+                               reason=args.reason.strip()))
+    row.update(agent=args.to, status='assigned' if row['status'] == 'unassigned' else row['status'])
 
 
 def command(args):
@@ -643,6 +872,8 @@ def command(args):
             add(doc, args)
         elif args.action == 'leave-tiny':
             leave_tiny(doc, args.row, args.reason, args.by)
+        elif args.action == 'reassign':
+            reassign(doc, args)
         elif args.action == 'problem-update':
             if not 1 <= args.id <= len(doc['problems']) or not (args.withdrawn or args.superseded or '').strip():
                 raise ValueError('Give an existing problem ID and a reason')
@@ -679,19 +910,27 @@ def register(groups):
     confirm.add_argument('--reason', required=True)
     for kind in KINDS:
         confirm.add_argument('--' + kind, action='append', help='Replace missing evidence')
-    for name in ('start', 'done', 'block', 'unblock', 'cancel'):
+    for name in ('start', 'done', 'block', 'unblock', 'cancel', 'estimate'):
         action = actions.add_parser(name)
         action.add_argument('row', type=int)
-        if name in ('block', 'cancel'):
+        if name in ('block', 'cancel', 'estimate'):
             action.add_argument('--reason', required=True)
-        if name == 'start':
+        if name in ('start', 'estimate'):
             action.add_argument('--eta')
         if name == 'done':
             for kind in KINDS:
                 action.add_argument('--' + kind, action='append')
+            action.add_argument('--qa-counts', nargs=3, type=int, metavar=('PASS', 'FAIL', 'UNPROVEN'))
     leave = actions.add_parser('leave-tiny', help="Move a tiny row's whole ticket to the normal flow")
     leave.add_argument('row', type=int)
     leave.add_argument('--reason', required=True)
+    move = actions.add_parser('reassign', help='Controller hands an open row to another agent')
+    move.add_argument('row', type=int)
+    move.add_argument('--to', required=True)
+    move.add_argument('--reason', required=True)
+    waive = actions.add_parser('qa-waive', help="Record the user's decision to go on with a QA row's FAIL or UNPROVEN")
+    waive.add_argument('row', type=int)
+    waive.add_argument('--decision', required=True, metavar="'ID rN'")
     update = actions.add_parser('problem-update')
     update.add_argument('id', type=int)
     resolution = update.add_mutually_exclusive_group(required=True)
@@ -709,6 +948,14 @@ def register(groups):
             action.add_argument('--tiny-hints')
             action.add_argument('--rerun-ack', action='append', default=[])
             outcome.add_argument('--clean', action='store_true')
+            action.add_argument('--commit', help='The reviewed commit, when the branch moved since')
+    more = actions.add_parser('amend', help='Add evidence to a done row, which stays done')
+    more.add_argument('row', type=int)
+    more.add_argument('--reason', required=True)
+    for kind in KINDS:
+        more.add_argument('--' + kind, action='append')
+    more.add_argument('--replace-file', nargs=2, action='append', default=[], metavar=('OLD', 'NEW'),
+                      help='Replace a file evidence entry that no longer exists')
     for action in actions.choices.values():
         action.add_argument('--by', default=os.environ.get('HCOM_INSTANCE_NAME'))
         action.add_argument('--ledger', type=Path)

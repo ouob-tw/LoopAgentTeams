@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -468,6 +469,46 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(1199), [])
         self.assertEqual(self.tick(1)[0][1], 'inject')
 
+    def test_unrecognized_screen_is_shown_to_the_controller_and_a_draft_is_not(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.declare('wait', '--for', 'tag-worker')
+        self.term = dict(ready=False, prompt_empty=None, input_text=None,
+                         lines=['old output', '', 'Autocompact at 400k?', '> 1. Yes', '  2. No'])
+        self.tick()
+        self.assertEqual(self.tick(599), [])
+        notice, = self.tick(1)
+        self.assertEqual(notice[:4], ['send', '@owner', '--intent', 'request'])
+        self.assertIn('tag-worker: Not ready on an unrecognized screen: old output | Autocompact at 400k? | > 1. Yes | 2. No',
+                      notice[-1])
+        self.assertEqual(self.tick(1200), [])
+        self.term = dict(ready=True, prompt_empty=False, input_text='half a sentence', lines=['> half a sentence'])
+        self.tick()
+        self.assertEqual(self.tick(1200), [])
+
+    def test_idle_prompts_that_only_read_as_not_ready_are_not_reported_as_stuck_screens(self):
+        menu = dict(ready=False, prompt_empty=None, input_text=None, lines=['Pick one', '> 1. Yes'])
+        for tool, term in (('claude', dict(ready=False, prompt_empty=True, input_text='', lines=['> ', '1 shell'])),
+                           ('claude', {}), ('opencode', menu)):
+            with self.subTest(tool=tool, term=term):
+                self.setUp()
+                self.worker('--agent', 'tag-worker')
+                self.agents[-1]['tool'] = tool
+                self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+                self.declare('wait', '--for', 'tag-worker')
+                self.term = term
+                self.tick()
+                self.assertFalse([a for a in self.tick(1200) if 'unrecognized screen' in a[-1]])
+
+    def test_unread_message_on_an_idle_prompt_is_nudged_after_ten_minutes_even_when_active(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.declare('wait', '--for', 'tag-worker')
+        self.agents[-1].update(status='active', unread_count=1)
+        self.tick()
+        self.assertEqual(self.tick(599), [])
+        self.assertEqual(self.tick(1)[0][:3], ['term', 'inject', 'tag-worker'])
+
     def test_login_quota_capacity_and_crash(self):
         self.dispatched()
         self.client('claude')
@@ -555,6 +596,15 @@ class Watch(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertIn('keep-alive', self.calls[0][4])
         self.assertIn('Alarm', self.tick(299)[0][3])
+
+    def test_answer_notice_names_only_commands_that_exist(self):
+        import lat_panel
+        item = dict(id='D1', revision=1, answer='A', note='', hash='h', recorded=True)
+        notice = bindings._notification_message('questions.md', [item], set())
+        self.assertIn('Read the answer in .lat/decisions/<ID>.md and act on it', notice)
+        source = Path(lat_panel.__file__).read_text()
+        for name in re.findall(r'\bquestion ([a-z][a-z-]+)', notice):
+            self.assertIn(f'add_parser("{name}"', source)
 
     def test_pause_and_old_cards_and_rules_are_ignored(self):
         self.dispatched()
@@ -985,6 +1035,65 @@ class Watch(unittest.TestCase):
     def test_controller_without_binding_never_asks_herdr_for_panes(self):
         self.tick()
         self.assertEqual(self.herdr_reads, [])
+
+    def asks(self):
+        self.dispatched()
+        decision = self.root / '.lat/decisions/D1.md'
+        decision.parent.mkdir()
+        decision.write_text('- status: pending\n- session: sid\n')
+        self.tick()
+        return decision
+
+    def test_controller_with_an_open_question_waits_for_the_user_without_a_declared_wait(self):
+        decision = self.asks()
+        for _ in range(3):
+            self.assertEqual(self.tick(600), [])
+        decision.write_text('- status: answered\n- session: sid\n')
+        self.assertEqual(self.tick(600)[0][:3], ['term', 'inject', 'owner'])
+
+    def test_question_left_unanswered_for_half_a_day_no_longer_holds_the_nudge(self):
+        decision = self.asks()
+        self.assertEqual(self.tick(600), [])
+        os.utime(decision, (self.now - 43200, self.now - 43200))
+        self.tick()
+        self.assertEqual(self.tick(600)[0][:3], ['term', 'inject', 'owner'])
+
+    def test_worker_that_delivered_its_only_row_is_not_watched(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        (self.root / 'report').write_text('result')
+        self.cli('ledger', 'done', '1', '--by', 'tag-worker', '--file', 'report')
+        self.tick()
+        for _ in range(3):  # the controller is chased as before; nothing is about the worker
+            self.assertFalse([a for a in self.tick(1200) if 'tag-worker' in ' '.join(a)])
+
+    def test_controller_with_an_open_question_is_still_nudged_for_unread_messages(self):
+        self.asks()
+        self.agents[0]['unread_count'] = 1
+        self.assertEqual(self.tick(600)[0][:3], ['term', 'inject', 'owner'])
+
+    def test_launcher_notice_does_not_cancel_a_wait(self):
+        self.worker('--agent', 'tag-worker')
+        self.agents[-1]['status'] = 'active'
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'tag-worker')
+        self.events = [dict(id=2, data={'from': '[hcom-launcher]', 'delivered_to': ['owner']})]
+        self.tick(1)
+        self.assertEqual(self.mine()[0]['target'], 'tag-worker')
+        self.events.append(dict(id=3, data={'from': 'someone', 'delivered_to': ['owner']}))
+        self.tick(1)
+        self.assertEqual(self.mine(), [])
+
+    def test_deadline_notice_waits_while_the_agent_waits_on_someone_else(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker', '--eta', '+1m')
+        self.tick()
+        self.own_wait('wait', 'owner')
+        self.assertFalse(any('deadline' in a[-1] for a in self.tick(3700)))
+        own = self.watch / 'waits/codex-worker-id.json'
+        own.write_text(json.dumps(dict(json.loads(own.read_text()), active=False)))
+        self.assertTrue(any('deadline' in a[-1] for a in self.tick(1)))
 
 
 if __name__ == '__main__':

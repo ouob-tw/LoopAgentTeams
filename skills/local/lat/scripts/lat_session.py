@@ -484,6 +484,172 @@ def branch_drift(record, payload, path):
         '`preauth do --action merge` refuses to merge on another branch.')}}))
 
 
+def expanded(path):
+    """A folder word as the shell reads it: $HOME, ${NAME} and a leading ~."""
+    return os.path.expanduser(os.path.expandvars(path))
+
+
+def switch_target(folder, args):
+    """The branch `git switch` or `git checkout` moves to, else None (a path checkout)."""
+    import lat_preauth
+    if '--' in args:
+        return None
+    creating = {'-b', '-B', '-c', '-C', '--create', '--force-create', '--orphan'}
+    words = [word for word in args[1:] if word == '-' or not word.startswith('-')]
+    if not words:
+        return None
+    if creating & set(args):
+        return words[0]
+    if words[0] == '-':
+        return lat_preauth.git(folder, 'rev-parse', '--abbrev-ref', '@{-1}') or '-'
+    known = lat_preauth.git(folder, 'rev-parse', '--verify', '--quiet', f'refs/heads/{words[0]}')
+    return words[0] if known else None
+
+
+# Words that only run the command after them, and which of their options take the next word.
+RUN_PREFIXES = {'if': (), 'then': (), 'elif': (), 'else': (), 'while': (), 'until': (), 'do': (), '!': (),
+                '{': (), 'time': (), 'nohup': (), 'command': (), 'exec': (), 'sudo': ('-u', '-g'),
+                'env': ('-u', '-C'), 'nice': ('-n',), 'timeout': ('-k', '-s', '--kill-after', '--signal')}
+
+
+def command_words(words):
+    """A simple command without its assignments, shell keywords and runners such as `timeout 60`."""
+    words = list(words)
+    while words:
+        if re.fullmatch(r'[A-Za-z_]\w*=.*', words[0]):
+            words.pop(0)  # GIT_EDITOR=true git merge ...
+        elif words[0] in RUN_PREFIXES:
+            name = words.pop(0)
+            while words and words[0].startswith('-'):
+                if words.pop(0) in RUN_PREFIXES[name]:
+                    del words[:1]
+            if name == 'timeout':
+                del words[:1]  # the duration
+        else:
+            break
+    return words
+
+
+def simple_commands(words, operators, where):
+    """Each command of the line with the folder its `cd`s put it in; a subshell's end with it."""
+    current, outer = [], []
+    for word in [*words, ';']:
+        if not set(word) <= operators:
+            current.append(word)
+            continue
+        if current and current[-1].isdigit() and set(word) & {'<', '>'}:
+            current.pop()  # the 2 of `2>&1`
+        found = command_words(current)
+        if found[:1] == ['cd'] and found[1:] and '$' not in (target := expanded(found[1])):
+            where = where / target
+        elif found:
+            yield where, found
+        current = []
+        for mark in word:
+            if mark == '(':
+                outer.append(where)
+            elif mark == ')' and outer:
+                where = outer.pop()
+
+
+def catches_up(folder, args):
+    """`git merge --ff-only` of the branch's own remote upstream brings nothing that was not pushed."""
+    import lat_preauth
+    harmless = {'--ff-only', '-q', '--quiet', '-v', '--verbose', '-n', '--stat', '--no-stat',
+                '--progress', '--no-progress'}
+    flags = {word for word in args[1:] if word.startswith('-')}
+    refs = [word for word in args[1:] if not word.startswith('-')]
+    if '--ff-only' not in flags or flags - harmless or len(refs) > 1:
+        return False
+    upstream = lat_preauth.git(folder, 'rev-parse', '--symbolic-full-name', '@{upstream}')
+    return bool(upstream and upstream.startswith('refs/remotes/')) and (
+        not refs or lat_preauth.git(folder, 'rev-parse', '--symbolic-full-name', refs[0]) == upstream)
+
+
+def untracked_copy(folder, args, branch):
+    """The remote's copy of `branch` that `git merge --ff-only` names while no upstream is set, else None."""
+    import lat_preauth
+    refs = [word for word in args[1:] if not word.startswith('-')]
+    if '--ff-only' not in args or len(refs) != 1 or lat_preauth.git(
+            folder, 'rev-parse', '--symbolic-full-name', '@{upstream}'):
+        return None
+    full = lat_preauth.git(folder, 'rev-parse', '--symbolic-full-name', refs[0]) or ''
+    return refs[0] if re.fullmatch(rf'refs/remotes/[^/]+/{re.escape(branch)}', full) else None
+
+
+def direct_merge(record, payload):
+    """Refuse `git merge` typed on the integration branch: only `preauth do --action merge` checks
+    review, QA and the pre-merge summary first (retro B16: a refused check followed by `; git merge`)."""
+    import shlex
+    import lat_preauth
+    from lat_autostart import HEREDOC
+    from lat_close import SHELL_OPERATORS, unquoted_newlines_end_commands
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or 'merge' not in command:
+        return 0
+    # A heredoc body is text, unless a shell reads it.
+    command = HEREDOC.sub(lambda m: m[0] if re.search(r'\b(?:sh|bash|zsh|ssh)\b', m[1]) else m[1] + m[4], command)
+    try:
+        lexer = shlex.shlex(unquoted_newlines_end_commands(command), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return 0  # Text the lexer cannot read is left to Git; this guard only catches the plain form.
+    where = Path(payload.get('cwd') or record['workspace'])
+    switched = {}  # git dir -> the branch an earlier command of this line switches it to
+    for folder, found_words in simple_commands(words, SHELL_OPERATORS, where):
+        if Path(found_words[0]).name != 'git':
+            continue
+        rest = found_words[1:]
+        args = rest
+        while args and args[0].startswith('-'):
+            if args[0] in ('-C', '-c', '--git-dir', '--work-tree', '--namespace') and len(args) > 1:
+                if args[0] in ('-C', '--git-dir', '--work-tree'):  # the printed command quotes: expand first
+                    rest[len(rest) - len(args) + 1] = expanded(args[1])
+                folder = folder / expanded(args[1]) if args[0] == '-C' else folder
+                args = args[1:]
+            args = args[1:]
+        if args[:1] in (['switch'], ['checkout']) and (target := switch_target(folder, args)):
+            switched[lat_preauth.git(folder, 'rev-parse', '--absolute-git-dir')] = target
+            continue
+        if args[:1] != ['merge'] or {'--abort', '--continue', '--quit', '-h', '--help'} & set(args):
+            continue
+        main = lat_preauth.shared_lat_dir(record['workspace']).parent
+        found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),
+                                               lat_preauth.load_layers(main)[0])
+        current = lat_preauth.git(folder, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+        store = [lat_preauth.git(place, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+                 for place in (folder, main)]
+        # Another repository may have a branch of the same name; its merges are not this round's.
+        if not (found and store[0] and store[0] == store[1]):
+            continue
+        target = switched.get(lat_preauth.git(folder, 'rev-parse', '--absolute-git-dir'))
+        if target and found[0] in (current, target):
+            print(f'Blocked: this command line switches branch before it merges, and `{found[0]}` is the '
+                  'integration branch, so the merge target cannot be read from here. Run the switch and the '
+                  'merge as two separate commands; the merge is then checked on the branch it runs on.',
+                  file=sys.stderr)
+            return 2
+        if not target and current == found[0] and not catches_up(folder, args):
+            cli = Path(__file__).with_name('lat.py')
+            tracking = ''
+            if ref := untracked_copy(folder, args, current):
+                tracking = (f'\nIf you are only catching up with the remote, `{current}` has no upstream set: run '
+                            f'`git branch -u {shlex.quote(ref)} {shlex.quote(current)}`, then this merge again.')
+            print(f'Blocked: this merges into the integration branch `{current}` without the merge check. '
+                  'Run it through the check, which records it and refuses when review, QA or the pre-merge '
+                  f'summary is missing:\n  uv run --no-project python {cli} preauth do --action merge '
+                  f'--branch {current} --commit <commit being merged> -- {shlex.join(["git", *rest])}\n'
+                  'If the check refuses, fix what it lists. If no agent can fix a reason, or the user already '
+                  f'agreed to an exception, do not merge another way:\n  uv run --no-project python {cli} '
+                  f"preauth check --action merge --branch {current} --commit <commit> --cannot-fix '<why>'\n"
+                  f"then ask the user with {lat_preauth.ask_again(f'merge {current} <commit>', client=record['client'])}, and add "
+                  '--question <decision ID> to the first command.' + tracking, file=sys.stderr)
+            return 2
+    return 0
+
+
 def hook(client):
     payload = json.loads(sys.stdin.buffer.read())
     if payload.get('hook_event_name') != 'Stop':
@@ -608,7 +774,12 @@ def route(client, payload):
             branch_drift(record, payload, path)
         except Exception as error:  # noqa: BLE001 - a reminder never blocks the command
             print(f'LAT branch reminder skipped: {error}', file=sys.stderr)
-        return close_check(record, payload)
+        try:
+            refused = direct_merge(record, payload)
+        except Exception as error:  # noqa: BLE001 - a guard that cannot judge lets the command run
+            print(f'LAT merge guard skipped: {error}', file=sys.stderr)
+            refused = 0
+        return refused or close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
         try:
             reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
@@ -834,6 +1005,24 @@ def done_decision_check(record, message):
     return f'{HELP_ASK_HINT} and end this turn with DECIDE: <ID> r<N>.'
 
 
+# The user reads every controller reply, whoever triggered the turn (retro #111: English narration in
+# 12 sessions). Same measure as the board's isEnglish (board/src/lib/board/translate.ts), applied to the
+# text above the label line.
+REPLY_CODE = re.compile(r'^```.*?^```[^\n]*$|``[^\n]+?``|`[^`\n]+`|\bhttps?://\S+|\S*/\S*', re.M | re.S)
+REPLY_CJK = re.compile('[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]')
+
+
+def english_reply(message):
+    """Why a controller's English reply is sent back, or None. Only an active LAT controller reaches this."""
+    body = '\n'.join(line for line in message.rstrip().splitlines()[:-1]  # label lines have their own check
+                     if not re.match(r'(?:DONE|DECIDE|NO REPLY):', line))
+    prose = REPLY_CODE.sub(' ', body)
+    words = len(re.findall(r'(?<![\w-])[A-Za-z]{2,}(?![\w-])', prose))  # test_names and kebab-ids are not prose
+    if words >= 3 and len(REPLY_CJK.findall(prose)) <= words / 2:
+        return ('Rewrite this reply in Traditional Chinese: the user reads every controller reply, whoever '
+                'triggered the turn. Keep code, paths, IDs and the label word (DONE, DECIDE, NO REPLY) as they are.')
+
+
 def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
@@ -857,6 +1046,8 @@ def stop_reason(message, record, repeat):
         if not duty_path(record['session_id']).is_file():
             return (f"Register the board duty with session duty --client {record['client']} "
                     f"--workspace {shlex.quote(record['workspace'])} --text TEXT --expected RESULT")
+    if not repeat and (reason := english_reply(message)):
+        return reason
     if tag == 'DECIDE':
         write(session_path(record['client'], record['session_id']), record)
 

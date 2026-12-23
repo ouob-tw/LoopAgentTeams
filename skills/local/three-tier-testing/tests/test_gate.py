@@ -420,6 +420,34 @@ class StatusTests(GateCase):
         only = json.loads(self.gate('status', '--json', '--fingerprint', fp[:10]).stdout)
         self.assertEqual([r['fingerprint'] for r in only['records']], [fp])
 
+    def test_skipped_tests_are_counted_on_the_record_and_shown(self):
+        # A pass that skipped the tests a change needed looked the same as a full pass.
+        def suite(line):
+            return f'echo run >> {self.counter}; echo "{line}"'
+        result = self.gate('run', '--', suite('===== 3 passed, 2 skipped in 0.10s ====='))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('2 test(s) were skipped: this pass does not cover them', result.stderr)
+        self.assertEqual(self.records()[-1]['skipped'], 2)
+        self.assertIn('PASS (2 skipped)', self.gate('status').stdout)
+        (self.repo / 'app.py').write_text('x = 2\n')
+        self.gate('run', '--', suite('===== 3 passed in 0.10s ====='))
+        self.assertEqual(self.records()[-1]['skipped'], 0)
+        scan = gate.TestScan()
+        scan.add('out', b' 5 pass\n 3 skip\n 1 todo\n 0 fail\nRan 1 test in 0.1s\n\nOK (skipped=4)\n')
+        self.assertEqual(scan.skipped, 8)
+
+    def test_status_says_how_long_a_running_suite_has_been_silent(self):
+        # A wait was renewed twice because the process existed; the worker had printed nothing for hours.
+        proc, release = self.blocker('quiet')
+        self.wait_until(lambda: len(self.status()['running']) == 1, message='running')
+        live, = (self.state / 'failures').glob('live-*.log')
+        os.utime(live, (time.time() - 900, time.time() - 900))
+        quiet = self.status()['running'][0]['quiet_s']
+        self.assertTrue(895 <= quiet <= 960, quiet)
+        self.assertRegex(self.gate('status').stdout, r'Running \(1/2 host slots\):\n  t-tester  \S+  last output 15m\S* ago')
+        release.touch()
+        self.finish(proc)
+
     def test_status_shows_running_and_waiting_suites(self):
         self.set_config(max_slots=1)
         a, release_a = self.blocker('a')
@@ -751,6 +779,58 @@ class PrePushTests(PrePushCase):
         self.assertEqual(len(self.full_runs()), runs)
 
 
+class EnvironmentFirstTests(AffectedCase):
+
+    def test_a_failing_registry_check_stops_the_group_before_it_runs(self):
+        # cargo was missing from a non-interactive PATH and the group failed after 7 minutes.
+        self.registry['remote_checks'] = {'.': ['command -v no-such-tool-xyz >/dev/null 2>&1']}
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'needs a tool')
+        self.touch('src/app.py')
+        result = self.gate('affected')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the registry's check `command -v no-such-tool-xyz >/dev/null 2>&1` fails in this shell",
+                      result.stderr)
+        self.assertEqual(self.ran(), [])
+        self.registry['remote_checks'] = {'.': ['command -v sh >/dev/null'], 'web': ['false']}
+        self.write_registry()
+        self.assertEqual(self.gate('affected').returncode, 0)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+
+    def test_run_registered_makes_the_same_check(self):
+        self.registry['remote_checks'] = {'.': ['command -v no-such-tool-xyz >/dev/null 2>&1']}
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'needs a tool')
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('環境錯誤 (environment error)', result.stderr)
+        self.assertIn('command -v no-such-tool-xyz', result.stderr)
+        self.assertNotIn('recorded exit 0', result.stderr)
+        self.assertFalse([r for r in self.records() if r.get('exit_code') == 0])
+
+    def test_an_evidence_run_under_a_temporary_home_is_not_started(self):
+        # A passing pre-merge summary was written under a temporary HOME; the merge check never saw it.
+        del self.env['SUITE_GATE_STATE_DIR']
+        self.touch('src/app.py')
+        result = self.gate('affected', '--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f"records of this run go to {self.tmp / 'xdg-state/suite-gate'}", result.stderr)
+        self.assertIn('SUITE_GATE_STATE_DIR=', result.stderr)
+        self.assertEqual(self.ran(), [])
+        printed = next(line.strip() for line in result.stderr.splitlines() if 'SUITE_GATE_STATE_DIR=' in line)
+        pasted = subprocess.run(['bash', '-c', printed], cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=60)  # the printed line runs as it is
+        self.assertEqual(pasted.returncode, 0, pasted.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+        self.log.unlink()
+        warned = self.gate('affected')  # not evidence: it runs and says where the record went
+        self.assertEqual(warned.returncode, 0, warned.stderr)
+        self.assertIn('records of this run go to', warned.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+
+
 class PostMergeTests(AffectedCase):
 
     def post_merge(self, *args):
@@ -766,6 +846,16 @@ class PostMergeTests(AffectedCase):
             self.touch(name)
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'batch')
+
+    def test_the_summary_says_how_many_tests_its_groups_skipped(self):
+        self.registry['affected']['commands']['.'] = 'echo "== 2 passed, 1 skipped in 0.10s ==" # {tests}'
+        self.write_registry()
+        self.merge('src/app.py')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('passed with 1 test(s) skipped', result.stderr)
+        self.assertEqual([g['skipped'] for g in self.summary()['groups']], [1])
+        self.assertIn('PASS (1 skipped)', self.gate('status').stdout)
 
     def checkouts_left(self):
         """Temporary checkout directories and extra worktree entries still present."""
