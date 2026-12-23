@@ -38,7 +38,7 @@ import { listControllers } from './helper.ts';
 import { runningIn, sessionOf, waitToAppear, type Wanted } from './appear.ts';
 import { launchAgent, listAgents } from './hcom.ts';
 import {
-	chooseWorkspace,
+	autoWorkspace,
 	createWorkspace,
 	moveTab,
 	paneTab,
@@ -518,12 +518,12 @@ function resolveFolder(asked: string): { folder: string } | Stop {
 }
 
 /** The workspace a launch opens in, as the form chose it: the existing one `lookFirst` found
- *  `listed`, the project's (`chooseWorkspace`), or a new one with its first tab in the folder.
+ *  `listed`, the project's (`autoWorkspace`), or a new one with its first tab in the folder.
  *  Never another. */
 async function placeIn(config: BoardConfig, pick: WorkspacePick, listed: WorkspaceChoice | null, scope: string, folder: string): Promise<WorkspaceChoice> {
 	if (listed) return listed;
 	if (pick.kind === 'new') return createWorkspace(config, folder, pick.label);
-	return chooseWorkspace(config, scope);
+	return autoWorkspace(config, scope);
 }
 
 /** A chosen existing workspace is looked for first: one Herdr no longer lists stops the launch

@@ -1,0 +1,98 @@
+[
+	{
+		"name": "STUDY holds more of the project's panes than the workspace named after it",
+		"project": "LoopAgentTeams",
+		"workspaces": [["w1", 1, "STUDY"], ["w2", 2, "loopagentteams"]],
+		"panes": [["w1", "LoopAgentTeams"], ["w1", "LoopAgentTeams"], ["w1", "LoopAgentTeams"], ["w2", "LoopAgentTeams"]],
+		"expected": "w2"
+	},
+	{
+		"name": "of two workspaces with the project's name the lowest number",
+		"project": "Kiosk",
+		"workspaces": [["w5", 5, "kiosk"], ["w3", 3, "KIOSK"]],
+		"panes": [],
+		"expected": "w3"
+	},
+	{
+		"name": "the user's mapping by name, to a label, comes before the name",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "Kiosk"], ["w2", 2, "Shop"]],
+		"panes": [],
+		"mapping": { "kiosk": "shop" },
+		"expected": "w2"
+	},
+	{
+		"name": "the user's mapping by folder path, to an id, comes before a mapping by name",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "Kiosk"], ["w2", 2, "Shop"], ["w3", 3, "Other"]],
+		"panes": [],
+		"mapping": { "$PROJECT/": "w3", "Kiosk": "w2" },
+		"expected": "w3"
+	},
+	{
+		"name": "a mapping to a workspace that does not exist is passed over",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "STUDY"], ["w2", 2, "Kiosk"]],
+		"panes": [],
+		"mapping": { "Kiosk": "gone" },
+		"expected": "w2"
+	},
+	{
+		"name": "a mapping file that cannot be read is passed over",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "STUDY"], ["w2", 2, "Kiosk"]],
+		"panes": [],
+		"mappingText": "{ not json",
+		"expected": "w2"
+	},
+	{
+		"name": "the workspace with the most of the project's panes, at least half of its own",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "a"], ["w2", 2, "b"]],
+		"panes": [["w1", "Kiosk"], ["w1", "Kiosk"], ["w1", "other"], ["w1", "other"], ["w2", "Kiosk"], ["w2", "Kiosk"], ["w2", "Kiosk"]],
+		"expected": "w2"
+	},
+	{
+		"name": "on a tie the lowest number",
+		"project": "Kiosk",
+		"workspaces": [["w9", 9, "a"], ["w4", 4, "b"]],
+		"panes": [["w9", "Kiosk"], ["w9", "Kiosk"], ["w4", "Kiosk"], ["w4", "Kiosk"]],
+		"expected": "w4"
+	},
+	{
+		"name": "less than half, or one pane alone, makes a new workspace",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "STUDY"], ["w2", 2, "one"]],
+		"panes": [["w1", "Kiosk"], ["w1", "Kiosk"], ["w1", "other"], ["w1", "other"], ["w1", "other"], ["w2", "Kiosk"]],
+		"expected": "new"
+	},
+	{
+		"name": "panes count by their Git project: subfolders and worktrees are in it, a folder beside it is not",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "a"], ["w2", 2, "b"]],
+		"panes": [["w1", "Kiosk-side"], ["w1", "Kiosk-side"], ["w1", "Kiosk-side"], ["w2", "Kiosk/sub"], ["w2", "worktree"]],
+		"expected": "w2"
+	},
+	{
+		"name": "the folder of the program in front counts, not the pane's own",
+		"project": "Kiosk",
+		"workspaces": [["w1", 1, "a"], ["w2", 2, "b"]],
+		"panes": [["w1", "Kiosk", "other"], ["w1", "Kiosk", "other"], ["w2", "other", "Kiosk"], ["w2", "other", "Kiosk"]],
+		"expected": "w2"
+	},
+	{
+		"name": "a worktree is its main project",
+		"project": "Kiosk",
+		"from": "worktree",
+		"workspaces": [["w1", 1, "worktree"], ["w2", 2, "Kiosk"]],
+		"panes": [],
+		"expected": "w2"
+	},
+	{
+		"name": "a folder outside Git is a project of its own, without its subfolders",
+		"project": "plain",
+		"workspaces": [["w1", 1, "a"], ["w2", 2, "b"]],
+		"panes": [["w1", "plain"], ["w2", "plain/sub"], ["w2", "plain/sub"]],
+		"expected": "new"
+	}
+]

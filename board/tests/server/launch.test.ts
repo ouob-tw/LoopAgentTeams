@@ -332,6 +332,17 @@ test('of several matching workspaces the one with the most panes in the project 
 	expect((await launch({ folder: repo })).body.entry?.herdrWorkspace).toBe('w5');
 });
 
+test('自動 takes the workspace named after the project over one holding more of its panes (#1050)', async () => {
+	const repo = folder('named', true);
+	rmSync(join(repo, '.git'), { recursive: true });
+	expect(Bun.spawnSync(['git', '-C', repo, 'init', '-q']).exitCode).toBe(0);
+	const study = { workspace_id: 'wS', cwd: repo };
+	herdrPlan({ panes: [study, study, study], workspaces: [['wS', 1, 'STUDY'], ['wOwn', 2, basename(repo)]] });
+
+	expect((await launch({ folder: repo })).body.entry).toMatchObject({ herdrWorkspace: 'wOwn', workspaceCreated: false });
+	expect(hcomCalls()[0].workspace).toBe('wOwn');
+});
+
 test('with no pane in the project a workspace named after the project is created without focus, and the tab opens there', async () => {
 	const repo = folder('fresh', true);
 	// A folder whose name only starts with the project's is not in it.
