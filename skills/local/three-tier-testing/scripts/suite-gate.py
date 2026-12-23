@@ -113,6 +113,22 @@ def state_dir():
     base = os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')
     return Path(base) / 'suite-gate'
 
+def state_elsewhere():
+    """(here, usual) when this run's records would land in a temporary folder because HOME or
+    XDG_STATE_HOME was changed for the tests; merge, install and deploy checks started from a
+    normal shell would not find them (retro B26). An explicit SUITE_GATE_STATE_DIR is a choice."""
+    if os.environ.get('SUITE_GATE_STATE_DIR'):
+        return None
+    import pwd
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return None
+    here, usual = state_dir().resolve(), (home / '.local/state/suite-gate').resolve()
+    moved = (not os.environ.get('XDG_STATE_HOME') and Path.home().resolve() != home.resolve()
+             or here.is_relative_to(Path(tempfile.gettempdir()).resolve()))
+    return (here, usual) if moved and here != usual else None
+
 def reaper_log():
     state = os.environ.get('XDG_STATE_HOME', '')
     base = Path(state) if state.startswith('/') else Path.home() / '.local/state'
@@ -1945,6 +1961,22 @@ def env_missing(groups):
 
 def is_env_error(group):
     return str(group.get('not_run') or '').startswith(ENV_ERROR)
+
+def missing_here(root, cwd):
+    """The first check the registry lists for this directory (remote_needs, remote_checks) that
+    fails in this shell, before a long group starts and ends on it (retro B26: cargo was not on
+    the PATH of a non-interactive shell)."""
+    rel = _dir_key(os.path.relpath(cwd, root))
+    for need in remote_needs(load_registry(Path(root)), rel):
+        try:
+            ok = subprocess.run(['bash', '-c', need['check']], cwd=cwd, capture_output=True,
+                                timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            return (f"the registry's check `{need['check']}` fails in this shell; a program it needs "
+                    'may be missing from this PATH, add its folder to PATH and run again')
+    return None
 
 def prepare_failed(what, reason):
     warn(f'not run: {ENV_ERROR}: preparing {what} failed ({reason}); this is not a test result')
@@ -4180,7 +4212,7 @@ class Gate:
             'profile_key': info and info['profile_key'], 'reaped': reaped, 'host': host,
             'mode': 'container' if environment else 'remote-host' if host else 'local',
             'envversion': environment and environment['envversion'],
-            'reused_from': None, 'record_id': self.me['id']}
+            'reused_from': None, 'record_id': self.me['id'], 'skipped': scan.skipped}
         if rerun is not None:
             record.update(rerun=rerun, flaky=flaky or [], rerun_only=bool(flaky))
         if timed_out:
@@ -4240,6 +4272,10 @@ class Gate:
             warn(f'{env_error_text(error)}: the tests did not run to a result; this is not a '
                  f'test failure, and the run does not pass (exit {code}). Install what is '
                  'missing (or fix the command) and run it again')
+        if scan.skipped and not code:
+            warn(f'{scan.skipped} test(s) were skipped: this pass does not cover them. If a criterion '
+                 'depends on one, give it what it needs (often a TEST_* variable or local data) and run '
+                 'again, or report that criterion as UNPROVEN')
         warn(f"recorded exit {code} in {duration}s"
              + (f" for fingerprint {info['fingerprint'][:12]}" if info else '')
              + (f' (ran on {host})' if host else '')
@@ -4295,6 +4331,17 @@ def sweep_failure_files(directory, now=None):
                 path.unlink()
         except OSError:
             pass
+
+def quiet_seconds(holder):
+    """How long a running suite has printed nothing, from its live output file; None when that
+    cannot be told (no file, or the file is full). A process that exists and uses CPU can still
+    be stuck: a worker spun for 2 h 45 min while the wait was renewed twice (retro B30)."""
+    try:
+        files = [f.stat() for f in (state_dir() / FAILURE_DIR).glob(f"live-{holder.get('pid')}-*.log")]
+    except OSError:
+        return None
+    live = [f for f in files if f.st_size < FAILURE_SPOOL_BYTES]
+    return round(max(0.0, time.time() - max(f.st_mtime for f in live)), 1) if live else None
 
 def spool_open():
     directory = state_dir() / FAILURE_DIR
@@ -4590,6 +4637,7 @@ BUN_HEADER = re.compile(r'(\S+\.[cm]?[jt]sx?):')
 BUN_FAIL = re.compile(r'\(fail\) (.+?)(?: \[([\d.]+)(m?s)\])?')
 BUN_PASS = re.compile(r'\(pass\) .+?(?: \[([\d.]+)(m?s)\])?')  # a very fast test has no time
 BUN_COUNT = re.compile(r' (\d+) (pass|fail|errors?)')
+BUN_SKIP = re.compile(r' (\d+) (?:skip|todo)')
 BUN_FAILED_LIST = re.compile(r'\d+ tests? failed:')  # the closing list of failures
 BUN_DONE = re.compile(r'Ran \d+ tests? across \d+ files?\. \[.*\]')
 BUN_START = re.compile(r'bun test v\S+.*')
@@ -4615,6 +4663,7 @@ class TestScan:
         self.bun_list = {}  # in bun's closing list of the failures already shown
         self.ut_ran = {}
         self.failures = []
+        self.skipped = 0  # tests the runners' own summaries report as not run
         self.overflow = False
         self.summaries = dict.fromkeys(('bun test', 'unittest', 'pytest'), 0)
         self.counted = dict.fromkeys(('bun test', 'unittest', 'pytest'), 0)
@@ -4697,6 +4746,7 @@ class TestScan:
                 self.summaries['unittest'] += 1
                 counts = dict(part.strip().rsplit('=', 1) for part in (m[1] or '').split(',')
                               if '=' in part)
+                self.skipped += int(counts.get('skipped', 0)) if counts.get('skipped', '0').isdigit() else 0
                 self.counted['unittest'] += sum(
                     int(counts.get(k, 0)) for k in ('failures', 'errors', 'unexpected successes'))
                 return
@@ -4735,6 +4785,8 @@ class TestScan:
                 self.counted['bun test'] += int(m[1])
             elif m[2] != 'pass' and int(m[1]):
                 self._problem('bun test reported an error outside the tests')
+        elif m := BUN_SKIP.fullmatch(line):
+            self.skipped += int(m[1])
         elif BUN_DONE.fullmatch(line):
             self.summaries['bun test'] += 1
             self.bun_file[key] = None
@@ -4773,6 +4825,8 @@ class TestScan:
                 count, word = part.split()
                 if word in ('failed', 'error', 'errors'):
                     self.counted['pytest'] += int(count)
+                elif word == 'skipped':
+                    self.skipped += int(count)
 
 
 DURATIONS_0 = re.compile(r'(?<!\S)--durations(?:=|\s+)0(?!\S)')
@@ -5756,7 +5810,9 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
         warn(f'{purpose} summary: the content changed during the run, so it counts as failed; '
              'run it again on unchanged content')
     reused = sum(1 for r in results if r.get('reused'))
-    verdict = ('passed' if passed else 'interrupted (not a test failure)' if interrupted
+    skipped = sum(r.get('skipped') or 0 for r in results)
+    verdict = ((f'passed with {skipped} test(s) skipped' if skipped else 'passed') if passed
+               else 'interrupted (not a test failure)' if interrupted
                else f'not passed: {ENV_ERROR}, not a test failure' + (
                    f" (missing program {', '.join(env_missing(results))})"
                    if env_missing(results) else '')
@@ -5879,7 +5935,7 @@ def cmd_affected(base, purpose=None):
 
     def full_suites(checkout, suites, prepare, results, run_id):
         def unprepared(cwd, directory):
-            reason = prepare(cwd) if prepare else None
+            reason = (prepare(cwd) if prepare else None) or missing_here(checkout, cwd)
             return prepare_failed(directory, reason) if reason else None
 
         plans = ((s, {'purpose': purpose, 'run_id': run_id}) for s in suites)
@@ -5962,6 +6018,7 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
         'exit_code': code, 'fingerprint': (gate.me['fingerprint'] if gate
                         else earlier.get('fingerprint') if earlier else None),
         'flaky': bool(ran and ran.get('flaky')),
+        'skipped': (ran or {}).get('skipped') or 0,
         'rerun_only': ({'fingerprint': ran.get('fingerprint'), 'failed_first': failed_first(ran)}
                        if ran and failed_first(ran) else None),
         **({'environment_fault': record['environment_fault']}
@@ -6072,7 +6129,7 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
     checks = due_checks(amap, extra['changed_files'])
 
     def unprepared(cwd, what):
-        reason = prepare(cwd) if prepare else None
+        reason = (prepare(cwd) if prepare else None) or missing_here(root, cwd)
         return prepare_failed(what, reason) if reason else None
 
     if fallback:
@@ -6534,7 +6591,8 @@ def cmd_status(as_json, fp_prefix, limit):
         def shown(holder):
             cpu, mem, source = reservation_of(holder, config)
             return dict(holder, usage=holder_usage(holder), unused=unused_reservation(
-                holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source})
+                holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source},
+                quiet_s=quiet_seconds(holder))
         gaps = [dict(g, reason=gap_reason(g, config), hint=GAP_HINT)
                 for g in live_gaps(state, config).values()]
         return (copy.deepcopy(state), host, [shown(h) for h in state['slots']],
@@ -6596,7 +6654,8 @@ def cmd_status(as_json, fp_prefix, limit):
         cores, mem = h['usage']['cpu_cores'], h['usage']['mem_bytes']
         usage = (f"cpu {'-' if cores is None else f'{cores:.1f} cores'}, "
                  f"mem {'-' if mem is None else fmt_bytes(mem)}")
-        print(f"  {h['agent']}  {fmt_seconds(now - h['since'])}  {fmt_reservation(h)}  "
+        quiet = ('' if h['quiet_s'] is None else f"  last output {fmt_seconds(h['quiet_s'])} ago")
+        print(f"  {h['agent']}  {fmt_seconds(now - h['since'])}{quiet}  {fmt_reservation(h)}  "
               f"{usage}  fp {(h.get('fingerprint') or '-')[:12]}  {h['cwd']}  "
               f"{h['command']}{note}")
     if not running:
@@ -6664,6 +6723,8 @@ def cmd_status(as_json, fp_prefix, limit):
         files = r.get('reused_failed_first') if r.get('kind') == 'reuse' else failed_first(r)
         if files:
             result += ' ' + rerun_only_text(files)
+        if r.get('skipped'):
+            result += f" ({r['skipped']} skipped)"
         if r.get('timed_out'):
             result += f" TIMED OUT after {fmt_seconds(r['timed_out'].get('limit_s') or 0)}"
             if r['timed_out'].get('reason'):
@@ -6748,6 +6809,8 @@ def print_affected_summary(r):
             outcome = 'PASS' if g.get('exit_code') == 0 else f"FAIL exit {g.get('exit_code')}"
         if g.get('environment_fault'):
             outcome = f'環境故障，已改本機跑：{outcome}'
+        if g.get('skipped'):
+            outcome += f" ({g['skipped']} skipped)"
         if rerun := g.get('rerun_only'):
             outcome += f" {rerun_only_text(rerun['failed_first'])}  fp {(rerun['fingerprint'] or '-')[:12]}"
         if g.get('rerun_blocked'):
@@ -7869,6 +7932,15 @@ def main(argv=None):
         config.add_argument('--codex-home', metavar='DIR')
         config.add_argument('--preview', action='store_true')
     args = parser.parse_args(argv)
+    if args.action in ('run', 'affected') and (moved := state_elsewhere()):
+        warn(f'the records of this run go to {moved[0]}, but merge, install and deploy checks read '
+             f'{moved[1]}: HOME or XDG_STATE_HOME points at a temporary folder. Run the gate in the '
+             'normal environment and set the temporary home inside the test command, or keep the '
+             f'records in the usual place:\n  SUITE_GATE_STATE_DIR={shlex.quote(str(moved[1]))} '
+             + shlex.join(['suite-gate.py', *sys.argv[1:]]))
+        if args.purpose:
+            warn(f'not started: a --purpose {args.purpose} run is evidence, and nothing would find it there')
+            return 2
     if args.action == 'run' and args.registered is not None:
         if command:
             parser.error('run --registered takes no command after --')
