@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import tempfile
 
-SCRIPT = Path(__file__).with_name('lat-agent-restore').resolve()
+# Not resolved: run through a release's `current` link, the unit and link must stay on it.
+SCRIPT = Path(os.path.abspath(__file__)).with_name('lat-agent-restore')
 UNIT = 'lat-agent-restore.service'
 MARKER = '# Managed by LoopAgentTeams scripts/install-agent-restore.py'
 # Exactly the strings the old installer (same checkout) wrote; nothing else is touched.
@@ -122,7 +123,7 @@ def install(args, run=subprocess.run):
     if not uv:
         raise ValueError('uv not found on PATH; pass --uv')
     if link.exists() or link.is_symlink():
-        if not link.is_symlink() or link.resolve() != SCRIPT:
+        if not link.is_symlink() or link.resolve() != SCRIPT.resolve():
             raise ValueError(f'{link} already exists and belongs to another installation')
     original_unit = unit.read_bytes() if unit.exists() else None
     if original_unit is not None and MARKER.encode() not in original_unit:

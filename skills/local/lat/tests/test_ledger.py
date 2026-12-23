@@ -38,8 +38,8 @@ fi
         self.issue.write_text('{"body":"- [ ] test","state":"OPEN"}')
         self.cli('session', 'activate')
         self.path = self.root / '.lat/v2/ledgers/sid-r1.json'
-        self.log = self.path.with_suffix('.jsonl')
-        self.tip = self.path.with_suffix('.tip')
+        self.log = self.path.with_suffix('.delta')
+        self.tip = self.path.with_suffix('.delta-tip')
         self.report = self.root / 'report'
         self.report.write_text('result')
 
@@ -276,7 +276,7 @@ exit 2
         self.run_ledger('show')
         self.assertEqual(self.tip.read_bytes(), tip)
         self.assertEqual(len(self.doc()['items']), 1)
-        self.assertFalse(self.path.with_suffix('.recovery').exists())
+        self.assertFalse(self.path.with_suffix('.delta-recovery').exists())
 
     def complete(self):
         self.add()

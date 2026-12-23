@@ -2625,10 +2625,18 @@ class RemoteHost:
             '--pathspec-file-nul || exit 1; fi\n'
             + ('g ls-files -z --others --exclude-standard | xargs -0 -r rm -f -- || exit 1\n'
                't() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }\n'
-               '{ [ -d .git ] || t init -q; } && rm -f .git/index || exit 1\n'
+               # Nothing an earlier run left in .git (locks, branches, remotes) stays; its
+               # objects do, to save writing them again.
+               'if [ -d .git ]; then find .git -mindepth 1 -maxdepth 1 ! -name objects '
+               '-exec rm -rf {} + || exit 1; fi\n'
+               't init -q || exit 1\n'
                'if [ -s "$C/present.list" ]; then t add -f --pathspec-from-file="$C/present.list" '
                '--pathspec-file-nul || exit 1; fi\n'
                't add -A . || exit 1\n'
+               # Tests that read the checked-out version need a HEAD: one parentless commit
+               # of what was sent, replaced on every send.
+               'h=$(t write-tree) && h=$(t -c user.name=suite-gate -c user.email=suite-gate@localhost '
+               'commit-tree -m "suite-gate: sent content" "$h") && t update-ref HEAD "$h" || exit 1\n'
                if clean else '')
             + 'g add -A . && g write-tree'
             + (' && g ls-files --stage -z' if entries else '') + '\n', timeout=self.connect + 300)
@@ -7420,14 +7428,25 @@ def cmd_estimate(commit):
 
     def usual(holder):
         times = _last_durations(records, lambda r: r.get('command') == holder.get('command'))
-        return times[-1] if times else 0
+        return times[-1] if times else None
 
-    queue = (max((max(0, usual(h) - (time.time() - h.get('since', time.time()))) for h in running),
-                 default=0) + sum(usual(h) for h in waiting))
-    print(f'queued now: {len(running)} running, {len(waiting)} waiting, about {fmt_seconds(queue)}')
+    held = [(h, usual(h)) for h in running]
+    queued = [usual(h) for h in waiting]
+    queue_unknown = any(t is None for _, t in held) or None in queued
+    queue = (max((max(0, t - (time.time() - h.get('since', time.time()))) for h, t in held
+                  if t is not None), default=0) + sum(t or 0 for t in queued))
+    counts = f'queued now: {len(running)} running, {len(waiting)} waiting'
+    if queue_unknown:
+        print(f'{counts}, their time cannot be estimated (no passing record)')
+    else:
+        print(f'{counts}, about {fmt_seconds(queue)}')
+    if (unknown or queue_unknown) and not total + queue:
+        print('expected wait: cannot be estimated, no passing record of the earlier times')
+        return 0
     done = datetime.fromtimestamp(time.time() + total + queue, ZoneInfo('Asia/Taipei'))
     print(f'expected wait: up to {fmt_seconds(total + queue)}, ready about {done:%H:%M} Asia/Taipei'
-          + (f' (plus {unknown} suite(s) with unknown time)' if unknown else ''))
+          + (f' (plus {unknown} suite(s) with unknown time)' if unknown else '')
+          + (' (plus queued runs with unknown time)' if queue_unknown else ''))
     return 0
 
 def pushed_commits(root, lines):
@@ -8105,7 +8124,8 @@ def systemd_word(word):
 
 def unit_texts(root, uv, nightly=False):
     command = ' '.join(systemd_word(w) for w in [uv, 'run', '--no-project', 'python',
-                                                  str(SCRIPT), 'background', '--repo', str(root)])
+                                                  os.path.abspath(__file__), 'background',
+                                                  '--repo', str(root)])
     path = os.environ.get('PATH', '').replace('%', '%%').replace('\\', '\\\\') \
         .replace('"', '\\"')
     head = (UNIT_CREATED + '# Added by suite-gate.py install-background.\n[Unit]\n'

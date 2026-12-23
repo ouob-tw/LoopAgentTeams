@@ -74,12 +74,9 @@
   "integration_branch": "dev",
   "release_flow": {"integration": "dev", "preview": "preview", "production": "main"},
   "time_limit_minutes": { "board": 70 },
-  "local_only": {
-    "paths": ["board/local-tests/browser/attachment-pdf.test.ts"]
-  },
   "full_suites": [
     {"cwd": "board", "command": "bun run test:all", "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"]},
-    {"cwd": "board/local-tests/browser", "command": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 ./local-tests/browser/attachment-pdf.test.ts", "local_only": true, "depends_on": ["board/package.json", "board/bun.lock", "board/src/**", "board/tests/browser.ts", "board/tests/harness.ts", "board/tests/fake-inject.mjs"]},
+    {"cwd": "board/local-tests/browser", "command": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 ./local-tests/browser/attachment-pdf.test.ts", "container": false, "depends_on": ["board/package.json", "board/bun.lock", "board/src/**", "board/tests/browser.ts", "board/tests/harness.ts", "board/tests/fake-inject.mjs"]},
     {"cwd": "skills/local/host-guard", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/vm/scripts/vm.py", "skills/local/lat/scripts/**", "skills/local/hcom-spawn/scripts/block-broadcast.py"]},
     {"cwd": "skills/local/ui-choice-demo", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/closed-when-done", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},

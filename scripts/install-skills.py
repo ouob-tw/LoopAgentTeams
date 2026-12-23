@@ -206,5 +206,32 @@ def main(argv=None):
         return 1
 
 
+def approved_commit_main(argv=None):
+    """main(), but when `lat.py preauth do` bound the install to a commit (LAT_RELEASE_COMMIT):
+    from a clean worktree of it, then report it in LAT_RELEASE_PROOF."""
+    global ROOT
+    commit = os.environ.get('LAT_RELEASE_COMMIT')
+    if not commit:
+        return main(argv)
+    checkout = ROOT
+    with tempfile.TemporaryDirectory(prefix='lat-skills-tree-') as folder:
+        tree = Path(folder) / 'tree'
+        added = subprocess.run(['git', 'worktree', 'add', '--detach', str(tree), commit],
+                               cwd=checkout, capture_output=True, text=True)
+        if added.returncode:
+            print(f'install-skills: cannot check out {commit}: {added.stderr.strip()}', file=sys.stderr)
+            return 1
+        try:
+            ROOT = tree
+            code = main(argv)
+        finally:
+            ROOT = checkout
+            subprocess.run(['git', 'worktree', 'remove', '--force', str(tree)], cwd=checkout,
+                           capture_output=True)
+    if code == 0 and os.environ.get('LAT_RELEASE_PROOF'):
+        Path(os.environ['LAT_RELEASE_PROOF']).write_text(commit + '\n')
+    return code
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(approved_commit_main())

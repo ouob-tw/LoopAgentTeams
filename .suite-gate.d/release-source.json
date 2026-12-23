@@ -1,0 +1,5 @@
+{"map": [
+  {"paths": ["scripts/release.py", "scripts/tests/test_release.py", "scripts/install-skills.py",
+             "board/scripts/deploy.sh", "skills/local/lat/scripts/lat_preauth.py"],
+   "tests": ["scripts/tests/test_release.py"]}
+]}

@@ -71,6 +71,7 @@ async function deploy(env: Record<string, string> = {}) {
 			LAT_DEPLOY_UNIT: 'lat-board-deploy-test',
 			PORT: String(server.port),
 			LAT_DEPLOY_WAIT: '2',
+			LAT_DEPLOY_INSTALL: 'mkdir node_modules',
 			LAT_DEPLOY_BUILD: 'test -d node_modules && mkdir -p "$LAT_BOARD_BUILD_DIR" && cp source.txt "$LAT_BOARD_BUILD_DIR/index.js"',
 			LAT_DEPLOY_RESTART: `echo restarted >> ${log}`,
 			...env
@@ -283,4 +284,39 @@ test('a number of days to keep source maps that is not a whole number stops befo
 	expect(readFileSync(join(board, 'build/index.js'), 'utf8')).toBe('old');
 	expect(restarts()).toBe(0);
 	expect(worktrees()).toBe(1);
+});
+
+test('a deploy reports the commit it built to the caller that asked', async () => {
+	fresh();
+	const proof = join(dir, 'proof');
+	rmSync(proof, { force: true });
+	expect((await deploy({ LAT_RELEASE_PROOF: proof })).status).toBe(0);
+	expect(readFileSync(proof, 'utf8').trim()).toBe(git('rev-parse', 'HEAD').trim());
+});
+
+// The real install: a `file:` package, so nothing is fetched.
+test('the build has the lockfile versions, not what the main checkout installed', async () => {
+	fresh();
+	mkdirSync(join(board, 'vendor/pkg'), { recursive: true });
+	writeFileSync(join(board, 'vendor/pkg/package.json'), '{"name":"pkg","version":"1.0.0"}');
+	writeFileSync(join(board, 'package.json'), '{"name":"b","dependencies":{"pkg":"file:./vendor/pkg"}}');
+	const lock = spawnSync('bun', ['install'], { cwd: board, encoding: 'utf8' });
+	expect(lock.status).toBe(0);
+	git('add', 'board/vendor', 'board/package.json', 'board/bun.lock');
+	git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'packages');
+	// The main checkout now has another version installed.
+	rmSync(join(board, 'node_modules'), { recursive: true, force: true });
+	mkdirSync(join(board, 'node_modules/pkg'), { recursive: true });
+	writeFileSync(join(board, 'node_modules/pkg/package.json'), '{"name":"pkg","version":"9.0.0"}');
+	const build = 'mkdir -p "$LAT_BOARD_BUILD_DIR" && cp node_modules/pkg/package.json "$LAT_BOARD_BUILD_DIR/index.js"';
+	const real = { LAT_DEPLOY_INSTALL: 'bun install --frozen-lockfile', LAT_DEPLOY_BUILD: build };
+	const preview = join(dir, 'preview-build');
+	const only = await deploy({ ...real, LAT_DEPLOY_BUILD_ONLY: preview });
+	expect(only.status).toBe(0);
+	expect(readFileSync(join(preview, 'index.js'), 'utf8')).toContain('1.0.0');
+	expect(readFileSync(join(preview, 'release-commit'), 'utf8').trim()).toBe(git('rev-parse', 'HEAD').trim());
+	expect(readFileSync(join(board, 'build/index.js'), 'utf8')).toBe('old');
+	expect(restarts()).toBe(0);
+	expect((await deploy(real)).status).toBe(0);
+	expect(readFileSync(join(board, 'build/index.js'), 'utf8')).toContain('1.0.0');
 });

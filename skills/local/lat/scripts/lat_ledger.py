@@ -875,6 +875,8 @@ def command(args):
             raise ValueError('Nothing to confirm')
         if args.action == 'check':
             return check(doc)
+        if args.action == 'downgrade':
+            return _journal.downgrade(path, tip)
         if args.action == 'add':
             add(doc, args)
         elif args.action == 'leave-tiny':
@@ -912,6 +914,8 @@ def register(groups):
         new.add_argument('--' + key)
     actions.add_parser('show')
     actions.add_parser('check')
+    actions.add_parser('downgrade', help='Rewrite the history for LAT tools that only read whole-document '
+                                         'lines. The next write by this version converts it again')
     confirm = actions.add_parser('confirm', help='Reconfirm the displayed surviving state of a row')
     confirm.add_argument('row', type=int)
     confirm.add_argument('--reason', required=True)

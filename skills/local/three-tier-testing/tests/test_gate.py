@@ -1285,6 +1285,8 @@ class ReleasePushTests(PrePushCase):
         self.change()
         first = self.gate('estimate')
         self.assertIn('no passing record', first.stdout)
+        self.assertIn('cannot be estimated', first.stdout)
+        self.assertNotIn('up to 0s', first.stdout)
         self.passes()
         done = self.gate('estimate')
         self.assertIn('already passed', done.stdout)
@@ -2142,6 +2144,22 @@ else:
         result = self.gate('run', '--', 'uv run --no-sync --extra dev python -c pass')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.records()[-1]['host'], host.name)
+
+    def test_the_copy_there_has_one_commit_of_what_was_sent(self):
+        self.add_host('s3')
+        self.brake_here()
+        suite = ('git show HEAD:new.txt && test -z "$(git status --porcelain)" '
+                 '&& test "$(git rev-list --count HEAD)" = 1 '
+                 '&& test -z "$(git remote)" && test "$(git for-each-ref | wc -l)" = 1 '
+                 # What a run leaves behind must not reach the next one.
+                 '&& git remote add origin /nowhere && git branch left && touch .git/HEAD.lock')
+        for text in ('first', 'second'):
+            with self.subTest(text=text):
+                (self.repo / 'new.txt').write_text(f'{text}\n')
+                result = self.gate('run', '--', suite)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(text, result.stdout)
+                self.assertEqual(self.records()[-1]['host'], 's3')
 
     def test_a_pass_there_is_reused_here_and_status_shows_the_run_there(self):
         self.add_host('s3')
