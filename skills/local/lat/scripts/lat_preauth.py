@@ -465,16 +465,22 @@ def describe(key, value, name, source, path):
     return f'{key}={json.dumps(value, ensure_ascii=False)} from {origin(name, source)} [{path}]'
 
 
+def linked_checkout_problems(top):
+    """A release replaces the board and records beside this checkout, so only the main one."""
+    common = git(top, 'rev-parse', '--git-common-dir')
+    if common and (top / common).resolve().parent == top.resolve():
+        return []
+    return [('condition', f'{top} is not the main checkout',
+             'run the check and the action from the main checkout')]
+
+
 def main_checkout_problems(top, branch, redeploy=False):
     """Deploy and install run only in the main checkout at the integration branch's tip.
     Each problem is a (kind, reason) pair; the kinds are REASON_KINDS."""
     if top is None:
         return [('error', 'not in a Git repository')]
     reasons = []
-    common = git(top, 'rev-parse', '--git-common-dir')
-    if not common or (top / common).resolve().parent != top.resolve():
-        reasons.append(('condition', f'{top} is not the main checkout',
-                        'run the check and the action from the main checkout'))
+    reasons += linked_checkout_problems(top)
     if not branch:
         return reasons + [('condition', 'integration branch unknown (the round ledger names '
                                         'none and no layer sets integration_branch)')]
@@ -1380,14 +1386,21 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             problems = source_problems(top, action, version, released, flow['production'],
                                        deploy_target(effective))
             rollback_source = any(problem[0] == 'rollback' for problem in problems)
-            ask_each(problems)
+            ask_each(linked_checkout_problems(top) + problems)
             result['basis'].append(f'release source is the remote `{flow["production"]}` '
                                    '(release_flow.production_source)')
             if action == 'deploy-prod':
                 ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
                 # The same release installs the skills.
                 install = action_settings(layers, 'install-host').get('allow')
-                if install and install[0] is False:
+                try:
+                    skills = gate.skill_folders(top, version)
+                except (OSError, RuntimeError, ValueError) as error:
+                    ask('error', f'cannot list the skills of {version[:12]}: {error}')
+                    skills = {}
+                if skills and install is None:
+                    ask('unset', 'no layer sets actions.install-host.allow')
+                elif skills and install[0] is False:
                     ask('allow-false', 'actions.install-host.allow=false from '
                                        f'{origin(install[1], install[2])}')
     elif action == 'deploy-preview':
@@ -2681,11 +2694,11 @@ def report_line(entry):
 
 
 DO_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
-def run_marked(command, marker, cwd=None):
+def run_marked(command, marker, cwd=None, extra=None):
     """Run the command with the `do` marker in its environment; its exit status, 127 when it
     cannot start."""
     try:
-        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)}),
+        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)}, **(extra or {})),
                               cwd=cwd).returncode
     except OSError as error:
         print(f'lat-preauth: could not run {command[0]}: {error}', file=sys.stderr)
@@ -2881,8 +2894,25 @@ def cmd_do(args):
     if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
         raise refusal  # Another controller may have switched branches while the check ran.
     # A merge runs where its branch was checked: --workspace, else the current folder.
-    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit, words=command),
-                        cwd=args.workspace if action == 'merge' else None)
+    with tempfile.TemporaryDirectory(prefix='lat-release-') as folder:
+        # With the source switch on the command is bound to the approved commit: it gets the
+        # commit, and succeeds only when the tool that built or installed it reports it back.
+        bound, proof = {}, Path(folder) / 'released'
+        if action in SOURCE_ACTIONS and release_source(repo_top(args.workspace)):
+            bound = dict(LAT_RELEASE_COMMIT=args.commit, LAT_RELEASE_PROOF=str(proof))
+            if action == 'deploy-prod':
+                bound['LAT_DEPLOY_COMMIT'] = args.commit
+        status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit,
+                                          words=command),
+                            cwd=args.workspace if action == 'merge' else None, extra=bound)
+        if bound and status == 0:
+            reported = proof.read_text().split() if proof.exists() else []
+            if not reported or set(reported) != {args.commit}:
+                print(f'lat-preauth: the command ended 0 but did not report {args.commit[:12]} as '
+                      f'built or installed (reported: {", ".join(reported) or "nothing"}), so it is '
+                      'recorded as failed. Release with scripts/release.py, board/scripts/deploy.sh '
+                      'or scripts/install-skills.py', file=sys.stderr)
+                status = 1
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []
     # Deployment history is the next check's safety input, independent of HCOM or round state.

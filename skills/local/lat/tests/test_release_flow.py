@@ -257,6 +257,34 @@ class ReleaseSource(ReleaseCase):
         self.assertIn('condition', self.deploy_check('deploy-prod', skipped)['reason_kinds'])
 
 
+    def test_do_binds_the_command_to_the_approved_commit_and_wants_it_back(self):
+        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 0\necho \'[{"name":"orch"}]\'\n')
+        (self.bin / 'hcom').chmod(0o755)
+        tip = self.switch(True)
+        self.release_main(tip)
+        self.commit('not released (#1)')
+        history = self.repo / '.lat/deploy-history.jsonl'
+        do = ('do', '--action', 'deploy-prod', '--commit', tip, '--')
+        unbound = self.run_tool(*do, 'sh', '-c', 'git rev-parse HEAD > built')
+        self.assertNotEqual(unbound.returncode, 0, unbound.stdout)
+        self.assertEqual(json.loads(history.read_text().splitlines()[-1])['result'], 'failed')
+        bound = self.run_tool(*do, 'sh', '-c', 'printf %s "$LAT_DEPLOY_COMMIT" > built; '
+                              'printf "%s\\n" "$LAT_RELEASE_COMMIT" > "$LAT_RELEASE_PROOF"')
+        self.assertEqual(bound.returncode, 0, bound.stderr)
+        self.assertEqual((self.repo / 'built').read_text(), tip)
+        self.assertEqual(json.loads(history.read_text().splitlines()[-1])['result'], 'succeeded')
+
+    def test_a_linked_worktree_may_not_release(self):
+        tip = self.switch(True)
+        self.release_main(tip)
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        for action in ('deploy-prod', 'install-host'):
+            with self.subTest(action):
+                verdict = self.check(action, '--commit', tip, '--workspace', str(linked), cwd=linked)
+                self.assertIn('is not the main checkout', ' '.join(verdict['reasons']))
+
+
 class HotfixQuestion(ReleaseCase):
     """The question the user reads: asked through the public `ask`, answered in chat."""
     run_cli, cli, answer = routing.Routing.run_cli, routing.Routing.cli, routing.Routing.answer

@@ -244,6 +244,58 @@ class ReleaseTests(unittest.TestCase):
         self.ran('publish')
         self.assertIn('description: two', self.installed().read_text())
 
+    def test_a_release_from_a_linked_worktree_is_refused(self):
+        self.version('one')
+        self.to_main()
+        linked = self.tmp / 'linked'
+        self.git('worktree', 'add', '-q', '--detach', str(linked))
+        result = subprocess.run([sys.executable, str(SCRIPT), 'publish'], cwd=linked, env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('main checkout', result.stderr)
+        self.assertFalse(self.releases.joinpath('current').exists())
+
+    def test_after_a_board_failure_the_rollback_target_is_the_last_full_release(self):
+        first = self.version('one')
+        self.to_main()
+        self.ran('publish')
+        second = self.version('two')
+        self.to_main()
+        self.ran('publish')
+        third = self.version('three')
+        self.to_main()
+        failed = self.release('publish', LAT_DEPLOY_BUILD='false')
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        self.assertIn(f'rollback target: {second}', self.ran('status'))
+
+    def test_a_kept_skill_is_named_and_an_edit_made_meanwhile_is_not_overwritten(self):
+        self.version('one')
+        self.to_main()
+        self.ran('publish')
+        self.installed().write_text('kept\n')
+        self.version('two')
+        self.to_main()
+        self.assertIn('except alpha (kept', self.ran('publish', '--keep-skill', 'alpha'))
+        self.assertIn('except alpha (kept', self.ran('status'))
+        self.ran('publish', '--replace-skill', 'alpha')
+        self.assertNotIn('except', self.ran('status'))
+        third = self.version('three')
+        self.to_main()
+        # The user edits while the host files are being installed, after the first comparison.
+        late = self.release('publish', LAT_RELEASE_INSTALL=f'echo late > {self.installed()}')
+        self.assertEqual(late.returncode, 1, late.stdout)
+        self.assertIn('alpha', late.stdout)
+        self.assertEqual(self.installed().read_text(), 'late\n')
+
+    def test_the_release_carries_only_the_commit_do_approved(self):
+        first = self.version('one')
+        self.to_main()
+        proof = self.tmp / 'proof'
+        refused = self.release('publish', LAT_RELEASE_COMMIT='0' * 40, LAT_RELEASE_PROOF=str(proof))
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertFalse(proof.exists())
+        self.ran('publish', LAT_RELEASE_COMMIT=first, LAT_RELEASE_PROOF=str(proof))
+        self.assertEqual(proof.read_text().split(), [first])
 
 if __name__ == '__main__':
     unittest.main()

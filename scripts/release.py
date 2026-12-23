@@ -25,6 +25,7 @@ Settings (environment):
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import importlib.util
 import json
 import os
@@ -75,8 +76,10 @@ def versions(top):
     """{part: the commit it runs, or what is known of it}."""
     folder = release_dir()
     skills = read(folder / 'skills-commit')
-    if attempt := read(folder / 'skills-attempt'):
-        skills = f'partly installed: was {skills or "unknown"}, installing {attempt}'
+    if attempts := read(folder / 'skills-attempt'):
+        skills = f'partly installed: was {skills or "unknown"}, installing {attempts.split()[-1]}'
+    elif skills and (kept := read(folder / 'skills-kept')):
+        skills = f'{skills}, except {kept} (kept as on the host)'
     return {'board': read(top / 'board/build/release-commit') or 'unknown (built before releases)',
             'skills': skills or 'unknown (not installed by a release)',
             'host': read(folder / 'current/COMMIT') or 'not released (the host runs the main checkout)'}
@@ -107,9 +110,14 @@ def production_commits(top):
 
 
 def rollback_target(top):
-    """The latest release older than what the board runs now, or None."""
+    """When the three parts run one commit, the latest release older than it; after a part
+    failed, the last release that succeeded as a whole. None when there is none."""
     done = production_commits(top)
+    folder = release_dir()
     now = read(top / 'board/build/release-commit') or (done[-1] if done else None)
+    others = {read(folder / 'current/COMMIT'), read(folder / 'skills-commit')} - {None}
+    if done and (others - {now} or read(folder / 'skills-attempt')):
+        return done[-1]
     return next((commit for commit in reversed(done) if now and commit != now
                  and lat_preauth.is_ancestor(top, commit, now)), None)
 
@@ -193,8 +201,8 @@ def edited_skills(top, commit):
     installer = installer_module()
     gate = installer.load_gate()
     folder = release_dir()
-    known = [commit, read(folder / 'skills-commit'), read(folder / 'skills-attempt'),
-             last_install_host(top)]
+    known = [commit, read(folder / 'skills-commit'),
+             *(read(folder / 'skills-attempt') or '').split(), last_install_host(top)]
     contents = {}  # skill: the contents a release or install put there
     for ref in dict.fromkeys(filter(None, known)):
         folders = gate.skill_folders(top, ref)
@@ -214,7 +222,15 @@ def edited_skills(top, commit):
     return edited
 
 
-def publish_skills(top, commit, released, keep):
+def unnamed_edits(top, commit, keep, replace):
+    """Raise for a changed skill that no flag decides."""
+    if unnamed := sorted(set(edited_skills(top, commit)) - set(keep) - set(replace)):
+        raise Failed('these installed skills differ from what the last release or install-host '
+                     f'put there: {", ".join(unnamed)}. Ask the user, then give --keep-skill NAME '
+                     'to leave one or --replace-skill NAME to overwrite it')
+
+
+def publish_skills(top, commit, released, keep, replace):
     """Install the commit's skills, but those in `keep`, with this checkout's installer. A commit
     released before is installed without asking for its suite records again."""
     installer = installer_module()
@@ -227,7 +243,10 @@ def publish_skills(top, commit, released, keep):
         names = sorted(set(folders) - set(keep))
         if keep:
             print(f'kept as they are on the host: {", ".join(sorted(keep))}')
-        (folder / 'skills-attempt').write_text(commit + '\n')
+        # Again, right before writing: the host files took a while.
+        unnamed_edits(top, commit, keep, replace)
+        with (folder / 'skills-attempt').open('a') as attempts:
+            attempts.write(commit + '\n')
         if not names:
             code = 0
         elif released:
@@ -238,6 +257,7 @@ def publish_skills(top, commit, released, keep):
     if code:
         raise Failed(f'the skill installer ended with status {code}')
     (folder / 'skills-commit').write_text(commit + '\n')
+    (folder / 'skills-kept').write_text(', '.join(sorted(keep)) + '\n')
     (folder / 'skills-attempt').unlink()
 
 
@@ -247,15 +267,25 @@ def publish_board(top, commit):
                  LAT_DEPLOY_BOARD_DIR=str(top / 'board')))
 
 
-def release(top, commit, parts, released, keep=()):
+def check_running(top, part, commit):
+    """Read back what the part runs before it is reported released."""
+    folder = release_dir()
+    path = {'host': folder / 'current/COMMIT', 'skills': folder / 'skills-commit',
+            'board': top / 'board/build/release-commit'}[part]
+    if read(path) != commit:
+        raise Failed(f'{path} does not read {commit[:12]} after the step')
+
+
+def release(top, commit, parts, released, keep=(), replace=()):
     """Publish the parts in order and stop at the first failure, saying what each runs."""
     steps = {'host': lambda: publish_host(top, commit),
-             'skills': lambda: publish_skills(top, commit, released, keep),
+             'skills': lambda: publish_skills(top, commit, released, keep, replace),
              'board': lambda: publish_board(top, commit)}
     for part in parts:
         sys.stdout.flush()
         try:
             steps[part]()
+            check_running(top, part, commit)
         except (Failed, OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
             print(f'release of {commit[:12]} failed at the {NAMES[part]}: {error}')
             report(top)
@@ -278,8 +308,15 @@ def main(argv=None):
                        ('--replace-skill', 'overwrite the host copy of a changed skill')):
         parser.add_argument(flag, action='append', default=[], metavar='NAME', help=what)
     args = parser.parse_args(argv)
+    # An agent shell often has no bun on PATH.
+    os.environ['PATH'] = f'{os.environ.get("PATH", "")}{os.pathsep}{Path.home() / ".bun/bin"}'
+    # Set by `lat.py preauth do`. Taken out, so only this script reports, after all parts.
+    approved = os.environ.pop('LAT_RELEASE_COMMIT', None)
+    proof = os.environ.pop('LAT_RELEASE_PROOF', None)
     try:
         top = Path(git(args.workspace, 'rev-parse', '--show-toplevel'))
+        if linked := lat_preauth.linked_checkout_problems(top):
+            raise Failed(f'{linked[0][1]}: {linked[0][2]}')
         source = lat_preauth.release_source(top)
         if args.action == 'status':
             report(top)
@@ -297,20 +334,32 @@ def main(argv=None):
             released = gate.remote_tip(top, remote, flow['production'])
         commit = git(top, 'rev-parse', '--verify', f'{args.commit or released}^{{commit}}')
         rollback = args.action == 'rollback'
+        if approved and commit != approved:
+            raise Failed(f'{commit[:12]} is not {approved[:12]}, the commit this run was approved for')
+
+        def report_commit(code):
+            if code == 0 and proof:
+                Path(proof).write_text(commit + '\n')
+            return code
         if not rollback and commit != released:
             raise Failed(f'{commit[:12]} is not the tip of the remote production branch')
         if not source:
-            return release(top, commit, ('board',), released=False)
+            return report_commit(release(top, commit, ('board',), released=False))
         if rollback and (not lat_preauth.is_ancestor(top, commit, released) or not any(
                 lat_preauth.same_commit(done, commit) for done in production_commits(top))):
             raise Failed(f'{commit[:12]} was not released from the production branch before')
-        if unnamed := sorted(set(edited_skills(top, commit)) - set(args.keep_skill)
-                             - set(args.replace_skill)):
-            raise Failed('nothing was changed: these installed skills differ from what the last '
-                         f'release or install-host put there: {", ".join(unnamed)}. Ask the user, '
-                         'then give --keep-skill NAME to leave one or --replace-skill NAME to '
-                         'overwrite it')
-        return release(top, commit, PARTS, released=rollback, keep=args.keep_skill)
+        release_dir().mkdir(parents=True, exist_ok=True)
+        with (release_dir() / '.lock').open('w') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Failed('another release is running') from None
+            try:
+                unnamed_edits(top, commit, args.keep_skill, args.replace_skill)
+            except Failed as error:
+                raise Failed(f'nothing was changed: {error}') from None
+            return report_commit(release(top, commit, PARTS, released=rollback,
+                                         keep=args.keep_skill, replace=args.replace_skill))
     except (Failed, OSError, RuntimeError, ValueError) as error:
         print(f'release: {error}', file=sys.stderr)
         return 1

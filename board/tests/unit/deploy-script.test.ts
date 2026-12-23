@@ -286,6 +286,14 @@ test('a number of days to keep source maps that is not a whole number stops befo
 	expect(worktrees()).toBe(1);
 });
 
+test('a deploy reports the commit it built to the caller that asked', async () => {
+	fresh();
+	const proof = join(dir, 'proof');
+	rmSync(proof, { force: true });
+	expect((await deploy({ LAT_RELEASE_PROOF: proof })).status).toBe(0);
+	expect(readFileSync(proof, 'utf8').trim()).toBe(git('rev-parse', 'HEAD').trim());
+});
+
 // The real install: a `file:` package, so nothing is fetched.
 test('the build has the lockfile versions, not what the main checkout installed', async () => {
 	fresh();

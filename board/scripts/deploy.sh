@@ -135,6 +135,8 @@ if sh -c "$restart" >&2 && wait_for_login; then
 	say "login page answers 200 on port $port"
 	[ -d "$board/build-prev" ] && trash "$board/build-prev"
 	say "deployed $sha"
+	# A release bound to a commit (lat.py preauth do) wants to hear what is now running.
+	[ -z "${LAT_RELEASE_PROOF:-}" ] || cat "$board/build/release-commit" >"$LAT_RELEASE_PROOF"
 	# The login page says the service is up; this says what the deployed HEAD makes of the real data.
 	(cd "$worktree/$prefix" && timeout "$wait_seconds" bun run --silent board inbox) >&2 || say "the inbox could not be read in full; run: bun run board inbox"
 	exit 0

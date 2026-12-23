@@ -450,6 +450,18 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
                       result.stderr)
         self.assertIn('add ~/.bun/bin to PATH', result.stderr)
 
+    def test_an_approved_commit_is_what_gets_installed_and_is_reported(self):
+        self.record()
+        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True).stdout.strip()
+        self.write('skills/matt/beta/SKILL.md', '---\nname: "beta"\ndescription: later\n---\n')
+        self.git('commit', '-qam', 'later')
+        proof = self.tmp / 'proof'
+        self.env.update(LAT_RELEASE_COMMIT=commit, LAT_RELEASE_PROOF=str(proof))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('description: x', (self.home / '.agents/skills/beta/SKILL.md').read_text())
+        self.assertEqual(proof.read_text().split(), [commit])
 
 if __name__ == '__main__':
     unittest.main()

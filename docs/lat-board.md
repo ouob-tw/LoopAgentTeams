@@ -1109,7 +1109,7 @@ Agent 用 `task-proposal` 技能提出的新自動化任務（任務提案），
 
 `.suite-gate.json` 的 `release_flow.production_source` 是正式版來源開關，預設關閉；以整合分支上已提交的值為準。關閉時照現在的方式從 `dev` 部署看板與安裝技能。打開後，`lat.py preauth` 的 `deploy-prod` 與 `install-host` 只接受遠端 `main` 最新版（曾成功發布過的較早版本算退版，要另外核准），看板、主機技能與主機檔案用 `scripts/release.py` 一起發布。
 
-在主工作區執行，當作 `preauth do --action deploy-prod --commit <提交> --` 後面的指令。它從臨時的乾淨工作目錄建置與安裝，不切換主工作區的分支，也不動未提交的檔案：
+只能在主工作區執行，當作 `preauth do --action deploy-prod --commit <提交> --` 後面的指令。開關打開時，`do` 把核准的提交交給指令，指令沒有回報建置或安裝的就是那個提交（`release.py`、`deploy.sh`、`install-skills.py` 會回報）就記成失敗；`install-host` 由 `install-skills.py` 從該提交的乾淨工作目錄安裝。退版不移除那一版之後才新增的技能。它從臨時的乾淨工作目錄建置與安裝，不切換主工作區的分支，也不動未提交的檔案：
 
 ```bash
 uv run --no-project python scripts/release.py status                    # 三部分目前各是哪個版本、退版目標
@@ -1140,7 +1140,7 @@ uv run --no-project python scripts/release.py rollback --commit <提交>   # 三
 1. 在專案目錄 `git pull`。
 2. 重新安裝技能（指令見 [README](../README.md#本地開發) 的安裝腳本），看板才會用到新版的面板輔助工具。
 3. 在 `board` 目錄執行 `bun install`。
-4. 部署：有跑背景服務時執行 `bash scripts/deploy.sh`（在 `board` 目錄），它只用已提交的 `HEAD` 建置（設環境變數 `LAT_DEPLOY_COMMIT=<提交>` 則改部署那個提交，也用來退回舊版），不帶工作資料夾裡未提交的修改：在臨時的 git worktree 依該提交的 `bun.lock` 安裝套件，建置到 `build-new`，換成 `build`（舊版暫存為 `build-prev`），重啟 `lat-board`，等 `http://127.0.0.1:7100/login` 回 200 後丟掉舊版與臨時資料夾，最後印出待辦與已處理的現況。建置失敗時正在用的 `build` 不動；換上後重啟失敗或登入頁一直不回 200，會把舊版放回去、重啟並再確認登入頁，結束碼為 1。服務名稱、連接埠與等待秒數可用環境變數改（見 [board/README.md](../board/README.md#部署)）。沒有背景服務時，在 `board` 目錄執行 `bun run build`。
+4. 部署（正式版來源開關打開後改用上面的 `release.py`）：有跑背景服務時執行 `bash scripts/deploy.sh`（在 `board` 目錄），它只用已提交的 `HEAD` 建置（設環境變數 `LAT_DEPLOY_COMMIT=<提交>` 則改部署那個提交，也用來退回舊版），不帶工作資料夾裡未提交的修改：在臨時的 git worktree 依該提交的 `bun.lock` 安裝套件，建置到 `build-new`，換成 `build`（舊版暫存為 `build-prev`），重啟 `lat-board`，等 `http://127.0.0.1:7100/login` 回 200 後丟掉舊版與臨時資料夾，最後印出待辦與已處理的現況。建置失敗時正在用的 `build` 不動；換上後重啟失敗或登入頁一直不回 200，會把舊版放回去、重啟並再確認登入頁，結束碼為 1。服務名稱、連接埠與等待秒數可用環境變數改（見 [board/README.md](../board/README.md#部署)）。沒有背景服務時，在 `board` 目錄執行 `bun run build`。
 5. 想確認主機上的真實資料：在 `board` 目錄執行 `bun run board inbox`，不需登入，只讀不寫。它列出待辦的每一筆、已處理的筆數與各種提問結果；有資料讀不到時會寫明原因，結束碼為 1。它看不到畫面長什麼樣，也不是問正在跑的服務，而是用目前資料夾裡的程式讀資料。
 
 技能更新後，正在跑的主控要從它的下一個回合才開始留下回報紀錄，更新前的訊息不會補上。
