@@ -6,6 +6,7 @@
 // - `later`: 通行證可用, not open yet: refused until its ticket opens it by changing the word to `pass`.
 // Each entry also names the action in a few words: what the settings show of a use, with no address.
 // - `passkey`: 需要 passkey: the user's own passkey approves it; the pass can only ask the user.
+// - `device`: 只限登入裝置: other people's chats with a resident agent, and speaking to it as the owner.
 // - `login`: 登入管理: logins, devices, passkeys, TOTP and password, and the pass itself.
 //
 // Reads are open; the streams and the page are left `later`: a stream outlives a disabled pass, and
@@ -13,7 +14,7 @@
 // agent's share request waiting may not be published directly) is `pass` here and refuses that use
 // itself.
 
-export type PassClass = 'pass' | 'later' | 'passkey' | 'login';
+export type PassClass = 'pass' | 'later' | 'passkey' | 'device' | 'login';
 
 /** Each route's class, then what it does in a few words, as the settings show a use of the pass. */
 export const PASS_RULES: Record<string, [PassClass, string]> = {
@@ -160,6 +161,13 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/demo-share/requests/[name]/options': ['passkey', '核准示意頁分享'],
 	'POST /api/demo-share/requests/[name]/confirm': ['passkey', '核准示意頁分享'],
 
+	// --- 只限登入裝置 (#1034) -----------------------------------------------------------------------
+	'GET /api/residents/[id]/conversations': ['device', '讀常駐 Agent 的對話清單'],
+	'GET /api/residents/[id]/transcript': ['device', '讀常駐 Agent 對話'],
+	'GET /api/residents/[id]/transcript/events': ['device', '常駐 Agent 對話即時更新'],
+	'GET /api/residents/[id]/transcript/mine': ['device', '讀常駐 Agent 對話中我的訊息'],
+	'POST /api/residents/[id]/send': ['device', '傳話給常駐 Agent'],
+
 	// --- 登入管理 ----------------------------------------------------------------------------------
 	'GET /login': ['login', '登入'],
 	'GET /login/test': ['login', '測試用登入'],
@@ -200,6 +208,7 @@ export const PASS_REFUSALS = {
 	unreadable: '看板讀不出通行證設定。',
 	later: '通行證還不能做這個動作。',
 	passkey: '這個動作要使用者本人在看板用 passkey 完成。',
+	device: '通行證不能讀常駐 Agent 的對話，也不能對它傳話。',
 	login: '通行證不能管理登入、裝置、passkey 或通行證本身。',
 	unlisted: '通行證不能使用這個接口。'
 } as const;

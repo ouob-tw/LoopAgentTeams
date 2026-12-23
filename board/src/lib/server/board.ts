@@ -59,6 +59,7 @@ import { createTaskProposals, type AcceptorReply, type TaskProposals } from './t
 import { proposalPush, type ProposalsSnapshot, type Proposer } from '../board/task-proposals.ts';
 import { boardAgentHost } from './automation-host.ts';
 import { createAlerts, type Alerts } from './alerts.ts';
+import { createResidentConversations, type ResidentConversations } from './resident-conversations.ts';
 import { createResidents, type Residents } from './residents.ts';
 import { createPush, type Push } from './push.ts';
 import { pushOf, type AutomationAlert } from '../board/alerts.ts';
@@ -155,6 +156,8 @@ export interface Board {
 	readonly alerts: Alerts;
 	/** The resident agents; every check goes to the open pages as a `residents` event. */
 	readonly residents: Residents;
+	/** Their conversations, asked for by the page open on one, and what the user says to them. */
+	readonly residentConversations: ResidentConversations;
 	/** The devices' Web Push subscriptions and the board's VAPID key. */
 	readonly push: Push;
 	/** Read pd's waiting requests now, as after a denial; resolves once every open page was told. */
@@ -383,6 +386,11 @@ function createBoard(): Board {
 		publish: (snapshot) => {
 			for (const stream of streams) stream.send('alerts', JSON.stringify(snapshot));
 		}
+	});
+	const residentConversations = createResidentConversations({
+		stateDir: config.stateDir,
+		freshMs: Math.min(config.residentsIntervalMs, 4_000),
+		now: config.now
 	});
 	const residents = createResidents({
 		stateDir: config.stateDir,
@@ -1247,6 +1255,7 @@ function createBoard(): Board {
 		proposals: proposalsNow,
 		alerts,
 		residents,
+		residentConversations,
 		push,
 		refreshPd: () => pdPoller.refresh(),
 		usageStyle: () => (usageStyle ??= { style: loadUsageStyle(config.stateDir), revision: Date.now() }),

@@ -58,6 +58,7 @@
     {
       "paths": [
         "board/src/lib/components/MorariPassSettings.svelte",
+        "board/src/lib/components/PassSettings.svelte",
         "board/src/routes/api/line-agent-pass/**"
       ],
       "tests": [

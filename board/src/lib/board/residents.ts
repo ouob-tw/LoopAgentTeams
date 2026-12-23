@@ -44,6 +44,9 @@ export interface ResidentView {
 	checkedAt: string | null;
 	/** The action running now. */
 	busy: ResidentAction | null;
+	/** Whether it lists its conversations, and whether it takes what the user says (#1034). */
+	chats: boolean;
+	sends: boolean;
 }
 
 export interface ResidentsSnapshot {

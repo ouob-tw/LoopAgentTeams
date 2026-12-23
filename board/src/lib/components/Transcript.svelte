@@ -33,6 +33,7 @@
 	import { askShownBeforeRead, askTakesAction, type BoardAsk } from '#lib/board/board-asks.ts';
 	import {
 		datedPlaces,
+		noticesInView,
 		type PdLook,
 		stepMissText,
 		stepPlace,
@@ -57,6 +58,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	import { isEnglish, Translations, type Translation } from '#lib/board/translate.ts';
 	import { itemLabel, type Controller, type InboxQuestion, type InboxReport } from '#lib/board/types.ts';
 	import type { Usage } from '#lib/board/usage.ts';
+	import { hasArrived, type ResidentNotice } from '#lib/board/resident-chats.ts';
 	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import CopyButton from './CopyButton.svelte';
 	import AttachmentList from './AttachmentList.svelte';
@@ -77,6 +79,10 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		questionCards,
 		reportCard,
 		asks = [],
+		notices = [],
+		onarrived,
+		onnotice,
+		speakers = null,
 		target,
 		opens = 0,
 		onplaced,
@@ -88,7 +94,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		onseen,
 		usage = $bindable(null)
 	}: {
-		/** Whose conversation; an agent's is its session ID, its HCOM name or else its tab's title, and no report time. */
+		/** Whose conversation; an empty ID has no record yet. An agent's is its session ID, its HCOM name or else its tab's title, and no report time. */
 		controller: Pick<Controller, 'id' | 'hcomName' | 'lastReportAt'>;
 		/** The folder it works in, whose tracker its ticket numbers link to; null when not known. */
 		folder?: string | null;
@@ -106,6 +112,15 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		reportCard?: Snippet<[InboxReport, Translation | null]>;
 		/** Its board asks, oldest first: each card shows where it was asked. */
 		asks?: BoardAsk[];
+		/** What a resident agent's program said outside its record: each shows at its time, marked. */
+		notices?: ResidentNotice[];
+		/** Called with the `pending` ones that have come up in the conversation. */
+		onarrived?: (ids: string[]) => void;
+		/** Called with the newest of the others shown, once it is; null when none is. */
+		onnotice?: (id: string | null) => void;
+		/** Who writes the two sides' texts, where they are not the user and the client. With a `user`
+		 *  other than the board's own, there is no list of what the user said. */
+		speakers?: { user: string | null; agent: string } | null;
 		/** The report or question this page was opened at. */
 		target?: PlacedTarget;
 		/** Changes with every opening of the target, the same one again too. */
@@ -190,7 +205,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const translations = new Translations((text, translation) => {
 		if (translation) translated[text] = translation;
 		else delete translated[text];
-	});
+	}, { unsaved: () => feed.startsWith('resident:') });
 	/** Replies whose original the user opened under the translation, by key. */
 	let originals = $state<Record<string, boolean>>({});
 	/** Asking messages whose words above the tag line the user opened in their card, by `seq`. */
@@ -235,9 +250,25 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		/** `questions`: the cards shown there by their time, the target's among them. */
 		| { kind: 'placed'; key: 'placed'; seq: number | null; questions?: InboxQuestion[] }
 		| { kind: 'timed'; key: string; questions: InboxQuestion[] }
-		| { kind: 'ask'; key: string; ask: BoardAsk };
+		| { kind: 'ask'; key: string; ask: BoardAsk }
+		| { kind: 'notice'; key: string; notice: ResidentNotice };
 	const steadyAsks = steady<BoardAsk[]>();
 	const askList = $derived(steadyAsks(asks));
+	const steadyNotices = steady<ResidentNotice[]>();
+	const givenNotices = $derived(steadyNotices(notices));
+	const arrivedNotices = $derived(new Set(givenNotices.filter((notice) => notice.pending && hasArrived(notice, view?.items ?? [], givenNotices)).map((notice) => notice.id)));
+	const noticeList = $derived(givenNotices.filter((notice) => notice.pending !== 'unsure' && !arrivedNotices.has(notice.id)));
+	const shownNotices = $derived(view ? noticesInView(view, noticeList) : []);
+	const newestNotice = $derived(shownNotices.findLast((notice) => !notice.pending)?.id ?? null);
+	$effect(() => {
+		const newest = newestNotice;
+		untrack(() => onnotice?.(newest));
+		return () => untrack(() => onnotice?.(null));
+	});
+	$effect(() => {
+		const ids = [...arrivedNotices];
+		if (ids.length) untrack(() => onarrived?.(ids));
+	});
 	/** The asks shown above the conversation until it is read, newest first: only those still waited
 	 *  on, as the others would show there and then drop to their place (#812, #885). Once its read
 	 *  failed, every one with a button for the user, as none has a place to come to. */
@@ -248,12 +279,13 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	 *  after it was asked, or first. */
 	const shown = $derived.by((): Row[] => {
 		if (!view) return [];
-		const places = datedPlaces(view.items, askList, timed);
+		const places = datedPlaces(view.items, askList, timed, shownNotices);
 		const breaks = new Set([...places.keys()].filter((seq) => seq !== null));
 		let rows: Row[] = segments(view.items, breaks).toReversed();
 		const datedRows = (seq: number | null): Row[] =>
 			(places.get(seq) ?? []).map((row) => {
 				if (row.kind === 'ask') return { kind: 'ask', key: `a${row.ask.id}`, ask: row.ask };
+				if (row.kind === 'notice') return { kind: 'notice', key: `n${row.notice.id}`, notice: row.notice };
 				const { questions } = row;
 				if (questions.some((question) => question.key === target?.key)) return { kind: 'placed', key: 'placed', seq: null, questions };
 				// Keyed by its oldest question, so one more asked there leaves the cards as they are.
@@ -795,7 +827,12 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		if (untrack(() => tail)) tail!.style.height = '';
 		untrack(() => stopHolding());
 		held = null;
-		const source = new EventSource(transcriptUrl(feed, controllerId, true));
+		if (!controllerId) {
+			view = { items: [], before: null, skipped: 0 };
+			viewOf = controllerId;
+			return;
+		}
+		const source = new EventSource(transcriptUrl(feed, controllerId, 'events'));
 		untrack(() => (switching.watched[controllerId] = (switching.watched[controllerId] ?? 0) + 1));
 		source.addEventListener('transcript', (event) => {
 			const update: TranscriptUpdate = JSON.parse((event as MessageEvent).data);
@@ -1003,6 +1040,16 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						<li class="asking">{@render questionCards?.(segment.questions, undefined)}</li>
 					{:else if segment.kind === 'ask'}
 						<li class="ask"><BoardAskCard ask={segment.ask} /></li>
+					{:else if segment.kind === 'notice'}
+						<li class="said notice" data-notice={segment.notice.id} data-kind={segment.notice.from === 'you' ? 'user' : 'assistant'}>
+							<p class="meta">
+								<span class="program" class:pending={segment.notice.pending}>{segment.notice.pending ? '尚未處理' : '程式通知'}</span>
+								<span>{segment.notice.from === 'you' ? '你' : (speakers?.agent ?? '')}</span>
+								<time datetime={segment.notice.at}>{formatTime(segment.notice.at)}</time>
+							</p>
+							<CopyButton text={segment.notice.text} />
+							<div class="text plain">{segment.notice.text}</div>
+						</li>
 					{:else if segment.kind === 'text' && questionCards && asking.has(segment.item.seq)}
 						{@const seq = segment.item.seq}
 						{#snippet note()}{@render askingNoteFold(seq)}{/snippet}
@@ -1017,7 +1064,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						<li class="said" class:flashed={flashed === segment.item.seq} data-seq={segment.item.seq} data-report-key={marked?.key} data-unread={marked ? marked.readAt === null && !marked.archived : undefined} class:reported={!!marked} class:done={marked?.tag === 'DONE'} class:unread={marked?.readAt === null} data-kind={segment.item.kind} data-translation={translation?.status}>
 							<p class="meta">
 								{#if marked}<span class="label">{itemLabel(marked)}</span>{/if}
-								<span title={segment.item.kind === 'user' ? undefined : `@${controller.hcomName}`}>{segment.item.kind === 'user' ? '你' : `@${lastSegment(controller.hcomName)}`}</span>
+								<span class:speaker={!!speakers} title={speakers ? (segment.item.kind === 'user' ? (speakers.user ?? undefined) : speakers.agent) : segment.item.kind === 'user' ? undefined : `@${controller.hcomName}`}>{segment.item.kind === 'user' ? (speakers?.user ?? '你') : (speakers?.agent ?? `@${lastSegment(controller.hcomName)}`)}</span>
 								{#if segment.item.time}
 									<time datetime={segment.item.time}>{formatTime(segment.item.time)}</time>
 								{/if}
@@ -1090,7 +1137,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	{/if}
 	{#if target || held}<div class="tail" bind:this={tail} aria-hidden="true"></div>{/if}
 </section>
-{#if mineReady}<MyMessages {feed} {id} version={latestSeq} revision={view?.revision} {jumping} failure={jumping === null ? null : earlierFailed} onpick={(seq) => { earlierFailed = null; jumping = seq; }} onretry={() => void loadEarlier()} />{/if}
+{#if mineReady && id && !speakers?.user}<MyMessages {feed} {id} version={latestSeq} revision={view?.revision} {jumping} failure={jumping === null ? null : earlierFailed} onpick={(seq) => { earlierFailed = null; jumping = seq; }} onretry={() => void loadEarlier()} />{/if}
 </div>
 
 <style>
@@ -1196,6 +1243,29 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	}
 	.said[data-kind='user'] {
 		background: var(--surface);
+	}
+	/* A name of any length: one line, clear of the copy button. */
+	.speaker {
+		max-width: calc(100% - 2rem);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	/* Said by the program, not in the client's record: a dashed frame and its label. */
+	.said.notice {
+		border-style: dashed;
+	}
+	.program {
+		padding: 0 0.45rem;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-pill);
+	}
+	.program.pending {
+		border-color: var(--warn);
+		color: var(--warn);
+	}
+	.plain {
+		white-space: pre-wrap;
 	}
 	/* A text an inbox report carries: framed green, with the report's label. */
 	.said.reported {
