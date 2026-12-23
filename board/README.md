@@ -206,6 +206,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_DEPLOY_UNIT` | 重啟的 systemd 使用者服務名稱 | `lat-board` |
 | `LAT_DEPLOY_RESTART` | 重啟指令（交給 `sh -c`） | `systemctl --user restart <服務名稱>` |
 | `LAT_DEPLOY_BUILD_ONLY` | 只把該提交建置到這個資料夾（已存在就取代），不換版也不重啟；預覽版用 | 未設定 |
+| `LAT_PREVIEW_DIR`、`LAT_PREVIEW_UNIT`、`LAT_PREVIEW_PORT` | `scripts/deploy-preview.sh <提交>` 的部署目錄、服務名稱與連接埠（其餘設定見腳本開頭） | `~/.local/share/lat/preview`、`lat-board-preview`、`7101` |
 | `LAT_DEPLOY_INSTALL` | 在臨時資料夾的看板目錄執行的套件安裝指令 | `bun install --frozen-lockfile` |
 | `LAT_DEPLOY_BUILD` | 在臨時資料夾的看板目錄執行的建置指令 | `bun run build` |
 | `PORT` | 確認登入頁用的連接埠（位址固定 127.0.0.1） | `7100` |

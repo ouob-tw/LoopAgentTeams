@@ -1,0 +1,4 @@
+{"map": [
+  {"paths": ["board/scripts/deploy-preview.sh", "board/scripts/deploy.sh", "board/lat-board-preview.service"],
+   "tests": ["board/tests/unit/deploy-preview-script.test.ts"]}
+]}
