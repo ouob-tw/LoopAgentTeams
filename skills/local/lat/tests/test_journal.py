@@ -1,4 +1,4 @@
-"""Verified-prefix checkpoint of the ledger journal: faster reads, same verdicts."""
+"""Verified-prefix checkpoint of whole-document journals: faster reads, same verdicts."""
 import contextlib
 import io
 import json
@@ -12,8 +12,9 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
-sys.path.insert(0, str(SCRIPTS))
+sys.path[:0] = [str(SCRIPTS), str(Path(__file__).resolve().parent)]
 import _journal
+from old_journals import lat as old  # Writes whole-document lines, as before #1053.
 
 ENTRIES = 8
 
@@ -33,7 +34,7 @@ class Checkpoint(unittest.TestCase):
         self.checkpoint = self.path.with_suffix('.checkpoint')
         self.doc = dict(orchestrator='orch', items=[], history=[], note='總表\u2028')
         with _journal.locked(self.path):
-            _journal.append(self.path, _journal.ZERO, self.doc, 'activate')
+            old.append(self.path, _journal.ZERO, self.doc, 'activate')
         self.grow(ENTRIES - 1)
 
     def grow(self, count):
@@ -42,7 +43,7 @@ class Checkpoint(unittest.TestCase):
                 tip, doc, pending = _journal.load(self.path)
                 self.assertIsNone(pending)
                 doc['items'].append(dict(id=len(doc['items']) + 1, status='assigned', text='列'))
-                _journal.append(self.path, tip, doc, 'add')
+                old.append(self.path, tip, doc, 'add')
 
     def read(self, path=None):
         """(result, lines whose digest was checked)."""
@@ -207,7 +208,7 @@ class Checkpoint(unittest.TestCase):
         with self.subTest('of another history'):
             other = self.root / 'other/sid-r1.json'
             with _journal.locked(other):
-                _journal.append(other, _journal.ZERO, dict(self.doc, note='別份'), 'activate')
+                old.append(other, _journal.ZERO, dict(self.doc, note='別份'), 'activate')
                 _journal.load(other)
             shutil.copy(other.with_suffix('.checkpoint'), self.checkpoint)
             self.assertEqual(self.read(), (expected, ENTRIES))

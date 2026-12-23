@@ -57,6 +57,7 @@ from bindings import (
     send_pending_notification,
     session_record,
 )
+import _journal
 from lat_preauth import run_cli
 
 LEDGER_TOOL = Path(__file__).resolve().parent / "ledger_view.py"
@@ -454,7 +455,7 @@ def board_ledger(workspace, session_id, *, deadline=None):
 
 def _ledger_files(path):
     """The snapshot a write renews, the journal the rows are read from and what vouches for it."""
-    return [str(path), *(str(Path(path).with_suffix(suffix)) for suffix in (".jsonl", ".tip", ".recovery"))]
+    return [str(path), *(str(Path(path).with_suffix(suffix)) for suffix in (*_journal.FULL, *_journal.DELTA))]
 
 
 def _show_ledger(path, deadline):

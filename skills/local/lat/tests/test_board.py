@@ -57,12 +57,16 @@ echo "{\\"delivered_to\\":[\\"$name\\"]}"
         [result] = self.board('ledger', *self.opts)['ledgers']
         self.assertEqual(result['status'], 'ok', result)
         ledger = result['ledger']
+        # What the board watches holds every file a write renews.
+        renewed = {str(self.path.with_suffix(suffix)) for suffix in ('.json', '.delta', '.delta-tip')}
+        self.assertLessEqual({*renewed, str(self.path.with_suffix('.delta-recovery'))}, set(result['files']))
+        self.assertTrue(all(map(os.path.exists, renewed)))
         self.assertEqual(ledger['tickets'][0]['items'], [1])
         row = ledger['items'][0]
         self.assertEqual((row['settings_text'], row['live_actions']), ('sample', 'zero'))
         self.assertIn('zero', row['progress'])
         self.assertIn('one.py', row['progress'])
-        log = self.path.with_suffix('.jsonl')
+        log = self.path.with_suffix('.delta')
         log.write_text(log.read_text().replace('sample', 'forged'))
         [bad] = self.board('ledger', *self.opts)['ledgers']
         self.assertEqual(bad['status'], 'error')
