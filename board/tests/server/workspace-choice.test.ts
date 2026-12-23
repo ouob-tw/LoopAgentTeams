@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { loadConfig, type BoardConfig } from '../../src/lib/server/config.ts';
-import { autoWorkspace } from '../../src/lib/server/herdr.ts';
+import { chooseWorkspace } from '../../src/lib/server/herdr.ts';
 import { NODE, uvPython } from '../harness.ts';
 import cases from '../fixtures/workspace-choice-cases.json';
 
@@ -91,7 +91,7 @@ const boardConfig = (env: Record<string, string>, herdr: string): BoardConfig =>
 for (const spec of cases as Case[]) {
 	test(`board: ${spec.name}`, async () => {
 		const { herdr, env, folder, project } = setUp(spec);
-		const choice = await autoWorkspace(boardConfig(env, herdr), folder);
+		const choice = await chooseWorkspace(boardConfig(env, herdr), folder);
 		expect(choice).toMatchObject({ ok: true });
 		expect({ id: choice.ok ? choice.id : '', created: creations(herdr) }).toEqual(expected(spec, project));
 	});
@@ -125,6 +125,16 @@ for (const where of ['home', 'temporary']) {
 			created: 'wNew'
 		}));
 		const env = { HOME: where === 'home' ? folder : join(root, 'home') };
-		expect(await autoWorkspace(boardConfig(env, herdr), folder)).toMatchObject({ ok: true, id: 'w2', created: false });
+		expect(await chooseWorkspace(boardConfig(env, herdr), folder)).toMatchObject({ ok: true, id: 'w2', created: false });
 	});
 }
+
+// Waking a controller prefers none; 接回 and a relaunch prefer the workspace the agent was in.
+test('board: a preferred workspace that is still there stays, one that is gone gives way to the same rule', async () => {
+	const spec = (cases as Case[])[0];
+	const { herdr, env, folder } = setUp(spec);
+	const config = boardConfig(env, herdr);
+	expect(await chooseWorkspace(config, folder, 'w1')).toMatchObject({ ok: true, id: 'w1' });
+	expect(await chooseWorkspace(config, folder, 'wGone')).toMatchObject({ ok: true, id: 'w2' });
+	expect(creations(herdr)).toEqual([]);
+});

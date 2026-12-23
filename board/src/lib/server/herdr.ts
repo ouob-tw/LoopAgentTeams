@@ -146,57 +146,43 @@ async function paneAndWorkspaceLists(config: BoardConfig): Promise<{ panes: Pane
 const UNLISTED_REASON = '讀不到 Herdr 的工作區清單：窗格所在的工作區不在清單裡，請再試一次';
 
 /**
- * The workspace for a project scope (a Git project root, or a folder that is not in one): the
- * workspace holding the most panes whose working folder is inside the scope, the lowest numbered
- * one on a tie. When no pane is inside it, a new workspace named after the scope folder is
- * created without taking the focus. A `prefer`red workspace that Herdr still lists comes first.
- */
-export async function chooseWorkspace(config: BoardConfig, scope: string, prefer?: string): Promise<WorkspaceChoice> {
-	const lists = await paneAndWorkspaceLists(config);
-	if ('reason' in lists) return { ok: false, reason: lists.reason };
-	const { panes: paneList, workspaces: workspaceList } = lists;
-
-	const preferred = prefer === undefined ? undefined : workspaceList.find((workspace) => workspace.workspace_id === prefer);
-	if (preferred) return { ok: true, id: preferred.workspace_id, label: preferred.label, created: false };
-
-	const counts = new Map<string, number>();
-	for (const pane of paneList) {
-		if (inScope(pane.cwd, scope)) counts.set(pane.workspace_id, (counts.get(pane.workspace_id) ?? 0) + 1);
-	}
-	const listed = new Set(workspaceList.map((workspace) => workspace.workspace_id));
-	if ([...counts.keys()].some((id) => !listed.has(id))) {
-		return { ok: false, reason: UNLISTED_REASON };
-	}
-	const best = workspaceList
-		.filter((workspace) => counts.has(workspace.workspace_id))
-		.sort((a, b) => counts.get(b.workspace_id)! - counts.get(a.workspace_id)! || a.number - b.number)[0];
-	if (best) return { ok: true, id: best.workspace_id, label: best.label, created: false };
-
-	return createWorkspace(config, scope, basename(scope) || scope);
-}
-
-/**
- * A new launch's 「自動」 workspace. In a project (a Git main project, or a plain folder) it is the
+ * The workspace a controller or agent of this folder opens in. A `prefer`red workspace that Herdr
+ * still lists comes first. In a project (a Git main project, or a plain folder) it is otherwise the
  * one the spawn tool would choose (`projectWorkspace`), else a new one named after the project
  * folder, created without taking the focus. The home folder and temporary folders are no project,
- * and the board has no current workspace to stay in: there `chooseWorkspace`'s rule applies.
+ * nor is a folder that is gone, and the board has no current workspace to stay in: there it is the
+ * one holding the most panes inside the folder, else a new one.
  */
-export async function autoWorkspace(config: BoardConfig, folder: string): Promise<WorkspaceChoice> {
+export async function chooseWorkspace(config: BoardConfig, folder: string, prefer?: string): Promise<WorkspaceChoice> {
+	const lists = await paneAndWorkspaceLists(config);
+	if ('reason' in lists) return { ok: false, reason: lists.reason };
+	const { panes, workspaces } = lists;
+	const preferred = prefer === undefined ? undefined : workspaces.find((workspace) => workspace.workspace_id === prefer);
+	if (preferred) return { ok: true, id: preferred.workspace_id, label: preferred.label, created: false };
+
 	const main = await mainProject(folder);
 	const real = resolved(folder);
 	const { home, temporary } = config.workspaceChoice;
-	if (!main && (real === resolved(home) || temporary.some((place) => inScope(real, resolved(place))))) return chooseWorkspace(config, folder);
-	const project = main ?? real;
-	const lists = await paneAndWorkspaceLists(config);
-	if ('reason' in lists) return { ok: false, reason: lists.reason };
-	const best = await projectWorkspace(config, project, lists.workspaces, lists.panes);
+	const noProject = !isDirectory(folder) || (!main && (real === resolved(home) || temporary.some((place) => inScope(real, resolved(place)))));
+	const project = noProject ? folder : (main ?? real);
+	// The panes of the folder whose workspace the list does not have: the two lists were read at
+	// different moments, and the missing one may be the project's.
+	const listed = new Set(workspaces.map((workspace) => workspace.workspace_id));
+	const unlisted = () => panes.some((pane) => !listed.has(pane.workspace_id) && inScope(pane.cwd, project));
+
+	let best: Workspace | undefined;
+	if (noProject) {
+		if (unlisted()) return { ok: false, reason: UNLISTED_REASON };
+		const counts = new Map<string, number>();
+		for (const pane of panes) {
+			if (inScope(pane.cwd, project)) counts.set(pane.workspace_id, (counts.get(pane.workspace_id) ?? 0) + 1);
+		}
+		best = workspaces
+			.filter((workspace) => counts.has(workspace.workspace_id))
+			.sort((a, b) => counts.get(b.workspace_id)! - counts.get(a.workspace_id)! || a.number - b.number)[0];
+	} else best = await projectWorkspace(config, project, workspaces, panes);
 	if (best) return { ok: true, id: best.workspace_id, label: best.label, created: false };
-	// A project pane in a workspace the list does not have: the two lists were read at different
-	// moments, and the missing one may be the project's.
-	const listed = new Set(lists.workspaces.map((workspace) => workspace.workspace_id));
-	if (lists.panes.some((pane) => !listed.has(pane.workspace_id) && inScope(pane.cwd, project))) {
-		return { ok: false, reason: UNLISTED_REASON };
-	}
+	if (unlisted()) return { ok: false, reason: UNLISTED_REASON };
 	return createWorkspace(config, project, basename(project) || project);
 }
 
