@@ -497,8 +497,12 @@ def release_source(top):
     branch, else None. The switch is `release_flow.production_source` as committed on the local
     integration branch, so an old or hotfix commit is judged by today's setting. Raises like
     the gate; ValueError for a value that is not true or false."""
-    if not (top / '.suite-gate.json').exists():
+    try:
+        own = json.loads((top / '.suite-gate.json').read_text())
+    except FileNotFoundError:
         return None
+    if not isinstance(own, dict) or own.get('release_flow') is None:
+        return None  # the main checkout is on the integration branch, which has the setting
     gate, flow, remote = release_flow(top, 'HEAD')
     if not flow:
         return None
