@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// One task in the content column: its settings, the checklist and 刪除任務 folded behind
 	// 詳細資料 (closed each time a task is opened), then every run kept, newest first, each with how
 	// it was started, when, how it ended and why, the fixed checks one by one and the output it left.
@@ -149,15 +150,18 @@
 				{#each missedNames(view.missed) as name, index (index)}{index ? '、' : ''}<span class="window">{name}</span>{/each}{view.missed.length > MISSED_NAMED ? ` 等共 ${view.missed.length} 期` : ''}
 				看板都沒開，所以沒跑。不會自動補跑。
 			</p>
+			<PreviewLock>
 			<div class="actions">
 				<button type="button" class="primary" disabled={busy || running} onclick={() => act(() => runTask(task.id))}>立即執行</button>
 				<button type="button" disabled={busy} onclick={() => act(() => dismissMissed(task.id))}>這期就算了</button>
 			</div>
+			</PreviewLock>
 		</section>
 	{/if}
 	{#if view.folderUntrusted && task.agent}
 		<FolderTrustWarning client={task.agent.client} folder={task.agent.folder} />
 	{/if}
+	<PreviewLock>
 	<div class="actions">
 		{#if running}
 			<button type="button" class="danger" disabled={busy || stopping === runningRun!.id} onclick={() => stop(runningRun!.id)}>{stopping === runningRun!.id ? '停止中…' : '停止這次'}</button>
@@ -169,6 +173,7 @@
 			<button type="button" onclick={onedit}>編輯</button>
 		{/if}
 	</div>
+	</PreviewLock>
 	{#if notice}
 		<p class="notice" role="alert">{notice}</p>
 	{/if}
@@ -242,6 +247,7 @@
 			</ul>
 		{/if}
 
+		<PreviewLock>
 		<section class="delete" data-delete>
 			{#if confirmingDelete && !running}
 				<div class="confirm" role="group" aria-label="確認刪除任務">
@@ -259,6 +265,7 @@
 				<TestDenied />
 			{/if}
 		</section>
+		</PreviewLock>
 	{/if}
 
 	<h3>執行紀錄</h3>

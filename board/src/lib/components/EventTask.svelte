@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// An event task in the content column (#765): its name with 一次性／可重複 and 詳細資料 on the
 	// title row (as a 週期任務's page, #756), what it waits for or how it ended, and its actions:
 	// 立即觸發 while waiting, 重試接手 after 接手失敗 or 接手結果不明 (with the warning that the last
@@ -137,6 +138,7 @@
 			</div>
 		</div>
 	{:else}
+		<PreviewLock>
 		<div class="actions">
 			{#if phase === 'waiting'}
 				<button type="button" class="primary" data-action="trigger" disabled={busy || !view.event.canTrigger || testing} onclick={() => act(() => triggerTask(task.id))}>立即觸發</button>
@@ -151,6 +153,7 @@
 			{/if}
 			<button type="button" class="danger" data-action="delete" disabled={busy || runningRun !== undefined || testing} onclick={() => (confirmingDelete = true)}>刪除</button>
 		</div>
+		</PreviewLock>
 		{#if runningRun}
 			<p class="hint">Agent 還在跑，等它結束或按「停止這次」之後才能刪除。</p>
 		{/if}

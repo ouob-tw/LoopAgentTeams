@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// The 自動化 tab: one card per scheduled task with its state this period, its run window, the
 	// next automatic try and how the latest run ended, or which periods were missed. A task file the board cannot read is a red
 	// card of its own, never left out. Picking a card opens the task in the content column.
@@ -21,9 +22,11 @@
 </script>
 
 <div class="automation">
+	<PreviewLock>
 	<div class="head">
 		<button type="button" class="add" onclick={onnew}><Plus size="1.1em" />新增任務</button>
 	</div>
+	</PreviewLock>
 	{#each automation.broken as broken (broken.file)}
 		<p class="broken" role="alert" data-broken={broken.file}>
 			<strong>設定檔讀不出來：{broken.file}</strong>

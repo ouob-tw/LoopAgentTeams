@@ -61,11 +61,8 @@ def resolve_mode(lat, record):
     return values, problems, modes
 
 
-def launch_choice(agent):
-    """The newest recent choice made for the name the board launched."""
-    path = preauth.board_writes_path().with_name('sent-log.jsonl')
-    tag = os.environ.get('HCOM_TAG')
-    name = agent if not tag or agent.startswith(f'{tag}-') else f'{tag}-{agent}'
+def newest_choice(path, name):
+    """(time, choice) of the newest recent `launch-mode` line for `name` in one board's log."""
     try:
         stream = path.open(encoding='utf-8', errors='replace')
     except FileNotFoundError:
@@ -84,11 +81,29 @@ def launch_choice(agent):
         return
     try:
         time = datetime.fromisoformat(chosen['time'])
-        age = grants.now() - (time if time.tzinfo else time.replace(tzinfo=timezone.utc))
+        time = time if time.tzinfo else time.replace(tzinfo=timezone.utc)
+        age = grants.now() - time
     except (KeyError, TypeError, ValueError):
         return
     if -timedelta(minutes=1) <= age <= LAUNCH_WINDOW:
-        return dict(mode=chosen['mode'], source=f'board-launch:{chosen["launchId"]}')
+        return time, dict(mode=chosen['mode'], source=f'board-launch:{chosen["launchId"]}')
+
+
+def launch_choice(agent):
+    """The newest recent choice made for the name a board launched: in the board's own log or in
+    that of the preview board in the folder beside it (`<state folder>-preview`). A preview log
+    that cannot be read gives manual, with no `source`: it may hold a choice of manual."""
+    state = preauth.board_writes_path().parent
+    tag = os.environ.get('HCOM_TAG')
+    name = agent if not tag or agent.startswith(f'{tag}-') else f'{tag}-{agent}'
+    found = [newest_choice(state / 'sent-log.jsonl', name)]
+    try:
+        found.append(newest_choice(state.with_name(f'{state.name}-preview') / 'sent-log.jsonl', name))
+    except OSError:
+        if not found[0]:
+            return dict(mode='manual')
+    if recent := [item for item in found if item]:
+        return max(recent, key=lambda item: item[0])[1]
 
 
 def claim_choice(state, choice):
@@ -108,7 +123,8 @@ def prepare(state, record, first_activation):
     from lat_autostart import automated
     if automated():  # Scheduled runs bring their own goal, scope and evidence.
         return
-    if first_activation and (choice := launch_choice(record['agent'])) and claim_choice(state, choice):
+    if (first_activation and (choice := launch_choice(record['agent']))
+            and ('source' not in choice or claim_choice(state, choice))):
         record['unattended'] = choice
     lat = preauth.shared_lat_dir(record['workspace'])
     values, problems, _ = resolve_mode(lat, record)

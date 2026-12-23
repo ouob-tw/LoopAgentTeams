@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewBand from '#lib/components/PreviewBand.svelte';
+	import { PREVIEW_MARK } from '#lib/board/preview.ts';
 	// Wide: roster, inbox and content side by side, the roster foldable into a rail and both
 	// column borders draggable. Narrow: the roster strip above the inbox, and one content screen
 	// at a time once something is opened.
@@ -347,7 +349,7 @@
 	const proposalsWaiting = $derived(board.proposals?.proposals.length ?? 0);
 	$effect(() => {
 		const waiting = pdWaiting + proposalsWaiting;
-		document.title = (waiting ? `(${waiting}) ` : '') + 'LAT 看板';
+		document.title = (waiting ? `(${waiting}) ` : '') + (data.preview ? `${PREVIEW_MARK} · ` : '') + 'LAT 看板';
 	});
 	let taskProposals = $state<ReturnType<typeof TaskProposals>>();
 	/** Whether the proposal window is open rather than folded to its badge. */
@@ -992,12 +994,14 @@
 	></div>
 {/snippet}
 
-<div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
+<div class="page" class:previewing={data.preview !== null} class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
 	{#if testDevice.view}
 		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
 		</div>
 	{/if}
+	<!-- After the test device's band, so both stay in sight. -->
+	{#if data.preview}<PreviewBand />{/if}
 	<div class="shell" class:viewing={view !== null}>
 		<nav class="roster">
 			<div class="folded">
@@ -1558,8 +1562,14 @@
 	}
 	@media (min-width: 761px) {
 		.testing .inbox > :global(.pd),
-		.testing .inbox > :global(.tp) {
+		.testing .inbox > :global(.tp),
+		.previewing .inbox > :global(.pd),
+		.previewing .inbox > :global(.tp) {
 			top: 2.4rem;
+		}
+		.testing.previewing .inbox > :global(.pd),
+		.testing.previewing .inbox > :global(.tp) {
+			top: 4.4rem;
 		}
 	}
 	.pd-off {
@@ -1929,7 +1939,7 @@
 	.topbar {
 		display: none;
 		position: sticky;
-		top: 0;
+		top: var(--preview-h, 0px);
 		z-index: 5;
 		align-items: center;
 		gap: 0.7rem;
@@ -2194,7 +2204,7 @@
 			overflow-y: auto;
 			scrollbar-gutter: auto;
 			/* Its end clear of the command line, like the page's. */
-			padding: calc(5rem + var(--pd-banners-h, 0px)) calc(3px + 0.6rem) var(--dock-h, 0px);
+			padding: calc(5rem + var(--preview-h, 0px) + var(--pd-banners-h, 0px)) calc(3px + 0.6rem) var(--dock-h, 0px);
 		}
 		.pd-banner {
 			display: flex;
@@ -2231,7 +2241,7 @@
 		}
 		/* Under the test device's band, which stays on top. */
 		.testing .topbar {
-			top: 1.9rem;
+			top: calc(1.9rem + var(--preview-h, 0px));
 		}
 		.topbar {
 			display: flex;

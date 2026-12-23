@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// One automation red card in the content column: the task and how it ended, whether the phones
 	// heard of it, the run it is about (or the periods missed), and 重跑一次, 打開自動化設定 and
 	// 知道了，關掉紅卡. Closing the card leaves the run records as they are. 打開這次的 Agent 看對話 is
@@ -113,7 +115,8 @@
 
 	<div class="actions">
 		{#if !closed}
-			<button type="button" class="primary" disabled={busy || running || !task || testDevice.view !== null} onclick={rerun}>重跑一次</button>
+			<button type="button" class="primary" disabled={busy || running || !task || preview.on || testDevice.view !== null} onclick={rerun}>重跑一次</button>
+			<PreviewLock />
 		{/if}
 		<button type="button" disabled={!task} onclick={() => onsettings(alert.taskId)}>打開自動化設定</button>
 		{#if !closed}

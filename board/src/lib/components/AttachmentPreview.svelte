@@ -7,6 +7,8 @@
 </script>
 
 <script lang="ts">
+	import PreviewBand from './PreviewBand.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// One attached file over the page: an image whole in the window, which two fingers enlarge and
 	// one then moves, a video as large as the window lets it, with its own controls, Markdown laid out
 	// as the conversation lays it out, any other text as it is, in a fixed-width font, its line breaks
@@ -156,6 +158,7 @@
 	onclick={(event) => event.target === dialog && dialog.close()}
 >
 	{#if showing}
+		{#if preview.on}<div class="phone-band"><PreviewBand /></div>{/if}
 		<header>
 			<!-- A short line cuts the middle to …, then the tail from its own start, with … there; the
 			     first three characters and the extension always stay. -->
@@ -241,6 +244,13 @@
 	/* Nothing is dimmed, as with the settings: the frame alone sets the window apart. */
 	dialog::backdrop {
 		background: none;
+	}
+	/* The preview board's mark stays above the window. */
+	@media (min-width: 761px) {
+		dialog {
+			top: var(--bands-h, 0px);
+			height: calc(100dvh - var(--bands-h, 0px) - 2rem);
+		}
 	}
 	/* A phone's whole screen. */
 	@media (max-width: 760px) {
@@ -357,5 +367,13 @@
 	}
 	.truncated a {
 		color: var(--accent);
+	}
+	.phone-band {
+		display: contents;
+	}
+	@media (min-width: 761px) {
+		.phone-band {
+			display: none;
+		}
 	}
 </style>

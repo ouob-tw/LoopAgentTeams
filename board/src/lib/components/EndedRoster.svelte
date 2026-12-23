@@ -40,7 +40,9 @@
 		const margin = parseFloat(getComputedStyle(document.documentElement).fontSize);
 		const height = panel.offsetHeight;
 		const wanted = box.top < window.innerHeight / 2 ? box.top : box.bottom - height;
-		const top = Math.max(margin, Math.min(wanted, window.innerHeight - margin - height));
+		// The preview board's mark stays in sight above it.
+		const bands = document.querySelector('.page > [data-preview-band]')?.getBoundingClientRect().bottom ?? 0;
+		const top = Math.max(bands + margin, Math.min(wanted, window.innerHeight - margin - height));
 		place = { left: box.right + 8, top };
 	}
 
@@ -211,7 +213,7 @@
 		flex-direction: column;
 		gap: 0.4rem;
 		width: min(18rem, calc(100vw - 2rem));
-		max-height: min(36rem, calc(100dvh - 2rem));
+		max-height: min(36rem, calc(100dvh - 2rem - var(--bands-h, 0px)));
 		overflow-y: auto;
 		padding: 0.6rem;
 		background: var(--surface);

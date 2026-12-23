@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// One demo's page in the 示意頁 tab: its title and name, when it was published and how long it is
 	// kept, the share switch, copy-address and open-in-new-tab buttons, and the page itself in a
 	// frame. The frame shows `/demo-preview/<name>/`, which only a logged-in browser may read and
@@ -128,11 +130,12 @@
 					type="checkbox"
 					role="switch"
 					checked={page.shared}
-					disabled={demoPages.saving !== null || testDevice.view !== null}
+					disabled={demoPages.saving !== null || preview.on || testDevice.view !== null}
 					onchange={toggle}
 				/>
 				<span>公開分享{testDevice.view ? '（測試用裝置只能看，不能改）' : ''}</span>
 			</label>
+			<PreviewLock />
 			<button type="button" class="act copy" onclick={() => void copy()}>{copied === 'done' ? '已複製 ✓' : '複製網址'}</button>
 			<a class="act" href="/demo/{encodeURIComponent(page.name)}/" target="_blank" rel="noopener noreferrer">新分頁開啟 ↗</a>
 		</div>

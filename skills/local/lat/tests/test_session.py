@@ -910,12 +910,12 @@ class BoardBinding(unittest.TestCase):
         self.assertEqual(self.names(), ['ctl'])
         self.assertTrue(self.bound()['session1']['questions_path'].endswith('/ctl.md'))
 
-    def launch_choice(self, mode, name='ctl', age=0):
-        log = self.home / 'lat/board/sent-log.jsonl'
+    def launch_choice(self, mode, name='ctl', age=0, board='board', launch='launch-one'):
+        log = self.home / f'lat/{board}/sent-log.jsonl'
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open('a') as stream:
             stream.write(json.dumps(dict(kind='launch-mode', mode=mode, hcomName=name,
-                                        launchId='launch-one',
+                                        launchId=launch,
                                         time=(datetime.now(timezone.utc)
                                               - timedelta(minutes=age)).isoformat())) + '\n')
 
@@ -979,6 +979,33 @@ class BoardBinding(unittest.TestCase):
         self.launch_choice('manual')
         self.cli_full('activate', '--duty-text', 'Verify launch', '--duty-expected', 'Stay manual')
         self.assertFalse(self.grant_path().exists())
+
+    def test_preview_boards_manual_choice_overrides_unattended_defaults(self):
+        # #1041: the preview board writes the choice to its own folder, beside the live one.
+        cases = (('session1', dict(global_='[unattended]\nmode = "unattended"\n')),
+                 ('session2', dict(project='[unattended]\nmode = "unattended"\n')))
+        for session, defaults in cases:
+            with self.subTest(session):
+                self.env['CODEX_THREAD_ID'] = session
+                self.defaults(**defaults)
+                self.launch_choice('manual', board='board-preview', launch=session)
+                record = json.loads(Path(self.cli_full(
+                    'activate', '--duty-text', 'Verify launch', '--duty-expected', 'Stay manual'
+                ).stdout.strip()).read_text())
+                self.assertNotIn('unattended_start', record)
+                self.cli_full('deactivate')
+                (self.home / 'lat/board-preview/sent-log.jsonl').unlink()
+
+    def test_unreadable_preview_record_starts_manual(self):
+        self.defaults(global_='[unattended]\nmode = "unattended"\n')
+        (self.home / 'lat/board-preview/sent-log.jsonl').mkdir(parents=True)
+        for session in ('session1', 'session2'):
+            self.env['CODEX_THREAD_ID'] = session
+            record = json.loads(Path(self.cli_full(
+                'activate', '--duty-text', 'Verify launch', '--duty-expected', 'Stay manual'
+            ).stdout.strip()).read_text())
+            self.assertNotIn('unattended_start', record)
+            self.cli_full('deactivate')
 
     def test_stale_or_other_controllers_launch_leaves_default_manual(self):
         self.launch_choice('unattended', age=61)

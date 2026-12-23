@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// The question an agent task's agent waits on (等你回覆) and the box to answer it: 送出回覆 sends
 	// the answer to the agent, which goes on. On the yellow card it also has 打開 Agent 看即時畫面 and
 	// 停止這次; on the task's page those sit with the run already.
@@ -64,6 +65,7 @@
 		<b>Agent 問你（{at.clock(ask.askedAt)}）：</b>
 		<p>{ask.question}</p>
 	</div>
+	<PreviewLock>
 	<label for="reply-{run.id}">你的回覆：送給這個 Agent，它收到就接著做</label>
 	<textarea id="reply-{run.id}" bind:value={text} rows="3" disabled={busy || testDevice.view !== null}></textarea>
 	<div class="actions">
@@ -75,6 +77,7 @@
 			<button type="button" class="danger" disabled={busy || stopping || testDevice.view !== null} onclick={stop}>{stopping ? '停止中…' : '停止這次'}</button>
 		{/if}
 	</div>
+	</PreviewLock>
 	{#if notice}
 		<p class="notice" role="alert">{notice}</p>
 	{/if}

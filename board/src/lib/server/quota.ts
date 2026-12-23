@@ -438,6 +438,9 @@ interface CodexReaderOptions {
 	onChange?(): void;
 	/** Where the accounts' reserves are kept; in memory by default. */
 	reserves?: ReserveStore;
+	/** The preview board (#1041): CPA is only read. No cooldown cleared and no reserve rule; the
+	 *  reserves shown are those `reserves` reads, the live board's. */
+	readOnly?: boolean;
 }
 
 /** The Codex group's reader, and the redeem of one account's reset credit. */
@@ -714,7 +717,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 					memory = { askedAt: fresh ? now : -Infinity, failed: !read.ok, good, resets: resets.resets, credits, listedAt: now };
 					// Only an answer from this very read counts, never one remembered.
 					const cooldowns = read.ok && read.usage.open ? staleQuotaCooldowns(row, now) : null;
-					if (cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
+					if (!options.readOnly && cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
 				}
 				memory.listedAt = now;
 				usage.set(authIndex, memory);
@@ -726,7 +729,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				const key = hashKey('account', authIndex);
 				// Read before a change of it went through, or while the rule changes it: left as it is.
 				const settling = reserving.has(authIndex) || listId < (changedAt.get(authIndex) ?? -1);
-				const decision = decideReserve({
+				const decision = options.readOnly ? { action: null, record: stored(key), problem: undefined } : decideReserve({
 					record: stored(key),
 					weekly: good ? weeklyWindow(good.windows) : null,
 					readable: !!memory && !memory.failed && !!good,

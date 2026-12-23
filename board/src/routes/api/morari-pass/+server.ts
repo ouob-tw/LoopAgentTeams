@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { audited } from '#lib/server/auth-log.ts';
 import { getBoard } from '#lib/server/board.ts';
+import { viewedStateDir } from '#lib/server/config.ts';
 import { exceptionFields, log } from '#lib/server/log.ts';
 import { createPass, disablePass, passStatus } from '#lib/server/morari-pass.ts';
 import type { RequestHandler } from './$types';
@@ -17,7 +18,7 @@ const unreadable = (error: unknown) => {
 export const GET: RequestHandler = () => {
 	const { config } = getBoard();
 	try {
-		return json(passStatus(config.stateDir));
+		return json(passStatus(viewedStateDir(config)));
 	} catch (error) {
 		return unreadable(error);
 	}

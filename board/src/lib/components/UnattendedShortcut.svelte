@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { preview } from '#lib/board/preview.ts';
 	// The 無人模式 button of a controller page's button row, left of the close: it says which mode
 	// the controller is in. In manual with the form free to open, a tap opens the 開啟無人模式 form
 	// (UnattendedDrawer) at once, since the menu would hold only that one button; otherwise a tap
@@ -21,7 +22,7 @@
 	const updating = $derived(unattendedUi.updating[controllerId] === true);
 	const label = $derived(updating ? '更新中' : on ? '無人' : '手動');
 	/** The tap opens the form itself: the same test as the menu's 開啟無人模式… being enabled. */
-	const direct = $derived(view.state === 'none' && testDevice.view === null && !updating);
+	const direct = $derived(view.state === 'none' && testDevice.view === null && !preview.on && !updating);
 	/** This button opened the form, so focus comes back here when it closes. */
 	let launched = false;
 

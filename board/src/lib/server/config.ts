@@ -25,6 +25,9 @@ function defaultSkillsCommand(env: Env): string[] {
 }
 
 export interface BoardConfig {
+	/** `LAT_BOARD_PREVIEW=1`, the preview board (#1041): the writes it refuses (`preview-rules.ts`), no
+	 *  background job only one board may run, and production's automation and proposals read only. */
+	preview: boolean;
 	/** Whether a launch writes folder trust into `trustFiles` (#775). Off unless HOME is given, so a config built without one never touches the real files. */
 	trustWrite: boolean;
 	/** How long a launch waits for the user's answer to a trust confirmation. */
@@ -344,10 +347,31 @@ const agyModelsFixed = (text: string | undefined): boolean => {
 	}
 };
 
+/** The folder of the build the server runs (`<board>/build`); null without one (`vite dev`). */
+function buildDir(): string | null {
+	try {
+		// `node build` names the folder, `node build/index.js` the file.
+		const entry = resolve(process.argv[1]);
+		return statSync(entry).isDirectory() ? entry : dirname(entry);
+	} catch {
+		return null;
+	}
+}
+
+/** The LAT skill folder: the installed one, and for the preview board the copy of its own commit
+ *  that the build carries (`vite.config.ts`), or the checkout's under `vite dev`. */
+function latFolder(env: Env): string {
+	if (env.LAT_BOARD_LAT_DIR) return env.LAT_BOARD_LAT_DIR;
+	if (env.LAT_BOARD_PREVIEW !== '1') return join(homedir(), '.agents/skills/lat');
+	const build = buildDir();
+	const carried = build && join(build, 'lat-tools/lat');
+	return carried && existsSync(carried) ? carried : resolve('../skills/local/lat');
+}
+
 function helperCommand(env: Env): string[] {
 	const given = commandFrom(env, 'LAT_BOARD_HELPER_COMMAND');
 	if (given) return given;
-	const latDir = env.LAT_BOARD_LAT_DIR || join(homedir(), '.agents/skills/lat');
+	const latDir = latFolder(env);
 	return ['uv', 'run', '--no-project', 'python', join(latDir, 'herdr-panel/lat_panel.py')];
 }
 
@@ -356,15 +380,9 @@ function helperCommand(env: Env): string[] {
  *  `hooks/` otherwise (`vite dev`). */
 function acceptorScript(): string {
 	const script = 'hooks/task-proposal-acceptor.py';
-	try {
-		// `node build` names the folder, `node build/index.js` the file.
-		const entry = resolve(process.argv[1]);
-		const besideBuild = join(statSync(entry).isDirectory() ? entry : dirname(entry), '..', script);
-		if (existsSync(besideBuild)) return besideBuild;
-	} catch {
-		// No script path, or one that is gone: the working folder's.
-	}
-	return resolve(script);
+	const build = buildDir();
+	const besideBuild = build && join(build, '..', script);
+	return besideBuild && existsSync(besideBuild) ? besideBuild : resolve(script);
 }
 
 /** The real clock, or for tests the time written in the file `LAT_BOARD_CLOCK_FILE` names. */
@@ -381,6 +399,10 @@ function clock(env: Env): () => number {
 	};
 }
 
+/** Where production's state is read for what the preview board only shows (#1041): its own folder
+ *  on any other board. */
+export const viewedStateDir = (config: Pick<BoardConfig, 'preview' | 'stateDir' | 'peerStateDir'>) => (config.preview ? config.peerStateDir! : config.stateDir);
+
 export function loadConfig(env: Env = process.env): BoardConfig {
 	const fallbackMs = Math.max(
 		MIN_FALLBACK_MS,
@@ -388,9 +410,16 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 	);
 	const board = passkeySite(env);
 	const proposalsDir = env.LAT_BOARD_PROPOSALS_DIR && isAbsolute(env.LAT_BOARD_PROPOSALS_DIR) ? env.LAT_BOARD_PROPOSALS_DIR : join(stateHome(env), 'lat/task-proposals');
-	const stateDir = env.LAT_BOARD_STATE_DIR || join(stateHome(env), 'lat/board');
-	const peer = env.LAT_BOARD_PEER_STATE_DIR;
+	const preview = env.LAT_BOARD_PREVIEW === '1';
+	const liveStateDir = join(stateHome(env), 'lat/board');
+	const peer = env.LAT_BOARD_PEER_STATE_DIR || (preview ? liveStateDir : undefined);
+	// The preview board's own folder is beside the live one: the LAT skill reads its launch choices
+	// there (`lat_unattended_start.py`).
+	const stateDir = env.LAT_BOARD_STATE_DIR || (preview ? `${resolve(peer!)}-preview` : liveStateDir);
+	// The preview board's own data, logins included, must never be production's.
+	if (preview && peer && resolve(peer) === resolve(stateDir)) throw new Error('LAT_BOARD_PREVIEW: LAT_BOARD_STATE_DIR must be another folder than the live board\'s (LAT_BOARD_PEER_STATE_DIR)');
 	return {
+		preview,
 		stateDir,
 		// Its own folder named as the other one would list every one of its records twice.
 		peerStateDir: peer && isAbsolute(peer) && resolve(peer) !== resolve(stateDir) ? resolve(peer) : null,
@@ -399,7 +428,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		usageDir: env.LAT_USAGE_DIR || join(stateHome(env), 'lat/usage'),
 		userStylePath: join(env.LAT_BOARD_CONFIG_DIR || join(configHome(env), 'lat/board'), 'user.css'),
 		helperCommand: helperCommand(env),
-		latDir: env.LAT_BOARD_LAT_DIR || join(homedir(), '.agents/skills/lat'),
+		latDir: latFolder(env),
 		trustFiles: {
 			claude: join(env.CLAUDE_CONFIG_DIR || env.HOME || homedir(), '.claude.json'),
 			codex: join(env.CODEX_HOME || join(env.HOME || homedir(), '.codex'), 'config.toml'),
@@ -451,7 +480,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		asrUrl: env.LAT_BOARD_ASR_URL?.replace(/\/+$/, '') || null,
 		asrToken: env.LAT_BOARD_ASR_TOKEN || null,
 		asrTimeoutMs: seconds(env.LAT_BOARD_ASR_TIMEOUT_SECONDS, 60_000),
-		uploadDir: env.LAT_BOARD_UPLOAD_DIR || '/tmp/lat-board-uploads',
+		uploadDir: env.LAT_BOARD_UPLOAD_DIR || (preview ? '/tmp/lat-board-uploads-preview' : '/tmp/lat-board-uploads'),
 		demoSiteDir: join(demoDataDir(env), 'site'),
 		demoRequestsDir: join(demoDataDir(env), 'share-requests'),
 		uploadMaxBytes: (Number(env.LAT_BOARD_UPLOAD_MAX_MB) > 0 ? Number(env.LAT_BOARD_UPLOAD_MAX_MB) : 250) * 1024 * 1024,

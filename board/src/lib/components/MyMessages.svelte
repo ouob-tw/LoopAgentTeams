@@ -459,7 +459,7 @@
 	oncontextmenu={(event) => event.preventDefault()}
 ></div>
 
-<aside class="mine" bind:this={aside} class:open style:right="{gap + HANDLE}px" style:top={held ? `${anchor}px` : `${place * 100}%`} style:transform={held ? 'none' : `translateY(-${place * 100}%)`} style:max-height={held ? `max(${LIST_MIN}px, calc(100dvh - ${anchor}px))` : null} aria-label="我說過的話" data-block="my-messages">
+<aside class="mine" bind:this={aside} class:open style:right="{gap + HANDLE}px" style:top={held ? `max(var(--bands-h, 0px), ${anchor}px)` : `calc(var(--bands-h, 0px) * ${1 - place} + ${place * 100}%)`} style:transform={held ? 'none' : `translateY(-${place * 100}%)`} style:max-height={held ? `max(${LIST_MIN}px, calc(100dvh - max(var(--bands-h, 0px), ${anchor}px)))` : null} aria-label="我說過的話" data-block="my-messages">
 	{#if open}
 	<div class="head">
 		<h3>我說過的話</h3>
@@ -609,7 +609,7 @@
 		display: none;
 		flex-direction: column;
 		width: min(20rem, calc(100vw - 5rem));
-		max-height: 100dvh;
+		max-height: calc(100dvh - var(--bands-h, 0px));
 		background: var(--surface);
 		border: 1px solid var(--line);
 		border-radius: var(--radius) 0 0 var(--radius);

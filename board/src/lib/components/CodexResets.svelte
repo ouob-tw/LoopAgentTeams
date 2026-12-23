@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// The 額度 tab's Codex 重置次數 section, below the quota cards (ouob-tw/LoopAgentTeams-work#822):
 	// one card per CPA Codex account with how many reset credits ChatGPT says are left and each
 	// redeemable one's name and expiry on Taiwan's clock, soonest first. An account with credits has
@@ -101,7 +103,8 @@
 									<span class="count" class:zero={resets.count === 0}><b>{resets.count}</b> 次</span>
 								{/if}
 								{#if canRedeem}
-									<button type="button" class="redeem" disabled={busy || confirming?.key === key} onclick={() => resets?.ok && (confirming = { key: key!, credit: resets.credits[0] })}>{busy ? '兌換中…' : '兌換'}</button>
+									<button type="button" class="redeem" disabled={busy || preview.on || confirming?.key === key} onclick={() => resets?.ok && (confirming = { key: key!, credit: resets.credits[0] })}>{busy ? '兌換中…' : '兌換'}</button>
+									<PreviewLock />
 								{/if}
 							</span>
 						{/if}

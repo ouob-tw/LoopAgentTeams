@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// 推播通知 in the settings: 允許通知 makes this device's subscription, 關閉通知 removes it; other
 	// devices keep theirs. Where the page cannot take pushes, the reason stands in place of the button.
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
@@ -26,7 +28,7 @@
 		}
 		// Only the opening of the settings tries on its own, never the read after a press, so a failure cannot loop.
 		if (again || busy || reason || on !== false) return;
-		if (!shouldAutoEnable({ permission: thisPage().permission, on, turnedOff: pushTurnedOff(), testView: testDevice.view !== null })) return;
+		if (!shouldAutoEnable({ permission: thisPage().permission, on, turnedOff: pushTurnedOff(), testView: preview.on || testDevice.view !== null })) return;
 		busy = true;
 		try {
 			notice = await autoEnablePush();
@@ -54,8 +56,9 @@
 	{:else}
 		<div class="choices">
 			<span class="state" class:on>{on === null ? '讀取中…' : on ? '這台裝置：已開啟' : '這台裝置：未開啟'}</span>
-			<button type="button" class:primary={!on} disabled={busy || on === null || testDevice.view !== null} onclick={toggle}>{on ? '關閉通知' : '允許通知'}</button>
+			<button type="button" class:primary={!on} disabled={busy || on === null || preview.on || testDevice.view !== null} onclick={toggle}>{on ? '關閉通知' : '允許通知'}</button>
 		</div>
+		<PreviewLock />
 		<TestDenied />
 		{#if notice}
 			<p class="reason" role="alert">{notice}</p>

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { preview } from '#lib/board/preview.ts';
+	import PreviewLock from './PreviewLock.svelte';
 	// Adding or editing a task. The schedule type shows only its own fields: a month's days, a
 	// week's days (Monday to Sunday, never past Sunday) or every how many days, with the day the
 	// blocks count from once that is 2 or more (#692). A command and an agent task each show their
@@ -321,7 +323,8 @@
 	<p class="hint">設定存在看板的設定資料夾，只記下各專案裡說明檔的位置。</p>
 	{#if failure}<p class="error" role="alert">{failure}</p>{/if}
 	<div class="actions">
-		<button type="submit" class="primary" disabled={saving}>儲存</button>
+		<button type="submit" class="primary" disabled={saving || preview.on}>儲存</button>
+			<PreviewLock />
 		<button type="button" onclick={oncancel}>取消</button>
 	</div>
 </form>

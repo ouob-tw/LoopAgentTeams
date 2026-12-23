@@ -1,4 +1,7 @@
 <script lang="ts">
+	import PreviewBand from './PreviewBand.svelte';
+	import { preview } from '#lib/board/preview.ts';
+	import PreviewLock from './PreviewLock.svelte';
 	// Five categories in a list on the left (above the content at a phone's width), one shown at a time:
 	// 外觀 and 通知 are this device's; 對話與顯示, 自動化 and 帳號與分享 are marked 所有裝置共用. The header's
 	// 登出 ends only this device's login. Every panel stays mounted, so each part loads when the dialog
@@ -209,6 +212,8 @@
 	onclick={(event) => event.target === dialog && dialog.close()}
 >
 	<div class="body">
+		<!-- On a phone this window covers the page and its mark. -->
+		{#if preview.on}<div class="phone-band"><PreviewBand /></div>{/if}
 		<header>
 			<h2 id="settings-title">設定</h2>
 			<button class="logout" disabled={loggingOut} onclick={() => void logout()}>
@@ -253,7 +258,7 @@
 						{:else if item.id === 'automation'}
 							<TestDenied />
 							<UnattendedSettings bind:this={unattended} />
-							<div inert={testDevice.view !== null}><PreauthSettings bind:this={preauth} /></div>
+							<PreviewLock><div inert={testDevice.view !== null}><PreauthSettings bind:this={preauth} /></div></PreviewLock>
 						{:else}
 							<TestDenied />
 							<PasskeySettings bind:this={passkeys} />
@@ -271,8 +276,10 @@
 	/* Hung from the top, so the header and the list stay put as categories of other heights show. */
 	dialog {
 		width: min(40rem, calc(100vw - 2rem));
-		max-height: calc(100dvh - 2 * min(6dvh, 3rem));
-		margin: min(6dvh, 3rem) auto auto;
+		/* Below the preview board's mark, in a short window too. */
+		--hung: max(min(6dvh, 3rem), calc(var(--bands-h, 0px) + 0.25rem));
+		max-height: calc(100dvh - var(--hung) - min(6dvh, 3rem));
+		margin: var(--hung) auto auto;
 		padding: 0;
 		background: var(--surface);
 		color: var(--text);
@@ -465,6 +472,14 @@
 		.panels :global(.allow > button) {
 			display: flex;
 			align-items: center;
+		}
+	}
+	.phone-band {
+		display: contents;
+	}
+	@media (min-width: 601px) {
+		.phone-band {
+			display: none;
 		}
 	}
 </style>

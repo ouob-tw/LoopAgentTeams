@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
 	// A resident agent in the content column (#1012): its state, pause／resume and restart, its
 	// connections and service, what waits for the user, and its latest handlings. One that lists its
 	// conversations (#1034) shows them as an ordinary agent's page does, all of that folded into one
@@ -88,6 +89,7 @@
 			<p class="warn" data-needs="gave-up">! 放棄重試 {status.needsYou.gaveUp} 次</p>
 		{/if}
 
+		<PreviewLock>
 		<div class="buttons">
 			{#if status?.paused}
 				<button type="button" data-action="resume" disabled={busy !== null || testing} onclick={() => act('resume')}>▶ {busy === 'resume' ? '恢復中…' : '恢復'}</button>
@@ -99,6 +101,7 @@
 				>↻ {busy === 'restart' ? '啟動中…' : view.serviceActive === false ? '啟動' : '重新啟動'}</button
 			>
 		</div>
+		</PreviewLock>
 		<TestDenied />
 		{#if notice}
 			<p class="bad" role="alert">{notice}</p>

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PreviewLock from './PreviewLock.svelte';
+	import { preview } from '#lib/board/preview.ts';
 	// The mode a new controller starts in, with what the advisors may decide and the time limit, and
 	// each project's own mode, in the settings dialog's 自動化. Each change is saved as it is made,
 	// through lat-unattended; a change on another device reads them again here.
@@ -99,9 +101,10 @@
 		{ value: 'manual', label: MODE_LABEL.manual, write: 'manual' },
 		{ value: 'unattended', label: MODE_LABEL.unattended, write: 'unattended' }
 	] as const;
-	const locked = $derived(testDevice.view !== null);
+	const locked = $derived(preview.on || testDevice.view !== null);
 </script>
 
+<PreviewLock />
 <section class="unattended" aria-label="新主控一開始的模式">
 	<h4>新主控一開始的模式</h4>
 	{#if refusal}
