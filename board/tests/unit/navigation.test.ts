@@ -554,6 +554,17 @@ test('an agent this page saw in Herdr keeps its page once closed, as last seen, 
 	expect(new AgentPages().pageOf('s-1', { agents: [], closed: [] })).toBeNull();
 });
 
+test('an agent hcom lets go of, or whose tab Herdr stops listing, just before it leaves Herdr keeps the name and tab this page saw', () => {
+	const pages = new AgentPages();
+	pages.see([herdrAgent('s-1', { hcomName: 'luna' })]);
+	// Closing: hcom no longer lists it and its tab is gone from Herdr's tab list, while Herdr still lists the agent.
+	pages.see([herdrAgent('s-1', { hcomName: null, herdr: { workspace: 'w1', workspaceLabel: 'ws', tabPlace: null } } as unknown as Partial<Agent>)]);
+	expect(pages.left('s-1')).toMatchObject({ hcomName: 'luna', tab: 'tab', left: true });
+	// A name or tab it has now is the one kept.
+	pages.see([herdrAgent('s-1', { hcomName: 'nova', herdr: { workspace: 'w1', workspaceLabel: 'ws', tabPlace: { label: 'new tab' } } } as unknown as Partial<Agent>)]);
+	expect(pages.left('s-1')).toMatchObject({ hcomName: 'nova', tab: 'new tab' });
+});
+
 test('a controller page off the roster turns into the page its agent is found on, not one only asks keep (#868)', () => {
 	const pages = new AgentPages();
 	const controller = { kind: 'controller', id: 's-c' } as const;
