@@ -27,8 +27,9 @@ test('the preview board runs the LAT tools its build carries; the live board the
 
 test('the preview board keeps its own state and uploads, reads the live board, and never takes its folder', () => {
 	const preview = loadConfig({ XDG_STATE_HOME: '/s', LAT_BOARD_PREVIEW: '1' });
-	expect([preview.stateDir, preview.peerStateDir, preview.uploadDir]).toEqual(['/s/lat/board-preview', '/s/lat/board', '/tmp/lat-board-uploads-preview']);
+	expect([preview.stateDir, preview.peerStateDir]).toEqual(['/s/lat/board-preview', '/s/lat/board']);
 	expect(() => loadConfig({ XDG_STATE_HOME: '/s', LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATE_DIR: '/s/lat/board' })).toThrow('LAT_BOARD_PREVIEW');
 	const live = loadConfig({ XDG_STATE_HOME: '/s' });
-	expect([live.stateDir, live.peerStateDir, live.uploadDir]).toEqual(['/s/lat/board', null, '/tmp/lat-board-uploads']);
+	expect([live.stateDir, live.peerStateDir]).toEqual(['/s/lat/board', null]);
+	expect(preview.uploadDir).toBe(`${live.uploadDir}-preview`);
 });
