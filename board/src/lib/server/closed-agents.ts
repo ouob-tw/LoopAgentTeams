@@ -211,7 +211,9 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 				hcomName: agent.hcomName ?? (agent.hcom === 'unknown' ? (before?.hcomName ?? null) : null),
 				client: agent.client,
 				folder: agent.folder,
-				tab: agent.herdr.tabPlace?.label ?? null,
+				// Herdr answers the agent and tab lists apart: a tab closed between the two leaves one read
+				// with the agent but not its tab, which keeps the name it had.
+				tab: agent.herdr.tabPlace?.label ?? before?.tab ?? null,
 				workspace: agent.herdr.workspace,
 				workspaceLabel: agent.herdr.workspaceLabel,
 				seenAt: before && now - before.seenAt < SEEN_REFRESH_MS ? before.seenAt : now
