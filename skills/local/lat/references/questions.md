@@ -102,13 +102,13 @@ For a project whose `.suite-gate.json` has `release_flow`. Branch names below ar
 **Preview**, only when the user asks to try the work:
 
 1. Run `uv run --no-project python <three-tier-testing>/scripts/suite-gate.py estimate --commit <dev commit>`, tell the user the expected wait and ready time, and record it: `L preauth do --kind preview-notice --commit <commit> --outcome started --note '<what you told them>'`.
-2. `preview` takes a `dev` commit that contains remote `main`, with a pass of every full suite (`suite-gate.py run --registered --purpose release`). A failed suite may be rerun once with `--rerun '<why>'`; after a second failure fix it on `dev`.
+2. `preview` takes a `dev` commit that contains remote `main`, with a pass of every full suite (`suite-gate.py run --registered --purpose release`). A failed suite may be rerun once with `--rerun '<why>'`; after a second failure, whatever ran it, that content cannot be previewed: fix it on `dev`.
 3. `preauth do --action push --branch preview`, then `preauth do --action deploy-preview --commit <commit> -- <deploy command>` (the commit must be the remote `preview` tip). The user's request to try it is the authorization when the settings allow both.
 4. In the same turn the site is updated or a suite has failed for good, tell the user (on failure, which feature's tests) and record it with `--outcome succeeded|failed`.
 
-**Production**: push the remote `preview` tip to `main`; its suite passes are reused. The check always asks, and its reasons list the batch's tickets, the passes that needed a rerun and the skill changes only tests checked, so ask with `--action 'push main <commit>'`.
+**Production**: push the remote `preview` tip to `main`; its suite passes are reused. The hook accepts a `main` push only after `do --question` recorded the user's yes for that exact commit, and refuses deleting `preview` or `main`. The check always asks, and its reasons list the batch's tickets, the passes that needed a rerun and the skill changes only tests checked, so ask with `--action 'push main <commit>'`.
 
-**Hotfix**: branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger, and the user's yes on a card whose hotfix line says 急修 and names the commit; `do --question` then records the approval the pre-push hook reads. Afterwards merge `main` into `dev`; a preview still waiting can no longer go to `main`, so send a new one from `dev`.
+**Hotfix**: branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit; Afterwards merge `main` into `dev`; a preview still waiting can no longer go to `main`, so send a new one from `dev`.
 
 ## Unattended mode
 

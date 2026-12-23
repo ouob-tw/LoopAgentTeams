@@ -66,7 +66,7 @@ class ReleaseCase(WriteCase):
         return git(self.remote, 'rev-parse', 'refs/heads/main')
 
     def approvals(self):
-        path = self.repo / '.lat/v2/hotfix-approvals.jsonl'
+        path = self.repo / '.lat/v2/release-approvals.jsonl'
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def hotfix(self):
@@ -126,7 +126,7 @@ class Production(ReleaseCase):
         self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
         self.push_do(head, '--question', 'D1')
         self.assertEqual(self.remote_main(), head)
-        self.assertEqual(self.approvals(), [], 'the preview tip is no hotfix')
+        self.assertEqual([(a['commit'], a['question']) for a in self.approvals()], [(head, 'D1')])
 
     def test_a_hotfix_needs_review_and_the_users_yes_before_it_is_recorded(self):
         head = self.hotfix()
@@ -139,6 +139,33 @@ class Production(ReleaseCase):
         self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
         self.assertIn('independent final review', self.push_do(head, '--question', 'D1', fail=True))
         self.assertEqual((self.approvals(), self.remote_main()), ([], self.released))
+
+    def test_a_spelled_out_production_branch_is_the_same_branch(self):
+        self.write(self.global_file, 'version = 1\n' + PREAUTH.replace('"main"', '"refs/heads/main"'))
+        head = self.commit('feature (#1)')
+        self.preview(head)
+        for spelling in ('refs/heads/main', 'heads/main', 'origin/main', 'HEAD:main'):
+            with self.subTest(spelling):
+                verdict = self.push_check(spelling, head)
+                self.assertEqual(verdict['verdict'], 'ask')
+                self.assertIn('release:', ' '.join(verdict['reasons']))
+
+    def test_an_open_blocking_finding_keeps_a_reviewed_hotfix_back(self):
+        head = self.hotfix()
+        self.ready_merge(passed=None, problem=True)
+        self.assertIn('problem 1', ' '.join(self.push_check('main', head)['reasons']))
+        self.run_tool('check', '--action', 'push', '--branch', 'main', '--commit', head,
+                      '--cannot-fix', 'nobody can', moment='2020-01-01T00:00:00+08:00')
+        self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        self.push_do(head, '--question', 'D1', fail=True)
+        self.assertEqual((self.approvals(), self.remote_main()), ([], self.released))
+
+    def test_content_that_failed_twice_is_not_allowed_to_preview(self):
+        head = self.commit('feature (#1)')
+        self.ready_merge(passed=None)
+        for fields in (dict(reusable=False), dict(reusable=False), dict(reusable=True)):
+            self.gate_record(head, **fields)
+        self.assertIn('failed twice', ' '.join(self.push_check('preview', head)['reasons']))
 
     def test_a_reviewed_approved_hotfix_goes_out_merges_back_and_outdates_the_preview(self):
         waiting = self.commit('feature (#7)')

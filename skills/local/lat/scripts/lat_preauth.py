@@ -939,11 +939,28 @@ def row_covers(row, version):
     return any(sha and version.startswith(sha) for sha in commits)
 
 
-def finally_reviewed(version, ledger):
-    """Whether a done impl row covering the version has its independent final review."""
+def open_findings(top, ledger, row):
+    """The unresolved 甲 and 乙 findings on any row of this row's ticket."""
+    from lat_ledger import ticket_ref
+    ticket = ticket_ref(top, row['ticket'])
+    ids = {r['id'] for r in ledger['items']
+           if r['status'] != 'cancelled' and ticket_ref(top, r['ticket']) == ticket}
+    return [('condition', f"Resolve problem {problem['id']} with ledger problem-update",
+             'fix the finding, then record it with `lat.py ledger problem-update`')
+            for problem in ledger['problems']
+            if problem['row'] in ids and problem['level'] in ('甲', '乙') and not problem['resolution']]
+
+
+def hotfix_review_problems(top, version, ledger):
+    """What the review of a hotfix still lacks: a done impl row covering the version with its
+    independent final review, and no open blocking finding on that ticket."""
     from lat_ledger import reviewed
-    return any(row['stage'] == 'impl' and row['status'] == 'done' and row_covers(row, version)
-               and reviewed(ledger, row, version) for row in (ledger or {}).get('items', []))
+    rows = [row for row in (ledger or {}).get('items', []) if row['stage'] == 'impl'
+            and row['status'] == 'done' and row_covers(row, version)]
+    if not any(reviewed(ledger, row, version) for row in rows):
+        return [('condition', f'the hotfix {version[:12]} needs an independent final review',
+                 f'{HOTFIX_REVIEW} with `lat.py ledger review-result`')]
+    return [found for row in rows for found in open_findings(top, ledger, row)]
 
 
 HOTFIX_REVIEW = 'Record an independent final review of the hotfix commit'
@@ -974,9 +991,8 @@ def release_reasons(top, gate, flow, remote, version, ledger, route, why):
     if skills:
         reasons.append(('release', 'release: skill changes that only tests checked: '
                         + ', '.join(skills)))
-    if route == 'hotfix' and not finally_reviewed(version, ledger):
-        reasons.append(('condition', f'the hotfix {version[:12]} needs an independent final review',
-                        f'{HOTFIX_REVIEW} with `lat.py ledger review-result`'))
+    if route == 'hotfix':
+        reasons += hotfix_review_problems(top, version, ledger)
     return reasons
 
 
@@ -986,12 +1002,15 @@ def release_flow_problems(top, version, branch, ledger):
         gate, flow, remote = release_flow(top, version)
         if not flow or branch not in (flow['preview'], flow['production']):
             return []
+        failed = [('condition', why) for why in
+                  gate.twice_failed_problems(top, version, gate.load_registry(top) or {})]
         if branch == flow['preview']:
-            return [('condition', why) for why in gate.preview_problems(top, flow, version, remote)]
+            return failed + [('condition', why) for why in
+                             gate.preview_problems(top, flow, version, remote)]
         route, why = gate.production_route(top, flow, version, remote)
         if route == 'refused':
-            return [('condition', why)]
-        return release_reasons(top, gate, flow, remote, version, ledger, route, why)
+            return failed + [('condition', why)]
+        return failed + release_reasons(top, gate, flow, remote, version, ledger, route, why)
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'release flow check failed: {error}')]
 
@@ -1034,12 +1053,7 @@ def readiness_problems(top, version, ledger):
                 r['status'] == 'done' and covers(r) for r in qa):
             problems.append(('condition', f"Finish QA for {row['ticket']} at {version}",
                              'run QA on this commit and close its QA row'))
-        ids = {r['id'] for r in related}
-        for problem in ledger['problems']:
-            if problem['row'] in ids and problem['level'] in ('甲', '乙') and not problem['resolution']:
-                problems.append(('condition', f"Resolve problem {problem['id']} with ledger problem-update",
-                                 'fix the finding, then record it with `lat.py ledger '
-                                 'problem-update`'))
+        problems += open_findings(top, ledger, row)
     return problems
 
 
@@ -1239,6 +1253,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     workspace = Path(workspace or Path.cwd())
     session = session or next((os.environ[key] for key in SESSION_ENVS if os.environ.get(key)),
                               None)
+    branch = short_branch(branch) if branch else branch
     target = ' '.join(part for part in (branch, commit) if part)
     result = dict(verdict='ask', action=action, target=target, basis=[], reasons=[],
                   reason_kinds=[], reason_fixes=[])
@@ -1297,7 +1312,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                 fix='check again with --branch <branch>')
         elif branches is None:
             ask('unset', f'no layer sets {label}.branches')
-        elif branch not in branches[0]:
+        elif branch not in map(short_branch, branches[0]):
             ask('branch-list', f'branch `{branch}` is not in {label}.branches '
                              f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
         else:
@@ -1800,6 +1815,7 @@ def open_reasons(action_line, workspace, sid):
     if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
         return action_line, [], None
     branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
+    branch = short_branch(branch) if branch else branch
     try:
         top = git(workspace, 'rev-parse', '--show-toplevel')
         if top:  # a yes to a name that moves would cover commits the user never saw
@@ -1824,9 +1840,13 @@ def deployed_to_production(top, commit, target):
                for entry in entries)
 
 
+def short_branch(branch):
+    """A branch without the ref, remote, force or refspec spelling around it."""
+    return re.sub(r'^\+?(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?', '', (branch or '').split(':')[-1])
+
+
 def branch_name(branch):
-    """A branch without the ref, remote or force spelling around it."""
-    return re.sub(r'^\+?(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?', '', branch or '').casefold()
+    return short_branch(branch).casefold()
 
 
 def releases(workspace, branch):
@@ -2438,7 +2458,8 @@ def asks_about(path, action, branch, commit):
         found = read_decision_action(path)
     except (OSError, UnicodeDecodeError):
         return False
-    return bool(found) and found[0] == action and found[1] == branch and same_commit(
+    return bool(found) and found[0] == action and (
+        short_branch(found[1]) if found[1] else found[1]) == branch and same_commit(
         found[2], commit)
 
 
@@ -2578,28 +2599,33 @@ def merge_branch_refusal(workspace, branch):
                    'do again')
 
 
-def record_hotfix(args, top, sid):
-    """Before a push the check let through: when it releases a commit other than the preview tip,
-    write the hotfix approval the pre-push gate reads. Needs the user's own yes (checked by the
-    caller) and an independent final review of the commit."""
+def record_release(args, top, sid, question_path):
+    """Before a release push the check let through: write the approval the pre-push gate reads.
+    Needs the user's own yes on `question_path` (checked by the caller) and, for a hotfix, a
+    passing independent final review of the commit."""
     where = repo_top(args.workspace)
     gate, flow, remote = release_flow(where, args.commit)
-    if not flow or args.branch != flow['production'] or gate.production_route(
-            where, flow, args.commit, remote)[0] != 'hotfix' or gate.hotfix_approved(where, args.commit):
+    if not flow or args.branch != flow['production']:
         return
-    if not args.question:
-        raise Refused('a hotfix is released only on the user\'s answer: ask and use --question')
-    if not finally_reviewed(args.commit, round_ledger(top, sid)):
-        raise Refused(f'a hotfix needs an independent final review of {args.commit[:12]} on the work '
-                      'ledger before it is approved; the user\'s answer does not waive it')
-    append_result(gate.hotfix_approvals_path(where),
-                  dict(commit=args.commit, question=args.question, session=sid))
+    route = gate.production_route(where, flow, args.commit, remote)[0]
+    if route == 'refused' or gate.release_approved(where, args.commit, args.branch):
+        return
+    if not question_path or settled_by_advisors(question_path):
+        raise Refused(f'a push to `{args.branch}` needs the user\'s own answer: ask and use --question')
+    if route == 'hotfix' and (lacking := hotfix_review_problems(where, args.commit, round_ledger(top, sid))):
+        raise Refused(f'a hotfix needs a passing independent final review of {args.commit[:12]} on '
+                      'the work ledger before it is approved; the user\'s answer does not waive it: '
+                      + '; '.join(reason for _, reason, _ in lacking))
+    append_result(gate.release_approvals_path(where),
+                  dict(commit=args.commit, branch=args.branch, question=args.question,
+                       record=str(question_path.resolve()), session=sid))
 
 
 def cmd_do(args):
     top, sid = round_owner(args)
     command = args.run[1:] if args.run[:1] == ['--'] else args.run
     action = args.action
+    args.branch = short_branch(args.branch) if args.branch else args.branch
     if args.kind:
         if command or args.partial:
             raise Refused('intake and correction entries cannot execute commands or use --partial')
@@ -2708,7 +2734,7 @@ def cmd_do(args):
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
     if action == 'push':
-        record_hotfix(args, top, sid)
+        record_release(args, top, sid, path if args.question else None)
     if repo:
         entry['action_repo'] = str(repo)
     deploy = None

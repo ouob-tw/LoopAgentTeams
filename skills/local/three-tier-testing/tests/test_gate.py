@@ -1152,9 +1152,14 @@ class ReleasePushTests(PrePushCase):
         return result.stderr
 
     def approve(self, commit):
-        path = self.repo / '.lat/v2/hotfix-approvals.jsonl'
+        """What `preauth do` leaves after the user's yes: the answered question and the approval."""
+        record = self.repo / '.lat/decisions/D1.md'
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f'# Q\n- status: answered\n- action: push production {commit}\n')
+        path = self.repo / '.lat/v2/release-approvals.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'commit': commit}) + '\n')
+        with path.open('a') as log:
+            log.write(json.dumps({'commit': commit, 'question': 'D1', 'record': str(record)}) + '\n')
 
     def test_preview_needs_every_suite_then_passes(self):
         self.change()
@@ -1181,6 +1186,12 @@ class ReleasePushTests(PrePushCase):
         self.assertIn('preview', self.refused('main:production'))
         self.assertEqual(self.push('main:preview').returncode, 0)
         runs = len(self.full_runs())
+        self.assertIn('approv', self.refused('main:production'), 'the preview tip needs a yes too')
+        path = self.repo / '.lat/v2/release-approvals.jsonl'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'commit': rev(self.repo, 'HEAD')}) + '\n')
+        self.assertIn('approv', self.refused('main:production'), 'a hand-written line')
+        self.approve(rev(self.repo, 'HEAD'))
         self.assertEqual(self.push('main:production').returncode, 0)
         self.assertEqual(len(self.full_runs()), runs)
 
@@ -1226,6 +1237,37 @@ class ReleasePushTests(PrePushCase):
         listed = gate_call(self, 'rerun_passes', 'HEAD')
         self.assertEqual(len(listed), 1, listed)
         self.assertIn('timing', listed[0])
+
+    def test_the_release_branches_cannot_be_deleted(self):
+        self.change()
+        self.passes()
+        self.assertEqual(self.push('main:preview').returncode, 0)
+        for branch in ('preview', 'production'):
+            self.assertIn('may not be deleted', self.refused(f':{branch}'))
+
+    def test_a_checkout_from_before_the_setting_is_still_gated(self):
+        # Neither the work tree nor the pushed commit has release_flow; the integration branch does.
+        git(self.repo, 'switch', '-qc', 'old', 'HEAD^')
+        self.change()
+        self.assertNotIn('release_flow', (self.repo / '.suite-gate.json').read_text())
+        self.assertIn('not on `main`', self.refused('old:preview'))
+
+    def test_content_that_failed_twice_does_not_reach_preview_by_another_purpose(self):
+        flag = self.tmp / 'flag'
+        flag.touch()
+        self.env['FLAG'] = str(flag)
+        suite = 'test ! -e "$FLAG"'
+        self.registry['full_suites'] = [{'command': suite, 'cwd': '.'}]
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'suite reads a flag')
+        for extra in (('--purpose', 'release'), ('--purpose', 'release', '--rerun', 'timing')):
+            self.assertEqual(self.gate('run', *extra, '--', suite).returncode, 1)
+        flag.unlink()
+        result = self.gate('run', '--reason', 'once more', '--', suite)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('failed twice', self.refused('main:preview'))
+        self.assertIn('once more', gate_call(self, 'rerun_passes', 'HEAD')[0])
 
     def test_estimate_adds_last_pass_times_of_suites_still_to_run(self):
         self.change()

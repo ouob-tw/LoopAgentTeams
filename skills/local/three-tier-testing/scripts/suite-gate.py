@@ -1406,13 +1406,13 @@ def notify_environment_fault(event, message):
 def record_fingerprint(record):
     return record.get('fingerprint') or record.get('reused_fingerprint')
 
-def reusable_record(fp):
+def reusable_record(fp, records=None):
     """The latest record for this content when it passed; None when it failed or is absent.
 
     Records whose content changed mid-run describe no single content and are skipped, as
     are affected-test runs and reuse notes (records with a `kind`).
     """
-    for record in reversed(read_records()):
+    for record in reversed(read_records() if records is None else records):
         if record.get('kind'):
             continue
         if record.get('fingerprint') == fp and not record.get('content_changed'):
@@ -7197,16 +7197,26 @@ def is_release_ref(ref):
 
 # ---------------------------------------------------------------- release flow
 
-HOTFIX_APPROVALS = 'hotfix-approvals.jsonl'
+RELEASE_APPROVALS = 'release-approvals.jsonl'
 
 def release_flow_of(root, commit):
-    """release_flow from the work tree's registry, else from commit's (a branch cut before the
-    setting was added has none of its own)."""
-    flow = read_release_flow(load_registry(root) or {})
-    if flow is None:
-        registry = base_registry(root, commit)
-        flow = read_release_flow(registry) if isinstance(registry, dict) else None
-    return flow
+    """release_flow from the first registry that has it: the work tree's, commit's, the
+    integration branch's, then the main checkout's (a checkout and commit from before the setting
+    was added have none of their own)."""
+    work = load_registry(root) or {}
+    own = base_registry(root, commit)
+    common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
+    main = load_registry((root / common).resolve().parent) or {}
+    registries, integrated = [work, own], []
+    for data in (work, own, main):
+        branch = data.get('integration_branch') if isinstance(data, dict) else None
+        if isinstance(branch, str) and branch:
+            integrated += [base_registry(root, f'refs/heads/{branch}'),
+                           base_registry(root, f'refs/remotes/{default_remote(root)}/{branch}')]
+    for data in (*registries, *integrated, main):
+        if isinstance(data, dict) and data.get('release_flow') is not None:
+            return read_release_flow(data)
+    return None
 
 def default_remote(root):
     names = git(['remote'], root).stdout.split()
@@ -7267,47 +7277,65 @@ def production_route(root, flow, commit, remote):
     return 'hotfix', (f'{commit[:12]} is not the tip of `{preview}`: only an approved hotfix may '
                       f'go to `{main}` another way')
 
-def hotfix_approvals_path(root):
+def release_approvals_path(root):
     common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
-    return (root / common).resolve().parent / '.lat/v2' / HOTFIX_APPROVALS
+    return (root / common).resolve().parent / '.lat/v2' / RELEASE_APPROVALS
 
-def hotfix_approved(root, commit):
-    """Whether LAT's pre-authorization tool recorded a hotfix approval for this commit."""
+def release_approved(root, commit, branch):
+    """Whether LAT's pre-authorization tool recorded the user's yes to release this exact commit
+    to `branch`: a line naming the answered question that asked about it."""
     try:
-        lines = hotfix_approvals_path(root).read_text().splitlines()
+        lines = release_approvals_path(root).read_text().splitlines()
     except FileNotFoundError:
         return False
     for line in lines:
         try:
-            if json.loads(line).get('commit') == commit:
-                return True
-        except (ValueError, AttributeError):
+            entry = json.loads(line)
+            if entry['commit'] != commit or not entry['question']:
+                continue
+            header = Path(entry['record']).read_text().split('\n## ', 1)[0]
+        except (OSError, ValueError, KeyError, TypeError):
             continue
+        if (re.search(r'^- status: (answered|approved)$', header, re.M)
+                and re.search(rf'^- action: push {re.escape(branch)} {commit}$', header, re.M)):
+            return True
     return False
 
-def counted_failures(fp):
+def counted_failures(fp, records=None):
     """The runs of this content that failed their tests (not the environment or a reaper)."""
-    return [r for r in read_records()
+    return [r for r in (read_records() if records is None else records)
             if not r.get('kind') and record_fingerprint(r) == fp and not r.get('content_changed')
             and not r.get('reusable') and not r.get('env_error') and not r.get('reaped')]
+
+def twice_failed(root, commit, registry):
+    """The registered full suites whose content of commit failed twice or more, whatever ran it
+    and even if a later run passed: that content goes back to the integration branch."""
+    records = read_records()
+    return [suite for suite in read_full_suites(registry)
+            if len(counted_failures(suite_fingerprint(root, registry, suite, commit), records)) >= 2]
+
+def twice_failed_problems(root, commit, registry):
+    return [f"{suite['command']} (in {suite['cwd']}) failed twice on the content of "
+            f'{commit[:12]}; fix it on the integration branch' for suite in
+            twice_failed(root, commit, registry)]
 
 def rerun_passes(root, commit, registry):
     """One line for each registered full suite of commit's content that passed only after a
     failure: the automatic failed-test rerun or a `--rerun` with its reason."""
-    found = []
+    found, records = [], read_records()
     for suite in read_full_suites(registry):
         fp = suite_fingerprint(root, registry, suite, commit)
-        passed = reusable_record(fp)
+        passed = reusable_record(fp, records)
         if not passed:
             continue
-        flaky = sorted({name for r in read_records()
+        flaky = sorted({name for r in records
                         if not r.get('kind') and record_fingerprint(r) == fp
                         for f in r.get('flaky') or [] for name in f.get('tests') or [f.get('file')]})
-        failed = counted_failures(fp)
+        failed = counted_failures(fp, records)
         if flaky:
             found.append(f"{suite['cwd']}: {', '.join(flaky)}")
         elif failed:
-            why = passed.get('rerun_reason') or 'no reason given'
+            why = passed.get('rerun_reason') or passed.get('purpose_reason') or 'no reason given'
             found.append(f"{suite['cwd']}: {suite['command']} passed on a rerun ({why})")
     return found
 
@@ -7412,8 +7440,9 @@ def lacking_full_suites(root, commit, registry):
     """The registered full suites with no reusable pass for commit's content
     (suite_fingerprint). ValueError when the registry lists no full suites, RuntimeError
     when Git fails. LAT's pre-authorization check calls this too."""
-    suites = read_full_suites(registry)
-    return [s for s in suites if not reusable_record(suite_fingerprint(root, registry, s, commit))]
+    suites, records = read_full_suites(registry), read_records()
+    return [s for s in suites
+            if not reusable_record(suite_fingerprint(root, registry, s, commit), records)]
 
 SKILL_NAME = re.compile(r'^name:\s*["\']?([^"\'\s]+)', re.M)
 
@@ -7531,14 +7560,31 @@ def flow_push_problems(root, commits, remote):
             if flow is None:
                 continue
             branch = ref.removeprefix('refs/heads/')
+            if branch not in (flow['preview'], flow['production']):
+                continue
+            found = twice_failed_problems(root, commit, load_registry(root) or {})
             if branch == flow['preview']:
-                problems += [f'{ref}: {why}' for why in preview_problems(root, flow, commit, remote)]
-            elif branch == flow['production']:
+                found += preview_problems(root, flow, commit, remote)
+            else:
                 route, why = production_route(root, flow, commit, remote)
-                if route == 'refused' or route == 'hotfix' and not hotfix_approved(root, commit):
-                    problems.append(f'{ref}: {why}' + (
-                        '; get it approved with `lat.py preauth do --action push`'
-                        if route == 'hotfix' else ''))
+                if route == 'refused':
+                    found.append(why)
+                elif not release_approved(root, commit, branch):
+                    found.append((f'{why}; ' if why else '') + f'no approval of {commit[:12]} by the '
+                                 "user: ask, then push with `lat.py preauth do --action push "
+                                 '--question <ID>`')
+            problems += [f'{ref}: {why}' for why in found]
+    return problems
+
+def flow_deletions(root, lines):
+    problems = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) != 4 or parts[1].strip('0') or not parts[2].startswith('refs/heads/'):
+            continue
+        flow = release_flow_of(root, 'HEAD')
+        if flow and parts[2].removeprefix('refs/heads/') in (flow['preview'], flow['production']):
+            problems.append(f'{parts[2]}: a release-flow branch may not be deleted')
     return problems
 
 def cmd_pre_push(remote=None):
@@ -7549,9 +7595,10 @@ def cmd_pre_push(remote=None):
         return 0
     try:
         commits = pushed_commits(root, lines)
-        if not commits:
+        flow_refusals = flow_deletions(root, lines)
+        if not commits and not flow_refusals:
             return 0
-        flow_refusals = flow_push_problems(root, commits, remote or default_remote(root))
+        flow_refusals += flow_push_problems(root, commits, remote or default_remote(root))
         registry = load_registry(root) or {}
         include = include_patterns(registry)
         missing, differs = {}, []
