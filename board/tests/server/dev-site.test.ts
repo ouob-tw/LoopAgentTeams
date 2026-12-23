@@ -6,7 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { BOARD_DIR, BUILD_DIR, PASSWORD, until } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
@@ -107,8 +107,10 @@ siteTest('shows the named commit on fake data, fully usable through one link, an
 	expect(browsed).toMatchObject({ target: { state: 'missing' }, entries: [] });
 	const beside = await read<{ entries: { name: string }[] }>(`/api/browse?q=${encodeURIComponent(`${dirname(BOARD_DIR)}/`)}`, phone);
 	expect(beside.entries.map((entry) => entry.name)).toEqual(['board']);
-	const atHome = await read<{ entries: unknown[] }>(`/api/browse?q=${encodeURIComponent(`${homedir()}/.`)}`, phone);
-	expect(atHome.entries).toEqual([]);
+	// Home holds no hidden folder, but the empty one a hidden checkout is mounted below.
+	const down = relative(homedir(), BOARD_DIR).split(sep);
+	const atHome = await read<{ entries: { name: string }[] }>(`/api/browse?q=${encodeURIComponent(`${homedir()}/.`)}`, phone);
+	expect(atHome.entries.map((entry) => entry.name)).toEqual(down[0]!.startsWith('.') ? [down[0]] : []);
 	await post(site.url, '/api/launches', { client: 'claude', folder: real, text: 'x', gitInit: true, workspace: { kind: 'auto' } }, phone);
 	expect(existsSync(join(real, '.git'))).toBe(false);
 	// Nor its services: the served board is in a network of its own.
@@ -120,6 +122,9 @@ siteTest('shows the named commit on fake data, fully usable through one link, an
 		}
 	})!;
 	expect(readlinkSync(`/proc/${server}/ns/net`)).not.toBe(readlinkSync('/proc/self/ns/net'));
+	// Each folder from home down to the board holds the next one on the way and nothing else, files included.
+	const levels = down.map((_, i) => join(homedir(), ...down.slice(0, i)));
+	expect(levels.map((level) => readdirSync(`/proc/${server}/root${level}`))).toEqual(down.map((name) => [name]));
 
 	// The calling shell names a run folder in its own command line.
 	const stopped = spawnSync('bash', ['-c', `bash '${SCRIPT}' stop; exit $? # ${join(dir, 'site', 'run-')}`], { env, encoding: 'utf8', timeout: 40_000 });
