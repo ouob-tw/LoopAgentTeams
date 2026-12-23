@@ -88,6 +88,8 @@ for (const width of [390, 1280]) {
 	test(`${width}px: the conversation, its notices and earlier parts, live, with the status folded above`, async () => {
 		await visit(width);
 		await shows(TALK, '幫我問小美明天幾點方便');
+		// The board may still answer with the list the test before left, for as long as it counts as fresh.
+		await shows(TALK, '回「好」送出。');
 		// Newest first: the user's word, the draft it answers, then the record.
 		const order = await tab.eval<string>(text(TALK));
 		const places = ['回「好」送出。', '好，我先擬一則草稿給你看。', '幫我問小美明天幾點方便', '第 69 句'].map((words) => order.indexOf(words));
