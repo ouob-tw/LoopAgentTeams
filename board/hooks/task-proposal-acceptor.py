@@ -8,8 +8,9 @@ whose `scripts/_lat_common.py` gives LAT's own rules for its session records is
 `LAT_PROPOSAL_LAT_DIR` (the board's `latDir`).
 
 Each connection to the socket sends one JSON line, `{"op": "submit", "proposal": {...}}`,
-`{"op": "withdraw", "id": "..."}` or `{"op": "away", "task": "..."}` (a controller's
-為事件任務暫停並關閉自己), and gets one JSON line back. Before anything reaches the board
+`{"op": "withdraw", "id": "..."}`, `{"op": "away", "task": "..."}` (a controller's
+為事件任務暫停並關閉自己) or `{"op": "close"}` (any agent closing itself; it names no target: the
+board closes the verified sender), and gets one JSON line back. Before anything reaches the board
 the sender is verified, starting from SO_PEERCRED of this accepted connection, never from a PID or
 name the sender gives:
 
@@ -39,7 +40,11 @@ name the sender gives:
    as the connection is accepted, before its request is read, and the walk must start from it.
 
 Any step that fails answers `{"ok": false, "error": "refused", "reason": ...}` and nothing reaches
-the board.
+the board. `"code": "unsupported"` is added when the board cannot serve this kind of sender at all: no
+Claude or Codex above it, or one hcom did not start.
+
+`close` is refused as well when the sender may be another agent than the verified one, whose HCOM
+identity it was started with: see `own_request`.
 
 Verified requests go to the board on standard output, one JSON line each with a sequence number
 (`{"seq": 1, "op": ..., "proposer": {...}, ...}`); the board answers on standard input
@@ -78,7 +83,14 @@ ENDED = ('ended', 'completed', 'cancelled')
 
 
 class Refused(Exception):
-    """The sender could not be verified; the message is told to it."""
+    """The sender could not be verified; the message is told to it, with a code when it has one."""
+
+    def __init__(self, reason, code=None):
+        super().__init__(reason)
+        self.code = code
+
+    def reply(self):
+        return dict(ok=False, error='refused', reason=str(self), **(dict(code=self.code) if self.code else {}))
 
 
 def snapshot(pid):
@@ -124,7 +136,7 @@ def agent_ancestor(pid):
         if taken[3] in AGENT_NAMES:
             return taken, chain
         pid = taken[1]
-    raise Refused('找不到送出它的 Claude 或 Codex 程序：請在 Agent 裡執行這個指令')
+    raise Refused('找不到送出它的 Claude 或 Codex 程序：請在 Agent 裡執行這個指令', 'unsupported')
 
 
 def environment(pid):
@@ -213,9 +225,27 @@ def hcom_record(command, env_name, client, process_id, session_id):
                   f'請關掉這個對話後用 `hcom r {reopen}` 重新開啟')
 
 
-def verify(peer, command, lat):
+def own_request(chain, env, record, handed_down):
+    """Raise Refused unless the request is the verified agent's own. A client started inside an
+    agent has that agent's HCOM identity in its environment, but another conversation, or another
+    HCOM identity set below it: closing "itself" would close the agent it was started in. An Agy started
+    there without hcom has no identity of its own to tell it by, only its process on the way up."""
+    if any(taken[3] == 'agy' for taken in chain):
+        raise Refused(f'送出的是在 {record["name"]} 裡啟動的 Agy，不是 {record["name"]} 自己')
+    session_id = record.get('session_id')
+    if not label(session_id):
+        raise Refused(f'hcom 的名單裡沒有 {record["name"]} 的對話編號，無法確認要關閉的是你自己')
+    if handed_down and handed_down != session_id:
+        raise Refused(f'送出的是另一段對話，不是 {record["name"]} 自己')
+    sender = environment(chain[0][0])
+    # One that is missing says nothing: a client may keep it from the commands it runs.
+    if any(sender.get(key) and sender[key] != env.get(key) for key in ('HCOM_INSTANCE_NAME', 'HCOM_PROCESS_ID')):
+        raise Refused(f'送出的是另一個 Agent，不是 {record["name"]} 自己')
+
+
+def verify(peer, command, lat, own=False):
     """The verified proposer of a connection whose peer was `peer` (its snapshot when the connection
-    was accepted); raises Refused."""
+    was accepted); raises Refused. With `own`, only for a request of the agent itself (`own_request`)."""
     agent, chain = agent_ancestor(peer[0])
     if chain[0] != peer:
         raise Refused('送出的程序在查證途中結束或被替換')
@@ -224,7 +254,7 @@ def verify(peer, command, lat):
     env_name, client, process_id = (env.get(key, '') for key in
                                     ('HCOM_INSTANCE_NAME', 'HCOM_TOOL', 'HCOM_PROCESS_ID'))
     if not label(env_name):
-        raise Refused('這個 Agent 沒有 HCOM 名稱：請在 hcom 啟動的 Agent 裡執行')
+        raise Refused('這個 Agent 沒有 HCOM 名稱：請在 hcom 啟動的 Agent 裡執行', 'unsupported')
     if client != agent[3]:
         raise Refused(f'HCOM 記錄的 client（{client or "沒有"}）和送出的程序（{agent[3]}）不符')
     process_id = process_id if label(process_id) else ''
@@ -234,6 +264,8 @@ def verify(peer, command, lat):
         raise Refused('送出的程序在查證途中結束或被替換')
     handed_down = handed_down_session(chain, client)
     record = hcom_record(command, env_name, client, process_id, handed_down)
+    if own:
+        own_request(chain, env, record, handed_down)
     if not (process_id and listed_process_id(record) == process_id):
         # Verified by its conversation ID: that, not a left-over process ID, is whom it withdraws as.
         process_id = f'session:{record["session_id"]}'
@@ -380,6 +412,7 @@ def reply_to_sender(connection, value):
 
 def handle(connection, board, command, lat):
     """Take the sender's snapshot at once, read its request, verify it, and hand it straight on."""
+    op = None
     try:
         pid, uid = peer_of(connection)
         if uid != os.getuid():
@@ -389,25 +422,29 @@ def handle(connection, board, command, lat):
             peer = snapshot(pid)
         except Refused as refused:
             board.emit(dict(event='refused', reason=str(refused), peer_pid=pid))
-            return reply_to_sender(connection, dict(ok=False, error='refused', reason=str(refused)))
+            return reply_to_sender(connection, refused.reply())
         request = read_request(connection)
         op = request.get('op') if request else None
-        if op not in ('submit', 'withdraw', 'away'):
+        if op not in ('submit', 'withdraw', 'away', 'close'):
             return reply_to_sender(connection, dict(ok=False, error='bad-request', reason='看不懂這個請求'))
         try:
-            proposer = verify(peer, command, lat)
+            proposer = verify(peer, command, lat, own=op == 'close')
         except Refused as refused:
             board.emit(dict(event='refused', reason=str(refused), peer_pid=pid))
-            return reply_to_sender(connection, dict(ok=False, error='refused', reason=str(refused)))
+            return reply_to_sender(connection, refused.reply())
         if op == 'submit':
             forwarded = dict(op='submit', proposer=proposer, proposal=request.get('proposal'))
         elif op == 'away':
             forwarded = dict(op='away', proposer=proposer, task=request.get('task'))
+        elif op == 'close':
+            forwarded = dict(op='close', proposer=proposer)
         else:
             forwarded = dict(op='withdraw', proposer=proposer, id=request.get('id'))
         reply_to_sender(connection, board.forward(forwarded))
     except (OSError, ValueError) as error:
-        reply_to_sender(connection, dict(ok=False, error='bad-request', reason=f'這個請求沒能處理：{error}'))
+        # To close-self.py `bad-request` means a board that does not know `close`, which this one does.
+        code = 'failed' if op == 'close' else 'bad-request'
+        reply_to_sender(connection, dict(ok=False, error=code, reason=f'這個請求沒能處理：{error}'))
     finally:
         connection.close()
 

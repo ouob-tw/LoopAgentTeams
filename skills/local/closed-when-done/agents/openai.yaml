@@ -1,0 +1,5 @@
+interface:
+  display_name: "Closed When Done"
+  short_description: "使用者要求時，做完交代的事、回報後關閉自己"
+policy:
+  allow_implicit_invocation: false

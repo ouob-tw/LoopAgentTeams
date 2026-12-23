@@ -24,7 +24,7 @@ import { resumeRuns } from './resume-record.ts';
 import { settleWakes } from './wake-record.ts';
 import { launchCards, type PendingLaunch, type SentLaunch } from '../board/launch.ts';
 import type { SwitchView } from '../board/models.ts';
-import { listHerdrAgents, tabToFront } from './herdr.ts';
+import { listHerdrAgents, paneExists, tabToFront } from './herdr.ts';
 import { settleAnswers } from './answer.ts';
 import { settleRelaunches } from './relaunch.ts';
 import { resumeActions } from './wake.ts';
@@ -52,10 +52,10 @@ import { loadUsageStyle, saveUsageStyle } from './usage-style.ts';
 import type { UsageStyle } from '../board/usage.ts';
 import { loadTranslateMode, saveTranslateMode } from './translate-mode.ts';
 import { createAutomation, eventNoticeText, isDirectory, type Automation, type AutomationEvent } from './automation.ts';
-import { closeAgent } from './agent-control.ts';
+import { AGENT_GONE_REASON, closeAgent, closeOutlook } from './agent-control.ts';
 import type { EventAway } from '../board/event-tasks.ts';
-import { createTaskProposals, type TaskProposals } from './task-proposals.ts';
-import { proposalPush, type ProposalsSnapshot } from '../board/task-proposals.ts';
+import { createTaskProposals, type AcceptorReply, type TaskProposals } from './task-proposals.ts';
+import { proposalPush, type ProposalsSnapshot, type Proposer } from '../board/task-proposals.ts';
 import { boardAgentHost } from './automation-host.ts';
 import { createAlerts, type Alerts } from './alerts.ts';
 import { createPush, type Push } from './push.ts';
@@ -77,6 +77,8 @@ interface TranslateModeState {
 const HEARTBEAT_MS = 15_000;
 /** How many of each controller's newest reports `GET /api/reports` gives. */
 const RECENT_REPORTS = 10;
+/** The longest a check for an agent closing itself may take: under the acceptor's 30 s for the answer. */
+const SELF_CLOSE_ANSWER_MS = 25_000;
 
 interface Stream {
 	/** Token of the logged-in device that opened the stream. */
@@ -468,6 +470,7 @@ function createBoard(): Board {
 			if (!went.ok) return { ok: false, error: went.error, reason: went.message };
 			return { ok: true, id: went.task.id, status: 'away', existed: went.existed };
 		},
+		closeSelf,
 		taskExists: (taskId) => automation.snapshot().tasks.some((entry) => entry.task.id === taskId),
 		damaged: (id) => {
 			push
@@ -515,6 +518,57 @@ function createBoard(): Board {
 		push
 			.send({ title: '事件任務', body: `主控 ${away.hcomName} 要為事件任務關閉自己，但看板沒能關掉它：${reason}`, alert: `event-task-${away.taskId}` })
 			.catch((error) => log('ERROR', 'board.push', 'push_send_failed', { task_id: away.taskId, ...exceptionFields(error) }));
+	}
+
+	/** Agents whose own close is on its way, by session: one that asks again is closed once. */
+	const selfCloses = new Set<string>();
+
+	/** An agent asked to close itself (#1021), verified as the sender: refused with nothing closed when
+	 *  the board can tell now that it could not, else closed as with the user's 關閉 Agent a moment
+	 *  after the answer, so that its turn can end. */
+	async function closeSelf(proposer: Proposer): Promise<AcceptorReply> {
+		const { name, sessionId } = proposer;
+		const asked = performance.now();
+		const refuse = (reason: string): AcceptorReply => {
+			log('WARNING', 'board', 'self_close_refused', { agent: name, reason });
+			return { ok: false, error: 'cannot-close', reason };
+		};
+		if (!sessionId) return refuse('看板不知道你的對話編號，沒有關閉。');
+		const outlook = await closeOutlook(board, sessionId);
+		if ('refuse' in outlook) return refuse(outlook.refuse);
+		// Past the acceptor's 30 seconds the sender is told that no answer came: do not close it then.
+		if (performance.now() - asked > SELF_CLOSE_ANSWER_MS) return refuse('看板查了太久，沒有關閉；請再試一次。');
+		if (!selfCloses.has(sessionId)) {
+			selfCloses.add(sessionId);
+			setTimeout(() => {
+				void (closed ? Promise.resolve() : closeAsked(name, sessionId, outlook)).finally(() => selfCloses.delete(sessionId));
+			}, config.selfCloseMs).unref?.();
+			log('INFO', 'board', 'self_close_accepted', { agent: name, session_id: sessionId });
+		}
+		return { ok: true, id: sessionId, status: 'closing' };
+	}
+
+	/** The close itself. The agent was told it is being closed, so one that fails is pushed to the user. */
+	async function closeAsked(name: string, sessionId: string, { pane, controller }: { pane: string | null; controller: boolean }) {
+		let reason: string | null = null;
+		try {
+			const { body } = await closeAgent(board, sessionId, { userClose: true, ownClose: true });
+			if (!body.ok) {
+				reason = body.reason ?? '原因不明';
+				// Closed by someone else meanwhile: its pane is gone, as it asked.
+				if (reason === AGENT_GONE_REASON && pane !== null) {
+					const exists = await paneExists(config, pane);
+					if ('exists' in exists && !exists.exists) reason = null;
+				}
+			} else if (controller && !body.entry.controllerClosed && !automation.aways().has(sessionId)) reason = '它的窗格已經關掉，但讀不到 LAT 主控的資料，看板卡片可能還在；請在看板再關閉一次。';
+		} catch (error) {
+			reason = (error as Error).message;
+		}
+		if (reason === null) return void log('INFO', 'board', 'self_close_done', { agent: name, session_id: sessionId });
+		log('ERROR', 'board', 'self_close_undone', { agent: name, session_id: sessionId, reason });
+		await push
+			.send({ title: '關閉 Agent', body: `${name} 做完後要關閉自己，但看板沒有完成：${reason}`, alert: `self-close-${sessionId}` })
+			.catch((error) => log('ERROR', 'board.push', 'push_send_failed', { agent: name, ...exceptionFields(error) }));
 	}
 
 	// Tells the board-ask hook a board runs: without it the hook leaves the client's own menu.
