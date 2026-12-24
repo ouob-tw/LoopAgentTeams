@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import fcntl
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -253,6 +254,84 @@ def _record(path, sid):
         return None
     if isinstance(record, dict) and record.get('session_id') == sid and record.get('agent'):
         return record
+
+
+def owns(sid, data):
+    """Whether this session asked the question or took it over."""
+    asker = data.get('session', '')
+    return asker == sid or controller(asker)[1] == sid
+
+
+def panel_module(name='questions'):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
+    return importlib.import_module(name)
+
+
+def panels(workspace):
+    return [path for path in sorted((shared(workspace) / 'questions').glob('*.md'))
+            if not path.stem.endswith('-archive')]
+
+
+def open_questions(workspace, sid):
+    """{ID: fields} of the pending questions this session answers for, those it took over included.
+    `submitted` is set when the user's answer waits to be recorded."""
+    found = {}
+    for path in (shared(workspace) / 'decisions').glob('*.md'):
+        data = fields(path.read_text())
+        if data.get('status') == 'pending' and owns(sid, data):
+            found[path.stem] = data
+    if found:
+        questions = panel_module()
+        for path in panels(workspace):
+            for section in questions.parse_questions(path.read_text()):
+                if section['id'] in found and questions._submitted(section):
+                    found[section['id']]['submitted'] = path
+    return dict(sorted(found.items(), key=lambda item: item[1].get('asked-at', '')))
+
+
+def with_user(workspace, sid):
+    """The open questions that wait for the user: no vote running and no answer sent."""
+    return {key: data for key, data in open_questions(workspace, sid).items()
+            if not voting(data) and 'submitted' not in data}
+
+
+def withdraw(workspace, sid, key, reason, source, *, force=False):
+    path = decision(workspace, key)
+    data = fields(path.read_text()) if path.exists() else {}
+    if not owns(sid, data):
+        raise ValueError(f'{key} is not a question of this session')
+    listed = [panel for panel in panels(workspace) if f'\n{key} · r' in panel.read_text()]
+    # Without a panel section, its own panel's lock still keeps a concurrent publication out.
+    listed = listed or [shared(workspace) / 'questions' / f'{panel_name(sid)}.md']
+    panel_module().withdraw_question(listed, path, reason, source, voting=force)
+    for panel in listed:
+        panel_module('bindings').refresh_status_display(panel)
+    return data
+
+
+def withdraw_all(workspace, sid, reason):
+    """End a session's questions with its reason, or change nothing when an answer waits to be recorded."""
+    waiting = open_questions(workspace, sid)
+    if sent := [key for key, data in waiting.items() if 'submitted' in data]:
+        raise ValueError(f"The user already answered {', '.join(sent)}. Record the answer first "
+                         '(references/questions.md); nothing was changed')
+    listed = ''.join(panel.read_text() for panel in panels(workspace))
+    half_done = [path.stem for path in (shared(workspace) / 'decisions').glob('*.md')
+                 if f'\n{path.stem} · r' in listed and (data := fields(path.read_text())).get('status') == 'withdrawn'
+                 and owns(sid, data)]
+    for key in [*half_done, *waiting]:
+        withdraw(workspace, sid, key, reason, f'session deactivate --force-unfinished, session {sid}', force=True)
+
+
+def hand_over(workspace, sid, successor):
+    """Put the waiting questions on the successor's panel, so they stay on the board."""
+    asked = {key: datetime.fromisoformat(data['asked-at']) if 'asked-at' in data else None
+             for key, data in with_user(workspace, sid).items()}
+    target = shared(workspace) / 'questions' / f'{panel_name(successor)}.md'
+    for panel in panels(workspace) if asked else []:
+        if panel_module().move_waiting_questions(panel, target, asked):
+            for changed in (panel, target):
+                panel_module('bindings').refresh_status_display(changed)
 
 
 def panel_name(sid, owner=None):
@@ -1123,6 +1202,14 @@ def submit(args):
     from lat_ask_votes import OPEN, SETTLEABLE, consult
     import lat_spend
     workspace, sid, number = session(args)
+    if args.withdraw:
+        data = withdraw(workspace, sid, args.withdraw, args.reason or '', args.source or '')
+        print(f'{args.withdraw} withdrawn. That is no answer and no consent.')
+        if row := data.get('blocked-row'):
+            print(f'Row {row} stays blocked: ask again with --row {row} --replaces {args.withdraw}, or cancel the row.')
+        return
+    if args.reason is not None or args.source is not None:
+        raise ValueError('--reason and --source go with --withdraw ID')
     if args.publish:
         text = decision(workspace, args.publish).read_text()
         data = fields(text)
@@ -1387,6 +1474,10 @@ def register(subparsers):
                        'ticket-confirmation, spec-confirmation, requirement or other')
     group.add_argument('--reopen', metavar='ID')
     group.add_argument('--publish', metavar='ID', help='Recover after a panel write failure')
+    group.add_argument('--withdraw', metavar='ID', help='Take back a pending question that no longer needs an '
+                       'answer; needs --reason and --source')
+    ask.add_argument('--reason', help='with --withdraw: why it no longer applies')
+    ask.add_argument('--source', help='with --withdraw: what shows that (message, commit, report)')
     ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
     ask.add_argument('--replaces', metavar='ID',
                      help='Move the --row block from this withdrawn question to the new one')

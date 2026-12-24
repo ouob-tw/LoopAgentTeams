@@ -227,8 +227,9 @@ export type InboxItem = InboxQuestion | InboxReport;
 export const isAnswered = (item: InboxItem): boolean => item.kind === 'question' && item.question.status === 'recorded';
 
 export function itemLabel(item: InboxItem): string {
-	// A settlement the advisors made reads apart from the user's own answer, with its count (#1047).
-	if (item.kind === 'question') return isAnswered(item) ? (/^參謀 \d+:\d+ 定案/.exec(item.question.answer)?.[0] ?? '已回答') : '待決';
+	// A settlement the advisors made reads apart from the user's own answer, with its count (#1047), and so
+	// does a question its controller withdrew (#1065).
+	if (item.kind === 'question') return isAnswered(item) ? (/^(?:參謀 \d+:\d+ 定案|已撤回(?=，沒有答覆。))/.exec(item.question.answer)?.[0] ?? '已回答') : '待決';
 	return item.tag === 'HELP' ? '求助' : '完成';
 }
 

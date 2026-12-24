@@ -46,6 +46,8 @@ def locked(path):
         yield
 def close_grant(workspace, sid, number, reason, *, cancel_pending=False):
     (workspace / 'grant').write_text(f'{sid} {number} {reason}')
+def hand_over(workspace, sid, successor):
+    (workspace / 'moved').write_text(f'{sid} {successor}')
 """)
         for name in ('hcom', 'herdr'):
             tool = root / name
@@ -101,6 +103,7 @@ else:
         self.assertEqual((self.root / 'grant').read_text(), 'old 1 handover')
         record = json.loads(self.old.read_text())
         self.assertEqual((record['status'], record['successor']), ('inactive', 'newboss'))
+        self.assertEqual((self.root / 'moved').read_text(), 'old new')
 
     def seed_bindings(self):
         file = self.root / 'panel/bindings.json'

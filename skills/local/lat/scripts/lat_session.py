@@ -18,6 +18,7 @@ from threading import Thread
 import time
 import urllib.error
 import urllib.request
+from zoneinfo import ZoneInfo
 
 # agy (Antigravity CLI) reaches the router through host-guard's agy-hook.py adapter (#945).
 CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID', 'agy': 'ANTIGRAVITY_CONVERSATION_ID'}
@@ -434,10 +435,17 @@ def session_change(args, sid, path):
     elif record.get('status') == 'active':
         if args.force_unfinished and not (args.reason or '').strip():
             raise ValueError('Give --force-unfinished --reason TEXT')
+        import lat_ask
+        # Before the ledger lock: `ask` takes a question's lock first and the ledger's inside it.
+        if args.force_unfinished:
+            lat_ask.withdraw_all(Path(record['workspace']), sid, args.reason)
+        elif waiting := lat_ask.open_questions(Path(record['workspace']), sid):
+            raise ValueError('These questions are still open:\n' + question_list(waiting) + '\nWithdraw each one ('
+                             + withdraw_command(args.client) + '), record an answer the user already gave, or use '
+                             '--force-unfinished --reason TEXT, which withdraws them')
         with delivery(record) as reason:
             if reason and not args.force_unfinished:
                 raise ValueError(f'{reason}\nFinish the work or use --force-unfinished --reason TEXT')
-            import lat_ask
             workspace = Path(record['workspace'])
             settlements = lat_ask.summary(workspace, sid, record.get('started_at_utc', ''))
             lat_ask.close_grant(workspace, sid, record['round'], args.reason or 'deactivate')
@@ -445,6 +453,46 @@ def session_change(args, sid, path):
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
             clear_start(path)
     print(path)
+
+
+def question_list(waiting):
+    lines = []
+    for key, data in waiting.items():
+        try:
+            asked = datetime.fromisoformat(data['asked-at']).astimezone(ZoneInfo('Asia/Taipei')).strftime('%Y-%m-%d %H:%M')
+        except (KeyError, ValueError):
+            asked = 'unknown'
+        lines.append(f"- {key} {data.get('version', 'r1')} 「{data.get('question', '')}」, asked {asked} (Asia/Taipei)")
+    return '\n'.join(lines)
+
+
+def withdraw_command(client):
+    cli = shlex.quote(str(Path(__file__).resolve().with_name('lat.py')))
+    return (f"`uv run --no-project python {cli} ask --client {client} --withdraw ID --reason '<why>' "
+            "--source '<what shows it>'`")
+
+
+# What a client submits without the user: HCOM deliveries, the watcher's lines and task notices.
+HCOM_BLOCK = re.compile(r'<hcom>.*?</hcom>|<task-notification>.*?</task-notification>', re.S)
+NOT_TYPED = re.compile(r'(?:<hcom>\s*)*(?:\[(?:\d+ )?(?:new message|request|inform|ack)\b.*|\[lat-watch\].*'
+                       r'|<task-notification>.*)?', re.S)
+
+
+def prompt_reminder(record, payload):
+    """The questions still waiting when the user sends a message, or None (#1065)."""
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or NOT_TYPED.fullmatch(HCOM_BLOCK.sub('', prompt).strip()):
+        return None
+    try:
+        import lat_ask
+        waiting = lat_ask.with_user(Path(record['workspace']), record['session_id'])
+    except Exception as error:  # noqa: BLE001 - a reminder never holds the user's message
+        print(f'LAT question reminder skipped: {error}', file=sys.stderr)
+        return None
+    if waiting:
+        return ('LAT: these questions still wait for the user:\n' + question_list(waiting) + '\nCheck each against this '
+                f"message. No longer needed: {withdraw_command(record['client'])}. Premise changed: withdraw it and "
+                'ask again. Otherwise keep waiting.')
 
 
 @contextmanager
@@ -474,7 +522,7 @@ def delivery(record):
         yield reason
 
 
-def recover(record):
+def recover(record, extra=None):
     import fcntl
     import lat_watch
     here = Path(__file__).resolve()
@@ -503,6 +551,7 @@ def recover(record):
                 lat_watch.ensure_running(record)
     except (OSError, ValueError) as error:
         parts.append(f'Restart watch run manually: {error}')
+    parts.extend(filter(None, [extra]))
     print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='SessionStart',
                                                   additionalContext='\n'.join(parts))), ensure_ascii=False))
 
@@ -828,7 +877,12 @@ def route(client, payload):
         # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
         board_bind(client, sid, record['agent'], record['workspace'], hint=False,
                    same_launch=payload.get('source') == 'compact')
-        return recover(record)
+        return recover(record, prompt_reminder(record, payload))
+    if payload.get('hook_event_name') == 'UserPromptSubmit':
+        if text := prompt_reminder(record, payload):
+            print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='UserPromptSubmit', additionalContext=text)),
+                             ensure_ascii=False))
+        return
     if payload.get('hook_event_name') == 'PreToolUse' and payload.get('tool_name', 'Bash') == 'Bash':
         from lat_close import close_check
         try:
@@ -844,6 +898,12 @@ def route(client, payload):
     if payload.get('hook_event_name') == 'Stop':
         try:
             reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
+        except (OSError, ValueError) as error:
+            reason = str(error)
+        # Only on the first Stop of a turn end, joined with the other checks: it never adds a second block.
+        if not payload.get('stop_hook_active'):
+            reason = '\n\n'.join(filter(None, [reason, stale_questions(record, payload.get('last_assistant_message'))]))
+        try:
             if not reason:
                 from lat_stop_card import recover_cards
                 recover_cards(Path(record['workspace']), sid)
@@ -916,6 +976,26 @@ DECISION_MASKS = [
 ]
 
 
+# The wording and the 0.7 threshold come from experiment #1065.
+STALE_QUESTION = {
+    'type': 'noul',
+    'instructions': (
+        'An AI agent asked its user the question in <card>, still unanswered. <message> is the agent\'s latest '
+        'status report. Does the report show that the card is out of date, so it should be withdrawn or rewritten?'
+    ),
+    'criteria': {
+        'true': (
+            'The report shows the asked thing is already done, decided, expired or replaced, the answer was found '
+            'another way, an option can no longer be carried out, or it tells the user not to answer the card.'
+        ),
+        'false': (
+            'The report says the card still waits for the user, or is about other work, and nothing in it changes '
+            'what the card asks.'
+        ),
+    },
+}
+
+
 def decision_key():
     config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     path = config / 'lat/openrouter.env'
@@ -966,11 +1046,11 @@ def request_decision(request, result):
         result.put((None, None, 'invalid_response'))
 
 
-def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
+def log_decision(probability=None, cost=None, latency_ms=None, fallback=None, **about):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     path = state / 'lat/noreply-decisions.jsonl'
     row = dict(ts=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
-               model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
+               model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms, **about)
     if fallback:
         row['fallback'] = fallback
     try:
@@ -981,45 +1061,94 @@ def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
         pass
 
 
-def decision_probability(message):
+def decision_probabilities(jobs):
+    """One probability or None per `(question, state builder, log fields)`, all asked at once within
+    DECISION_TIMEOUT. The builder gets the masking function, to mask before it cuts anything."""
     try:
-        key = decision_key()
+        key, fallback = decision_key(), None
     except FileNotFoundError:
-        log_decision(fallback='missing_key')
-        return None
+        fallback = 'missing_key'
     except (OSError, ValueError):
-        log_decision(fallback='invalid_key')
-        return None
+        fallback = 'invalid_key'
+    if fallback:
+        for _, _, about in jobs:
+            log_decision(fallback=fallback, **about)
+        return [None] * len(jobs)
 
-    state = message.strip().replace(key, '[MASKED]')
-    for pattern, replacement in DECISION_MASKS:
-        state = pattern.sub(replacement, state)
-    data = dict(model=DECISION_MODEL, state=state[-4000:], questions={'q': DECISION_QUESTION},
-                provider={'data_collection': 'deny'})
-    request = urllib.request.Request(
-        'https://openrouter.ai/api/v1/decisions',
-        data=json.dumps(data).encode(),
-        headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
-        method='POST',
-    )
+    def masked(text):
+        text = text.replace(key, '[MASKED]')
+        for pattern, replacement in DECISION_MASKS:
+            text = pattern.sub(replacement, text)
+        return text
+
+    requests = []
+    for question, state, _ in jobs:
+        data = dict(model=DECISION_MODEL, state=state(masked), questions={'q': question},
+                    provider={'data_collection': 'deny'})
+        requests.append(urllib.request.Request(
+            'https://openrouter.ai/api/v1/decisions',
+            data=json.dumps(data).encode(),
+            headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+            method='POST',
+        ))
 
     # A socket timeout is per operation. Bound the hook's wait across DNS, connect and reads.
-    result = Queue(maxsize=1)
     started = time.monotonic()
-    Thread(target=request_decision, args=(request, result), daemon=True).start()
+    results = []
+    for request in requests:
+        results.append(Queue(maxsize=1))
+        Thread(target=request_decision, args=(request, results[-1]), daemon=True).start()
+    found = []
+    for result, (_, _, about) in zip(results, jobs):
+        try:
+            remaining = max(0, DECISION_TIMEOUT - (time.monotonic() - started))
+            probability, cost, fallback = result.get(timeout=remaining)
+        except Empty:
+            probability, cost, fallback = None, None, 'timeout'
+        log_decision(probability, cost, round((time.monotonic() - started) * 1000), fallback, **about)
+        found.append(probability)
+    return found
+
+
+def decision_probability(message):
+    return decision_probabilities([(DECISION_QUESTION, lambda masked: masked(message.strip())[-4000:], {})])[0]
+
+
+def stale_state(card, message):
+    """The card's title and options with the report, as the model reads them."""
+    lines = '\n'.join(line for line in card.splitlines() if re.match(r'## |- |[A-Z]\. ', line))
+    return lambda masked: (f'<card>\n{masked(lines)[:900]}\n</card>\n'
+                           f'<message>\n{masked(message)[-2500:]}\n</message>')
+
+
+def stale_questions(record, message):
+    """Name the waiting questions this report seems to have overtaken, or None. It only warns (#1065)."""
+    if not isinstance(message, str) or not message.strip():
+        return None
     try:
-        remaining = max(0, DECISION_TIMEOUT - (time.monotonic() - started))
-        probability, cost, fallback = result.get(timeout=remaining)
-    except Empty:
-        probability, cost, fallback = None, None, 'timeout'
-    log_decision(probability, cost, round((time.monotonic() - started) * 1000), fallback)
-    return probability
+        import lat_ask
+        workspace, waiting, jobs = Path(record['workspace']), {}, []
+        for key, data in lat_ask.with_user(workspace, record['session_id']).items():
+            card = re.search(r'^## Card\n\n    (.+)$', lat_ask.decision(workspace, key).read_text(), re.M)
+            if card:
+                waiting[key] = data
+                jobs.append((STALE_QUESTION, stale_state(json.loads(card[1]), message),
+                             dict(check='stale-question', question=key)))
+        scores = decision_probabilities(jobs) if jobs else []
+    except Exception as error:  # noqa: BLE001 - a warning never holds the turn by failing
+        print(f'LAT stale question check skipped: {error}', file=sys.stderr)
+        return None
+    stale = {key: waiting[key] for key, score in zip(waiting, scores) if score is not None and score >= 0.7}
+    if stale:
+        return ('This report may have overtaken these questions:\n' + question_list(stale) + '\nFor each, withdraw it ('
+                + withdraw_command(record['client']) + '), withdraw it and ask a new version, or say in the reply why '
+                'the user still has to answer it.')
 
 
 def current_questions(record):
-    from lat_ask import fields, records
+    from lat_ask import fields, open_questions, records
     workspace = Path(record['workspace'])
-    current = dict(records(workspace, record['session_id']))
+    current = {**open_questions(workspace, record['session_id']), **dict(records(workspace, record['session_id']))}
     for path in (workspace / '.lat/v2/decisions').glob('*.md'):
         data = fields(path.read_text())
         if data.get('session') == record['session_id']:
@@ -1114,7 +1243,7 @@ def stop_reason(message, record, repeat):
 
 
 def check_questions(state, record, summary, repeat, message):
-    from lat_ask import fields
+    from lat_ask import fields, owns
     from lat_consensus import is_spec
     announced = record.setdefault('announced', {})
     sid, workspace = record['session_id'], Path(record['workspace'])
@@ -1134,7 +1263,7 @@ def check_questions(state, record, summary, repeat, message):
         except FileNotFoundError:
             header = ''
         data = fields(header)
-        if (data.get('status'), data.get('session'), data.get('version')) != ('pending', sid, revision):
+        if data.get('status') != 'pending' or data.get('version') != revision or not owns(sid, data):
             return f'Check {identifier} {revision} against this session’s pending records in {path.parent}.'
         if data.get('kind') == 'help' and not data.get('tried', '').strip():
             return f'Add - tried: <steps and result> to {identifier} before asking for help.'

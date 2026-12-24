@@ -545,6 +545,9 @@ def unblock(doc, row):
     cause = row.get('blocks', {}).get(key)
     if not cause:
         raise ValueError('Unblock the root row that caused the block')
+    if cause['decision'] and withdrawn(doc, dict(blocks={key: cause})):
+        raise ValueError(f"{cause['decision']} was withdrawn, which is no answer: ask its replacement with "
+                         f"ask --row {key} --replaces {cause['decision']}, or cancel the row")
     if cause['decision'] and not answered(doc, cause['decision']) and not settled(doc, cause['decision']):
         raise ValueError(f"Wait for a human answer to {cause['decision']}")
     if also := also_asked(doc, row):
@@ -553,7 +556,7 @@ def unblock(doc, row):
 
 
 def withdrawn(doc, row):
-    """Every block on this row waits on a question the user withdrew, so nobody can answer it."""
+    """Every block on this row waits on a withdrawn question, so nobody can answer it."""
     def gone(key):
         lat_ask = sys.modules.get('lat_ask')
         if not lat_ask:
