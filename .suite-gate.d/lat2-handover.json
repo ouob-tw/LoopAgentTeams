@@ -1,5 +1,5 @@
 {"map": [
-  {"paths": ["skills/local/lat/scripts/lat_handover.py", "skills/local/lat-handover/**"],
+  {"paths": ["skills/local/lat/scripts/lat_handover.py", "skills/local/lat/scripts/lat_watch.py", "skills/local/lat-handover/**"],
    "tests": ["skills/local/lat/tests/test_handover.py", "skills/local/lat-handover/tests/test_*.py"]},
   {"paths": ["skills/local/retro-log/**"], "tests": ["skills/local/retro-log/tests/test_*.py"]}
 ]}

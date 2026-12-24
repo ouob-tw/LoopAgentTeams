@@ -57,10 +57,11 @@ with open('calls', 'a') as log:
     print(pathlib.Path(sys.argv[0]).name, *sys.argv[1:], file=log)
 if pathlib.Path(sys.argv[0]).name == 'herdr':
     sys.exit(0 if sys.argv[1:] == ['pane', 'close', 'pane1'] else 2)
-if sys.argv[1:] == ['list', '--json', '--name', 'orch']:
+me = pathlib.Path('me').read_text()
+if sys.argv[1:] == ['list', '--json']:
     print(pathlib.Path('agents').read_text())
 elif (sys.argv[1] == 'send' and sys.argv[2].startswith('@') and
-      sys.argv[3:8] == ['--intent', 'inform', '--name', 'orch', '--'] and 'newboss' in sys.argv[8]):
+      sys.argv[3:8] == ['--intent', 'inform', '--name', me, '--'] and 'newboss' in sys.argv[8]):
     sys.exit(int(pathlib.Path('fail').exists()))
 else:
     sys.exit(2)
@@ -68,6 +69,8 @@ else:
             tool.chmod(0o700)
         agents = [dict(name=name, tool='claude', session_id='new') for name in ('newboss','one','two')]
         agents.append(dict(name='team-three', base_name='three'))
+        agents.append(dict(name='orch', tool='codex', session_id='old', status='active'))
+        (root / 'me').write_text('orch')
         (root / 'agents').write_text(json.dumps(agents))
         self.log = root / 'calls'
         sessions = root / 'lat2/sessions'
@@ -103,6 +106,7 @@ else:
         self.assertEqual((self.root / 'grant').read_text(), 'old 1 handover')
         record = json.loads(self.old.read_text())
         self.assertEqual((record['status'], record['successor']), ('inactive', 'newboss'))
+        self.assertEqual((record['successor_client'], record['successor_session']), ('claude', 'new'))
         self.assertEqual((self.root / 'moved').read_text(), 'old new')
 
     def seed_bindings(self):
@@ -123,8 +127,7 @@ else:
         self.assertEqual(set(json.loads(file.read_text())['bindings']), {'other'})
 
     def test_inactive_or_unrelated_successor_keeps_controller(self):
-        for field, bad in [('status','inactive'), ('workspace','/other'), ('agent','wrong'),
-                           ('version',1), ('session_id','stale')]:
+        for field, bad in [('status','inactive'), ('workspace','/other'), ('version',1), ('session_id','stale')]:
             self.new.write_text(json.dumps({**self.successor, field:bad}))
             self.transfer(ok=False)
         self.assertNotIn('send', self.log.read_text())
@@ -162,6 +165,41 @@ else:
         self.cli('handover', '--successor', 'team-newboss')
         self.assertIn('send @team-newboss', self.log.read_text())
         self.assertNotIn('herdr', self.log.read_text())
+
+    def test_a_renamed_controller_hands_over_and_the_agent_with_its_old_name_hears_nothing(self):
+        people = [a for a in json.loads((self.root / 'agents').read_text()) if a['name'] != 'orch']
+        people[0].update(name='team-newboss', base_name='newboss', tool='codex')
+        # The successor was renamed too: its record keeps the name it activated under.
+        self.new.unlink()
+        self.new.with_name('codex-new.json').write_text(json.dumps(
+            dict(self.successor, client='codex', agent='earlier')))
+        for client, key in (('codex', 'CODEX_THREAD_ID'), ('claude', 'CLAUDE_CODE_SESSION_ID'),
+                            ('agy', 'ANTIGRAVITY_CONVERSATION_ID')):
+            with self.subTest(client):
+                self.environment.pop('CODEX_THREAD_ID', None)
+                self.environment = {k: v for k, v in self.environment.items() if not k.endswith('_ID')} | {
+                    key: 'old', 'HCOM_INSTANCE_NAME': 'renamed'}
+                own = (dict(tool='antigravity', transcript_path='/x/brain/old/log.jsonl') if client == 'agy'
+                       else dict(tool=client, session_id='old'))
+                taker = dict(name='orch', tool=own['tool'], session_id='stranger', status='listening')
+                path = self.old.with_name(f'{client}-old.json')
+                path.write_text(json.dumps(dict(self.record, client=client)))
+                self.log.unlink(missing_ok=True)
+                args = ('handover', '--client', client, '--successor', 'team-newboss')
+                (self.root / 'agents').write_text(json.dumps([*people, taker]))
+                self.assertIn(f'{client} session', self.cli(*args, ok=False))
+                self.assertNotIn('send', self.log.read_text())
+                (self.root / 'agents').write_text(json.dumps(
+                    [*people, taker, dict(own, name='team-renamed', base_name='renamed', status='active')]))
+                (self.root / 'me').write_text('team-renamed')
+                self.assertIn('another agent', self.cli('handover', '--client', client, '--successor',
+                                                        'team-renamed', ok=False))
+                self.cli(*args)
+                sends = [line for line in self.log.read_text().splitlines() if line.startswith('hcom send')]
+                self.assertCountEqual([line.split()[2] for line in sends],
+                                      ['@one', '@two', '@team-three', '@team-newboss'])
+                self.assertIn('Controller changed to team-newboss', sends[0])
+                self.assertEqual(json.loads(path.read_text())['successor_client'], 'codex')
 
     def test_retro_delivery_gate(self):
         # Delivery cases through the public callback supplied to #896.

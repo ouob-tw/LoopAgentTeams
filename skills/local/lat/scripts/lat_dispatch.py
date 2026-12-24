@@ -33,9 +33,21 @@ def before_spawn(name):
         sid = os.environ.get(key)
         if sid and (path := session.session_path(client, sid)).is_file():
             record = json.loads(path.read_text())
-            if record.get('agent') in (name, os.environ.get('HCOM_INSTANCE_NAME')):
+            names = {name, os.environ.get('HCOM_INSTANCE_NAME')}
+            if record.get('agent') in names or names & current_names(record):
                 controller(client)
                 return
+
+
+def current_names(record):
+    """What HCOM calls this controller now; empty when HCOM cannot say."""
+    import lat_watch
+    try:
+        agents = lat_watch.roster()
+        return lat_watch.aliases(agents, lat_watch.address(record['client'], record['session_id'],
+                                                           record['agent'], agents))
+    except (OSError, ValueError, KeyError):
+        return set()
 
 
 def controller(client):
@@ -93,14 +105,10 @@ def criteria(body):
 def brief(row, record):
     cli = shlex.join(['uv', 'run', '--no-project', 'python', str(HERE / 'lat.py')])
     workspace = shlex.quote(record['workspace'])
-    owner = record['agent']
     target = shlex.quote(record['ledger'])
     report = shlex.quote(row['brief'] + '.report.md')
-    # hcom-spawn is installed apart from this skill: without its sender the plain command still works.
-    sender = SPAWN.with_name('send.py')
-    send = shlex.join(['uv', 'run', '--no-project', 'python', str(sender)]) if sender.is_file() else 'hcom send'
-    retries = " (this sender tries again when HCOM's database is locked)" if sender.is_file() else ''
-    fields = '\n'.join(f"- {key}: {row[key.replace('-', '_')] or 'none'}" for key in ledger.CARD)
+    fields = '\n'.join(f"- {key}: {row[key.replace('-', '_')] or 'none'}" for key in ledger.CARD
+                       if key != 'tag')  # starts with the controller's name, which can change
     headings = ledger.REPORT_HEADINGS if row['stage'] in ledger.SPLIT_REPORT_STAGES else ''
     text = f"""# {row['ticket']} / {row['stage']} / row {row['id']}
 {row['goal']}
@@ -115,10 +123,10 @@ Start before work. Work in the listed worktree. Run the preflight check before t
 Use your own estimate. Record evidence with ledger done on this same row and ledger.
 Use secrets only through pd run or uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py.
 Never read secret files or print secret values.
-Use English for all agent communication. Report blockers and results to @{owner}, no start acknowledgement.
+Use English for all agent communication. Report blockers, questions and results to the controller only with the report command below, no start acknowledgement. It finds the controller's current HCOM name, which can differ from the one in your launch prompt, and prints it. If it exits non-zero the message was not delivered: follow the reason it prints.
 After three failed fix-and-verify rounds on one target report evidence and the next hypothesis immediately.
-Write your full report to {report} before sending a summary and path{headings}{retries}:
-{send} @{owner} --intent inform --name "$HCOM_INSTANCE_NAME" -- 'Summary and report path'
+Write your full report to {report} before sending a summary and path{headings} (--intent request when you need an answer):
+{cli} report --client {record['client']} --ledger {target} --intent inform --name "$HCOM_INSTANCE_NAME" -- 'Summary and report path'
 When waiting, replace TARGET and the reason or set an alarm in minutes:
 {cli} watch wait --workspace {workspace} --agent "$HCOM_INSTANCE_NAME" --for TARGET --reason 'Waiting for reply'
 {cli} watch alarm --workspace {workspace} --agent "$HCOM_INSTANCE_NAME" --after 30 --reason 'Resume work'
@@ -154,6 +162,45 @@ When waiting, replace TARGET and the reason or set an alarm in minutes:
                  'If that command lists hints, repeat it with --tiny-hints \'how each was checked\'. '
                  f'A change outside the limits: report it; the controller runs ledger leave-tiny {confirms} --ledger {target} --reason WHY.\n')
     return text
+
+
+def owner_of(client, path):
+    """The session record of the controller that runs this ledger now: its own, or its successor's."""
+    sid, seen = path.stem.rsplit('-r', 1)[0], set()
+    while True:
+        try:
+            record = json.loads(session.session_path(client, sid).read_text())
+        except FileNotFoundError:
+            record = {}
+        if (record.get('version'), record.get('client'), record.get('session_id')) != (2, client, sid):
+            raise ValueError(f'no LAT session record for {client} {sid}')
+        seen.add((client, sid))
+        after = record.get('successor_client'), record.get('successor_session')
+        if record.get('status') != 'inactive' or not all(after) or after in seen:
+            return record
+        client, sid = after
+
+
+def report(args):
+    """Send to the controller under the name HCOM has for its session at this moment."""
+    text = ' '.join(args.text).strip()
+    if not text:
+        raise ValueError("Give the message: report ... -- 'Summary and report path'")
+    try:
+        import lat_watch
+        record = owner_of(args.client, args.ledger)
+        name = lat_watch.reachable(record['client'], record['session_id'], record['agent'])
+        # hcom-spawn is installed apart from this skill: its sender retries a locked database.
+        sender = SPAWN.with_name('send.py')
+        send = [sys.executable, str(sender)] if sender.is_file() else ['hcom', 'send']
+        result = subprocess.run([*send, '@' + name, '--intent', args.intent, '--name', args.name, '--', text],
+                                stdin=subprocess.DEVNULL, text=True, capture_output=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or result.stdout.strip() or f'hcom exited {result.returncode}')
+    except (OSError, ValueError) as error:
+        raise ValueError(f'NOT delivered to the controller: {error}') from error
+    print(result.stdout, end='')
+    print(f'Sent to the controller, now @{name}')
 
 
 def suggest(worktree, base):
@@ -251,6 +298,10 @@ def dispatch(args):
     flags, route, client = plan(args)
     args.model, effort = route[0]
     record = controller(args.client)
+    import lat_watch
+    agents = lat_watch.roster()
+    own = lat_watch.address(record['client'], record['session_id'], record['agent'], agents)
+    own = agents[own].get('base_name') or own  # the form HCOM_INSTANCE_NAME has
     path = Path(record['ledger'])
     workspace = Path(record['workspace'])
     args.worktree = str(Path(args.worktree or workspace).resolve(strict=True))
@@ -265,7 +316,7 @@ def dispatch(args):
         tip, doc, pending = ledger.load(path)
         if pending:
             raise ValueError('Unverified ledger. Use ledger show and confirm each row.')
-        args.tag = args.tag or f"{record['agent']}-r{record['round']}-{doc['next_id']}"
+        args.tag = args.tag or f"{own}-r{record['round']}-{doc['next_id']}"
         ticket = ledger.add(doc, args, split_at=SPLIT_AT if args.stage == 'impl' else None, announce=False)
         row = doc['items'][-1]
         if row['status'] == 'blocked' or any(doc['items'][i - 1]['status'] != 'done' for i in args.depends):
@@ -284,15 +335,24 @@ def dispatch(args):
         Path(row['brief'] + '.route.json').write_text(json.dumps(route) + '\n')
         doc['updated_at'] = ledger.now()
         _journal.append(path, tip, doc, 'dispatch')
-    prompt = f"Your task from {record['agent']} is in {row['brief']}. Read that file and follow it."
+    prompt = f"Your task is in {row['brief']}. Read that file and follow it."
     print('--hcom-prompt', shlex.quote(prompt), flush=True)
     print('cd ' + shlex.quote(args.worktree) + ' && ' + shlex.join(['uv', 'run', '--no-project', 'python', str(SPAWN), 'spawn',
-                               *flags, '--name', record['agent'], '--tag', args.tag, '--brief', row['brief'],
+                               *flags, '--name', own, '--tag', args.tag, '--brief', row['brief'],
                                # an hcom-spawn from before the settings file has no such option
                                *(['--recorded'] if SPAWN.with_name('model_config.py').is_file() else [])]))
 
 
 def register(groups):
+    p = groups.add_parser('report', help='Send a message to the controller of a ledger, whatever its HCOM name is now',
+                          description=report.__doc__)
+    p.set_defaults(func=report)
+    p.add_argument('--client', choices=session.CLIENTS, required=True, help='Controller client')
+    p.add_argument('--ledger', type=Path, required=True)
+    p.add_argument('--intent', choices=('inform', 'request'), default='inform')
+    p.add_argument('--name', default=os.environ.get('HCOM_INSTANCE_NAME'),
+                   required='HCOM_INSTANCE_NAME' not in os.environ, help='Your HCOM name')
+    p.add_argument('text', nargs='*', help='The message, after --')
     p = groups.add_parser('dispatch', help=__doc__, description=__doc__)
     p.set_defaults(func=dispatch, agent=None)
     p.add_argument('--client', choices=session.CLIENTS, default='codex', help='Controller client')

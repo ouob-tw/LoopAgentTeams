@@ -28,31 +28,31 @@ def run(*args):
 
 
 def verify_successor(agent, record):
+    """The session decides, not the name: the successor may have been renamed since it activated."""
     client, sid = agent.get('tool'), agent.get('session_id')
-    client = 'agy' if client == 'antigravity' else client  # hcom's name for it.
-    if client not in CLIENTS or sid == record['session_id'] or agent.get('status') == 'inactive':
+    if client not in CLIENTS or not sid or sid == record['session_id'] or agent.get('status') == 'inactive':
         raise ValueError('Choose a different active LAT 2 session.')
     path = session_path(client, sid)
     try:
         successor = json.loads(path.read_text())
     except FileNotFoundError:
         successor = {}
-    if (successor.get('agent') not in (agent['name'], agent.get('base_name', agent['name']))
-            or (successor.get('version'), successor.get('client'), successor.get('session_id'),
-                successor.get('workspace'), successor.get('status')) != (
-                    2, client, sid, record['workspace'], 'active')):
+    if (successor.get('version'), successor.get('client'), successor.get('session_id'),
+            successor.get('workspace'), successor.get('status')) != (
+                2, client, sid, record['workspace'], 'active'):
         raise ValueError(f'Have {agent["name"]} activate LAT 2 in {record["workspace"]} first.')
 
 
 def handover(args):
+    import lat_watch
     path, record = controller(args.client)
-    sender = record['agent']
     target = args.successor
     pane = os.getenv('HERDR_PANE_ID')
     if args.close_self and not pane:
         raise ValueError('No HERDR_PANE_ID. Omit --close-self and close this pane manually.')
     ledger = lat_ledger.read(Path(record['ledger']))
-    agents = {a['name']: a for a in json.loads(run('hcom', 'list', '--json', '--name', sender))}
+    agents = lat_watch.roster()
+    sender = lat_watch.address(record['client'], record['session_id'], record['agent'], agents)
     if target not in agents or target == sender:
         raise ValueError('Choose another agent by full name from hcom list.')
     verify_successor(agents[target], record)
@@ -60,8 +60,10 @@ def handover(args):
     recipients = set()
     for row in ledger['items']:
         name = row.get('agent')
+        if name == record['agent']:
+            continue  # This controller's own row, whoever has that name now.
         name = aliases.get(name, name)
-        if not name or name == aliases.get(sender, sender):
+        if not name or name == sender:
             continue
         if name not in agents and row['status'] in ('done', 'cancelled'):
             print(f'Already offline: {name} ({row["status"]})')
@@ -77,7 +79,7 @@ def handover(args):
     verify_successor(agents[target], record)
     if ask := sys.modules.get('lat_ask'):
         ask.hand_over(Path(record['workspace']), record['session_id'], agents[target]['session_id'])
-    retire(path, record, target, agents[target]['session_id'], len(recipients))
+    retire(path, record, target, agents[target], len(recipients))
     if args.close_self:
         verify_successor(agents[target], record)
         run('herdr', 'pane', 'close', pane)
@@ -89,8 +91,9 @@ def close_grant(record):
                         cancel_pending=record.get('unattended_start') is True)
 
 
-def retire(path, record, target, sid, count):
-    record.update(status='inactive', successor=target, successor_session=sid,
+def retire(path, record, target, agent, count):
+    record.update(status='inactive', successor=target, successor_session=agent['session_id'],
+                  successor_client=agent['tool'],
                   ended_at_utc=datetime.now(timezone.utc).isoformat())
     write(path, record)
     board_unbind(record['session_id'])

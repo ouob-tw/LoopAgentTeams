@@ -41,6 +41,10 @@ def git(cwd, *args):
                           check=True, capture_output=True, text=True, env=GIT_ENV).stdout.strip()
 
 
+# hcom's entry for the controller that `session` records.
+OWN = dict(name='orch', tool='claude', session_id=SESSION, status='active')
+
+
 class PreauthCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -933,7 +937,8 @@ class DeployCase(WriteCase):
     def setUp(self):
         super().setUp()
         self.scripts = self.root / 'skills/lat/scripts'
-        for name in ('lat.py', '_lat_common.py', 'lat_session.py', 'lat_preauth.py', 'lat_spend.py', 'lat_preauth_always.py'):
+        for name in ('lat.py', '_lat_common.py', 'lat_session.py', 'lat_preauth.py', 'lat_spend.py', 'lat_preauth_always.py',
+                     'lat_watch.py', 'lat_ledger.py', '_journal.py'):
             if (SCRIPTS / name).exists():
                 self.write(self.scripts / name, (SCRIPTS / name).read_text())
         self.write(self.root / 'skills/three-tier-testing/scripts/suite-gate.py',
@@ -946,7 +951,8 @@ class DeployCase(WriteCase):
         self.write(self.repo / '.suite-gate.json', '{"full_suites":[{"cwd":".","command":"test"}]}')
         self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-test]\n'
                    'allow=true\ntarget="stage"\n')
-        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
+        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\n'
+                   f"echo '{json.dumps([OWN])}'\n")
 
 
 class AutomaticDeploy(DeployCase):
@@ -1069,13 +1075,13 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.assertEqual(self.records(), [])
 
     def test_notice_delivery_and_last_minute_revocation(self):
-        self.write(self.bin / 'hcom', f'#!{sys.executable}\n' + r"""
+        self.write(self.bin / 'hcom', f'#!{sys.executable}\nOWN = {json.dumps(OWN)!r}\n' + r"""
 import datetime, json, sys
 from pathlib import Path
 args = sys.argv[1:]
 events = Path("events")
 if args == ["list", "--json"]:
-    print('[{"name":"orch"},{"name":"other"}]')
+    print('[' + OWN + ',{"name":"other","tool":"codex","session_id":"peer","status":"listening"}]')
 elif args[:-1] == ["send", "@other", "--intent", "inform", "--name", "orch", "--"]:
     settings = Path(".lat/preauth.toml")
     if Path("revoke").exists():
@@ -1105,6 +1111,86 @@ else:
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual((self.repo / 'actions').read_text(), 'run')
         self.assertEqual(self.records(), [auto])
+
+    # Records the send, then lists it as the event hcom logs: the sender by its base name.
+    NAMED_HCOM = r"""
+import datetime, json, sys
+from pathlib import Path
+args, root = sys.argv[1:], Path(__file__).parent
+people = json.loads((root / "people.json").read_text())
+log = root / "sent.jsonl"
+if args == ["list", "--json"]:
+    print(json.dumps(people))
+elif args[0] == "send":
+    end = args.index("--intent")
+    to, (_, intent, flag, sender, dashes, text) = [a[1:] for a in args[1:end]], args[end:]
+    assert (intent, flag, dashes) == ("inform", "--name", "--")
+    base = {p["name"]: p.get("base_name") or p["name"] for p in people}
+    count = len(log.read_text().splitlines()) if log.exists() else 0
+    with log.open("a") as stream:
+        print(json.dumps(dict(type="message", id=count + 1, ts=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                              data={"from": base[sender], "scope": "mentions", "mentions": to, "delivered_to": to,
+                                    "text": text})), file=stream)
+elif args[0] == "events":
+    wanted = args[args.index("--from") + 1]
+    for line in log.read_text().splitlines():
+        if json.loads(line)["data"]["from"] == wanted:
+            print(line)
+else:
+    sys.exit(99)
+"""
+
+    def test_notices_use_current_names_and_skip_whoever_took_an_old_one(self):
+        self.write(self.bin / 'hcom', f'#!{sys.executable}\n' + self.NAMED_HCOM)
+        own_record = self.sessions / f'claude-{SESSION}.json'
+        first = json.loads(own_record.read_text())
+
+        def entry(client, sid, name, **extra):
+            own = (dict(tool='antigravity', transcript_path=f'/x/brain/{sid}/log.jsonl') if client == 'agy'
+                   else dict(tool=client, session_id=sid))
+            return dict(own, name=name, status='listening', **extra)
+
+        def deploy(*people, to=()):
+            self.write(self.bin / 'people.json', json.dumps(people))
+            (self.bin / 'sent.jsonl').unlink(missing_ok=True)
+            result = self.run_tool('do', '--action', 'deploy-test', '--commit', 'HEAD', '--partial',
+                                   *(('--to', *to) if to else ()), '--', sys.executable, '-c', 'pass')
+            log = self.bin / 'sent.jsonl'
+            data = [json.loads(line)['data'] for line in log.read_text().splitlines()] if log.exists() else []
+            return result, {(m['from'], *m['mentions']) for m in data}
+
+        for client in ('codex', 'claude', 'agy'):
+            with self.subTest(client):
+                for old in self.sessions.glob('*.json'):
+                    old.unlink()
+                self.write(self.sessions / f'{client}-{SESSION}.json', json.dumps(dict(first, client=client)))
+                self.write(self.sessions / f'{client}-peer.json', json.dumps(dict(
+                    version=2, agent='other', client=client, session_id='peer', workspace=str(self.repo),
+                    status='active')))
+                own = entry(client, SESSION, 'team-renamed', base_name='renamed')
+                takers = entry(client, 'x1', 'orch'), entry(client, 'x2', 'other')
+                peer = entry(client, 'peer', 'moved')
+                result, sent = deploy(own, *takers, peer)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(sent, {('renamed', 'moved')})
+                last = self.records()[-1]
+                self.assertEqual((last['notice_before'], last['notice_after']), (1, 2))
+                # Named on purpose, by the recorded or the current name.
+                for name in ('other', 'moved'):
+                    self.assertEqual(deploy(own, *takers, peer, to=[name])[1], {('renamed', 'moved')})
+                # The peer is gone or stopped; only the agent that took its name is there.
+                for people in (takers, (*takers, dict(peer, status='inactive'))):
+                    result, sent = deploy(own, *people)
+                    self.assertEqual((result.returncode, sent), (0, set()), result.stderr)
+                    self.assertIn('recorded but not live: other', result.stderr)
+                    self.assertTrue(self.records()[-1]['notice_before'].startswith('none-'))
+                    result, sent = deploy(own, *people, to=['other'])
+                    self.assertEqual((result.returncode, sent), (1, set()))
+                    self.assertIn('not live on HCOM: other', result.stderr)
+                # Its own session is not listed: nothing goes out under the old name.
+                result, sent = deploy(*takers, peer)
+                self.assertEqual((result.returncode, sent), (1, set()))
+                self.assertIn(f'{client} session', result.stderr)
 
     def test_after_notice_failure_keeps_failed_deploy_history_and_report(self):
         result = self.run_tool('do', '--action', 'deploy-test', '--commit', 'HEAD',
@@ -1239,7 +1325,7 @@ class WorktreeDeploy(DeployCase):
         self.write(self.bin / 'hcom', f'#!{sys.executable}\n'
                    'import json,sys,pathlib\n'
                    f'pathlib.Path({str(self.site / "late.txt")!r}).write_text("x")\n'
-                   'print(json.dumps([{"name":"orch"}]))\n')
+                   f'print({json.dumps([OWN])!r})\n')
         self.assertNotEqual(self.deploy().returncode, 0)
         self.assertFalse((self.root / 'ran').exists())
 

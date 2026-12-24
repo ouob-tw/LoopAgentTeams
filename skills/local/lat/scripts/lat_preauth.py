@@ -63,15 +63,6 @@ def write_text_atomic(path, text, *, expected=_UNSET, mode=None):
             temporary.unlink(missing_ok=True)
 
 
-def hcom_send_name(name, agents):
-    """The name HCOM records as the sender for `name` in `hcom list --json` output: the base
-    name of a tagged instance, else `name` itself."""
-    for item in agents:
-        if item.get('name') == name and isinstance(item.get('base_name'), str):
-            return item['base_name']
-    return name
-
-
 class DecisionStatus(NamedTuple):
     status: str | None
     error: str | None
@@ -630,6 +621,7 @@ def source_problems(top, action, version, released, production, target):
 
 
 def session_records(top, sid=None):
+    """LAT 2 session records of the repository `top` is in, or of every one when it is None."""
     root = session_path('codex', 'lookup').parent
     paths = ([session_path(client, sid) for client in CLIENTS] if sid
              else sorted(root.glob('*.json')))
@@ -638,7 +630,8 @@ def session_records(top, sid=None):
             record = json.loads(path.read_text())
             if (record.get('version') == 2 and record.get('client') in CLIENTS
                     and (not sid or record.get('session_id') == sid)
-                    and shared_lat_dir(Path(record['workspace'])).resolve() == shared_lat_dir(top).resolve()):
+                    and (top is None or shared_lat_dir(Path(record['workspace'])).resolve()
+                         == shared_lat_dir(top).resolve())):
                 yield record
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
@@ -1985,31 +1978,49 @@ def check_lines(result):
 
 
 def other_controllers(workspace, session, action_repo=None):
-    own = session_name(workspace, session)
-    others = []
+    """This controller's session record, or None, and those of the other active ones, one per session."""
+    own = next((r for r in session_records(workspace, session)
+                if r.get('status') == 'active' and r.get('agent')), None) if session else None
+    others = {}
     for top in filter(None, (workspace, action_repo)):
-        others.extend(r['agent'] for r in session_records(top) if r.get('status') == 'active'
-                      and r.get('agent') and r['agent'] != own)
-    return own, others
+        for record in session_records(top):
+            key = record['client'], record.get('session_id')
+            if (record.get('status') == 'active' and record.get('agent')
+                    and not (own and key == (own['client'], own['session_id']))):
+                others[key] = record
+    return own, list(others.values())
 
 
-def live_names(agents):
-    return {item[key] for item in agents for key in ('name', 'base_name')
-            if isinstance(item.get(key), str)}
+def named_controllers(names, own, agents):
+    """(records, names nobody answers to) for `--to`: a controller is meant by its recorded or its
+    current name. Any other agent that has the name now is not one."""
+    import lat_watch
+    found, missing = {}, []
+    peers = [r for r in session_records(None) if r.get('status') == 'active' and r.get('agent')
+             and (r['client'], r['session_id']) != (own['client'], own['session_id'])]
+    for name in dict.fromkeys(names):
+        meant = [r for r in peers if name == r['agent'] or name in lat_watch.aliases(agents, live_name(agents, r))]
+        if not any(live_name(agents, r) for r in meant):
+            missing.append(name)
+        found.update({(r['client'], r['session_id']): r for r in meant})
+    return list(found.values()), missing
+
+
+def live_name(agents, record):
+    """The name HCOM has now for the running session of this record, or None."""
+    import lat_watch
+    try:
+        return lat_watch.reachable(record['client'], record['session_id'], record['agent'], agents)
+    except ValueError:
+        return None
 
 
 def notice_agents():
+    import lat_watch
     try:
-        agents = json.loads(run_cli(['hcom', 'list', '--json'], timeout=30))
-    except ValueError as error:
-        raise Refused(f'HCOM could not be read, so no recipient is known to be live: {error}')
-    if not isinstance(agents, list):
-        raise Refused('HCOM could not be read, so no recipient is known to be live')
-    if not all(isinstance(item, dict) and isinstance(item.get('name'), str) and item['name']
-               for item in agents):
-        raise Refused('HCOM could not be read, so no recipient is known to be live: '
-                      'malformed agent list')
-    return agents
+        return lat_watch.entries(run_cli(['hcom', 'list', '--json'], timeout=30))
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Refused(f'HCOM could not be read, so no recipient is known to be live: {error!s}')
 
 
 def no_recipient_path(top, session, round_number):
@@ -2027,7 +2038,6 @@ def note_no_recipient(top, session, round_number, own, wanted, gone):
     old = (original or b'').decode('utf-8')
     identifier = f'none-{len(old.splitlines()) + 1}'
     entry = dict(id=identifier, sender=own, recorded=wanted, not_live=gone,
-                 self_names=[name for name in wanted if name not in gone],
                  at=datetime.now(timezone.utc).isoformat())
     write_text_atomic(path, old + json.dumps(entry, ensure_ascii=False) + '\n', expected=original)
     detail = f' (recorded but not live: {", ".join(gone)})' if gone else ''
@@ -2043,26 +2053,30 @@ def notify(args, text):
         raise Refused('this controller has no HCOM name in its session record, so the sender '
                       "is unknown; if the session is in another repo, give it as "
                       '--controller-workspace')
+    import lat_watch
     agents = notice_agents()
-    sender = hcom_send_name(own, agents)
-    live = live_names(agents)
-    wanted = list(dict.fromkeys(args.to or others))
-    gone = [name for name in wanted if name not in live]
-    targets = [name for name in wanted if name in live and name not in (own, sender)]
-    if args.to and gone:  # named on purpose, so no partial send
-        raise Refused(f'not live on HCOM: {", ".join(gone)}')
-    if not targets and args.to:
-        raise Refused('no recipient is live on HCOM')
+    try:
+        name = lat_watch.address(own['client'], own['session_id'], own['agent'], agents)
+    except ValueError as error:
+        raise Refused(f'the sender is unknown: {error}')
+    sender = agents[name].get('base_name') or name  # what HCOM records as the sender
+    if args.to:
+        others, missing = named_controllers(args.to, own, agents)
+        if missing:  # named on purpose, so no partial send
+            raise Refused(f'no active LAT controller, or not live on HCOM: {", ".join(missing)}')
+    wanted = list(dict.fromkeys(record['agent'] for record in others))
+    gone = list(dict.fromkeys(record['agent'] for record in others if not live_name(agents, record)))
+    targets = list(dict.fromkeys(filter(None, (live_name(agents, record) for record in others))))
     if not targets:  # no other live controller: nobody to tell, so say so on the record
         top, session = round_owner(args)
         with locked(session_lock(top, session)):
             _, round_number = current_round(top, session)
-            return note_no_recipient(top, session, round_number, own, wanted, gone)
+            return note_no_recipient(top, session, round_number, name, wanted, gone)
     if gone:  # recorded controllers HCOM no longer has
         print(f'lat-preauth: not sent to {", ".join(gone)}: not live on HCOM', file=sys.stderr)
     started = datetime.now(timezone.utc)
-    run_cli(['hcom', 'send', *(f'@{name}' for name in targets), '--intent', 'inform',
-             '--name', own, '--', text], timeout=60, failure='hcom send failed')
+    run_cli(['hcom', 'send', *(f'@{target}' for target in targets), '--intent', 'inform',
+             '--name', name, '--', text], timeout=60, failure='hcom send failed')
     found = run_cli(['hcom', 'events', '--type', 'message', '--from', sender, '--full',
                      '--after', started.isoformat(), '--last', '200'], timeout=30)
     ids = []
