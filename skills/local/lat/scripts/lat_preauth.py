@@ -1559,21 +1559,27 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     effective = action_settings(layers, action)
     label = f'actions.{action}'
     allow = effective.get('allow')
-    from lat_preauth_always import describe as standing_words, in_force
+    from lat_preauth_always import covers, describe as standing_words, in_force
     if standing is None and (standing := in_force(layers, action, branch)):
         asked = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
         if user_objection(shared_lat_dir(controller or top) / 'decisions', top, action, branch, asked):
             standing = None  # The user was asked about this very work and has not said yes.
     if standing:
         result['basis'].append(standing_words(action, standing))
-    if allow and allow[0] is True:
-        result['basis'].append(describe('allow', *allow, label))
-    elif standing:
-        pass  # It is the permission.
-    elif allow is None:
-        ask('unset', f'no layer sets {label}.allow')
+
+    def permission(kind, reason, layer=None):
+        """A reason about this action's own allow or branches; only here, as install-host's share the kinds."""
+        if standing and covers(standing, kind, layer):
+            result['basis'].append(f'let through by {standing["source"]}: {reason}')
+        else:
+            ask(kind, reason)
+
+    if allow is None:
+        permission('unset', f'no layer sets {label}.allow')
+    elif allow[0] is False:
+        permission('allow-false', f'{label}.allow=false from {origin(allow[1], allow[2])}', allow[1])
     else:
-        ask('allow-false', f'{label}.allow=false from {origin(allow[1], allow[2])}')
+        result['basis'].append(describe('allow', *allow, label))
     hours = effective.get('hours')
     if hours:
         zone = effective['timezone']
@@ -1589,13 +1595,11 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         if not branch:
             ask('error', '--branch is required for this action',
                 fix='check again with --branch <branch>')
-        elif standing and (branches is None or branch not in map(short_branch, branches[0])):
-            pass  # The standing yes names this branch.
         elif branches is None:
-            ask('unset', f'no layer sets {label}.branches')
+            permission('unset', f'no layer sets {label}.branches')
         elif branch not in map(short_branch, branches[0]):
-            ask('branch-list', f'branch `{branch}` is not in {label}.branches '
-                             f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
+            permission('branch-list', f'branch `{branch}` is not in {label}.branches '
+                                      f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
         else:
             result['basis'].append(describe('branches', *branches, label))
     ledger = round_ledger(top, session)
@@ -1768,11 +1772,17 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask_each(problems)
             if not problems:
                 result['basis'].append(f'every registered full suite passed for {version[:12]}')
-    if standing and version:
-        ask_each(failure_problems(top, version, branch, session, controller,
-                                  brought_by(top, version, action, deploy_target(effective))))
+    if standing and (shipped := merged or version):
+        without, why = brought_by(top, shipped, action, branch, deploy_target(effective))
+        if why:
+            ask('condition', f'cannot tell which commits this {action} ships ({why}), so no standing yes covers it')
+        else:
+            if not merged:  # A merge's are read above.
+                ask_each(failure_problems(top, shipped, branch, session, controller, without))
+            if not any(reason.startswith('held commits') for reason in result['reasons']):
+                ask_each(held_problems(top, set((git(top, 'rev-list', shipped, *without) or '').split()).__contains__))
     if standing:
-        covered = [kind in standing['kinds'] and kind in ('missing-record', 'no-ticket', 'rollback')
+        covered = [covers(standing, kind) and kind in ('missing-record', 'no-ticket')
                    for kind in result['reason_kinds']]
         passed = [reason for reason, skip in zip(result['reasons'], covered) if skip]
         for key in ('reasons', 'reason_kinds', 'reason_fixes'):
@@ -1818,13 +1828,21 @@ def failure_problems(top, version, branch, session, controller, without=None):
     return [('recorded-failure', failure, 'fix it and record the result on that ledger') for failure in found]
 
 
-def brought_by(top, version, action, target):
-    """`git log` arguments leaving out what was there before a push or a deploy of `version`; without a
-    deploy to count from, all but its last commit."""
-    if action == 'push':
-        return ['--not', '--remotes']
-    base = last_deploy_base(top, version, action, target)[0]
-    return ['--not', base['commit']] if base else ['-1']
+def brought_by(top, version, action, branch, target):
+    """(`git log` arguments leaving out what the action's own target already has, None), or (None, why it
+    cannot be told). A commit elsewhere, on another remote branch say, is still new to this target.
+    A target branch that is not known yet has nothing, so the whole history counts."""
+    if action in DEPLOY_ACTIONS:
+        base, _, why = last_deploy_base(top, version, action, target)
+        return (['--not', base['commit']], None) if base else (None, why)
+    if action == 'merge':
+        there = f'refs/heads/{branch}'
+    else:
+        try:
+            there = f'refs/remotes/{load_suite_gate().default_remote(Path(top))}/{branch}'
+        except (OSError, RuntimeError, ValueError) as error:
+            return None, str(error)
+    return (['--not', there] if git(top, 'rev-parse', '--verify', '--quiet', there) else []), None
 
 
 def records_only(result, top, branch, commit, user=False):
@@ -2101,7 +2119,8 @@ def cmd_show(args):
                   for key, (value, layer, src) in effective.items() if key != 'always']
         lines += [f'    {standing.describe(name, entry)}' + (
                       f' (closed {entry["closed_at"]})' if 'closed_at' in entry else
-                      '' if standing.applies(layers, name, entry) else ' (not in effect: the project says to ask)')
+                      '' if standing.in_effect(layers, name, entry) else ' (not in effect: the settings now ask for a reason '
+                      'its card did not show)')
                   for entry in effective.get('always', ([],))[0]]
     effective = advisor_settings(layers)
     lines.append('  [advisor]' + ('' if effective else ' (not set)'))
@@ -3230,8 +3249,15 @@ def grant_locked(args, top, session, target, values):
     amounts = {key: values[key] for key in SPEND_KEYS if key in values}
     values['source'] = args.source
     table = ('spend',) if amounts else ('actions', args.action)
-    before, written = write_file_layer(target, table, values)
     line = ' '.join(grant_words(args.layer, args.action, values))
+    if args.layer == 'project' and values.get('allow') is False:  # Told to ask: earlier standing yeses end.
+        from lat_preauth_always import close
+        entries = (section(file_layer('project', target)[0], table) or {}).get('always', [])
+        ended = close(entries, None, current_time().isoformat(timespec='seconds'))
+        if ended != entries:
+            values['always'] = ended
+            line += ' (closes its standing yeses)'
+    before, written = write_file_layer(target, table, values)
     try:
         append_record(top, session, round_number,
                       dict(kind='grant', grant=line, source=args.source, file=str(target)))

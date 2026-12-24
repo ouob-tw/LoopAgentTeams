@@ -131,6 +131,13 @@ test.skipIf(!CHROME)('a standing yes names its branch, source and what it lets t
 	await tab.until(`${ALWAYS}.length === 1`, 'the closed entry gone');
 	expect(await tab.eval(`${ALWAYS}[0].innerText`)).toContain('release/1.0');
 	expect(readFileSync(projectFile, 'utf8')).toMatch(/source = "D12", at = "[^"]+", closed_at = "[^"]+"\}, \{branch = "release\/1\.0"/);
+	// 要問 pressed while the project says so already still ends what was written over it.
+	writeFileSync(projectFile, `[actions.merge]\nallow = false\nbranches = ["main"]\nalways = [{branch = "main", kinds = ["allow-false"], source = "D14", at = "2026-12-24T00:00:00+00:00", over = ["project"]}]\n`);
+	await openTab();
+	await tab.until(`${ALWAYS}.length === 1 && ${ALWAYS}[0].innerText.includes('不問直接做')`, 'the entry over the project setting');
+	await tab.eval(`${allow('merge', 'ask')}.click()`);
+	await tab.until(`${ALWAYS}.length === 0`, 'the entry ended');
+	expect(readFileSync(projectFile, 'utf8')).toMatch(/allow = false[^]*closed_at/);
 	expect(await tab.eval(alertText)).toBe('');
 }, 60_000);
 

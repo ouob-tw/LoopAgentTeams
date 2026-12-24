@@ -165,7 +165,11 @@ def board_edits(layer, data, changes, spend=None):
                 raise Refused('自動同意只能在專案設定逐項關閉')
         if values := board_section_edits(current, wanted, cleaners, action):
             edits[('actions', action)] = values
-        if closing:
+        if layer == 'project' and wanted.get('allow') is False:
+            closing = None  # Told to ask: every earlier standing yes of this action ends.
+        elif not closing:
+            continue
+        if 'always' in current:
             at = datetime.now(timezone.utc).isoformat(timespec='seconds')
             entries = close(current.get('always', []), closing, at)
             if entries != current.get('always', []):

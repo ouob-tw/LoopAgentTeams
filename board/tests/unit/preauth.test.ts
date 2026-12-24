@@ -138,9 +138,13 @@ test('a standing yes shows while it counts, and only its own place is sent when 
 	const main = { ...entry, branch: 'main' };
 	const dev = { ...entry, branch: 'dev', closed_at: '2026-12-24T01:00:00+00:00' };
 	expect(standingOf('merge', { always: project([main, dev]) }).map(({ place, inEffect }) => [place, inEffect])).toEqual([['main', true]]);
-	expect(standingOf('merge', { always: project([main]), allow: global(false) })[0].inEffect).toBe(true);
-	expect(standingOf('merge', { always: project([main]), allow: project(false) })[0].inEffect).toBe(false);
-	expect(standingOf('merge', { always: project([{ ...main, over_project: true }]), allow: project(false) })[0].inEffect).toBe(true);
+	// Only past what its card showed: a setting to ask by layer, and a branch the list does not name.
+	const counts = (change: object, values: object) => standingOf('merge', { always: project([{ ...main, ...change }]), ...values })[0].inEffect;
+	expect(counts({}, { allow: global(false) })).toBe(false);
+	expect(counts({ kinds: ['allow-false'], over: ['global'] }, { allow: global(false), branches: project(['main']) })).toBe(true);
+	expect(counts({ kinds: ['allow-false'], over: ['global'] }, { allow: project(false), branches: project(['main']) })).toBe(false);
+	expect(counts({ kinds: ['missing-record'] }, { allow: project(true), branches: project(['dev']) })).toBe(false);
+	expect(counts({ kinds: ['branch-list'] }, { allow: project(true), branches: project(['dev']) })).toBe(true);
 	// A branch's yes does not make the whole action pass; a deploy's does, for the target set today.
 	expect(outcomeOf('merge', { always: project([main]) }).asks).toBe(true);
 	const stage = project([{ ...entry, target: 'stage' }]);

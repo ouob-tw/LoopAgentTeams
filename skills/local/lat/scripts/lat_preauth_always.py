@@ -14,14 +14,14 @@ ACTIONS = (*preauth.BRANCH_ACTIONS, *preauth.DEPLOY_ACTIONS)
 NEEDED, DAYS = 3, 30
 # What a standing yes may let through, in the card's words. Every other kind keeps asking.
 KINDS = {'unset': '沒有預先授權設定', 'allow-false': '設定寫明要問', 'branch-list': '分支不在允許清單',
-         'missing-record': '審查或驗收紀錄不齊', 'no-ticket': '提交沒有本專案的票號',
-         'rollback': '退回較早的正式版'}
+         'missing-record': '審查或驗收紀錄不齊', 'no-ticket': '提交沒有本專案的票號'}
+NEVER = '這次有不能長期放過的項目（例如測試或驗收失敗、未處理的問題，或無法確認這次部署包含哪些提交）'
 ACTION_WORDS = {'merge': '合併到', 'push': '推送', 'deploy-test': '部署測試站', 'deploy-preview': '部署預覽站',
                 'deploy-prod': '部署正式站'}
 # The user's own channels. A service answers through an agent (ANSWER_SOURCES in the panel).
 OWN_CHANNELS = ('面板', '聊天')
 PHRASE = r'不要再問(?:我)?(?:了)?\s*[。.！!]?'
-FIELDS = {'branch': str, 'target': str, 'kinds': list, 'source': str, 'at': str, 'over_project': bool,
+FIELDS = {'branch': str, 'target': str, 'kinds': list, 'source': str, 'at': str, 'over': list,
           'closed_at': str}
 
 
@@ -35,6 +35,7 @@ def problems(entries, where):
                 or any(type(value) is not FIELDS.get(key) for key, value in entry.items())
                 or not {'kinds', 'source', 'at'} <= entry.keys()
                 or not all(isinstance(kind, str) and kind in KINDS for kind in kinds)
+                or any(layer not in ('project', 'global') for layer in entry.get('over', []))
                 or any(preauth.parse_time(entry[key]) is None for key in ('at', 'closed_at') if key in entry)):
             found.append(f'{where}: an `always` entry takes one of branch and target, plus kinds (of '
                          f'{", ".join(KINDS)}), source and at')
@@ -60,16 +61,28 @@ def current_target(layers, action):
 
 
 def in_force(layers, action, branch):
-    """The open entry for this action here, unless the project was told to ask after it was written."""
+    """The open entry for this action here. It lets through only the reasons it `covers`."""
     if action not in ACTIONS:
         return None
     entry = at_place(listed(layers, action), place(action, branch, current_target(layers, action)))
-    return entry if entry and 'closed_at' not in entry and applies(layers, action, entry) else None
+    return entry if entry and 'closed_at' not in entry else None
 
 
-def applies(layers, action, entry):
-    allow = preauth.action_settings(layers, action).get('allow')
-    return not (allow and allow[0] is False and allow[1] == 'project') or entry.get('over_project', False)
+def covers(entry, kind, layer=None):
+    """Whether the card behind the entry showed this kind of reason and, for a setting that says to ask,
+    that layer's."""
+    return kind in entry['kinds'] and (kind != 'allow-false' or layer in entry.get('over', []))
+
+
+def in_effect(layers, action, entry):
+    """Whether the entry gives the permission under the present settings."""
+    settings = preauth.action_settings(layers, action)
+    allow, branches = settings.get('allow'), settings.get('branches')
+    allowed = covers(entry, 'unset') if allow is None else allow[0] or covers(entry, 'allow-false', allow[1])
+    if 'branch' not in entry:
+        return allowed and entry['target'] == current_target(layers, action)
+    return allowed and (covers(entry, 'unset') if branches is None else
+                        entry['branch'] in map(preauth.short_branch, branches[0]) or covers(entry, 'branch-list'))
 
 
 def describe(action, entry):
@@ -94,13 +107,14 @@ def scope(action_line, workspace, sid, controller=None):
         if 'release' in kinds:
             return None, '有發布流程的專案推送正式分支，每次都要確認'
         if set(kinds) - KINDS.keys():
-            return None, '這次有不能長期放過的項目（例如測試、驗收失敗或未處理的問題）'
-        allow = preauth.action_settings(layers, action).get('allow')
+            return None, NEVER
         entry = dict(place(action, branch, current_target(layers, action)), kinds=kinds)
-        if allow and allow[0] is False and allow[1] == 'project' or held.get('over_project'):
-            entry['over_project'] = True
+        asks = [layer.name for layer in layers if 'allow-false' in kinds
+                and (preauth.section(layer, ('actions', action)) or {}).get('allow') is False]
+        if over := list(dict.fromkeys([*held.get('over', []), *asks])):
+            entry['over'] = over
         if preauth.evaluate(action, standing=dict(entry, source='-'), **run)['verdict'] != 'allow':
-            return None, '這次有不能長期放過的項目（例如測試、驗收失敗或未處理的問題）'
+            return None, NEVER
     except preauth.DO_ERRORS as error:
         return None, f'無法確認能不能長期放過（{error}）'
     return dict(entry, action=action), None
@@ -122,10 +136,7 @@ def with_option(card, found, workspace):
         at += more.end()
     project = preauth.shared_lat_dir(preauth.project_folder(workspace)).parent.name
     where = found.get('branch') or found.get('target') or ''
-    layers = preauth.load_layers(workspace)[0]
-    # Read from the global file itself: a project setting may hide it, and the entry outranks it anyway.
-    asks = preauth.section(layers[1], ('actions', found['action'])) or {}
-    over = [name for name, on in (('專案', found.get('over_project')), ('全域', asks.get('allow') is False)) if on]
+    over = [name for layer, name in (('project', '專案'), ('global', '全域')) if layer in found.get('over', [])]
     lines = [f'- {letter}. {lat_ask.ALWAYS}',
              f'  範圍：專案 {project}，{ACTION_WORDS[found["action"]]}{f" {where}" if where else ""}',
              f'  自動放過：{"、".join(KINDS[kind] for kind in found["kinds"])}',
@@ -224,13 +235,14 @@ def only_phrase(note):
 def said(path, offer):
     """How the user's yes asks for a standing one: 'option', 'phrase' (the yes option and 「不要再問」,
     typed after its letter or alone in the 備註, and nothing else), or None for a plain yes. Call
-    after require_yes."""
+    after require_yes. Picking a yes option that is itself worded so is a plain yes."""
     text = path.read_text(encoding='utf-8')
     answer = preauth.one_line(preauth.recorded(preauth.sections(text, '答覆')[-1]))
     answer = answer.strip().removeprefix('其他：').strip()
-    if re.fullmatch(rf'(?i:{offer["letter"]})[\s.、，,：:]*{PHRASE}', answer):
+    picked = preauth.yes_remark(answer, offer['letter'], offer['label']) == ''
+    if not picked and re.fullmatch(rf'(?i:{offer["letter"]})[\s.、，,：:]*{PHRASE}', answer):
         return 'phrase'
-    if only_phrase(preauth.latest_note(text)) and preauth.yes_remark(answer, offer['letter'], offer['label']) == '':
+    if only_phrase(preauth.latest_note(text)) and picked:
         return 'phrase'
     always = offer.get('always')
     return 'option' if always and preauth.yes_remark(answer, *always) is not None else None
@@ -278,12 +290,12 @@ def grant(path, found, workspace, top, session, number):
             return None
         entry = dict(where, kinds=list(found['kinds']), source=source,
                      at=preauth.current_time().isoformat(timespec='seconds'))
-        if found.get('over_project'):
-            entry['over_project'] = True
+        if found.get('over'):
+            entry['over'] = list(found['over'])
         if old and not closed:
             entry['kinds'] = list(dict.fromkeys([*old['kinds'], *entry['kinds']]))
-            if old.get('over_project'):
-                entry['over_project'] = True
+            if over := list(dict.fromkeys([*old.get('over', []), *entry.get('over', [])])):
+                entry['over'] = over
             if {**entry, 'source': 0, 'at': 0} == {**old, 'source': 0, 'at': 0}:
                 return None
         entries = [item for item in entries if item is not old] + [entry]
@@ -299,7 +311,7 @@ def grant(path, found, workspace, top, session, number):
 
 
 def close(entries, places, at):
-    """`entries` with the open ones at these branches or targets closed. The entry stays, so the count
+    """`entries` with the open ones at these branches or targets closed, every one when `places` is None. The entry stays, so the count
     of yeses starts again from its closing time."""
     return [dict(entry, closed_at=at) if 'closed_at' not in entry
-            and entry.get('branch', entry.get('target')) in places else entry for entry in entries]
+            and (places is None or entry.get('branch', entry.get('target')) in places) else entry for entry in entries]

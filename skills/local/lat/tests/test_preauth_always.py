@@ -63,15 +63,17 @@ class Always(WriteCase):
         self.head = self.ready_merge(**ready)
         return self.check('merge', '--branch', branch, '--commit', self.head)
 
-    def close(self, *places, action='merge'):
+    def board(self, layer='project', action='merge', **changes):
         import hashlib
-        sha = hashlib.sha256(self.project_file.read_bytes()).hexdigest()
-        out = json.loads(self.cli('board', 'preauth-write', '--layer', 'project', '--workspace', str(self.repo),
-                                  '--expected-sha256', sha, '--changes',
-                                  json.dumps({'actions': {action: {'close': list(places)}}}),
+        file = self.project_file if layer == 'project' else self.global_file
+        sha = hashlib.sha256(file.read_bytes() if file.exists() else b'').hexdigest()
+        out = json.loads(self.cli('board', 'preauth-write', '--layer', layer, '--workspace', str(self.repo),
+                                  '--expected-sha256', sha, '--changes', json.dumps({'actions': {action: changes}}),
                                   script=SCRIPTS.parent / 'herdr-panel/lat_panel.py'))
         self.assertEqual(out['status'], 'ok', out)
-        return out
+
+    def close(self, *places):
+        self.board(close=list(places))
 
     def granted(self):
         self.yes(3)
@@ -288,6 +290,85 @@ class Always(WriteCase):
         self.assertEqual(verdict['verdict'], 'allow', verdict)
         self.assertIn('independent final review', verdict['notes'][0])
 
+    def test_a_permission_reason_the_card_did_not_show_still_asks(self):
+        self.write(self.global_file, '[actions.merge]\nallow = true\nbranches = ["dev"]\n')
+        key, _ = self.question(reviewer=None)
+        self.answer(key, 'A 不要再問')
+        self.do(key)
+        self.assertEqual(self.entries()[0]['kinds'], ['missing-record'])
+        self.assertEqual(self.verdict(reviewer=None)['verdict'], 'allow')
+        for name, layer, changes, kind in (('narrowed', 'project', dict(branches=['main']), 'branch-list'),
+                                           ('global ask', 'global', dict(allow=False), 'allow-false'),
+                                           ('unset', 'global', dict(allow=None), 'unset')):
+            with self.subTest(name):
+                files = {path: path.read_text() for path in (self.project_file, self.global_file)}
+                self.board(layer, **changes)
+                verdict = self.verdict(reviewer=None)
+                self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])), ('ask', {kind}), verdict)
+                self.do(None, fail=True)
+                for path, text in files.items():
+                    path.write_text(text)
+
+    def test_a_global_ask_the_card_did_not_show_still_asks(self):
+        self.global_file.unlink()
+        self.write(self.project_file, '[actions.merge]\nallow = false\nbranches = ["dev"]\n')
+        self.granted()  # over the project's own ask; the global layer said nothing
+        self.board('project', allow=None)
+        self.assertEqual(self.verdict()['reason_kinds'], ['unset'])
+        self.write(self.global_file, ASKS)
+        self.assertEqual(self.verdict()['reason_kinds'], ['allow-false'])
+
+    def test_asking_again_in_the_project_ends_a_grant_written_over_an_earlier_ask(self):
+        ask = '[actions.merge]\nallow = false\nbranches = ["dev"]\n'
+        self.write(self.project_file, ask)
+
+        def by_grant():
+            path = self.decisions / 'P1.md'
+            path.write_text('# P1 q\n\n- status: answered\n- version: r1\n- options: A 要問 / B 不要改\n- yes-option: A 要問\n\n'
+                            '## 核准範圍\n\n- grant: project merge allow=false\n\n'
+                            '## 答覆（r1，面板，2026-10-25T00:00:00+00:00）\n\n- 答覆：A\n- 來源：面板，x\n')
+            result = self.run_tool('grant', '--layer', 'project', '--action', 'merge', '--allow', 'false', '--source', 'P1')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for name, again in dict(toggled=lambda: (self.board(allow=True), self.board(allow=False)),
+                                pressed=lambda: self.board(allow=False), grant=by_grant).items():
+            with self.subTest(name):
+                key, _ = self.question()
+                self.answer(key, 'A 不要再問')
+                self.do(key)
+                self.assertEqual(self.verdict()['verdict'], 'allow')
+                again()
+                self.assertEqual(self.verdict()['verdict'], 'ask')
+                self.assertIn('closed_at', self.entries()[0])
+                self.write(self.project_file, ask)
+
+    def test_asking_again_between_the_answer_and_the_action_keeps_it_from_being_written(self):
+        self.write(self.project_file, '[actions.merge]\nallow = false\nbranches = ["dev"]\n')
+        key, _ = self.question()
+        self.answer(key, 'A 不要再問')
+        import time
+        time.sleep(1.1)  # whole seconds
+        self.board(allow=True)
+        self.board(allow=False)
+        self.assertIn('not shown', self.do(key, fail=True))
+        self.assertEqual(self.entries(), [])
+
+    def test_a_yes_option_worded_as_the_phrase_is_a_plain_yes_when_picked(self):
+        key, _ = self.question(card=self.CARD.replace('- A. 合併', '- A. 不要再問'))
+        self.answer(key, 'A. 不要再問')
+        self.do(key)
+        self.assertEqual(self.entries(), [])
+
+    def test_a_merge_of_held_work_is_asked(self):
+        self.granted()
+        git(self.repo, 'checkout', '-q', '-b', 'feature')
+        held = self.commit('held work (#1)')
+        git(self.repo, 'branch', '-f', 'dev', 'HEAD^')
+        self.head = self.ready_merge()
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', held)['verdict'], 'allow')
+        self.write(self.repo / '.lat/preauth-holds.json', json.dumps(dict(holds=[dict(
+            commit=held, decision='D1', by='orch', at='2026-12-24T00:00:00+00:00', released=None)])))
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', held)['verdict'], 'ask')
+
     def test_failures_and_held_work_still_stop_a_granted_action(self):
         self.granted()
         for name, ready in dict(
@@ -304,12 +385,13 @@ class Always(WriteCase):
         self.write(self.project_file, self.project_file.read_text().replace(
             '[actions.merge]\n', '[actions.merge]\nallow = false\n'))
         self.assertEqual(self.verdict()['verdict'], 'ask')
-        self.assertIn('not in effect: the project says to ask', self.run_tool('show').stdout)
+        self.assertIn('not in effect', self.run_tool('show').stdout)
 
     def test_it_outranks_a_project_ask_the_card_showed(self):
         self.write(self.project_file, '# mine\n[actions.merge]\nallow = false\nbranches = ["x"]\nsource = "P-1"\n')
         _, card = self.granted()
         self.assertIn('優先於專案與全域設定的「要問」', card)
+        self.assertEqual(self.entries()[0]['kinds'], ['allow-false', 'branch-list'])
         self.assertEqual(self.verdict()['verdict'], 'allow')
         self.assertTrue(self.project_file.read_text().startswith(
             '# mine\n[actions.merge]\nallow = false\nbranches = ["x"]\nsource = "P-1"\n'))
@@ -513,9 +595,70 @@ class Shipping(ReleaseCases):
         verdict = self.push_check('main', head)
         self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])), ('ask', {'release'}))
 
+    def deployed(self, action, target, commit):
+        path = self.repo / '.lat/deploy-history.jsonl'
+        self.write(path, (path.read_text() if path.exists() else '') + json.dumps(dict(
+            action=action, target=target, commit=commit, result='succeeded')) + '\n')
+
+    def hidden(self, change):
+        """Ticket #2 has the failure; its commit is not the last one shipped."""
+        def mutate(doc):
+            doc['items'].append(dict(doc['items'][1], id=3, ticket='#2', evidence={'commit': ['0' * 40]}))
+            change(doc)
+        self.ready_merge(passed=None, mutate=mutate)
+
+    HIDDEN = {'乙': lambda doc: doc.update(problems=[dict(id=1, row=3, level='乙', resolution=None)]),
+              '甲': lambda doc: doc.update(problems=[dict(id=1, row=3, level='甲', resolution=None)]),
+              'FAIL': lambda doc: doc['items'][2].update(qa_counts={'pass': 1, 'fail': 1, 'unproven': 0})}
+
+    def test_a_push_reads_failures_of_commits_another_remote_branch_already_has(self):
+        self.no_release_flow()
+        self.ready_merge(passed=None)
+        key, text = self.fourth('push dev2')
+        self.assertIn(OPTION, text)
+        self.answer(key, 'C')
+        self.assertEqual(self.run_do('push', key, '--branch', 'dev2').returncode, 0)
+        self.commit('flawed (#2)')
+        head = self.commit('later (#1)')
+        git(self.repo, 'push', '-q', 'origin', 'dev')  # on origin/dev, not yet on origin/dev2
+        self.assertEqual(self.push_check('dev2', head)['verdict'], 'allow')
+        for name, change in self.HIDDEN.items():
+            with self.subTest(name):
+                self.hidden(change)
+                verdict = self.push_check('dev2', head)
+                # The agent's to fix first, so `ask` takes no card about it.
+                self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])), ('fix', {'recorded-failure'}))
+        self.ready_merge(passed=None)
+        self.write(self.repo / '.lat/preauth-holds.json', json.dumps(dict(holds=[dict(
+            commit=head, decision='D1', by='orch', at='2026-12-24T00:00:00+00:00', released=None)])))
+        self.assertIn('held commits', ' '.join(self.push_check('dev2', head)['reasons']))
+
+    def test_a_first_deploy_is_never_offered_and_a_later_one_reads_every_commit(self):
+        self.no_release_flow()
+        self.ready_merge(passed=None)
+        self.write(self.project_file, '[actions.deploy-prod]\nallow = false\ntarget = "one"\n')
+        base = git(self.repo, 'rev-parse', 'HEAD')
+        self.commit('flawed (#2)')
+        self.head = self.commit('later (#1)')
+        key, text = self.question('deploy-prod', self.head)
+        self.assertIn('- always-never:', text)
+        self.answer(key, 'A 不要再問')
+        result = self.run_do('deploy-prod', key)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.entries('deploy-prod'), [])
+        (self.repo / '.lat/deploy-history.jsonl').unlink()
+        self.deployed('deploy-prod', 'one', base)
+        self.assertIn('- always-scope:', self.question('deploy-prod', self.head)[1])
+        for name, change in self.HIDDEN.items():
+            with self.subTest(name):
+                self.hidden(change)
+                self.assertIn('- always-never:', self.question('deploy-prod', self.head)[1])
+
     def test_a_deploy_counts_and_is_covered_by_target(self):
         self.no_release_flow()
         self.ready_merge(passed=None)
+        for target in ('one', 'two'):
+            self.deployed('deploy-prod', target, git(self.repo, 'rev-parse', 'HEAD'))
         project = '[actions.deploy-prod]\nallow = false\ntarget = "{}"\n'
         self.write(self.project_file, project.format('one'))
         key, text = self.fourth('deploy-prod')

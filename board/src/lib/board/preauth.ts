@@ -39,8 +39,8 @@ export interface PreauthAlways {
 	/** The question the user answered. */
 	source: string;
 	at: string;
-	/** Written over a project setting that said to ask. */
-	over_project?: boolean;
+	/** The layers whose setting to ask the card showed. */
+	over?: PreauthScope[];
 	closed_at?: string;
 }
 
@@ -50,8 +50,7 @@ export const ALWAYS_KINDS: Record<string, string> = {
 	'allow-false': '設定寫明要問',
 	'branch-list': '分支不在允許清單',
 	'missing-record': '審查或驗收紀錄不齊',
-	'no-ticket': '提交沒有本專案的票號',
-	rollback: '退回較早的正式版'
+	'no-ticket': '提交沒有本專案的票號'
 };
 
 /** One settings file as `board preauth-read` prints it; no settings when `problems` has any. */
@@ -186,17 +185,22 @@ export function outcomeOf(name: string, values: Record<string, PreauthOrigin> = 
 	return { asks: false, text: '不問直接做', note: `${fromLayer(allow)}${values.hours ? '，時段外會問你' : ''}`, fromGlobal };
 }
 
-/** The open standing yeses of one action, and whether each counts now: for the target set today, and
- *  not under a project setting that says to ask (unless it was written over that). */
+/** The open standing yeses of one action, and whether each gives the permission now, as `in_effect` in
+ *  lat_preauth_always.py: only past reasons its card showed, and for the target set today. */
 export function standingOf(name: string, values: Record<string, PreauthOrigin> = {}): (PreauthAlways & { place: string; inEffect: boolean })[] {
-	const { allow, always, target } = values;
-	const asks = allow?.value === false && allow.layer === 'project';
+	const { allow, always, branches, target } = values;
+	const counts = (entry: PreauthAlways) => {
+		const covers = (kind: string) => entry.kinds.includes(kind);
+		if (!allow ? !covers('unset') : allow.value !== true && !(covers('allow-false') && entry.over?.includes(allow.layer))) return false;
+		if (entry.branch === undefined) return entry.target === ((target?.value as string | undefined) ?? '');
+		return !branches ? covers('unset') : (branches.value as string[]).includes(entry.branch) || covers('branch-list');
+	};
 	return ((always?.value ?? []) as PreauthAlways[])
 		.filter((entry) => !entry.closed_at)
 		.map((entry) => ({
 			...entry,
 			place: entry.branch ?? entry.target ?? '',
-			inEffect: (!asks || !!entry.over_project) && (entry.branch !== undefined || entry.target === ((target?.value as string | undefined) ?? ''))
+			inEffect: counts(entry)
 		}));
 }
 
