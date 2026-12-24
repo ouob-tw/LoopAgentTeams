@@ -1,8 +1,8 @@
 // Every model menu of the board with a model of the host's settings added (#1078), at 375px and
 // 1280px: the new-controller and new-agent forms, a running controller's switch, an ended one's wake,
-// an agent's switch and the 自動化 form. Each has what it had without the settings plus that model
+// an agent's switch, a closed controller's 接回 and the 自動化 form. Each has what it had without the settings plus that model
 // once, its name whole. Frames go to LAT_BOARD_SHOTS when it is set. Skipped without Chrome.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { setModels, startFixture, type Fixture } from '../harness.ts';
@@ -37,6 +37,18 @@ beforeAll(async () => {
 	);
 	fixture.setHcom({ agents: [['luna', 's-luna'], ['boro', 's-plain']].map(([name, session]) => ({ name, session_id: session, status: 'listening', launch_context: { pane_id: `wA:p-${session}` } })) });
 	for (const session of ['s-luna', 's-gone', 's-plain']) lastTurn(session);
+	// A controller seen in Herdr and then gone: a closed one.
+	const gone = fixture.bound('alpha', 'vera', { session_id: 's-closed' });
+	fixture.list([luna, gone]);
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [...herdr.agents, listed('s-closed')], panes: [...herdr.panes, { pane_id: 'wA:p-s-closed', tab_id: 'wA:t-s-closed', workspace_id: 'wA', cwd: luna.workspace }] }));
+	lastTurn('s-closed');
+	// Only one with a saved conversation is listed.
+	writeFileSync(join(fixture.dir, 'transcripts', 's-closed.jsonl'), JSON.stringify({ kind: 'user', text: '幫我看一下', time: '2026-12-01T09:00:00Z' }) + '\n');
+	await fixture.refresh(cookie);
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(herdr));
+	const stopped = { data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { name: 'vera', session_id: 's-closed', tool: 'claude', directory: luna.workspace } }, ts: new Date().toISOString(), type: 'life', instance: 'vera', id: 2 };
+	writeFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify(stopped) + '\n');
 	await fixture.refresh(cookie);
 	browser = await launchChrome({ screen: `location.search + ' ' + document.body.innerText.slice(0, 800)` });
 	tab = browser.tab;
@@ -52,8 +64,22 @@ const PICKER = '.dock .picker .part';
 /** Open the model part's menu; its models. */
 async function picker(search: string): Promise<string[]> {
 	await tab.navigate(`${fixture.url}/${search}`);
-	await tab.until(`document.querySelector('${PICKER}')?.getAttribute('aria-disabled') === 'false'`, `the model part of ${search}`);
-	await tab.eval(`document.querySelector('${PICKER}').click()`);
+	return openModels(PICKER, search);
+}
+/** A closed controller's page from the Herdr 分頁, its 接回 pressed. */
+async function closedResume(): Promise<string[]> {
+	await tab.navigate(`${fixture.url}/?tab=agents`);
+	await tab.until(`${BOARD_STARTED} && !!document.querySelector('.inbox .closed .trigger')`, 'the closed row');
+	await tab.eval(`document.querySelector('[data-closed="s-closed"]') || document.querySelector('.inbox .closed .trigger').click()`);
+	await tab.until(`!!document.querySelector('[data-closed="s-closed"]')`, 'the closed controller');
+	await tab.eval(`document.querySelector('[data-closed="s-closed"]').click()`);
+	await tab.until(`!!document.querySelector('.detail .controls [data-action="resume"]')`, 'its 接回');
+	await tab.eval(`document.querySelector('.detail .controls [data-action="resume"]').click()`);
+	return openModels('.detail .wake .picker .part', '接回');
+}
+async function openModels(part: string, search: string): Promise<string[]> {
+	await tab.until(`document.querySelector('${part}')?.getAttribute('aria-disabled') === 'false'`, `the model part of ${search}`);
+	await tab.eval(`document.querySelector('${part}').click()`);
 	await tab.until(`!!document.querySelector('.picker .menu')`, `the menu of ${search}`);
 	return tab.eval(`[...document.querySelectorAll('.picker .menu [role=menuitemradio]')].map((item) => (item.querySelector('small') ?? item).textContent.trim().replace(/^✓ /, '')).filter((id) => id.startsWith('claude-'))`);
 }
@@ -80,7 +106,8 @@ const MENUS: [name: string, open: () => Promise<string[]>][] = [
 	['4-wake', () => picker('?controller=s-gone')],
 	['5-agent-switch', () => picker('?agent=s-plain')],
 	['6-automation', () => automation('automation-models')],
-	['7-automation-checker', () => automation('automation-review-models')]
+	['7-automation-checker', () => automation('automation-review-models')],
+	['8-closed-resume', closedResume]
 ];
 
 for (const width of [375, 1280]) {
@@ -96,6 +123,8 @@ for (const width of [375, 1280]) {
 			expect(
 				await tab.eval(`[...document.querySelectorAll('.picker .menu [role=menuitemradio]')].every((item) => { const box = item.getBoundingClientRect(); return item.scrollWidth <= item.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; })`)
 			).toBe(true);
+			// Nor under a neighbouring pane or above the top: each end of each choice can be seen.
+			expect([name, await tab.eval(`[...document.querySelectorAll('.picker .menu [role=menuitemradio]')].filter((item) => { item.scrollIntoView({ block: 'nearest' }); const box = item.getBoundingClientRect(); return ![box.left + 2, box.right - 2].every((x) => item.contains(document.elementFromPoint(x, box.top + box.height / 2))); }).map((item) => item.textContent.trim())`)]).toEqual([name, []]);
 			expect(await tab.eval(`[...document.querySelectorAll('.picker .menu > .note')].every((note) => note.getBoundingClientRect().right <= note.parentElement.getBoundingClientRect().right)`)).toBe(true);
 			// The built-in ones stay on one line each.
 			expect(

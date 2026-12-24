@@ -145,6 +145,14 @@
 		flex-wrap: wrap;
 		gap: 0.4rem;
 	}
+	/* The parts are at the page's left and near its top here, not beside a send button: the menus
+	   open rightwards and downwards, where the page has room and scrolls. */
+	.wake .pills :global(.picker .menu) {
+		top: calc(100% + 0.4rem);
+		bottom: auto;
+		left: 0;
+		right: auto;
+	}
 	.wake button {
 		min-height: 2.4rem;
 	}
