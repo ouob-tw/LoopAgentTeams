@@ -2,8 +2,9 @@
 // unfinished and giving it up. Herdr, hcom and the helper are fakes: `hcom kill` takes the agent
 // and its pane out of the fake Herdr, `hcom r` can put them back; nothing real is stopped or resumed.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { AgentAction } from '../../src/lib/board/agent-actions.ts';
 import {
 	AGENT_BUSY_REASON,
@@ -15,17 +16,21 @@ import {
 	type SwitchResponse,
 	type SwitchView
 } from '../../src/lib/board/models.ts';
+import { appendSent } from '../../src/lib/server/sent-log.ts';
 import type { Agent } from '../../src/lib/board/types.ts';
 import { checkRunHere, sleep, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
+/** The other board's state folder; its log is empty unless a test writes one. */
+const peerDir = mkdtempSync(join(tmpdir(), 'lat-switch-peer-'));
 
 beforeAll(async () => {
 	fixture = await startFixture({
 		// The board runs in this pane; the agent listed in it must never be stopped from the board.
 		env: {
 			HERDR_PANE_ID: 'wA:p-s-board',
+			LAT_BOARD_PEER_STATE_DIR: peerDir,
 			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_HCOM_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2'
@@ -33,7 +38,10 @@ beforeAll(async () => {
 	});
 	cookie = await fixture.login();
 });
-afterAll(() => fixture.cleanup());
+afterAll(async () => {
+	await fixture.cleanup();
+	rmSync(peerDir, { recursive: true, force: true });
+});
 beforeEach(async () => {
 	checkRunHere(fixture.dir);
 	for (const file of ['herdr-calls.jsonl', 'herdr-socket-calls.jsonl', 'herdr.json', 'hcom.json', 'hcom-calls.jsonl', 'hcom-added.json', 'hcom-events.jsonl', 'launch-args.json']) {
@@ -594,6 +602,24 @@ test('a Codex with no saved conversation is started afresh too, with -c override
 	expect(hcomCalls().at(-1)).toEqual(['codex', '--dir', '/projects/s-codex', '--terminal', 'herdr', '--no-run-here', '--go', '--yolo', '-c', 'model_reasoning_effort="high"']);
 	await switchReaches(switched.body.entry!.id, ['done']);
 });
+
+test('a fresh start is not launched when the other board has begun to wake it since the stop', async () => {
+	noRecord('s-claude');
+	launchArgs('s-claude', ['--dangerously-skip-permissions']);
+	freshPlan('late', 'claude');
+	// Holds the relaunch at the workspace it picks, between the stop and the launch.
+	const file = join(fixture.dir, 'herdr.json');
+	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), slowMs: { 'workspace list': 1_000 } }));
+	try {
+		const switching = change('s-claude', null, 'medium');
+		await until(() => hcomCalls().some((call) => call[0] === 'kill'), 5_000, 'the stop');
+		appendSent(peerDir, { id: 'peer-wake', kind: 'wake', time: new Date().toISOString(), controllerId: 's-claude', hcomName: 'clio', text: '', route: 'resume', herdrWorkspace: 'wA', herdrWorkspaceLabel: 'Alpha', workspaceCreated: false, resumedName: null, pane: null, extraArgs: [], switchId: null, outcome: 'pending', error: null });
+		expect((await switching).body.reason).toContain('另一個看板正在喚醒它');
+		expect(launches()).toEqual([]);
+	} finally {
+		rmSync(join(peerDir, 'sent-log.jsonl'), { force: true });
+	}
+}, 20_000);
 
 test('without its launch arguments an agent with no saved conversation is not stopped', async () => {
 	noRecord('s-claude');

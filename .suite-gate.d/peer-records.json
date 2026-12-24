@@ -21,6 +21,17 @@
     {
       "paths": [
         "board/src/lib/server/peer-records.ts",
+        "board/src/lib/server/relaunch.ts",
+        "board/src/lib/server/switch.ts"
+      ],
+      "tests": [
+        "board/tests/server/agent-switch.test.ts",
+        "board/tests/server/untracked-pid.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/peer-records.ts",
         "board/src/lib/server/sent-log.ts",
         "board/src/lib/server/sent-views.ts",
         "board/src/lib/server/reports.ts",

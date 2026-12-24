@@ -8,15 +8,19 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
+import { appendSent } from '../../src/lib/server/sent-log.ts';
 import { startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
 let fixture: Fixture;
 let cookie: string;
+/** The other board's state folder; its log is empty unless a test writes one. */
+const peerDir = mkdtempSync(join(tmpdir(), 'lat-untracked-peer-'));
 const OWN_PANE = 'wA:p-board';
 
 // Each run's own: the board looks on the whole host for a client of this session or pane, so one
@@ -32,6 +36,7 @@ beforeAll(async () => {
 	fixture = await startFixture({
 		env: {
 			HERDR_PANE_ID: OWN_PANE,
+			LAT_BOARD_PEER_STATE_DIR: peerDir,
 			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_HCOM_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2'
@@ -49,7 +54,10 @@ beforeAll(async () => {
 		console.log(child.pid);`
 	);
 });
-afterAll(() => fixture.cleanup());
+afterAll(async () => {
+	await fixture.cleanup();
+	rmSync(peerDir, { recursive: true, force: true });
+});
 
 const integrations = () => join(fixture.dir, 'home', '.hcom', 'integrations');
 let ptys: ChildProcess[] = [];
@@ -394,6 +402,28 @@ test('繼續切換 after the user ran hcom stop by hand ends the client still ru
 	expect(hcomCalls().map((call) => call[0])).toEqual(['r']);
 	expect(exits()).toHaveLength(1);
 	expect(panes()).not.toContain(PANE);
+}, 20_000);
+
+test('繼續切換 does not end a client the other board has begun to wake while it was being checked', async () => {
+	await claude();
+	oldFailure();
+	setHcom({ agents: [] });
+	// Holds the reading of its screen: only the checks of the client still running read it, after the
+	// board's first look at the other board.
+	setHerdr({ slowMs: { 'pane read': 1_000 } });
+	const checks = join(fixture.dir, 'external-calls.jsonl');
+	rmSync(checks, { force: true });
+	try {
+		const carrying = carryOn();
+		await until(() => existsSync(checks) && readFileSync(checks, 'utf8').includes('"pane","read"'), 5_000, 'the reading of its screen');
+		appendSent(peerDir, { id: 'peer-wake', kind: 'wake', time: new Date().toISOString(), controllerId: SESSION, hcomName: NAME, text: '', route: 'resume', herdrWorkspace: 'wA', herdrWorkspaceLabel: 'Alpha', workspaceCreated: false, resumedName: null, pane: null, extraArgs: [], switchId: null, outcome: 'pending', error: null });
+		expect((await carrying).body.reason).toContain('另一個看板正在喚醒它');
+		expect(alive(running.client)).toBe(true);
+		expect(exits()).toEqual([]);
+		expect(hcomCalls()).toEqual([]);
+	} finally {
+		rmSync(join(peerDir, 'sent-log.jsonl'), { force: true });
+	}
 }, 20_000);
 
 test('繼續切換 after the client ended but its pane stayed resumes without typing /exit; while Herdr still lists it, it waits', async () => {
