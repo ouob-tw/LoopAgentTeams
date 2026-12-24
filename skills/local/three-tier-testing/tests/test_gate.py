@@ -2584,6 +2584,29 @@ class MapFallbackTests(AffectedCase):
         self.gate('affected')
         self.assertEqual(self.full_runs(), ['root', 'web'], 'reuse notes never block reuse')
 
+    def test_a_suite_that_depends_on_the_file_runs_and_a_nested_suite_not_chosen_keeps_its_tests(self):
+        self.registry['full_suites'].append({'command': self.full('nested'), 'cwd': 'web/local'})
+        self.registry['affected']['commands']['web/local'] = f'echo "$PWD {{tests}}" >> {self.log}'
+        self.registry['affected']['map'] += [
+            {'paths': ['web/local/*.test.ts'], 'tests': []}]
+        self.registry['affected']['shared'].append('web/core.ts')
+        self.registry['affected']['map'].append(
+            {'paths': ['web/src/**'], 'tests': ['web/local/*.test.ts']})
+        self.write_registry()
+        self.touch('web/local/pdf.test.ts')
+        self.touch('web/core.ts')
+        self.touch('web/src/page.ts')
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.full_runs(), ['web'])
+        self.assertEqual(self.ran(), [('web/local', ['pdf.test.ts'])], 'web does not run the nested suite')
+        self.registry['full_suites'][-1]['depends_on'] = ['web/core.ts']
+        self.write_registry()
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.full_runs()[1:], ['web', 'nested'], 'the declared suite runs too')
+        self.assertEqual(len(self.ran()), 1, 'the nested suite ran its own test')
+
     def test_without_release_flow_a_shared_file_runs_the_full_suites_and_no_mapped_test(self):
         self.registry['affected']['map'].append(
             {'paths': ['deps.lock'], 'tests': ['tests/test_util.py']})

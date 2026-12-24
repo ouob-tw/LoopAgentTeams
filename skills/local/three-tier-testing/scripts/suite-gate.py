@@ -6110,7 +6110,8 @@ def cmd_affected(base, purpose=None):
             return 2
         if git(['status', '--porcelain'], root).stdout.strip():
             warn(f'{root} has uncommitted changes; they are tested and recorded with the rest, '
-                 'but the merged content will not match them. Commit them first.')
+                 'but the merged content will not match them, so the merge check does not accept '
+                 'this run for the commit. Commit them first.')
         return summarized(root, root, amap, commit, origin)
 
     def summarized(root, checkout, amap, commit, origin, prepare=None):
@@ -6393,10 +6394,12 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
         triggers = sorted({path for path, _ in fallback})
         plans = ((s, {'purpose': 'map-fallback', 'trigger_files': triggers}) for s in suites)
         code, failed = run_full_groups(root, plans, unprepared, results, via, extra.get('run_id'))
-        # The full suites run the tests in their directories; the rest still run here.
+        # The full suites run the tests in their directories; the rest still run here, as do
+        # those in a deeper directory whose own full suite was not chosen.
+        ran = {s['cwd'] for s in suites}
+        registered = {s['cwd'] for s in amap['suites']}
         groups = {d: kept for d, tests in groups.items()
-                  if (kept := [t for t in tests if not any(
-                      s['cwd'] == '.' or t.startswith(s['cwd'] + '/') for s in suites)])}
+                  if (kept := [t for t in tests if command_dir(t, registered) not in ran])}
         if not groups and not checks:
             return code, failed
     elif not groups and not checks:
@@ -6526,7 +6529,10 @@ def large_plans(large, share):
         yield suite, {'purpose': 'large-selection', 'selected_tests': selected, 'suite_tests': known, 'share': share}
 
 def fallback_suites(suites, triggers):
-    chosen = set()
+    """The full suites these paths need: those whose directory holds one, and those that declare
+    one in `depends_on`. A path no directory holds needs them all."""
+    chosen = {i for i, s in enumerate(suites)
+              if any(glob_match(path, p) for path in triggers for p in s.get('depends_on') or ())}
     for path in triggers:
         holders = {i for i, s in enumerate(suites)
                    if s['cwd'] != '.' and path.startswith(s['cwd'] + '/')}

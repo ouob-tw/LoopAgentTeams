@@ -1252,19 +1252,21 @@ def controller_readiness(top, version, ledger, controller, session, branch):
 def rerun_only_merge_problems(top, version, ledger):
     """Each group of the newest pre-merge affected summary for the version that passed only on
     the automatic rerun, as a condition, unless a review recorded on the round ledger
-    (`lat.py ledger review-result --rerun-ack`) acknowledges that group's record."""
+    (`lat.py ledger review-result --rerun-ack`) acknowledges that group's record. A summary
+    counts by the content it tested: one made with uncommitted changes names the commit but did
+    not test it."""
     tree = git(top, 'rev-parse', f'{version}^{{tree}}')
     try:
         summaries = [record for record in load_suite_gate().read_records()
                      if record.get('kind') == 'affected-summary'
                      and record.get('purpose') == 'pre-merge'
-                     and (record.get('commit') == version or record.get('tree') == tree)]
+                     and record.get('tree') == tree]
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'pre-merge summary lookup failed: {error}')]
     if not summaries or summaries[-1].get('passed') is not True:
         return [('condition', f'Run affected --purpose pre-merge for {version}: missing or failed summary',
-                 'run `suite-gate.py affected --purpose pre-merge` on this commit until it '
-                 'passes, then check again')]
+                 'run `suite-gate.py affected --purpose pre-merge` on this commit, with nothing '
+                 'uncommitted, until it passes, then check again')]
     acks = [ack for review in (ledger or {}).get('reviews') or [] if isinstance(review, dict)
             for ack in review.get('rerun_acks') or [] if isinstance(ack, str) and len(ack) >= 12]
     summary = summaries[-1]

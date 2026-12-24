@@ -132,7 +132,8 @@ class PreauthCase(unittest.TestCase):
                         str(SCRIPTS), str(path)], input=json.dumps(doc), text=True, check=True)
         if passed is not None:
             self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
-                kind='affected-summary', purpose='pre-merge', commit=head, passed=passed)) + '\n')
+                kind='affected-summary', purpose='pre-merge', commit=head,
+                tree=git(self.repo, 'rev-parse', f'{head}^{{tree}}'), passed=passed)) + '\n')
         return head
 
 
@@ -164,7 +165,8 @@ class LayerTests(PreauthCase):
         git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'late fix')
         fix = git(self.repo, 'rev-parse', 'HEAD')
         self.write(self.gate_state / 'ledger.jsonl', ''.join(json.dumps(dict(
-            kind='affected-summary', purpose='pre-merge', commit=sha, passed=True)) + '\n' for sha in (head, fix)))
+            kind='affected-summary', purpose='pre-merge', commit=sha,
+            tree=git(self.repo, 'rev-parse', f'{sha}^{{tree}}'), passed=True)) + '\n' for sha in (head, fix)))
         return fix
 
     def test_the_route_for_a_late_fix_reaches_an_allowed_merge(self):
@@ -211,6 +213,10 @@ class LayerTests(PreauthCase):
                 self.assertIn(self.check(*args, '--commit', head)['verdict'], ('fix', 'escalate'))
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
+        # A pass made with uncommitted changes names the commit but tested other content.
+        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(kind='affected-summary',
+            purpose='pre-merge', commit=head, tree='0' * 40, passed=True)) + '\n')
+        self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'fix')
         self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'fix')
 
     def test_production_and_release_ask_about_failed_qa_of_shipped_tickets_and_list_unproven(self):
@@ -1368,7 +1374,8 @@ class ControllerEvidence(WriteCase):
                         str(SCRIPTS), str(path)],
                        input=json.dumps(doc), text=True, check=True)
         self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
-            kind='affected-summary', purpose='pre-merge', commit=self.head, passed=True)) + '\n')
+            kind='affected-summary', purpose='pre-merge', commit=self.head,
+            tree=git(self.repo, 'rev-parse', f'{self.head}^{{tree}}'), passed=True)) + '\n')
 
     def reasons(self, named=True):
         flags = ['--controller-workspace', str(self.controller)] if named else []

@@ -211,7 +211,7 @@ class Routing(WriteCase):
         self.assertIn('changed', self.cli(*good, stdin=self.CARD, fail=True))
         self.assertFalse(list(self.decisions.glob('D*.md')))
         self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(kind='affected-summary', purpose='pre-merge',
-                                                                     commit=head, passed=True)) + '\n')
+                                                                     commit=head, tree=git(self.repo, 'rev-parse', 'HEAD^{tree}'), passed=True)) + '\n')
         self.cli(*good, stdin=self.CARD.replace('- A.', '【詳細資訊】\n先前的討論。\n【詳細資訊結束】\n\n- A.'))
         record = (self.decisions / 'D1.md').read_text()
         card = json.loads(record.split('\n## Card\n\n    ', 1)[1].splitlines()[0])

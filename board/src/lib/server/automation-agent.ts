@@ -249,7 +249,7 @@ export interface AgentHost {
 	 *  (not known: hcom still starting it, or its command ran out of time), `failed`. */
 	/** Run it in turn with everything else sent to this session, one at a time. */
 	inTurn<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
-	resumeController(sessionId: string, workspace: string | null, prompt: string): Promise<{ outcome: 'started' | 'pending' | 'failed'; name: string | null; reason: string | null }>;
+	resumeController(sessionId: string, client: string, workspace: string | null, prompt: string): Promise<{ outcome: 'started' | 'pending' | 'failed'; name: string | null; reason: string | null }>;
 	/** 接回原主控 to a controller hcom lists on its link: one HCOM message to that exact name, with
 	 *  hcom's message ID; `unsure` when the send ran out of time and may have gone out. */
 	message(name: string, text: string): Promise<{ ok: true; messageId: string | null } | { ok: false; reason: string; unsure: boolean }>;
