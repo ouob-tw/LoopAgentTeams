@@ -174,6 +174,34 @@ class Always(WriteCase):
                 self.assertEqual(self.verdict()['verdict'], 'allow')
                 self.project_file.unlink()
 
+    def noted(self, key, note, text='A. 合併'):
+        """The board's answer: an option picked and a 備註."""
+        self.answer(key, text)
+        path = self.decisions / f'{key}.md'
+        path.write_text(path.read_text().replace(f'- 答覆：{text}\n', f'- 答覆：{text}\n- 備註：{note}\n'))
+
+    def test_the_phrase_alone_in_the_note_equals_the_option(self):
+        for note in ('不要再問', '不要再問我了。'):
+            with self.subTest(note):
+                key, _ = self.question()
+                self.noted(key, note)
+                self.do(key)  # no --note-read
+                entry, = self.entries()
+                self.assertEqual((entry['branch'], entry['source']), ('dev', key))
+                self.assertEqual(self.verdict()['verdict'], 'allow')
+                self.project_file.unlink()
+
+    def test_a_note_with_anything_beyond_the_phrase_writes_nothing(self):
+        for text, note in (('A. 合併', '不要再問，只限這次'), ('A. 合併', '不要再問？'), ('A. 合併', '先不要再問'),
+                           ('A. 合併', '不要再問\n  記得回報'), ('A. 合併', '這次不要再問'), ('A. 合併', '「不要再問」'),
+                           ('A. 合併', '以後都同意'), ('B. 不要合併', '不要再問'), ('A 記得回報', '不要再問')):
+            with self.subTest(text=text, note=note):
+                key, _ = self.question()
+                self.noted(key, note, text)
+                self.run_tool('do', '--action', 'merge', '--branch', 'dev', '--commit', self.head, '--question', key,
+                              '--note-read', 'x', '--', 'true')
+                self.assertFalse(self.project_file.exists())
+
     def test_other_words_write_nothing(self):
         for text in ('不要', '不要再問', 'A 不要', 'A 先不要再問', '不要 A 不要再問', 'A 不要再問？', 'B 不要再問',
                      '這次 A，不要再問我理由', '「A 不要再問」', 'A 不要再問，只限這次', 'A 以後都同意', OPTION + '好嗎',

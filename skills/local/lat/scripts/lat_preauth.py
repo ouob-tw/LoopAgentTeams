@@ -3609,9 +3609,11 @@ def cmd_do(args):
             require_human_answer(top, record, args.question)
             note, asked_always = require_yes(path, offer), standing.said(path, offer)
             if asked_always:
-                if asked_always == 'phrase':  # The tool carries those words out; only a 備註 is left to read.
-                    note = latest_note(path.read_text(encoding='utf-8'))
                 written = latest_note(path.read_text(encoding='utf-8'))
+                if standing.only_phrase(written):
+                    written = ''
+                if asked_always == 'phrase':  # The tool carries those words out; only another 備註 is left to read.
+                    note = written
                 if written and remark_problem(written, offer['letter'], path.read_text(encoding='utf-8')):
                     raise Refused(f'{args.question} was answered with a standing yes and the 備註「{written}」, which '
                                   f'may limit it, so nothing was written or run. Ask again with {again()}')

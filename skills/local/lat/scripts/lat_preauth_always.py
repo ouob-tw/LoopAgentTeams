@@ -20,7 +20,7 @@ ACTION_WORDS = {'merge': '合併到', 'push': '推送', 'deploy-test': '部署�
                 'deploy-prod': '部署正式站'}
 # The user's own channels. A service answers through an agent (ANSWER_SOURCES in the panel).
 OWN_CHANNELS = ('面板', '聊天')
-PHRASE = r'不要再問(?:我)?(?:了)?'
+PHRASE = r'不要再問(?:我)?(?:了)?\s*[。.！!]?'
 FIELDS = {'branch': str, 'target': str, 'kinds': list, 'source': str, 'at': str, 'over_project': bool,
           'closed_at': str}
 
@@ -216,12 +216,21 @@ def closed_time(entry):
     return preauth.parse_time(entry['closed_at']) if entry and 'closed_at' in entry else None
 
 
+def only_phrase(note):
+    """Whether a 備註 says 「不要再問」 and nothing else."""
+    return bool(re.fullmatch(PHRASE, note.strip()))
+
+
 def said(path, offer):
-    """How the user's yes asks for a standing one: 'option', 'phrase' (the yes letter and 「不要再問」,
-    nothing else), or None for a plain yes. Call after require_yes."""
-    answer = preauth.one_line(preauth.recorded(preauth.sections(path.read_text(encoding='utf-8'), '答覆')[-1]))
+    """How the user's yes asks for a standing one: 'option', 'phrase' (the yes option and 「不要再問」,
+    typed after its letter or alone in the 備註, and nothing else), or None for a plain yes. Call
+    after require_yes."""
+    text = path.read_text(encoding='utf-8')
+    answer = preauth.one_line(preauth.recorded(preauth.sections(text, '答覆')[-1]))
     answer = answer.strip().removeprefix('其他：').strip()
-    if re.fullmatch(rf'(?i:{offer["letter"]})[\s.、，,：:]*{PHRASE}\s*[。.！!]?', answer):
+    if re.fullmatch(rf'(?i:{offer["letter"]})[\s.、，,：:]*{PHRASE}', answer):
+        return 'phrase'
+    if only_phrase(preauth.latest_note(text)) and preauth.yes_remark(answer, offer['letter'], offer['label']) == '':
         return 'phrase'
     always = offer.get('always')
     return 'option' if always and preauth.yes_remark(answer, *always) is not None else None
