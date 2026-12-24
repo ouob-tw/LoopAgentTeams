@@ -412,6 +412,18 @@ class Withdraw(unittest.TestCase):
         import lat_ask
         self.assertFalse(lat_ask.set_advisor(path, 'voting', 'publishing'))  # a late vote changes nothing
 
+    def test_force_that_fails_midway_lists_what_it_withdrew(self):
+        first, second = self.ask('甲題？'), self.ask('乙題？')
+        panel = next(path for path in (self.lat / 'questions').glob('*.md') if f'\n{second} · r' in path.read_text())
+        text = panel.read_text()
+        panel.write_text(text + '\n' + text[text.index('## 乙題？'):])  # a damaged panel: the second card twice
+        force = ('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '使用者取消')
+        out = self.cli(*force, fail=True)
+        self.assertIn(f'- {first} r1 「甲題？」', out)
+        self.assertNotIn(f'- {second} r1', out)
+        self.assertIn('- status: withdrawn', self.record(first))
+        self.assertIn('- status: pending', self.record(second))
+
     def test_force_with_an_unrecorded_answer_changes_nothing(self):
         self.ask('甲題？')
         sent = self.ask('乙題？')
