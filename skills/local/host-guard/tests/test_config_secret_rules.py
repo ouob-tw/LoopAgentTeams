@@ -282,6 +282,22 @@ class CodexConfigTests(ConfigSecretCase):
             with self.subTest(command):
                 self.assert_config_blocked(self.bash(command, cwd=self.home))
 
+    def test_globs_in_code_that_reach_the_backups_are_blocked(self):
+        name = 'config.toml'
+        for glob in [f'{name}*', f'{name}.*', f'{name}.?ak*', f'{name}[.]bak*', f'{name}?*']:
+            for command in [
+                    f"python3 -c \"import glob; print(glob.glob('/x/.codex/{glob}'))\"",
+                    f"python3 - <<'EOF'\nimport glob, os\nfor f in glob.glob(os.path.expanduser("
+                    f"'~/.codex/{glob}')):\n    print(open(f).read())\nEOF",
+                    f"python3 -c \"print(os.path.join(os.environ['HOME'], '.codex', '{glob}'))\"",
+                    f"node -e \"require('child_process').execSync('cat ~/.codex/{glob}')\""]:
+                with self.subTest(command):
+                    self.assert_config_blocked(self.bash(command, cwd=self.home))
+        for command in [f"python3 -c \"print(open('/x/.codex/{name}').read())\"",
+                        f"python3 -c \"print('is it in ~/.codex/{name}?')\""]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command, cwd=self.home))
+
     def test_recursive_searches_stay_blocked_by_the_other_key_files(self):
         commands = ['grep -rn key ~/.codex', 'rg key ~/.codex', 'rg --hidden key ~/.codex']
         for keep in ['config.toml.bak-before-serena', 'auth.json']:

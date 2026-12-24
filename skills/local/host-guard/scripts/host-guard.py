@@ -2631,6 +2631,8 @@ def listed_in_text(text, folder=None):
     naming the kind of a block message) takes a relative path as one from the home folder."""
     for entry in listed():
         def counts(end):  # for a backups entry, only a mention that goes on as a backup
+            if entry.backups and re.match(r'\*|\[|\{|\?[*?]|\.[*?\[{]', text[end:]):
+                return True  # or as a glob that reaches one (name*, name.*)
             suffix = re.match(r'\.([\w.-]*\w)', text[end:])
             return not entry.backups or bool(suffix) and backup_name('f.' + suffix.group(1), 'f')
         if any(counts(m.end()) for spelled in (entry.path, entry.shown.rstrip('/'))
