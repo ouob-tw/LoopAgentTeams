@@ -1205,16 +1205,26 @@ def controller_readiness(top, version, ledger, controller, session, branch):
         cited = {((repo or tracker or '').lower(), number) for repo, number in ISSUE_REF.findall(log)}
         cited = {key for key in cited if key[0]}
 
-        def evidence(row):
+        # A bare #N is a ticket of this project's tracker; one it does not name is never guessed.
+        unnamed = set() if tracker else {number for repo, number in ISSUE_REF.findall(log) if not repo}
+
+        def evidence(row, bare_number=False):
             match = re.fullmatch(r'([\w.-]+/[\w.-]+)#([1-9]\d*)', str(row.get('ticket')))
             commits = [*(row['evidence'].get('commit') or []), row.get('candidate')]
-            return (bool(match) and (match[1].lower(), match[2]) in cited and row['status'] == 'done'
+            return (bool(match) and (match[2] in unnamed if bare_number else (match[1].lower(), match[2]) in cited)
+                    and row['status'] == 'done'
                     and row['stage'] in ('impl', 'qa') and row_covers(row, version)
                     and any(sha and len(sha) >= SHORTEST_COMMIT and version.startswith(sha) for sha in commits)
                     and not (row.get('qa_counts') or {}).get('fail'))
 
         adopted = [dict(row, tiny=False) for row in theirs['items'] if evidence(row)]
         if not any(row['stage'] == 'impl' for row in adopted):
+            if any(row['stage'] == 'impl' and evidence(row, True) for row in theirs['items']):
+                kind, reason, *fix = own[0]
+                reason += (f"; the controller's rows were not taken: these commits cite a bare #N and {top} "
+                           f'names no issue tracker. Name it with a `gh issue ... -R owner/repo` command in '
+                           f'{TRACKER_DOC}')
+                return [(kind, reason, *fix), *own[1:]]
             return own
         tickets = {ticket_ref(folder, row['ticket']) for row in adopted}
         # Every row of those tickets counts for open findings, adopted as evidence or not.
@@ -2329,16 +2339,21 @@ REMARK_LETTER = re.compile(r'(?<![A-Za-z0-9_])[A-Za-z](?![A-Za-z0-9_])')
 
 # Listing risky words never ends, so a clause of a remark is kept only when it is a known harmless
 # one: agreement, or a small chore on the side. Anything else is the user's to say again.
-REMARK_ACK = re.compile(r'好(?:的|喔|啊)?|可以|同意|沒問題|沒錯|確認|(?i:ok)|謝謝|辛苦了|麻煩了|就這樣|照做|了解')
+REMARK_ACK = re.compile(r'好(?:的|喔|啊)?|可以|同意|沒問題|沒錯|確認|(?i:ok)|謝謝|謝謝你|辛苦了|麻煩了|就這樣|照做|了解')
+# A closed form, matched whole: a free tail would carry a delay, a condition or a withdrawal.
 REMARK_CHORE = re.compile(
-    r'(?:然後|之後|事後)?(?:記得|順便|麻煩(?:你)?|請|(?:合併|推送|部署|上線|做)?(?:完成|完|好)(?:之後|後)?(?:記得)?)\s*'
-    r'(?:回報|通知|告訴我|跟我說|寫|記錄|開(?:個|一張)?票|清|整理|更新文件|關票).*')
+    r'(?:然後|之後|事後)?(?:記得|順便|麻煩(?:你)?|請|(?:合併|推送|部署|上線|做)?(?:完成|完|好)(?:之後|後)?(?:記得)?)?\s*'
+    r'(?:回報|通知我|告訴我|跟我說|寫(?:交付)?紀錄|開(?:個|一張)?票|關票|更新文件|清(?:掉|理)舊資料夾)(?:給我)?(?:一下)?')
 REMARK_RESTATED = dict(merge='合併', push='推送|推', deploy='部署', release='發布', install='安裝')
+
+
+def restated(action):
+    return '|'.join(words for name, words in REMARK_RESTATED.items() if action.startswith(name)) or '(?!)'
 
 
 def harmless(text, action):
     """Whether every clause of `text` agrees or names a chore on the side."""
-    verbs = '|'.join(words for name, words in REMARK_RESTATED.items() if action.startswith(name)) or '(?!)'
+    verbs = restated(action)
     clauses = [clause.strip() for clause in re.split(r'[，,。；;、！!（）()．.：:~～]+', re.sub(r'\n\s*', '', text))]
     return all(REMARK_ACK.fullmatch(clause) or REMARK_CHORE.fullmatch(clause)
                or re.fullmatch(rf'(?:就)?(?:直接)?(?:{verbs})(?:到|進)?', clause) for clause in clauses if clause)
@@ -2357,6 +2372,9 @@ def remark_problem(remark, offer, path):
         text = text.replace(sha, ' ')
     if branch:
         text = re.sub(rf'(?<![\w/-]){re.escape(short_branch(branch))}(?![\w/-])', ' ', text)
+    # 「做吧」 and the card's own action with 吧 urge the yes on; as a whole clause 吧 is no doubt.
+    edge = r'，,。；;、！!（）()\s'
+    text = re.sub(rf'(?<![^{edge}])(?:就)?(?:做|{restated(action)})吧(?![^{edge}])', '', text)
     verbs = '|'.join(words for name, words in REMARK_ACTIONS.items() if not action.startswith(name))
     if re.search(r'#\d+', text) or re.search(verbs, text) or REMARK_TARGETS.search(text):
         return True

@@ -1280,6 +1280,27 @@ class YesWithRemark(PreauthCase):
                 with self.subTest(answer=spelled):
                     self.assertIsNone(self.read(spelled))
 
+    def test_a_chore_word_never_carries_a_tail(self):
+        chores = ('請通知我', '請回報我', '記得寫測試', '請開票', '順便清掉', '記得回報', '順便開票', '完成後通知我', '記得關票', '順便寫紀錄', '記得', '麻煩清', '請寫', '記得整理好')
+        tails = ('確認後合併', '再決定', '測試通過才合併', '重做', '資料庫', '再合併', '完才合併', '給我確認後才合併', '這次作廢', '撤回這次合併', '並重啟伺服器', '清掉所有資料',
+                 '並刪掉舊紀錄', '不要', '晚點', '明天', '如果過了', '嗎', '只要部分', 'main', 'B', '算了', '取消', '收回', '暫停')
+        for chore in chores:
+            for tail in tails:
+                for answer in (f'A {chore}{tail}', f'A {chore} {tail}', f'A，{chore}{tail}'):
+                    with self.subTest(answer=answer):
+                        self.assertIsNone(self.read(answer))
+        reviewed = ('請通知我確認後合併', '請回報我再決定', '請回報完整結果給我批准', '麻煩你通知 revupe 同意後合併',
+                    '記得寫測試通過才合併', '請整理好再合併', '記得整理完才能合併', '請告訴我結果我來合併', '請開票重做',
+                    '請告訴我為什麼', '順便清掉資料庫', '記得整理好再合併', '麻煩清完再合併', '請寫清楚再合併',
+                    '記得回報給我確認後才合併', '記得回報這次作廢', '順便開票撤回這次合併', '記得回報並重啟伺服器',
+                    '順便清掉所有資料', '順便更新文件並刪掉舊紀錄', '推送吧', '合併吧先不要', '做吧但先等等')
+        for remark in reviewed:
+            with self.subTest(remark=remark):
+                self.assertIsNone(self.read(f'A {remark}'))
+        for answer in ('A 做吧', 'A 合併吧', 'A，可以，謝謝你', 'A 記得回報', 'A 完成後通知我', 'A 記得關票', 'A 順便寫紀錄'):
+            with self.subTest(answer=answer):
+                self.assertIsNotNone(self.read(answer))
+
     def test_a_table_of_risky_remarks_never_passes(self):
         words = ('不要', '不行', '先停', '取消', '明天', '如果過了', '可能', '嗎', '只要部分', 'main', 'B', '另一個', '晚點')
         for word in words:
@@ -1341,6 +1362,15 @@ class ControllerEvidence(WriteCase):
             with self.subTest(name):
                 self.evidence(**kwargs)
                 self.assertIn(words, self.reasons())
+
+    def test_a_bare_number_counts_only_where_the_project_names_its_tracker(self):
+        git(self.repo, 'checkout', '-q', 'feat')
+        self.head = self.commit('bare (#7)', name='c.txt')
+        git(self.repo, 'checkout', '-q', 'dev')
+        self.evidence(ticket='acme/app#7')
+        self.assertIn('names no issue tracker', self.reasons())
+        self.write(self.repo / 'docs/agents/issue-tracker.md', 'Use `gh issue view N -R acme/app`.\n')
+        self.assertNotIn('Finish an impl row', self.reasons())
 
     def test_a_ledger_that_cannot_be_read_is_no_evidence(self):
         self.evidence()
