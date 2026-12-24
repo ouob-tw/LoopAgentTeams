@@ -1111,6 +1111,13 @@ Agent 用 `task-proposal` 技能提出的新自動化任務（任務提案），
 
 預覽看板是第二個常駐服務：連接埠 7101、自己的公開 https 網址與狀態目錄，每一頁標「預覽版」和版本短編號。哪些操作是真的、哪些被拒絕見 [board/README.md](../board/README.md) 的 `LAT_BOARD_PREVIEW`。它用建置內附的 LAT 工具，建立、更新與停止它都不改主機安裝的技能、hook 或 Agent 設定。
 
+**平常怎麼用**：
+
+1. 想體驗時跟主控說一聲（例如「送預覽版」）。主控先回覆預計等多久，跑完每一套整套測試後更新預覽站，成功或失敗都會通知你；失敗時預覽站維持原版本。
+2. 打開預覽站自己的網址，用預覽站自己的 passkey，或密碼加 TOTP 登入（和正式站分開，只有密碼登不進去）。每一頁都有「預覽版」標示與版本短編號。
+3. 傳話、答題、新建、關閉等操作是**真的**，正式站看得到結果。預先授權、帳號額度、自動化等設定只能看，要改到正式站改。
+4. 體驗沒問題後，主控發一張確認題，列出這批的票、重跑才通過的測試與只靠測試把關的技能改動。你答應後，才把同一個提交推上 `main` 並發布正式版。有問題就直接說，在 `dev` 修好後再送一次。
+
 **安裝一次**（主機上）：
 
 1. 把 `board/lat-board-preview.service` 複製到 `~/.config/systemd/user/`，換掉 `<...>`，打開來源限制、信任代理與 `LAT_BOARD_URL`（`LAT_BOARD_URL` 是預覽站自己的網址，其餘和正式站相同）。
@@ -1128,9 +1135,9 @@ bash board/scripts/deploy-preview.sh <提交>
 
 ## 從 main 發布與退版
 
-`.suite-gate.json` 的 `release_flow.production_source` 是正式版來源開關，預設關閉；以整合分支上已提交的值為準。關閉時照現在的方式從 `dev` 部署看板與安裝技能。打開後，`lat.py preauth` 的 `deploy-prod` 與 `install-host` 只接受遠端 `main` 最新版（曾成功發布過的較早版本算退版，要另外核准），看板、主機技能與主機檔案用 `scripts/release.py` 一起發布。
+`.suite-gate.json` 的 `release_flow.production_source` 是正式版來源開關，沒寫就是關閉；以整合分支上已提交的值為準，本專案在第一次推上 `main` 之後打開（[ADR 0019](adr/0019-dev-preview-main.md)）。關閉時照現在的方式從 `dev` 部署看板與安裝技能。打開後，`lat.py preauth` 的 `deploy-prod` 與 `install-host` 只接受遠端 `main` 最新版（曾成功發布過的較早版本算退版，要另外核准），看板、主機技能與主機檔案用 `scripts/release.py` 一起發布。
 
-只能在主工作區執行，當作 `preauth do --action deploy-prod --commit <提交> --` 後面的指令。開關打開時，`do` 把核准的提交交給指令，指令沒有回報建置或安裝的就是那個提交（`release.py`、`deploy.sh`、`install-skills.py` 會回報）就記成失敗；`install-host` 由 `install-skills.py` 從該提交的乾淨工作目錄安裝。退版不移除那一版之後才新增的技能。它從臨時的乾淨工作目錄建置與安裝，不切換主工作區的分支，也不動未提交的檔案：
+只能在主工作區執行，當作 `preauth do --action deploy-prod --commit <提交> --` 後面的指令。開關打開時，`do` 把核准的提交交給指令，指令沒有回報建置或安裝的就是那個提交（`release.py`、`deploy.sh`、`install-skills.py` 會回報）就記成失敗；`install-host` 由 `install-skills.py` 從該提交的乾淨工作目錄安裝。退版不移除那一版之後才新增的技能。主機上的技能和要發布的內容不同時，退版與重跑也會停下，要加同樣的 `--keep-skill`／`--replace-skill`；和上次發布一致的技能則直接被退回舊內容，不會詢問。它從臨時的乾淨工作目錄建置與安裝，不切換主工作區的分支，也不動未提交的檔案：
 
 ```bash
 uv run --no-project python scripts/release.py status                    # 三部分目前各是哪個版本、退版目標
@@ -1138,11 +1145,11 @@ uv run --no-project python scripts/release.py publish --commit <提交>    # 依
 uv run --no-project python scripts/release.py rollback --commit <提交>   # 三部分一起退回；開關關閉時只退看板
 ```
 
-任一部分失敗就停下，並印出三部分各自的版本。動手前先比對主機上的每個技能與上次發布（或上次 `install-host`）裝的內容；有不一樣的就什麼都不改，列出名稱，問過使用者後加 `--keep-skill 名稱`（保留主機上的）或 `--replace-skill 名稱`（覆蓋）再執行。套件一律依該提交自己的鎖定檔安裝。預覽版只建置、不部署：`LAT_DEPLOY_COMMIT=<提交> LAT_DEPLOY_BUILD_ONLY=<目錄> bash board/scripts/deploy.sh`。
+任一部分失敗就停下，並印出三部分各自的版本。動手前先比對主機上的每個技能與上次發布（或上次 `install-host`）裝的內容；有不一樣的就什麼都不改，列出名稱，問過使用者後加 `--keep-skill 名稱`（保留主機上的）或 `--replace-skill 名稱`（覆蓋）再執行。套件一律依該提交自己的鎖定檔安裝。開關打開後，技能一律用 `release.py` 發布：單獨跑 `install-host` 不會更新 `status` 顯示的技能版本。`release.py` 本身是主工作區裡的那一份，只有發布的內容取自指定提交，所以發布前主工作區的工具版本不能舊於要發布的版本。預覽版只建置、不部署：`LAT_DEPLOY_COMMIT=<提交> LAT_DEPLOY_BUILD_ONLY=<目錄> bash board/scripts/deploy.sh`。
 
 ### 主機檔案
 
-主機直接執行的程式經固定的連結 `~/.local/share/lat/release/current` 取得：每版放在 `release/versions/<提交>`，發布時一次改名換掉連結，保留上一版、清掉更舊的。只有 `release.py` 會改它。第一次發布後，把下列項目從主工作區改指到發布目錄（之後不必再改）：
+主機直接執行的程式經固定的連結 `~/.local/share/lat/release/current` 取得：每版放在 `release/versions/<提交>`，發布時一次改名換掉連結，保留上一版、清掉更舊的。只有 `release.py` 會改它。第一次發布後，把下列項目從主工作區改指到發布目錄（之後不必再改；路徑要寫到 `current`，不要寫解開連結後的 `versions/<提交>`）：
 
 | 主機上的項目 | 執行的程式 | 改法 |
 | --- | --- | --- |
@@ -1150,8 +1157,8 @@ uv run --no-project python scripts/release.py rollback --commit <提交>   # 三
 | `~/.codex/hooks.json` 的 `PermissionRequest`、`PostToolUse`、`Stop` hook | `board/hooks/board-ask.py` | 改路徑後在 `/hooks` 重新信任 |
 | `~/.claude/settings.json` 與 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine` | `board/scripts/usage-recorder.sh` | 改路徑 |
 | `~/.local/bin/lat-quota` | `board/scripts/lat-quota`（連同 `board/src` 與它的套件） | `ln -sfn` |
-| `~/.local/bin/lat-agent-restore`、`lat-agent-restore.service` | `scripts/lat-agent-restore` | 先移除舊連結，再執行發布目錄的 `scripts/install-agent-restore.py install --apply` |
-| `suite-gate-background-LoopAgentTeams-*.service` | `skills/local/three-tier-testing/scripts/suite-gate.py` | 在主工作區執行發布目錄的那一份 `install-background` |
+| `~/.local/bin/lat-agent-restore`、`lat-agent-restore.service` | `scripts/lat-agent-restore` | 先 `ln -sfn <發布目錄>/scripts/lat-agent-restore ~/.local/bin/lat-agent-restore`，再執行發布目錄的 `scripts/install-agent-restore.py install --apply` |
+| `suite-gate-background-LoopAgentTeams-*.service` | `skills/local/three-tier-testing/scripts/suite-gate.py` | 執行發布目錄的那一份 `suite-gate.py install-background --repo <主工作區>`。服務的 `PATH` 取自執行時的 shell，不要在啟用了主工作區 `.venv` 的 shell 裡跑 |
 | `lat-board.service` 啟動的提案接收程式 | `board/hooks/task-proposal-acceptor.py` | 加 `Environment='LAT_BOARD_PROPOSAL_ACCEPTOR_COMMAND=["uv","run","--no-project","python","<發布目錄>/board/hooks/task-proposal-acceptor.py"]'`（絕對路徑）後重啟 |
 
 看板服務本身仍在主工作區的 `board` 執行建置出來的 `build/`，只有部署會改它。
@@ -1159,7 +1166,7 @@ uv run --no-project python scripts/release.py rollback --commit <提交>   # 三
 ## 更新
 
 1. 在專案目錄 `git pull`。
-2. 重新安裝技能（指令見 [README](../README.md#本地開發) 的安裝腳本），看板才會用到新版的面板輔助工具。
+2. 重新安裝技能（指令見 [README](../README.md#本地開發) 的安裝腳本），看板才會用到新版的面板輔助工具。正式版來源開關打開後，這一步和第 4 步都由 `release.py publish` 完成。
 3. 在 `board` 目錄執行 `bun install`。
 4. 部署（正式版來源開關打開後改用上面的 `release.py`）：有跑背景服務時執行 `bash scripts/deploy.sh`（在 `board` 目錄），它只用已提交的 `HEAD` 建置（設環境變數 `LAT_DEPLOY_COMMIT=<提交>` 則改部署那個提交，也用來退回舊版），不帶工作資料夾裡未提交的修改：在臨時的 git worktree 依該提交的 `bun.lock` 安裝套件，建置到 `build-new`，換成 `build`（舊版暫存為 `build-prev`），重啟 `lat-board`，等 `http://127.0.0.1:7100/login` 回 200 後丟掉舊版與臨時資料夾，最後印出待辦與已處理的現況。建置失敗時正在用的 `build` 不動；換上後重啟失敗或登入頁一直不回 200，會把舊版放回去、重啟並再確認登入頁，結束碼為 1。服務名稱、連接埠與等待秒數可用環境變數改（見 [board/README.md](../board/README.md#部署)）。沒有背景服務時，在 `board` 目錄執行 `bun run build`。
 5. 想確認主機上的真實資料：在 `board` 目錄執行 `bun run board inbox`，不需登入，只讀不寫。它列出待辦的每一筆、已處理的筆數與各種提問結果；有資料讀不到時會寫明原因，結束碼為 1。它看不到畫面長什麼樣，也不是問正在跑的服務，而是用目前資料夾裡的程式讀資料。
