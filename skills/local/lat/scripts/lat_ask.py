@@ -1384,6 +1384,14 @@ def submit(args):
     if args.replaces and routing == 'advisors':
         # A row blocked for a human answer only unblocks after one.
         routing = 'ask-user'
+    hands_on = None
+    sampled = grant and category == 'sample' and grant['scope'][grants.SCOPES[category][0]]
+    if routing == 'advisors' and not args.action and not sampled:
+        # The model may only send a card to the user; without a score the vote runs as usual.
+        from lat_session import HANDS_ON_THRESHOLD, hands_on_probability
+        score = hands_on_probability(card)
+        if score is not None and score >= HANDS_ON_THRESHOLD:
+            routing, hands_on = 'ask-user', score
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
@@ -1408,12 +1416,15 @@ def submit(args):
         context['spec'] = spec
     if args.as_requested:
         context['as_requested'] = True
-    if routing != 'must-ask-user' and advisable:  # No vote could settle an action only the user may approve.
+    # No vote could settle an action only the user may approve, and nobody can try a build for them.
+    if routing != 'must-ask-user' and advisable and category != 'help' and hands_on is None:
         behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or declared
         choice, votes, history = consult(context, options, bool(grant), restricted, behalf, cost=charges,
                                          by_item=judged(args))
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     always_scope, scope_lines = None, ''
+    if hands_on is not None:
+        extra += f'- hands-on: {hands_on:.2f}\n'
     if args.action:
         import lat_preauth_always
         # What a card says about money or the user's data is its own question every time.

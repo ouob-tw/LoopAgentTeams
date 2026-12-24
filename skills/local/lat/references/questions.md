@@ -40,8 +40,10 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 | `ticket-confirmation` | Confirming a short-flow ticket and its criteria, ordered by the user or not | Advisors settle it in the user's place |
 | `spec-confirmation` | Confirming a Spec and its consensus version | Same; the vote needs a done spec-review row or `- skip-review:` in the Spec |
 | `requirement` | Trade-offs while discussing requirements | Same |
-| `help` | Ask for hands-on help or its outcome. Pass `--tried TEXT` with the steps already attempted. | User answers |
+| `help` | Ask for hands-on help or its outcome. Pass `--tried TEXT` with the steps already attempted. | User answers, no vote |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
+
+A question only the user's own trying, seeing or hearing can answer is `help`. In the other categories a Decision Model reads each card bound for the advisors, without its details block; a score of 0.5 or more sends it to the user without a vote, recorded as `- hands-on: <score>`. A missing key, timeout or unreadable reply leaves the vote as usual. It does not read action questions, or `sample` cards under an unattended grant that covers samples.
 
 A subject other than `none`, `publish`, `account-quota` or a `spend` within the limits below, a card (or Spec consensus) that mentions deleting user data or an undeclared new cost, or a card without `--action` that asks to release to production, always goes to the user. Those words alone do not count for `ticket-confirmation`, `spec-confirmation` and `requirement` with `--subject none` and no `--action`: the advisors judge every item, and one mark of `spend` or `delete-user-data` sends the card to the user. An action only the user may approve goes to the user at once, without a vote. Otherwise Codex, Claude and Antigravity vote independently in parallel:
 

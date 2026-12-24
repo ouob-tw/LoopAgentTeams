@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / 'scripts'))
@@ -188,7 +189,7 @@ class Questions(unittest.TestCase):
         self.cli('ask', '--subject', 'none', '--category', 'other')
         self.assertEqual(len(calls), 15)
         policy = self.root / 'lat/preauth.toml'
-        policy.parent.mkdir()
+        policy.parent.mkdir(exist_ok=True)
         policy.write_text('[advisor]\nmust_ask=["custom"]\n')
         for action in ('spend', 'delete-user-data', 'custom'):
             self.cli('ask', '--subject', action, '--category', 'technical', '--confirm-option', 'A')
@@ -519,6 +520,66 @@ class Questions(unittest.TestCase):
         self.assertIn('DECIDE:', result)
         self.assertEqual(calls, [])  # only the user can answer it, so no advisor is asked
 
+    def model(self, *replies):
+        """The Decision Model: a score, raw response text or an exception per call."""
+        key = self.root / 'lat/openrouter.env'
+        key.parent.mkdir(exist_ok=True)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        calls, replies = [], iter(replies)
+
+        def opened(opener, request, data=None, timeout=None):
+            self.assertEqual(request.full_url, 'https://openrouter.ai/api/v1/decisions')
+            calls.append(json.loads(request.data))
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            if not isinstance(reply, str):
+                reply = json.dumps({'answers': {'q': {'noul': reply}}, 'usage': {'cost': 0.00001}})
+            response = io.BytesIO(reply.encode())
+            response.status = 200
+            return response
+
+        fake = patch('urllib.request.OpenerDirector.open', opened)
+        fake.start()
+        self.addCleanup(fake.stop)
+        return calls
+
+    def test_help_card_goes_to_the_user_without_advisors_or_model(self):
+        advisors, model = self.votes(), self.model()
+        self.assertIn('DECIDE: D1 r1', self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh'))
+        self.assertEqual((advisors, model), ([], []))
+        self.assertNotIn('## Ballots', (self.decisions / 'D1.md').read_text())
+
+    def test_card_only_the_users_own_trial_answers_skips_the_vote(self):
+        advisors, model = self.votes(), self.model(0.5)
+        card = '## 新版按得出來嗎？\npassword=hunter2\n\n- A. 可以\n- B. 不行\n\n【詳細資訊】\n背景\n【詳細資訊結束】'
+        self.assertIn('DECIDE: D1 r1', self.cli('ask', '--subject', 'none', '--category', 'other', card=card))
+        self.assertEqual(advisors, [])
+        data = self.decision_fields('D1')
+        self.assertEqual((data['status'], data['advisor'], data['hands-on']), ('pending', 'needs-human', '0.50'))
+        self.assertIn('新版按得出來嗎', model[0]['state'])
+        self.assertNotIn('hunter2', model[0]['state'])
+        self.assertNotIn('背景', model[0]['state'])
+        self.assertEqual(model[0]['provider'], {'data_collection': 'deny'})
+
+    def test_low_score_or_unusable_model_leaves_the_vote_as_it_was(self):
+        self.votes(['A'] * 5)
+        self.model(0.49, 'not json', URLError(TimeoutError()), URLError(ConnectionRefusedError()))
+        for number in range(1, 6):
+            if number == 5:
+                (self.root / 'lat/openrouter.env').unlink()
+            self.assertIn(f'D{number} advisor-resolved A',
+                          self.cli('ask', '--subject', 'none', '--category', 'technical'))
+            self.assertNotIn('hands-on', self.decision_fields(f'D{number}'))
+
+    def test_model_is_not_asked_about_cards_already_bound_for_the_user(self):
+        self.votes(['A'] * 5)
+        model = self.model()
+        self.cli('ask', '--subject', 'publish', '--category', 'user-account')
+        self.cli('ask', '--subject', 'spend', '--category', 'technical', '--confirm-option', 'A')
+        self.assertEqual(model, [])
+
     def test_grant_bound_to_answer_and_three_decisions(self):
         self.votes(['human', *'AAA', 'human'], codex=['human', *'AAB', 'human'])
         self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation')
@@ -534,6 +595,8 @@ class Questions(unittest.TestCase):
                 ('ticket-confirmation', 'proxy-confirmed', ['--confirm-option', 'A', '--match', 'green ← 「ship」 chat']),
                 ('assumption', 'assumed', ['--assume-class', 'test', '--revert', 'Beta']),
                 ('sample', 'prototype-decided', ['--sample', 'example.html'])), 3):
+            if category == 'sample':
+                model = self.model()  # the grant covers samples: a model call would fail the test
             self.cli('ask', '--subject', 'none', '--category', category, *flags)
             path = self.decisions / f'D{i}.md'
             text = path.read_text()
@@ -542,6 +605,8 @@ class Questions(unittest.TestCase):
             self.assertRegex(text, r'0 agy .* A must_ask=none')
             opinions = text.split('## 參謀意見\n\n', 1)[1].split('\n## ', 1)[0]
             expected = ('claude', 'agy') if category == 'sample' else ('codex', 'claude')
+            if category == 'sample':
+                self.assertEqual(model, [])
             self.assertEqual([line.split('（')[0] for line in opinions.splitlines() if line],
                              [f'- {tool}' for tool in expected])
             self.assertEqual(opinions.count('：agree；'), 2)
