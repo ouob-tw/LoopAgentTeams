@@ -97,7 +97,7 @@ for (const width of [375, 1280]) {
 		await shots(`permissions-off-${width}`);
 	}, TEST_MS);
 
-	test(`${width}px: one that fails goes back and says why; one changed elsewhere shows the newest`, async () => {
+	test(`${width}px: one that fails goes back and says why`, async () => {
 		await visit(width);
 		await open();
 		f.write('line.plan', { 'set-permission': { refuse: '設定檔正在被編輯' } });
@@ -115,9 +115,11 @@ for (const width of [375, 1280]) {
 		await press(cell('p1', 'invoice'));
 		await shows('[data-subject="p1"] [role="alert"]', '無法讀取最新狀態：指令執行失敗');
 		expect(await on('p1', 'invoice')).toBe('true');
+	}, TEST_MS);
 
-		// Changed elsewhere while open: not overwritten.
-		f.write('line.plan', {});
+	test(`${width}px: one changed elsewhere is not overwritten and shows the newest, as opening again does`, async () => {
+		await visit(width);
+		await open();
 		f.permit('line', people(['invoice', 'knowledge']).map((each) => ({ ...each, revision: 'newer' })));
 		const taken = handed();
 		await press(cell('p1', 'cases'));
