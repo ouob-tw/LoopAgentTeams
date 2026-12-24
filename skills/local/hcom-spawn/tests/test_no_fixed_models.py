@@ -15,7 +15,6 @@ ALLOWED = {
     'board/src/lib/server/client-settings.ts': "Claude Code's own aliases",
     'board/src/lib/board/models.ts': "the board's built-in menus",
 }
-PENDING = {'skills/local/lat/scripts/lat_session.py'}  # until ouob-tw/LoopAgentTeams-work#1075 is merged
 
 
 def without_comments(path, text):
@@ -40,7 +39,7 @@ class NoFixedModels(unittest.TestCase):
         found = []
         for name in listed:
             path = ROOT / name
-            if name in ALLOWED or name in PENDING or '/tests/' in name or not path.is_file():
+            if name in ALLOWED or '/tests/' in name or not path.is_file():
                 continue
             try:
                 text = path.read_text(encoding='utf-8')
