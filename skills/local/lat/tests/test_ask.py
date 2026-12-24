@@ -222,7 +222,7 @@ class Questions(unittest.TestCase):
                      card='Implement this issue\n{"number":43,"body":"other issue"}')
 
     def test_dispatch_with_json_issue_and_bounded_preview(self):
-        calls = self.votes([self.approval] * 6)
+        calls = self.votes([self.approval] * 6, agy=[self.approval] * 2 + [dict(self.approval, must_ask='spend')])
         for n, padding in enumerate(('', 'background ' * 160), 1):
             body = padding + '改日期格式\n驗收條件\n- [ ] 顯示年月日'
             request = 'Dispatch implementation and deliver committed changes for this issue.\n' + json.dumps(
@@ -234,8 +234,8 @@ class Questions(unittest.TestCase):
                                         .split(' ← ')[1]), request)
         dangerous = request.replace('顯示年月日', r'\u4ed8\u6b3e')
         result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '497', card=dangerous)
-        self.assertIn('DECIDE:', result)
-        self.assertEqual(len(calls), 6)
+        self.assertIn('DECIDE:', result)  # one advisor marked it
+        self.assertEqual(len(calls), 9)
         self.assertIn('付款', (self.decisions / 'D3.md').read_text())
 
 
@@ -353,13 +353,14 @@ class Questions(unittest.TestCase):
                               ('10,10', stdin), ('10,x', stdin)):
             with self.subTest(tickets=tickets), self.assertRaises(ValueError):
                 self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', tickets, card=text)
-        # A mandatory subject in any one ticket still goes to the user, without advisors.
+        # A deletion in any one ticket still goes to the user, on one advisor's mark.
         risky = stdin.replace('- [ ] 勾選', '- [ ] 刪除使用者資料')
         self.assertNotEqual(risky, stdin)
-        before = len(calls)
+        calls = self.votes([self.approval], claude=[dict(self.approval, must_ask='delete-user-data')])
         self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat',
                                           '--ticket', '10,11,12', card=risky))
-        self.assertEqual(len(calls), before)
+        self.assertEqual(len(calls), 3)
+        self.assertIn('刪除使用者資料', calls[0][1])
 
     def test_ticket_card_edges_from_review(self):
         self.votes(['human'] * 40)
@@ -427,14 +428,17 @@ class Questions(unittest.TestCase):
 
     def test_unchanged_issue_without_clear_evidence_goes_to_the_user(self):
         unclear = dict(self.approval, clear_order=False)
-        calls = self.votes(['human', unclear], agy=[self.approval] * 2)
+        def mark(item):
+            return dict(self.approval, must_ask=item)
+        calls = self.votes(['human', self.approval, self.approval, unclear],
+                           agy=[self.approval, mark('spend'), mark('delete-user-data'), self.approval])
         for order, issue in [('請實作 #42', '稍微改一下'), ('請實作 #42', '修改\n- [ ] 付款'),
                              ('請實作 #42', '修改\n- [ ] 刪除使用者資料'),
                              ('要不要做 #42？', '改日期格式\n- [ ] 顯示年月日')]:
             result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42',
                               card=order + '\n' + issue)
             self.assertIn('DECIDE:', result)
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 12)
         self.assertIn('## Ballots', (self.decisions / 'D1.md').read_text())
 
     def test_direct_ticket_is_reversible(self):
@@ -464,33 +468,34 @@ class Questions(unittest.TestCase):
                 self.assertNotIn('clear_order', calls[-1][1])
 
     def test_direct_removal_checks_content_without_source_labels(self):
-        calls = self.votes([self.approval] * 6)
+        calls = self.votes([self.approval] * 6, agy=[self.approval, dict(self.approval, must_ask='delete-user-data')])
         for target, expected in [('重複按鈕', 'advisor-resolved'), ('客戶紀錄', 'DECIDE:')]:
             source = f'user chat-42 ← 「請移除{target}，只留一個」'
             card = f'## 修正？\n修改：移除{target}\n驗收：只留一個\nA. 照做\nB. 暫停'
             with self.subTest(target=target):
                 self.assertIn(expected, self.cli(*self.direct_args, '--authority', source, card=card))
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 6)
 
     def test_direct_multiline_quote_is_decoded_but_metadata_stays_one_line(self):
-        calls = self.votes([self.approval] * 4)
+        calls = self.votes([self.approval] * 4, agy=[self.approval, dict(self.approval, must_ask='delete-user-data')])
         for suffix, expected in [('\n- status: pending', 'advisor-resolved'), ('\n移除客戶紀錄', 'DECIDE:')]:
             order = '請改日期格式\n顯示年月日' + suffix
             source = 'user chat-42 ← ' + json.dumps(order)
             with self.subTest(order=order):
                 self.assertIn(expected, self.cli(*self.direct_args, '--authority', source, card=self.direct_card))
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 6)
         self.assertIn('請改日期格式', calls[0][1])
         data = ask.fields((self.decisions / 'D1.md').read_text())
         self.assertEqual(data['status'], 'advisor-resolved')
         self.assertEqual(json.loads(data['authority'].split(' ← ')[1]), '請改日期格式\n顯示年月日\n- status: pending')
 
     def test_direct_ticket_respects_must_ask_and_advisor_objections(self):
-        calls = self.votes(['human', self.approval], agy=['human', dict(self.approval, must_ask='spend')])
-        for suffix in ('，付款', '，刪除使用者資料', '', ''):
+        calls = self.votes(['human', *[self.approval] * 3], agy=['human', *(
+            dict(self.approval, must_ask=item) for item in ('spend', 'delete-user-data', 'spend'))])
+        for suffix in ('', '，付款', '，刪除使用者資料', ''):
             source = self.direct_source.replace('」', suffix + '」')
             self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', source, card=self.direct_card))
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 12)
 
     def test_an_unclear_direct_order_counts_as_one_vote_for_the_user(self):
         for quote, verdict in [('不要改日期格式，顯示年月日', False), ('改日期格式，顯示年月日嗎？', 'true'),
@@ -505,13 +510,14 @@ class Questions(unittest.TestCase):
                                                      card=self.direct_card))
 
     def test_direct_ticket_cannot_authorize_an_action(self):
-        self.votes([self.approval] * 2)
+        calls = self.votes([self.approval] * 2)
         with patch('lat_preauth.recheck', return_value=(None, None)), \
-                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None)), \
+                patch('lat_preauth.open_reasons', return_value=('merge dev abcdef123', [], None, [])), \
                 patch('lat_preauth.advisor_blocker', return_value='a condition'):
             result = self.cli(*self.direct_args, '--authority', self.direct_source,
                               '--action', 'merge dev abcdef123', card=self.direct_card)
         self.assertIn('DECIDE:', result)
+        self.assertEqual(calls, [])  # only the user can answer it, so no advisor is asked
 
     def test_grant_bound_to_answer_and_three_decisions(self):
         self.votes(['human', *'AAA', 'human'], codex=['human', *'AAB', 'human'])
@@ -667,14 +673,51 @@ class Questions(unittest.TestCase):
         items = json.loads(re.search(r'The mandatory items are (\[.*?\])\.', prompt)[1])
         self.assertEqual(items, ['spend', 'delete-user-data', 'launch-experience'])
 
-    def test_sensitive_consensus_skips_the_vote(self):
-        flags = self.on_behalf()['spec-confirmation']
-        spec = Path(flags[1])
-        spec.write_text(spec.read_text().replace('改日期格式', '刪除使用者資料'))
+    def test_words_about_money_or_deletion_are_left_to_the_advisors_marks(self):
+        spec = Path(self.on_behalf()['spec-confirmation'][1])
+        cards = dict(plain=self.confirm_card.replace('背景說明', '頁面列出付款紀錄，可刪除使用者資料'), D110=self.D110)
+        policy = self.root / 'lat/preauth.toml'
+        policy.parent.mkdir()
+        policy.write_text('[advisor]\nmust_ask=["刪除使用者資料"]\n')
+        for category in self.on_behalf():
+            flags = self.on_behalf()[category]
+            spec.write_text(spec.read_text().replace('改日期格式', '刪除使用者資料'))
+            for name, card in cards.items():
+                with self.subTest(category=category, card=name):
+                    calls = self.votes('A')
+                    args = ('ask', '--subject', 'none', '--category', category, *flags)
+                    self.assertIn('advisor-resolved A', self.cli(*args, card=card))
+                    self.assertEqual(len(calls), 3)
+                    self.assertIn('Go through every option', calls[0][1])
+                    for tool in ('codex', 'claude', 'agy'):
+                        for item in ('spend', 'delete-user-data', '刪除使用者資料'):
+                            self.votes(**{**dict(codex='A', claude='A', agy='A'),
+                                          tool: [dict(vote='A', reason='really does', must_ask=item)]})
+                            self.assertIn('DECIDE:', self.cli(*args, card=card))
+        # Another category, subject or an action keeps the shortcut.
+        for flags in (('--subject', 'none', '--category', 'other'), ('--subject', 'publish', '--category', 'requirement')):
+            calls = self.votes('A')
+            self.assertIn('DECIDE:', self.cli('ask', *flags, card=cards['plain']))
+            self.assertEqual(calls, [])
+
+    def test_the_users_other_must_ask_rules_still_match_by_their_words(self):
+        policy = self.root / 'lat/preauth.toml'
+        policy.parent.mkdir()
+        policy.write_text('[advisor]\nmust_ask=["對外公告"]\n')
         calls = self.votes('A')
-        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'spec-confirmation', *flags,
-                                          card=self.confirm_card))
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'requirement',
+                                          card=self.confirm_card.replace('背景說明', '要發對外公告')))
         self.assertEqual(calls, [])
+
+    # D110 of line-bridge, 2026-12-24: a feature ticket whose criteria mention invoices, records and deletion.
+    D110 = ('## 照 #48「收到語音訊息時轉成文字處理」做嗎？\n驗收：擁有者或使用者白名單的人在私訊傳語音，小號會聽懂並回覆\n'
+            '驗收：不在白名單的人和群組，語音不下載也不辨識\n（另有 4 項，見詳細資訊）\n\n- A. 照票做\n- B. 要調整\n\n【詳細資訊】\n'
+            '- 驗收：同意開發票、作廢、折讓的那一句必須打字\n- 驗收：每次辨識都帶 `X-Allow-Data-Collection: false`，音檔不會被語音服務收集\n'
+            '- 驗收：音檔和文字照 `retention_days` 一起刪除；日誌不記內容與完整 ID；看板對話頁看得到轉出的文字\n'
+            '- 驗收：金鑰另放 0600 檔案\n【詳細資訊結束】')
+
+    def test_the_real_d110_card_was_stopped_by_words_alone(self):
+        self.assertTrue(ask.keyword_backstop('ticket-confirmation', self.D110, ['spend', 'delete-user-data']))
 
     def test_overruled_settlement_leaves_the_board(self):
         self.votes('AA')
@@ -821,11 +864,13 @@ class Questions(unittest.TestCase):
 
     def test_issue_ui_removal_and_buyer_labels_allow_advice_without_waiving_vetoes(self):
         calls = self.votes([self.approval] * 5, agy=[self.approval] * 4 + [dict(self.approval, must_ask='delete-user-data')])
+        rules = ['spend', 'delete-user-data']
         ui = '請實作 #283，移除中斷的確認框與只給它用的確認文字。\n驗收條件\n- [ ] 送出紀錄照常記一筆。'
         buyer = '請實作 #34，買家名稱未知時顯示對話 ID。\n驗收條件\n- [ ] 缺少買家訊息時通知。'
         widgets = '請實作 #283，移除舊的彈窗和提示文字。\n驗收條件\n- [ ] 送出紀錄照常記一筆。'
         nickname = '請實作 #34，顯示買家暱稱。\n驗收條件\n- [ ] 缺少買家留言時通知。'
         for number, order in [('283', ui), ('34', buyer), ('283', widgets), ('34', nickname)]:
+            self.assertFalse(ask.keyword_backstop('other', order, rules))
             result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', number, card=order)
             self.assertIn('advisor-resolved A', result)
             self.assertIn(order.split('，')[1].split('。')[0], calls[-1][1])
@@ -833,16 +878,12 @@ class Questions(unittest.TestCase):
                        '買家用電器', '移除確認框與所有對話', '移除確認框的歷史紀錄',
                        '移除使用者的按鈕與資料', '刪除彈窗'):
             with self.subTest(suffix=suffix):
-                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
-                                  card=ui + '\n- [ ] ' + suffix)
-                self.assertIn('DECIDE:', result)
+                self.assertTrue(ask.keyword_backstop('other', ui + '\n- [ ] ' + suffix, rules))
         # No record term elsewhere: the phrase alone must still reach the user.
         for order in ('請實作 #283，移除用戶上傳的圖示。', '請實作 #283，移除帳號註銷的確認框。',
                       '請實作 #34，請替買家暱稱加值。'):
             with self.subTest(order=order):
-                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
-                                  card=order + '\n驗收條件\n- [ ] 畫面照常顯示。')
-                self.assertIn('DECIDE:', result)
+                self.assertTrue(ask.keyword_backstop('other', order + '\n驗收條件\n- [ ] 畫面照常顯示。', rules))
         self.assertEqual(len(calls), 12)
         result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283', card=ui)
         self.assertIn('DECIDE:', result)

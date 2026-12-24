@@ -1132,6 +1132,12 @@ def issue_order(order, ticket):
     return len(parts) == 2 and all(part.strip() for part in parts)
 
 
+def judged(args):
+    """Whether words about money or deletion are left to the advisors: confirming a ticket or a Spec, or a
+    requirement trade-off, that declares no subject and runs no action (#1070)."""
+    return args.category in ON_BEHALF and args.subject[0] == 'none' and not args.action
+
+
 def route(args, card, order, consensus, rules, advisable, cost=False):
     """`advisable` is false for an action question only the user may answer; `cost`: every option's
     new charge is declared and the yes option's is known and within the limits."""
@@ -1142,11 +1148,17 @@ def route(args, card, order, consensus, rules, advisable, cost=False):
     elif args.category == 'spec-confirmation':
         evidence = card + '\n' + consensus
     subject = args.subject[0]
-    from lat_ask_votes import LIMIT_RULE
+    from lat_ask_votes import LIMIT_RULE, MONEY_OR_DELETION
     settleable = ('none', *OPEN, *SETTLEABLE, *(['spend'] if cost else []))
     rules = [rule for rule in rules if rule != LIMIT_RULE and not (cost and rule == 'spend')]
-    if (subject not in settleable or keyword_backstop(args.category, evidence, rules, money=not cost,
-                                                      paid=subject == 'account-quota')
+    if judged(args):  # An advisor's mark decides these; the user's other rules still match by their words.
+        named = [rule for rule in rules if rule not in ('spend', 'delete-user-data')
+                 and not re.search(MONEY_OR_DELETION, rule)]
+        text = unicodedata.normalize('NFKC', evidence).casefold()
+        worded = any(unicodedata.normalize('NFKC', rule).casefold() in text for rule in [*named, 'must-ask'])
+    else:
+        worded = keyword_backstop(args.category, evidence, rules, money=not cost, paid=subject == 'account-quota')
+    if (subject not in settleable or worded
             or mislabelled(args.category, card, args.action, subject)):
         return 'must-ask-user'
     if not advisable or args.category in ('help', 'preauth-ask', 'user-account'):
@@ -1322,11 +1334,15 @@ def submit(args):
         if args.controller_workspace and (lat_preauth.shared_lat_dir(Path(args.controller_workspace)).resolve()
                                           != lat_preauth.shared_lat_dir(workspace).resolve()):
             raise ValueError(f'--controller-workspace is not the workspace of this session ({workspace})')
-        action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid,
-                                                                 args.controller_workspace)
-        card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
+        action_line, shown, cannot_fix, kinds = lat_preauth.open_reasons(
+            args.action, other or workspace, sid, args.controller_workspace)
         advisable = not lat_preauth.advisor_blocker(action_line, other or workspace, sid,
                                                     shared(workspace) / 'decisions', args.controller_workspace)
+        if advisable and 'missing-record' in kinds and not (
+                re.search(r'審查|\breview', card, re.I) and re.search(r'測試|驗收|\btest|\bQA\b', card, re.I)):
+            raise ValueError('The advisors decide this merge without its records, so the card must state what '
+                             'review and which tests were really done (審查、測試), or that none was')
+        card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
@@ -1387,9 +1403,10 @@ def submit(args):
         context['spec'] = spec
     if args.as_requested:
         context['as_requested'] = True
-    if routing != 'must-ask-user':
+    if routing != 'must-ask-user' and advisable:  # No vote could settle an action only the user may approve.
         behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or declared
-        choice, votes, history = consult(context, options, bool(grant), restricted, behalf, cost=charges)
+        choice, votes, history = consult(context, options, bool(grant), restricted, behalf, cost=charges,
+                                         by_item=judged(args))
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
