@@ -99,7 +99,11 @@ def read_decision_action(path):
     merge and push name the branch before the commit; the other actions take no branch,
     so their second word is the commit. Missing words are None; an empty line gives ''.
     """
-    for line in Path(path).read_text(encoding='utf-8').splitlines():
+    return action_words(Path(path).read_text(encoding='utf-8'))
+
+
+def action_words(text):
+    for line in text.splitlines():
         match = re.match(r'^- action:(.*)$', line, re.IGNORECASE)
         if match:
             words = match.group(1).split() + [None, None]
@@ -2359,11 +2363,10 @@ def harmless(text, action):
                or re.fullmatch(rf'(?:就)?(?:直接)?(?:{verbs})(?:到|進)?', clause) for clause in clauses if clause)
 
 
-def remark_problem(remark, offer, path):
+def remark_problem(remark, letter, header):
     """Whether what follows the yes option is more than a note the controller can act on."""
     text = without_no_ask(remark).translate(FULL_WIDTH)
-    header = path.read_text(encoding='utf-8')
-    found = read_decision_action(path)
+    found = action_words(header)
     action, branch, commit = found or ('', None, None)
     # The card's own commit and branch may be named; any other target is another question.
     for sha in re.findall(r'(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])', text):
@@ -2380,7 +2383,7 @@ def remark_problem(remark, offer, path):
         return True
     labels = option_labels(dict(re.findall(r'^- ([\w -]+): (.+)$', header.split('\n## ', 1)[0], re.M)))
     said = bare(text)
-    if any(key != offer['letter'] and bare(label) and bare(label) in said for key, label in labels.items()):
+    if any(key != letter and bare(label) and bare(label) in said for key, label in labels.items()):
         return True
     return bool(REMARK_DOUBT.search(text) or REMARK_LETTER.search(text)) or not harmless(text, action)
 
@@ -2404,7 +2407,7 @@ def recorded(lines, prefix='- 答覆：'):
 
 def one_line(answer):
     """Later lines of an answer are read like a remark after the first."""
-    return '，'.join(line.strip() for line in answer.split('\n') if line.strip())
+    return '，'.join(line.strip() for line in answer.splitlines() if line.strip())
 
 
 def require_yes(path, offer):
@@ -2426,7 +2429,7 @@ def require_yes(path, offer):
         opening = re.match(rf'(?:(?:選\s*)?(?i:{letter})(?![A-Za-z0-9])(?:\s*[.、．:：)）]?\s*{re.escape(label)})?'
                            rf'|{re.escape(label)})', said)
         remark = said[opening.end():].strip().strip('，,。.、；;：:！!～~ ') if opening else ''
-        if not opening or remark and remark_problem(remark, offer, path):
+        if not opening or remark and remark_problem(remark, letter, path.read_text(encoding='utf-8')):
             raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
                           f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
     return '\n'.join(filter(None, (remark, recorded(lines, '- 備註：'))))
@@ -2478,7 +2481,7 @@ def decision_path(top, record, decision):
 def sections(text, heading):
     """Lines of every `## <heading>…` section, in order."""
     found, inside = [], False
-    for line in text.splitlines():
+    for line in text.split('\n'):
         if line.startswith('## '):
             inside = line[3:].lstrip().startswith(heading)
             if inside:
@@ -2489,6 +2492,10 @@ def sections(text, heading):
     return found
 
 
+# Option words that refuse or keep things as they are: never the yes of a card that stores none.
+# Judged from the option's opening, so 「合併，不推送」 stays a yes.
+KEEPS_OR_REFUSES = (r'^(?:還是|先|暫時?|就)?(?:不|別|勿|緩|維持|照舊|保留|取消|拒|否|停|(?i:no\b|not\b|don\'t|keep\b))'
+                    r'|維持(?:現狀|原狀|原樣)|照舊$')
 # The one reading of an answer, for grants, booking, book-spend and the replies the advisors see.
 # Words that put off or refuse, after an option letter or a yes.
 PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同意|暫緩|取消|下個?月|改天|之後再|晚點|別[推併做買上]')
@@ -2669,7 +2676,7 @@ def ask_once_more(text):
 
 def latest_answer(text):
     """(the latest answer of a record, the record's fields)."""
-    answer = one_line(recorded(text.splitlines()))
+    answer = one_line(recorded(text.split('\n')))
     return answer, dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
 
 
@@ -2689,17 +2696,81 @@ def chosen(text, option=None):
     return kind, letter, answer, data
 
 
+def latest_note(text):
+    """The 備註 that came with the latest answer, or ''."""
+    lines = text.split('\n')
+    at = next((at for at in reversed(range(len(lines))) if lines[at].startswith('- 答覆：')), None)
+    if at is None:
+        return ''
+    end = next((end for end in range(at + 1, len(lines)) if lines[end].startswith('## ')), len(lines))
+    return one_line(recorded(lines[at:end], '- 備註：'))
+
+
+def plain_choice_problem(text, letter):
+    """Why the latest answer and its note are more than a plain choice of option `letter`, which
+    spending and standing grants need: a remark there follows the rule of an action question."""
+    answer, data = latest_answer(text)
+    note = latest_note(text)
+    labels = {key: plain_option(label) for key, label in option_labels(data).items()}
+    said = plain_option(answer.strip().removeprefix('其他：').strip().strip('「」'))
+    label = labels.get(letter, '')
+    # The words of the option, also without the explanation in brackets after them.
+    words = '|'.join(map(re.escape, dict.fromkeys(filter(None, (label, re.sub(r'（[^（）]*）$', '', label))))))
+    opening = re.match(rf'(?:(?:我?[選要]\s*)?(?i:{letter})(?![A-Za-z0-9])'
+                       + (rf'(?:\s*[.、．:：)）]?\s*(?:{words}))?|{words})' if words else ')'), said)
+    picked = all(plain_option(part) in {f'{key}. {value}' for key, value in labels.items()}
+                 for part in said.split('；'))
+    rest = ''
+    if opening and not picked:
+        rest = said[opening.end():]
+    elif not opening and (yes := YES_WORDS.match(said)) and not harmless(without_no_ask(said), ''):
+        rest = said[yes.end():]
+        rest = re.sub(rf'^[\s，,、:：]*(?i:{letter})(?![A-Za-z0-9])', '', rest)
+    rest = rest.strip('，,。.、；;：:！!～~ ')
+    if not any(part and remark_problem(part, letter, text) for part in (rest, note)):
+        return None
+    shown = f'「{answer}」' + (f' with the 備註「{note}」' if note else '')
+    return (f'the answer {shown} says more than which option, so nothing is written or booked. '
+            f'{ask_once_more(text)}')
+
+
 def yes_problems(text, option=None):
     """Why the record's latest answer is not a yes, which alone may write a setting."""
     kind, letter, answer, data = chosen(text, option)
     offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
-    if kind == 'yes' or (kind == 'option' and (not offered or letter == offered)):
-        return []
+    if not offered and kind != 'no':
+        return unstored_yes_problems(text, option)
+    if kind == 'yes' or (kind == 'option' and letter == offered):
+        problem = plain_choice_problem(text, offered or letter)
+        return [problem] if problem else []
     if kind == 'ambiguous':
         return [ask_once_more(text)]
     if kind == 'unreadable':
         return [f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant']
     return [f'the answer「{answer}」 is not a yes, so it writes nothing']
+
+
+def unstored_yes_problems(text, option):
+    """yes_problems of a card that stores no yes letter: the controller names it and the user
+    chose that very option."""
+    answer, data = latest_answer(text)
+    kind, letter = read_choice(answer, data)
+    if kind == 'ambiguous':
+        return [ask_once_more(text)]
+    if not option:
+        return ['the card stores no yes option: give --option LETTER, the one that means yes']
+    option = option.upper()
+    label = without_no_ask(option_labels(data).get(option, ''))
+    if not label:
+        return [f'the record lists no words for option {option}; ask again with a card that stores its yes '
+                'option (--confirm-option)']
+    if re.search(KEEPS_OR_REFUSES, label.strip()):
+        return [f'option {option}「{label}」 cannot be named as the yes; ask again with a card that stores its '
+                'yes option (--confirm-option)']
+    if kind != 'option' or letter != option:
+        return [f'the answer「{answer}」 does not choose option {option}, so it writes nothing']
+    problem = plain_choice_problem(text, option)
+    return [problem] if problem else []
 
 
 def named_limit_problems(text, amounts, option=None):
@@ -2987,6 +3058,8 @@ def grant_locked(args, top, session, target, values):
             problems += named_limit_problems(text, values, option)
     if problems:
         raise Refused('; '.join(problems))
+    if note := latest_note(text):
+        print(f'備註：{note}')
     amounts = {key: values[key] for key in SPEND_KEYS if key in values}
     values['source'] = args.source
     table = ('spend',) if amounts else ('actions', args.action)
@@ -3025,6 +3098,8 @@ def cmd_spend(args):
     if problems:
         raise Refused('; '.join(problems))
     booked = lat_spend.book_user(path, force=True, option=args.option)
+    if note := latest_note(path.read_text(encoding='utf-8')):
+        print(f'備註：{note}')
     print(f'booked {args.source}' if booked else f'{args.source} is not a spend question or is already booked')
     return 0
 

@@ -528,7 +528,7 @@ class WriteCase(PreauthCase):
         self.decisions = self.repo / '.lat' / 'decisions'
 
     def decision(self, identifier, grants=(), *, status='answered', answer=True):
-        text = f'# Q\n- version: r1\n- status: {status}\n- session: {SESSION}\n'
+        text = f'# Q\n- version: r1\n- status: {status}\n- session: {SESSION}\n- confirm-option: A 可以\n'
         text += '\n## 問題與選項\n'
         text += '- grant: global push allow=true branches=dev\n'  # outside the approved scope
         if answer:

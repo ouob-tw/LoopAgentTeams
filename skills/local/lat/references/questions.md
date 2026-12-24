@@ -66,6 +66,8 @@ The user raises limits on the board's pre-authorization page. Only a yes writes 
 
 A charge the user approves is booked when the answer is recorded and starts with the letter of an option that spends; an unknown amount is listed beside the month total. An answer choosing another option books it too: the earlier booking keeps counting until you release it. When the tool cannot read the answer (`preauth grant` or `L preauth book-spend --source D1` says so), add `--option LETTER`, the one the user meant; never for a no. An answer naming two options, or an option together with refusing words, cannot be settled that way: the tool prints the `ask` command that puts the question to the user once more. When the user overrules a settlement, or moves to another option, and the earlier charge has not happened, run `L preauth release-spend --source D1 --reason '<why>'`; never release a charge that was made.
 
+Booking a charge and writing a standing grant or a limit need a plain choice: a remark after the option, or a 備註, that is more than agreement or a small chore books and writes nothing, so ask again. A card that stores no yes option (`--confirm-option`) also needs `grant --option LETTER`, the very option the user chose, and an option that refuses or keeps things as they are cannot be it.
+
 An action question also shows the advisors every reply the user gave in the last 7 days to questions without an action; a refusal of the same matter sends it to the user.
 
 ## Answers and settlements

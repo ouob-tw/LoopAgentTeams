@@ -272,6 +272,8 @@ def book_user(record, *, force=False, option=None, moment=None):
         found = entries()
         if any(entry.get('option') == letter for entry in held(found, project, key)):
             return False
+        if problem := preauth.plain_choice_problem(text, letter):
+            raise ValueError(problem)
         add(moment, amount, project, data.get('question', key), 'user', key, letter)
     return True
 
