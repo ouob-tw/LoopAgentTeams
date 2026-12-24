@@ -6,12 +6,20 @@
 //   bun run build:test && bun run demo --css ./proposed.css [--port 7110] [--host 0.0.0.0]
 //
 // Keeps running until Ctrl-C or SIGTERM, then deletes the temporary folder.
+//
+// dev-site.sh also starts it, inside a sandbox, with `--dev-site <commit> --login-hosts <host,…>` (#1042):
+// the site is then reached by its own login link only, and the 資源 tab reads a made-up host.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { renderUnicodeCompact } from 'uqr';
 import { otpauthUrl } from '../src/lib/server/totp.ts';
 import { DAY, PASSWORD, question, startFixture, TOTP_SECRET } from '../tests/harness.ts';
 import { FAKE_CPA_KEY, startFakeCpa, usageBody } from '../tests/fake-cpa.ts';
+import { withOwner } from '../tests/with-owner.ts';
 
 const ROOT = join(import.meta.dir, '..');
 
@@ -26,6 +34,9 @@ export interface DemoArgs {
 	css: string | null;
 	port: number;
 	host: string;
+	/** The commit a `dev` test site shows, and the host names its address is printed with. */
+	devSite?: string;
+	loginHosts?: string[];
 }
 
 /** Reads `--css <file>`, `--port <n>` (0 lets the system pick) and `--host <address>`; throws a message fit to print. */
@@ -34,10 +45,12 @@ export function parseDemoArgs(argv: string[], cwd = process.cwd()): DemoArgs {
 	for (let i = 0; i < argv.length; i += 2) {
 		const flag = argv[i];
 		const value = argv[i + 1];
-		if (flag !== '--css' && flag !== '--port' && flag !== '--host') throw new Error(`unknown argument: ${flag}`);
+		if (flag !== '--css' && flag !== '--port' && flag !== '--host' && flag !== '--dev-site' && flag !== '--login-hosts') throw new Error(`unknown argument: ${flag}`);
 		if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value`);
 		if (flag === '--css') args.css = resolve(cwd, value);
 		else if (flag === '--host') args.host = value;
+		else if (flag === '--dev-site') args.devSite = value;
+		else if (flag === '--login-hosts') args.loginHosts = value.split(',').filter(Boolean);
 		else {
 			if (!/^\d+$/.test(value) || Number(value) > 65535) throw new Error(`--port must be 0-65535, got ${value}`);
 			args.port = Number(value);
@@ -68,11 +81,37 @@ async function main() {
 		{ authIndex: 'e', email: 'unreadable@example.com', plan: 'plus', usage: { status: 500, body: {} } }
 	]);
 
+	// A test site's 資源 tab must not list the host's real processes and disks.
+	const proc = args.devSite ? mkdtempSync(join(tmpdir(), 'lat-board-demo-proc-')) : null;
+	if (proc) {
+		writeFileSync(join(proc, 'stat'), 'cpu  100 0 0 900 0 0 0 0\ncpu0 100 0 0 900 0 0 0 0\n');
+		writeFileSync(join(proc, 'loadavg'), '0.10 0.10 0.10 1/1 1\n');
+		writeFileSync(join(proc, 'meminfo'), 'MemTotal: 8388608 kB\nMemAvailable: 6291456 kB\n');
+		mkdirSync(join(proc, 'self'));
+		writeFileSync(join(proc, 'self/mounts'), '');
+		writeFileSync(join(proc, 'statfs.json'), '{}');
+	}
+
+	const loginKey = randomBytes(32).toString('base64url');
+
 	// Made-up data only, opened from other machines: any address may connect, unlike the real board.
 	const fixture = await startFixture({
 		port: args.port,
 		cpa: { url: cpa.url, key: FAKE_CPA_KEY },
-		env: { HOST: args.host, LAT_BOARD_QUOTA_SECONDS: '30', LAT_BOARD_COOKIE_NAME: DEMO_COOKIE, LAT_BOARD_ALLOWED_SOURCES: '0.0.0.0/0, ::/0' }
+		// A test site is reached from the user's devices: the password the demo and the tests share
+		// (this repository is public) must not open it.
+		...(args.devSite ? { password: randomUUID() } : {}),
+		env: {
+			HOST: args.host, LAT_BOARD_QUOTA_SECONDS: '30', LAT_BOARD_COOKIE_NAME: DEMO_COOKIE, LAT_BOARD_ALLOWED_SOURCES: '0.0.0.0/0, ::/0',
+			...(proc
+				? {
+						LAT_BOARD_PROC_ROOT: proc,
+						LAT_BOARD_STATFS_FILE: join(proc, 'statfs.json'),
+						LAT_BOARD_DEV_SITE_KEY: loginKey,
+						NODE_OPTIONS: `--import=${pathToFileURL(join(ROOT, 'scripts/dev-site-login.mjs'))}`
+					}
+				: {})
+		}
 	});
 	const dir = fixture.dir;
 	let asking: ReturnType<typeof Bun.spawn> | undefined;
@@ -83,6 +122,7 @@ async function main() {
 		asking?.kill();
 		await fixture.cleanup();
 		await cpa.close();
+		if (proc) rmSync(proc, { recursive: true, force: true });
 		process.exit(0);
 	};
 	process.on('SIGTERM', stop);
@@ -188,7 +228,9 @@ async function main() {
 		await fixture.refresh(cookie);
 
 		// A board ask from s-ask, waiting a day: the real hook, in the background.
-		asking = Bun.spawn(['uv', 'run', '--no-project', 'python', join(ROOT, 'hooks/board-ask.py'), 'hook'], {
+		// It waits a day for an answer: it must not outlive a killed demo. TERM, which uv passes on.
+		const [command, commandArgs] = withOwner(['uv', 'run', '--no-project', 'python', join(ROOT, 'hooks/board-ask.py'), 'hook'], 'TERM');
+		asking = Bun.spawn([command, ...commandArgs], {
 			stdin: new TextEncoder().encode(JSON.stringify({ session_id: 's-ask', cwd: '/home/someone/projects/board', hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_1', tool_input: { questions: [
 				{ question: '輸入框要不要也改成膠囊形？', header: '輸入框', multiSelect: false, options: [{ label: '維持小圓角', description: '多行文字不會被切到。' }, { label: '改成膠囊形', description: '單行時比較一致，但多行時兩端會很圓。' }] },
 				{ question: '哪些畫面要先改？', header: '範圍', multiSelect: true, options: [{ label: '總覽', description: '' }, { label: '設定', description: '' }, { label: '額度', description: '' }] }
@@ -221,6 +263,22 @@ async function main() {
 	}
 
 	const port = new URL(fixture.url).port;
+	if (args.devSite) {
+		const hosts = args.loginHosts?.length ? args.loginHosts : ['127.0.0.1'];
+		console.log(`DEV SITE READY  ${args.devSite.slice(0, 8)}（測試資料與假的 Agent）`);
+		console.log(`看板網址：${hosts.map((host) => `http://${host}:${port}/`).join('  ')}`);
+		console.log(`登入連結（本次開站可重複使用，手機和電腦都能用；關站即失效）：http://${hosts[0]}:${port}/dev-login?k=${loginKey}`);
+		console.log('關閉：Ctrl-C 或 bash board/scripts/dev-site.sh stop');
+		// A site whose server died would keep its port and look open: close it instead.
+		let unanswered = 0;
+		setInterval(async () => {
+			unanswered = await fetch(`${fixture.url}/login`, { signal: AbortSignal.timeout(5_000) }).then(() => 0, () => unanswered + 1);
+			if (unanswered < 3 || stopping) return;
+			console.error('dev-site: the board server no longer answers; closing the site');
+			await stop();
+		}, 1_000);
+		return;
+	}
 	// A fixed test secret: an authenticator app that added it once logs in to every demo.
 	const totp = otpauthUrl(TOTP_SECRET, 'demo');
 	console.log(renderUnicodeCompact(totp, { border: 2 }));
