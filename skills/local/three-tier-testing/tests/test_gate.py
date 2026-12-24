@@ -2247,6 +2247,11 @@ else:
         pid = self.tmp / 'suite.pid'
         proc = self.start('run', '--', f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60')
         self.wait_until(pid.exists, message='the suite to start on s3')
+        # The gate follows the run once its start was confirmed. Killed before that, its guard
+        # looks for a late start for a minute more.
+        self.wait_until(lambda: any('/tail' in c or 'tail -c' in c for c in
+                                    processes_with_tmpdir(self.tmp).values()),
+                        message='the gate to follow the run')
         self.assertEqual([h['host'] for h in self.status()['remote']], ['s3'])
         return proc, int(pid.read_text())
 
