@@ -98,6 +98,14 @@ export class PreauthEditor {
 		void this.save();
 	}
 
+	/** Close the standing yes of an action at one branch or target. */
+	closeAlways(action: string, place: string) {
+		const edited = this.form?.actions[action];
+		if (!edited || edited.close.includes(place)) return;
+		edited.close = [...edited.close, place];
+		void this.save();
+	}
+
 	/** Save what differs from the file. Saves run one at a time, each naming the hash the one before
 	 *  it left, so quick changes do not refuse one another. A refusal puts back what it sent; a change
 	 *  made meanwhile still gets its own try, and a later success does not hide the refusal. */

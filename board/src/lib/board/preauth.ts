@@ -31,13 +31,36 @@ export type AllowChoice = (typeof ALLOW_CHOICES)[number]['value'];
 
 export type PreauthScope = 'global' | 'project';
 
+/** One 「以後都自動同意」 of the user (#1071), as the project file keeps it; closed ones stay for the count. */
+export interface PreauthAlways {
+	branch?: string;
+	target?: string;
+	kinds: string[];
+	/** The question the user answered. */
+	source: string;
+	at: string;
+	/** Written over a project setting that said to ask. */
+	over_project?: boolean;
+	closed_at?: string;
+}
+
+/** What it lets through, as the card said it (`KINDS` in lat_preauth_always.py). */
+export const ALWAYS_KINDS: Record<string, string> = {
+	unset: '沒有預先授權設定',
+	'allow-false': '設定寫明要問',
+	'branch-list': '分支不在允許清單',
+	'missing-record': '審查或驗收紀錄不齊',
+	'no-ticket': '提交沒有本專案的票號',
+	rollback: '退回較早的正式版'
+};
+
 /** One settings file as `board preauth-read` prints it; no settings when `problems` has any. */
 export interface PreauthLayer {
 	path: string;
 	exists: boolean;
 	sha256: string;
 	problems: string[];
-	actions: Record<string, { allow?: boolean; branches?: string[]; target?: string }>;
+	actions: Record<string, { allow?: boolean; branches?: string[]; target?: string; always?: PreauthAlways[] }>;
 	advisor: { may_settle?: string[]; must_ask?: string[] };
 	/** The limits in effect from this file; absent from an older helper, an unset one left out. */
 	spend?: Partial<Record<SpendKey, number>>;
@@ -63,7 +86,8 @@ export interface PreauthSettings {
 }
 
 export interface PreauthForm {
-	actions: Record<string, { allow: AllowChoice; branches: string[] }>;
+	/** `close`: the branches or targets whose standing yes is being closed. */
+	actions: Record<string, { allow: AllowChoice; branches: string[]; close: string[] }>;
 	target: string;
 	may_settle: string[];
 	must_ask: string[];
@@ -73,7 +97,7 @@ export interface PreauthForm {
 
 /** What a save sends: only changed keys, where null deletes the key. */
 export interface PreauthChanges {
-	actions?: Record<string, { allow?: boolean | null; branches?: string[] | null; target?: string | null }>;
+	actions?: Record<string, { allow?: boolean | null; branches?: string[] | null; target?: string | null; close?: string[] }>;
 	advisor?: { may_settle?: string[] | null; must_ask?: string[] | null };
 	/** A string is what was typed and is no amount: the helper refuses it and says so. */
 	spend?: Partial<Record<SpendKey, number | string | null>>;
@@ -83,7 +107,7 @@ export function formFrom(layer: PreauthLayer): PreauthForm {
 	const choice = (allow: boolean | undefined): AllowChoice => (allow === undefined ? 'inherit' : allow ? 'allow' : 'ask');
 	return {
 		actions: Object.fromEntries(
-			PREAUTH_ACTIONS.map(({ name }) => [name, { allow: choice(layer.actions[name]?.allow), branches: [...(layer.actions[name]?.branches ?? [])] }])
+			PREAUTH_ACTIONS.map(({ name }) => [name, { allow: choice(layer.actions[name]?.allow), branches: [...(layer.actions[name]?.branches ?? [])], close: [] }])
 		),
 		target: layer.actions['deploy-test']?.target ?? '',
 		may_settle: [...(layer.advisor.may_settle ?? [])],
@@ -112,6 +136,7 @@ export function changesFrom(layer: PreauthLayer, form: PreauthForm, scope: Preau
 		const list = branches ? changedList(saved.branches, edited.branches) : undefined;
 		if (list !== undefined) action.branches = list;
 		if (scope === 'project' && target && form.target.trim() !== (saved.target ?? '').trim()) action.target = form.target.trim() || null;
+		if (scope === 'project' && edited.close.length) action.close = [...edited.close];
 		if (Object.keys(action).length) (changes.actions ??= {})[name] = action;
 	}
 	if (scope === 'global') {
@@ -150,6 +175,8 @@ export function outcomeOf(name: string, values: Record<string, PreauthOrigin> = 
 	const asks = (note: string, fromGlobal = false): PreauthOutcome => ({ asks: true, text: '會問你', note, fromGlobal });
 	if (broken) return asks('設定檔有錯');
 	const { allow } = values;
+	const whole = standingOf(name, values).find((entry) => entry.branch === undefined && entry.inEffect);
+	if (whole && allow?.value !== true) return { asks: false, text: '不問直接做', note: '自動同意', fromGlobal: false };
 	if (!allow) return asks('沒有設定');
 	const fromGlobal = allow.layer === 'global';
 	if (allow.value !== true) return asks(fromLayer(allow), fromGlobal);
@@ -159,6 +186,20 @@ export function outcomeOf(name: string, values: Record<string, PreauthOrigin> = 
 	return { asks: false, text: '不問直接做', note: `${fromLayer(allow)}${values.hours ? '，時段外會問你' : ''}`, fromGlobal };
 }
 
+/** The open standing yeses of one action, and whether each counts now: for the target set today, and
+ *  not under a project setting that says to ask (unless it was written over that). */
+export function standingOf(name: string, values: Record<string, PreauthOrigin> = {}): (PreauthAlways & { place: string; inEffect: boolean })[] {
+	const { allow, always, target } = values;
+	const asks = allow?.value === false && allow.layer === 'project';
+	return ((always?.value ?? []) as PreauthAlways[])
+		.filter((entry) => !entry.closed_at)
+		.map((entry) => ({
+			...entry,
+			place: entry.branch ?? entry.target ?? '',
+			inEffect: (!asks || !!entry.over_project) && (entry.branch !== undefined || entry.target === ((target?.value as string | undefined) ?? ''))
+		}));
+}
+
 /** The form after a refused save: back to the file, except what was edited after that save was sent. */
 export function revertedForm(saved: PreauthForm, sent: PreauthForm, now: PreauthForm): PreauthForm {
 	const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -166,6 +207,7 @@ export function revertedForm(saved: PreauthForm, sent: PreauthForm, now: Preauth
 	for (const { name } of PREAUTH_ACTIONS) {
 		if (!same(sent.actions[name].allow, now.actions[name].allow)) form.actions[name].allow = now.actions[name].allow;
 		if (!same(sent.actions[name].branches, now.actions[name].branches)) form.actions[name].branches = now.actions[name].branches;
+		if (!same(sent.actions[name].close, now.actions[name].close)) form.actions[name].close = now.actions[name].close;
 	}
 	if (sent.target !== now.target) form.target = now.target;
 	for (const { key } of SPEND_FIELDS) if (sent.spend[key] !== now.spend[key]) form.spend[key] = now.spend[key];

@@ -5,7 +5,7 @@
 	// file decides opens the dialog there. Each change is saved as it is made.
 	import { untrack } from 'svelte';
 	import { PreauthEditor, globalFile } from '#lib/board/preauth-editor.svelte.ts';
-	import { PREAUTH_ACTIONS, outcomeOf, valueOf, type PreauthOrigin } from '#lib/board/preauth.ts';
+	import { ALWAYS_KINDS, PREAUTH_ACTIONS, outcomeOf, standingOf, valueOf, type PreauthOrigin } from '#lib/board/preauth.ts';
 	import { openSettings } from '#lib/board/settings-link.ts';
 	import PreauthAllow from './PreauthAllow.svelte';
 	import TestDenied from './TestDenied.svelte';
@@ -112,6 +112,20 @@
 							<td class="result" data-label="結果">{#if !broken}{@render result(value.text, value.note, value.fromGlobal, action.name)}{/if}</td>
 						</tr>
 					{/if}
+					{#each broken ? [] : standingOf(action.name, values) as entry (entry.place)}
+						<tr class="sub always">
+							<td class="action">自動同意</td>
+							<td data-label="專案">
+								<div class="entry">
+									<span><b>{entry.place || action.label}</b> <small>來自 {entry.source}</small></span>
+									<button aria-label={`關閉自動同意：${action.label} ${entry.place}`.trim()} disabled={form?.actions[action.name].close.includes(entry.place)} onclick={() => editor.closeAlways(action.name, entry.place)}>關閉</button>
+								</div>
+							</td>
+							<td class="result" data-label="結果">
+								{@render result(entry.inEffect ? '不問直接做' : '會問你', entry.inEffect ? `自動放過：${entry.kinds.map((kind) => ALWAYS_KINDS[kind] ?? kind).join('、')}` : '目前未生效', false, action.name, entry.inEffect ? 'goes' : 'asks')}
+							</td>
+						</tr>
+					{/each}
 					<!-- A time window is not edited here, but the result depends on it. -->
 					{#if values.hours}{@render valueRow('時段', action.name, values.hours)}{/if}
 					{#if values.timezone}{@render valueRow('時區', action.name, values.timezone)}{/if}
@@ -246,6 +260,28 @@
 	.target input {
 		width: 100%;
 		padding: 0.3rem 0.5rem;
+	}
+	.entry {
+		display: flex;
+		gap: 0.5rem;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.entry span {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+	.entry b {
+		font-weight: 400;
+	}
+	.entry small {
+		display: inline;
+		white-space: nowrap;
+	}
+	.entry button {
+		flex: none;
+		padding: 0.2rem 0.6rem;
+		font-size: max(0.85rem, var(--min-font, 0px));
 	}
 	.to-global {
 		padding: 0;

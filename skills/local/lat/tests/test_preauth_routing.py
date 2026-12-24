@@ -680,7 +680,7 @@ class TicketlessCommits(WriteCase):
                 verdict = self.check('push', '--branch', branch, '--commit', 'HEAD')
                 self.assertEqual(verdict['verdict'], 'ask', verdict)
                 reason = next(i for i, text in enumerate(verdict['reasons']) if '(no ticket)' in text)
-                self.assertEqual((verdict['reason_kinds'][reason], verdict['reason_fixes'][reason]), ('condition', None))
+                self.assertEqual((verdict['reason_kinds'][reason], verdict['reason_fixes'][reason]), ('no-ticket', None))
                 (self.repo / '.suite-gate.json').unlink(missing_ok=True)
 
     def test_a_held_commit_still_stops_an_allowed_push(self):
@@ -968,7 +968,7 @@ class AdvisorSettlement(Routing):
         head = self.ready_merge(reviewer=None)
         self.assertIn('advisor-resolved', self.merge_vote(head))
         self.ready_merge(reviewer=None, mutate=self.failing)
-        self.assertIn('cannot approve this', self.merge_do(head, fail=True))
+        self.assertIn('ended with FAIL', self.merge_do(head, fail=True))
         self.assertFalse((self.repo / 'ran').exists())
 
     def test_votes_never_cover_a_release_branch_or_allow_false(self):
