@@ -309,8 +309,9 @@ class CodexStandIn(unittest.TestCase):
 
         agy = ('agy', 'gemini-4-hydrogen-medium', '')
         self.assertEqual(consult(), ([agy, ('claude', 'claude-fable-5-2', 'medium'), ('claude', 'claude-opus-5-6', 'high')], ''))
-        settings.write_text('[models]\nfable = "claude-fable-9"\n[routes]\nadvisor-claude = ["sonnet low"]\n')
-        new = [agy, ('claude', 'claude-fable-9', 'medium'), ('claude', 'claude-sonnet-5-6', 'low')]
+        settings.write_text('[models]\nfable = "claude-fable-9"\n[routes]\nadvisor-claude = ["sonnet low"]\n'
+                            '[uses]\nagy-advisor = "gemini-9-high"\n')
+        new = [('agy', 'gemini-9-high', ''), ('claude', 'claude-fable-9', 'medium'), ('claude', 'claude-sonnet-5-6', 'low')]
         self.assertEqual(consult(), (new, ''))
         settings.write_text('[routes]\nadvisor-claude = ["fable low"]\n')  # the stand-in would be the same model
         asked, said = consult()

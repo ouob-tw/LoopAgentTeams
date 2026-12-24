@@ -502,6 +502,10 @@ REASONS = [
 ]
 
 
+# Codex keeps trying a provider it cannot reach until the time is up, saying so each time.
+RECONNECTING = re.compile(r'Reconnecting[^\n]{0,200}(?:Connection failed|error sending request)', re.I)
+
+
 def judge(client, model, error, output=''):
     """Refused for a failed call. `error` is what the provider answered: only a clear statement there means
     the model does not exist. `output` is what else the client printed, for the reason when there is none."""
@@ -557,6 +561,11 @@ def call(command, text='', seconds=None):
                                        start_new_session=True)
         try:
             process.wait(seconds)
+        except subprocess.TimeoutExpired as error:
+            end(process)
+            out.seek(0)
+            error.output = out.read().decode(errors='replace')
+            raise
         finally:
             end(process)
         out.seek(0)
@@ -594,6 +603,8 @@ def replied(client, out):
     for line in out.splitlines():
         try:
             event = json.loads(line)
+            if isinstance(event, list):  # Claude Code with `verbose` on: every message, the result last
+                event = event[-1]
             if client == 'claude' and event['is_error'] is False:
                 answer = event['result']
             elif client == 'claude':
@@ -625,7 +636,7 @@ def app_server(model):
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=err, text=True, cwd=folder, start_new_session=True)
-        late = threading.Event()
+        late, said = threading.Event(), []
         timer = threading.Timer(TRIAL_SECONDS, lambda: (late.set(), end(process)))
         timer.start()
 
@@ -636,6 +647,8 @@ def app_server(model):
         def until(wanted):
             for line in process.stdout:
                 message = json.loads(line)
+                if message.get('method') == 'error':
+                    said.append(line)
                 if wanted(message):
                     return message
                 if 'method' in message and 'id' in message:
@@ -663,7 +676,7 @@ def app_server(model):
                 raise judge('codex', model, json.dumps(turn.get('error'), ensure_ascii=False))
         except (EOFError, OSError, ValueError, KeyError, TypeError):
             if late.is_set():
-                raise subprocess.TimeoutExpired('codex', TRIAL_SECONDS) from None
+                raise subprocess.TimeoutExpired('codex', TRIAL_SECONDS, ''.join(said)) from None
             err.seek(0)
             raise judge('codex', model, '', err.read().decode(errors='replace')) from None
         finally:
@@ -721,14 +734,13 @@ def trial(client, model, effort, use=None):
         elif client == 'codex':
             answered(client, model, ['codex', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
                                      '-c', f'model_reasoning_effort="{effort}"', '--model', model, '-'], PROMPT)
-        elif use == 'claude-fallback':
-            answered(client, model, ['claude', '-p', '--model', model, '--safe-mode', '--tools', '',
-                                     '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
-                                     '--output-format', 'json', '--system-prompt', PROMPT], 'ok')
-        else:
-            answered(client, model, ['claude', '-p', '--no-session-persistence', '--tools', '',
-                                     '--model', model, '--effort', effort, '--output-format', 'json'], PROMPT)
-    except subprocess.TimeoutExpired:
+        else:  # one sentence, without the user's instructions, skills, hooks and MCP servers
+            answered(client, model, ['claude', '-p', '--model', model, *([] if use == 'claude-fallback' else ['--effort', effort]),
+                                     '--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
+                                     '--no-session-persistence', '--output-format', 'json', '--system-prompt', PROMPT], 'ok')
+    except subprocess.TimeoutExpired as error:
+        if client == 'codex' and RECONNECTING.search(error.output or ''):
+            raise unconfirmed(client, model, 'connection', '連線', f'連不上供應商，等了 {TRIAL_SECONDS} 秒') from None
         raise unconfirmed(client, model, 'timeout', f'逾時，等了 {TRIAL_SECONDS} 秒') from None
     except OSError as error:
         raise unconfirmed(client, model, 'missing', f'啟動不了 {client}', str(error)) from None

@@ -35,18 +35,34 @@ MONEY_OR_DELETION = '花錢|花費|費用|付款|訂閱|帳號|額度|刪'
 HELD = ('spend', 'delete-user-data', *COST_HELD, REFUSED)
 
 
+def tell(notices):
+    """Repeat what is wrong with the host's model settings, once."""
+    for line in notices:
+        if line not in TOLD:
+            TOLD.add(line)
+            print(line, file=sys.stderr)
+
+
+def agy_model():
+    """The host's agy advisor model (hcom-spawn's model_config.py)."""
+    script = Path(__file__).resolve().parents[2] / 'hcom-spawn/scripts/model_config.py'
+    spec = importlib.util.spec_from_file_location('model_config', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    loaded = module.load()
+    tell(loaded.notices)
+    return loaded.table['uses']['agy-advisor']['model']
+
+
 def plan(tool, unattended):
     if tool == 'agy':
-        return 'gemini-4-hydrogen-medium', ''
+        return agy_model(), ''
     skills = Path(__file__).resolve().parents[2]
     script = skills / 'hcom-spawn/scripts/spawn.py'
     route = 'advisor-' + tool + ('-unattended' if unattended and tool == 'claude' else '')
     result = subprocess.run([sys.executable, script, 'plan', route], capture_output=True,
                             text=True, check=True, timeout=10)
-    for line in (result.stderr or '').splitlines():  # what is wrong with the host's model settings
-        if line not in TOLD:
-            TOLD.add(line)
-            print(line, file=sys.stderr)
+    tell((result.stderr or '').splitlines())
     model, effort = json.loads(result.stdout)[0]
     if not model.startswith('gpt-' if tool == 'codex' else 'claude-'):
         raise ValueError('Unexpected advisor family')

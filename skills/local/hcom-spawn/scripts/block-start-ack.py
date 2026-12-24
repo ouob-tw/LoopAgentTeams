@@ -21,7 +21,6 @@ shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
 
 BYPASS = 'ACK_GUARD=off'
-DECISION_MODEL = 'liquid/d1.3-20261210'
 DECISION_TIMEOUT = 2
 DECISION_THRESHOLD = 0.8
 DECISION_QUESTION = {
@@ -115,6 +114,14 @@ class NoDecisionRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def decision_model():
+    """The model the host's settings give this use (model_config.py)."""
+    spec = importlib.util.spec_from_file_location('model_config', Path(__file__).with_name('model_config.py'))
+    config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config)
+    return config.load().table['uses']['decision-model']['model']
+
+
 def decision_key():
     config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     path = config / 'lat/openrouter.env'
@@ -159,10 +166,10 @@ def request_decision(request, result):
         result.put((None, None, 'invalid_response'))
 
 
-def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
+def log_decision(model, probability=None, cost=None, latency_ms=None, fallback=None):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     path = state / 'lat/noreply-decisions.jsonl'
-    row = dict(model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
+    row = dict(model=model, probability=probability, cost=cost, latency_ms=latency_ms)
     if fallback:
         row['fallback'] = fallback
     try:
@@ -174,18 +181,19 @@ def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
 
 
 def decision_probability(message):
+    model = decision_model()
     try:
         key = decision_key()
     except FileNotFoundError:
-        log_decision(fallback='missing_key')
+        log_decision(model, fallback='missing_key')
         return None
     except (OSError, ValueError):
-        log_decision(fallback='invalid_key')
+        log_decision(model, fallback='invalid_key')
         return None
     state = message.strip().replace(key, '[MASKED]')
     for pattern, replacement in DECISION_MASKS:
         state = pattern.sub(replacement, state)
-    data = dict(model=DECISION_MODEL, state=state[:4000], questions={'q': DECISION_QUESTION},
+    data = dict(model=model, state=state[:4000], questions={'q': DECISION_QUESTION},
                 provider={'data_collection': 'deny'})
     request = urllib.request.Request('https://openrouter.ai/api/v1/decisions',
                                      data=json.dumps(data).encode(),
@@ -200,7 +208,7 @@ def decision_probability(message):
         probability, cost, fallback = result.get(timeout=remaining)
     except Empty:
         probability, cost, fallback = None, None, 'timeout'
-    log_decision(probability, cost, round((time.monotonic() - started) * 1000), fallback)
+    log_decision(model, probability, cost, round((time.monotonic() - started) * 1000), fallback)
     return probability
 
 

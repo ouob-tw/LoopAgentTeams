@@ -48,6 +48,11 @@ if env.get('FAKE_EDIT'):
 say, code = env.get('FAKE_SAY', 'ok'), int(env.get('FAKE_CODE', '0'))
 if say == 'hang':
     time.sleep(60)
+# codex-cli 0.164.0 against a provider that refuses connections (recorded on 2026-12-25): it never gives up.
+RECONNECT = 'Reconnecting... waiting for network (Connection failed: error sending request)'
+if say == 'unreachable' and args != ['app-server']:
+    print(json.dumps(dict(type='turn.started')), json.dumps(dict(type='error', message=RECONNECT)), sep='\n', flush=True)
+    time.sleep(60)
 if args == ['app-server']:
     for line in sys.stdin:
         got = json.loads(line)
@@ -58,6 +63,11 @@ if args == ['app-server']:
             assert got['params']['config'] == {'mcp_servers.x.enabled': False}
         if got['method'] == 'turn/start':
             assert got['params']['threadId'] == 't'
+            if say == 'unreachable':
+                print(json.dumps(dict(method='error', params=dict(willRetry=True, error=dict(
+                    message='Reconnecting... waiting for network', codexErrorInfo=dict(responseStreamDisconnected=dict(httpStatusCode=None)),
+                    additionalDetails='Connection failed: error sending request')))), flush=True)
+                time.sleep(60)
             turn = dict(status='failed', error=dict(message=say)) if code else dict(status='completed', error=None)
             print(json.dumps(dict(method='turn/completed', params=dict(turn=turn))))
         sys.stdout.flush()
@@ -68,11 +78,9 @@ known = {
     'codex': lambda: args == ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-c',
                               value('-c'), '--model', value('--model'), '-'],
     'claude': lambda: args == (
-        ['-p', '--model', value('--model'), '--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
-         '--no-session-persistence', '--output-format', 'json', '--system-prompt', value('--system-prompt')]
-        if '--safe-mode' in args else
-        ['-p', '--no-session-persistence', '--tools', '', '--model', value('--model'), '--effort', value('--effort'),
-         *(['--output-format', 'json'] if json_out else [])]),
+        ['-p', '--model', value('--model'), *(['--effort', value('--effort')] if '--effort' in args else []),
+         '--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
+         '--no-session-persistence', '--output-format', 'json', '--system-prompt', value('--system-prompt')]),
     'agy': lambda: args == ['--model', value('--model'), '-p', value('-p')]}
 if not known[tool]() or tool != 'agy' and not sys.stdin.read():
     sys.exit(64)
@@ -90,7 +98,8 @@ if tool == 'codex':
         print(say, file=sys.stderr if code else sys.stdout)
 elif tool == 'claude':
     print(f'[claude-code:unrecognized_model] {{"model":"{value("--model")}","query_source":"sdk"}}', file=sys.stderr)
-    print(json.dumps(dict(is_error=bool(code), api_error_status=None, result=say)) if json_out else say)
+    result = dict(type='result', is_error=bool(code), api_error_status=None, result=say)
+    print(json.dumps([dict(type='system'), dict(type='assistant'), result] if env.get('FAKE_VERBOSE') else result))
 else:
     print(env.get('FAKE_NOTE', ''), file=sys.stderr)
     print(say)
@@ -366,6 +375,19 @@ class Existence(Settings):
                 self.assertEqual(self.refused('set', item, model, FAKE_SAY='hang')['reason'], 'timeout')
         (self.home / 'bin/codex').unlink()
         self.assertEqual(self.refused('set', 'models.sol', 'gpt-9-new')['reason'], 'missing')
+
+    def test_a_codex_provider_out_of_reach_is_a_connection_problem(self):
+        with patch.object(config, 'TRIAL_SECONDS', 1):
+            for item in ('models.sol', 'uses.translate'):
+                error = self.refused('set', item, 'gpt-9-new', FAKE_SAY='unreachable')
+                self.assertEqual((error['code'], error['reason']), ('unconfirmed', 'connection'))
+                self.assertIn('連線', error['message'])
+
+    def test_claude_code_set_to_verbose_is_understood(self):
+        verbose = dict(FAKE_VERBOSE='1')
+        self.assertEqual(self.run_cli('try', 'models.opus', 'claude-opus-9', **verbose)['checked'], 'trial')
+        error = self.refused('try', 'models.opus', 'claude-nope-9', FAKE_CODE='1', FAKE_SAY='claude-nope-9 may not exist', **verbose)
+        self.assertEqual(error['code'], 'not_found')
 
     def test_the_decision_model_is_asked_over_http(self):
         answer = {}
