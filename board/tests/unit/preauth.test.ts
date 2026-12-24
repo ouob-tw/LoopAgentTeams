@@ -1,6 +1,6 @@
 // What the settings form sends: only the keys it changes, with null deleting a key.
 import { expect, test } from 'bun:test';
-import { changesFrom, formFrom, outcomeOf, revertedForm, valueOf, type PreauthLayer } from '../../src/lib/board/preauth.ts';
+import { changesFrom, formFrom, outcomeOf, revertedForm, standingOf, valueOf, type PreauthLayer } from '../../src/lib/board/preauth.ts';
 
 const layer: PreauthLayer = {
 	path: '/x',
@@ -131,4 +131,29 @@ test('spending limits send the changed amount; emptying deletes, and text that i
 	expect(changesFrom(limited, form, 'global')).toEqual({ spend: { per_case_usd: 7.5, per_month_usd: null } });
 	form.spend.per_month_usd = 'abc';
 	expect(changesFrom(limited, form, 'project').spend?.per_month_usd).toBe('abc');
+});
+
+test('a standing yes shows while it counts, and only its own place is sent when closed (#1071)', () => {
+	const entry = { kinds: ['unset'], source: 'D12', at: '2026-12-24T00:00:00+00:00' };
+	const main = { ...entry, branch: 'main' };
+	const dev = { ...entry, branch: 'dev', closed_at: '2026-12-24T01:00:00+00:00' };
+	expect(standingOf('merge', { always: project([main, dev]) }).map(({ place, inEffect }) => [place, inEffect])).toEqual([['main', true]]);
+	// Only past what its card showed: a setting to ask by layer, and a branch the list does not name.
+	const counts = (change: object, values: object) => standingOf('merge', { always: project([{ ...main, ...change }]), ...values })[0].inEffect;
+	expect(counts({}, { allow: global(false) })).toBe(false);
+	expect(counts({ kinds: ['allow-false'], over: ['global'] }, { allow: global(false), branches: project(['main']) })).toBe(true);
+	expect(counts({ kinds: ['allow-false'], over: ['global'] }, { allow: project(false), branches: project(['main']) })).toBe(false);
+	expect(counts({ kinds: ['missing-record'] }, { allow: project(true), branches: project(['dev']) })).toBe(false);
+	expect(counts({ kinds: ['branch-list'] }, { allow: project(true), branches: project(['dev']) })).toBe(true);
+	// A branch's yes does not make the whole action pass; a deploy's does, for the target set today.
+	expect(outcomeOf('merge', { always: project([main]) }).asks).toBe(true);
+	const stage = project([{ ...entry, target: 'stage' }]);
+	expect(outcomeOf('deploy-test', { always: stage, target: project('stage') })).toEqual({ asks: false, text: '不問直接做', note: '自動同意', fromGlobal: false });
+	expect(outcomeOf('deploy-test', { always: stage, target: project('other') }).asks).toBe(true);
+
+	const file: PreauthLayer = { ...layer, actions: { merge: { always: [main, dev] } }, advisor: {} };
+	const form = formFrom(file);
+	form.actions.merge.close.push('main');
+	expect(changesFrom(file, form, 'project')).toEqual({ actions: { merge: { close: ['main'] } } });
+	expect(changesFrom(file, form, 'global')).toEqual({});
 });
