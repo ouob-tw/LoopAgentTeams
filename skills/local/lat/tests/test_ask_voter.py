@@ -1,5 +1,6 @@
 """A vote leaves no process behind, however it ends. The voters are fake programs, really started."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import signal
@@ -162,27 +163,127 @@ class VotersEnd(unittest.TestCase):
                 self.assertTrue(all(map(alive, strangers)))
 
 
-class AdvisorSwitch(unittest.TestCase):
-    def test_codex_off_is_recorded_at_once_without_a_call(self):
+class CodexStandIn(unittest.TestCase):
+    """Who casts the third vote when Codex cannot. `lat-quota` is a fake on PATH; the advisors are fakes."""
+
+    def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        (Path(home.name) / 'lat').mkdir()
-        (Path(home.name) / 'lat/codex-use.json').write_text('{"worker": true, "advisor": false}')
-        asked = []
+        self.home = Path(home.name)
+        env = patch.dict(os.environ, HOME=home.name, XDG_CONFIG_HOME=home.name, PATH=f'{home.name}:/usr/bin:/bin')
+        env.start()
+        self.addCleanup(env.stop)
+        self.codex = 'A'  # what Codex does: a vote, or an error class name
+
+    def quota(self, *accounts, script=None, stale=False):
+        """Each account is the percent left of its windows."""
+        data = dict(stale=stale, codex=dict(accounts=[
+            dict(windows=[dict(remainingPercent=left) for left in windows]) for windows in accounts]))
+        fake = self.home / 'lat-quota'
+        fake.write_text(script or f"#!/bin/sh\nprintf '%s' '{json.dumps(data)}'\n")
+        fake.chmod(0o755)
+
+    def consult(self, unattended=False, claude='A'):
+        self.asked = []
+
+        def ballot(tool, model, effort, prompt, *_):
+            self.asked.append((tool, model))
+            if tool == 'codex' and self.codex != 'A':
+                return None, self.codex, 'invalid'
+            return claude if model == 'claude-attended' else 'A', 'fits', 'none'
+
+        def plan(tool, unattended):
+            return (('claude-unattended' if unattended else 'claude-attended') if tool == 'claude'
+                    else f'{tool}-model'), 'medium'
+
+        with patch.object(votes, 'vote', ballot), patch.object(votes, 'plan', plan):
+            return votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B'], unattended, [])
+
+    def calls(self, tool):
+        return [model for name, model in self.asked if name == tool]
+
+    def test_without_codex_quota_the_other_claude_model_votes_at_once(self):
+        self.quota([100, 0], [0, 80])
+        for unattended, own, other in ((False, 'claude-attended', 'claude-unattended'),
+                                       (True, 'claude-unattended', 'claude-attended')):
+            with self.subTest(unattended=unattended):
+                choice, last, history = self.consult(unattended)
+                self.assertEqual(sorted(self.calls('claude')), sorted([own, other]))
+                self.assertEqual(self.calls('codex'), [])
+                self.assertEqual((choice, [vote for _, _, vote, _ in last]), ('A', ['A', 'A', 'A']))
+                self.assertIn(f'- 0 補位 {other} A must_ask=none — Codex 沒有可用額度：fits', history)
+
+    def test_the_stand_in_vote_counts_like_the_others(self):
+        self.quota([0])
+        self.assertEqual(self.consult(claude='B')[0], 'A')
+
+    def test_codex_votes_while_any_account_has_quota(self):
+        self.quota([0, 50], [3, 3])
+        choice, last, history = self.consult()
+        self.assertEqual((choice, self.calls('codex'), self.calls('claude')), ('A', ['codex-model'], ['claude-attended']))
+        self.assertIn('- 0 codex codex-model A must_ask=none — fits', history)
+        self.assertNotIn('補位', history)
+
+    def test_a_quota_that_cannot_be_read_still_calls_codex(self):
+        for name, script, stale in (('missing', None, None), ('fails', '#!/bin/sh\nexit 1\n', False),
+                                    ('unreadable', '#!/bin/sh\necho no\n', False),
+                                    ('odd', '#!/bin/sh\necho "[]"\n', False), ('stale', None, True)):
+            with self.subTest(name):
+                (self.home / 'lat-quota').unlink(missing_ok=True)
+                if stale is not None:
+                    self.quota([0], script=script, stale=stale)
+                self.assertEqual((self.consult()[0], self.calls('codex')), ('A', ['codex-model']))
+        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('lat-quota', 10)):
+            self.assertEqual((self.consult()[0], self.calls('codex')), ('A', ['codex-model']))
+
+    def test_one_codex_timeout_brings_in_the_stand_in(self):
+        self.codex = 'TimeoutExpired'
+        # A against the attended Claude's B leaves the stand-in and agy to make the majority.
+        choice, last, history = self.consult(claude='B')
+        self.assertEqual((choice, self.calls('codex')), ('A', ['codex-model']))
+        self.assertIn('- 0 codex codex-model failed must_ask=invalid — TimeoutExpired', history)
+        self.assertIn('- 0 補位 claude-unattended A must_ask=none — Codex 逾時：fits', history)
+
+    def test_a_timed_out_retry_does_not_erase_a_declared_item(self):
+        replies = iter([(None, 'ValueError', 'invalid-declared'), (None, 'TimeoutExpired', 'invalid')])
 
         def ballot(tool, *_):
-            asked.append(tool)
+            return next(replies) if tool == 'codex' else ('A', 'fits', 'none')
+
+        with patch.object(votes, 'vote', ballot), patch.object(votes, 'plan', lambda *_: ('test-model', 'medium')):
+            choice, _, history = votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B'], False, [])
+        self.assertEqual(choice, 'human')
+        self.assertNotIn('補位', history)
+
+    def test_a_later_round_does_not_wait_for_codex_again(self):
+        self.codex = 'TimeoutExpired'
+        replies = iter(['B', 'A'])
+
+        def ballot(tool, model, *_):
+            self.asked.append((tool, model))
+            if tool == 'codex':
+                return None, 'TimeoutExpired', 'invalid'
+            if model == 'claude-attended':
+                return 'human', 'ask', 'none'
+            if model == 'claude-unattended':
+                return next(replies), 'fits', 'none'
             return 'A', 'fits', 'none'
 
-        def model(tool, unattended):
-            self.assertNotEqual(tool, 'codex')
-            return 'test-model', 'medium'
-
-        with (patch.dict(os.environ, XDG_CONFIG_HOME=home.name), patch.object(votes, 'vote', ballot),
-              patch.object(votes, 'plan', model)):
+        self.asked = []
+        with (patch.object(votes, 'vote', ballot),
+              patch.object(votes, 'plan', lambda tool, unattended: (
+                  ('claude-unattended' if unattended else 'claude-attended') if tool == 'claude'
+                  else f'{tool}-model', 'medium'))):
             choice, _, history = votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B'], False, [])
-        self.assertEqual((choice, sorted(asked)), ('A', ['agy', 'claude']))
-        self.assertIn('- 0 codex off failed must_ask=disabled — ', history)
+        self.assertEqual((choice, self.calls('codex')), ('A', ['codex-model']))
+        self.assertIn('- 1 補位 claude-unattended A', history)
+
+    def test_the_advisor_switch_off_also_brings_in_the_stand_in(self):
+        (self.home / 'lat').mkdir()
+        (self.home / 'lat/codex-use.json').write_text('{"worker": true, "advisor": false}')
+        choice, _, history = self.consult()
+        self.assertEqual((choice, self.calls('codex'), len(self.asked)), ('A', [], 3))
+        self.assertIn('- 0 補位 claude-unattended A must_ask=none — 參謀的 Codex 開關已關閉：fits', history)
 
 
 if __name__ == '__main__':
