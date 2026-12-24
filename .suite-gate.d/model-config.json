@@ -1,0 +1,4 @@
+{"map": [
+  {"paths": ["skills/local/hcom-spawn/scripts/model_config.py", "skills/local/hcom-spawn/scripts/models.json", "skills/local/hcom-spawn/scripts/routing.py", "skills/local/hcom-spawn/scripts/spawn.py", "skills/local/hcom-spawn/tests/routes-baseline.json", "skills/local/hcom-spawn/tests/test_model_config.py"],
+   "tests": ["skills/local/hcom-spawn/tests/test_model_config.py", "skills/local/hcom-spawn/tests/test_spawn.py", "skills/local/hcom-spawn/tests/test_spawn_guard.py", "skills/local/lat/tests/test_dispatch.py", "skills/local/lat/tests/test_ask_voter.py"]}
+]}

@@ -248,6 +248,41 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
                        **{'env': self.env})
         self.assertEqual((self.root / 'launch').read_text().splitlines()[8], row['model'])
 
+    def test_a_dispatched_row_keeps_its_route_when_the_model_settings_change(self):
+        settings = self.root / '.config/lat/models.toml'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+
+        def launched(out):
+            words = shlex.split([x for x in out.splitlines() if 'spawn.py' in x][0])
+            start = next(i for i, word in enumerate(words) if word.endswith('spawn.py'))
+            subprocess.run([sys.executable, *words[start:]], cwd=self.work, check=True, capture_output=True, env=self.env)
+            return (self.root / 'launch').read_text().splitlines()[8:11]
+
+        for vendor, alias, model, flags in (('claude', 'opus', 'claude-opus-5-6', ['--effort', 'medium']),
+                                            ('codex', 'astra', 'gpt-6.3-astra', ['-c', 'model_reasoning_effort="medium"'])):
+            with self.subTest(vendor):
+                settings.unlink(missing_ok=True)
+                out = self.dispatch('--skill-model', alias, stage='review')
+                route = Path(json.loads(self.path.read_text())['items'][-1]['brief'] + '.route.json')
+                self.assertEqual(json.loads(route.read_text())[0], [model, 'medium'])
+                self.assertGreater(len(json.loads(route.read_text())), 1)
+                newer = model + '-9'
+                settings.write_text(f'[models]\n{alias} = "{newer}"\n')
+                self.assertEqual(launched(out)[:len(flags) + 1], [model, *flags])
+                again = self.dispatch('--skill-model', alias, stage='review')
+                self.assertEqual(launched(again)[:len(flags) + 1], [newer, *flags])
+
+    def test_dispatch_repeats_what_is_wrong_with_the_model_settings(self):
+        settings = self.root / '.config/lat/models.toml'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text('[routes]\nreview = ["nope high"]\n')
+        result = subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897', '--stage', 'review',
+                                 '--goal', 'Check', '--skills', 'lat'], cwd=self.work, env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('[routes] review：沒有代號「nope」'), 1, result.stderr)
+        self.assertEqual(json.loads(self.path.read_text())['items'][0]['model'], 'gpt-6.3-astra')
+
     def test_impl_on_a_branch_needs_its_own_worktree(self):
         refusal = self.dispatch('--branch', 'feature/x', stage='impl', fail=True)
         self.assertIn('`git worktree add PATH feature/x`', refusal)

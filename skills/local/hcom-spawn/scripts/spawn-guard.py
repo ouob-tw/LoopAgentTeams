@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from routing import ROUTES, check_reason, client, route
+from routing import ROUTES, check_reason, client, route, settings
 _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-broadcast.py')
 shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
@@ -27,20 +27,24 @@ HCOM_VALUE_OPTIONS = {'--tag', '--terminal', '--dir', '--hcom-prompt', '--hcom-s
 # Every word after `hcom` that opens an agent in a terminal: the clients, resume and fork.
 OPENERS = set(CLIENTS) | {'gemini', 'opencode', 'kilo', 'pi', 'omp', 'hermes', 'cursor', 'kimi',
                           'copilot', 'qoder', 'grok', 'r', 'f'}
-EXAMPLES = {
-    'claude': ('hcom 1 claude --tag <name>-<topic> --go --name <name> '
-               '--model claude-opus-5-6 --effort medium --dangerously-skip-permissions'),
-    'codex': ('hcom 1 codex --tag <name>-<topic> --go --name <name> '
-              "--model gpt-6.1-sol -c 'model_reasoning_effort=\"medium\"' --yolo"),
-    'antigravity': ('hcom 1 agy --tag <name>-<topic> --go --name <name> '
-                    '--dangerously-skip-permissions'),
-}
 AGY_UNGUARDED = ('agy has no working host-guard hook in ~/.gemini/config/hooks.json, so it must '
                  'keep asking for approval: leave out --dangerously-skip-permissions, or install '
                  'the hooks first (host-guard skill, scripts/agy-hook.py install).')
 UNREADABLE = re.compile(r'\bhcom\s+(\d+\s+)?(claude|codex|agy|antigravity)\b')
 SPAWNER = re.compile(r'^[A-Za-z0-9_-]+$')
 LOOPS = {'for', 'while', 'until', 'select'}
+
+
+def examples():
+    """A launch that passes, per client, with the models in use now."""
+    models = settings().table['models']
+    start = '--tag <name>-<topic> --go --name <name> '
+    return {
+        'claude': f'hcom 1 claude {start}--model {models["opus"]} --effort medium --dangerously-skip-permissions',
+        'codex': (f'hcom 1 codex {start}--model {models["qa-sol"]} '
+                  "-c 'model_reasoning_effort=\"medium\"' --yolo"),
+        'antigravity': f'hcom 1 agy {start}--dangerously-skip-permissions',
+    }
 
 
 def option_value(words, index, names):
@@ -422,14 +426,14 @@ def main():
         text = ' '.join(map(str, command)) if isinstance(command, list) else str(command)
         if UNREADABLE.search(text):
             print('Blocked: could not read this hcom launch command. Rewrite it as a plain '
-                  'command, e.g.:\n  ' + '\n  '.join(EXAMPLES.values()), file=sys.stderr)
+                  'command, e.g.:\n  ' + '\n  '.join(examples().values()), file=sys.stderr)
             return 2
         return 0
     problems = [(launch, missing(launch)) for launch in found]
     problems = [(launch, gaps) for launch, gaps in problems if gaps]
     if problems:
         lines = [f'Blocked: this `hcom {launch["client"]}` launch is missing '
-                 f'{", ".join(gaps)}. Write it like:\n  {EXAMPLES[launch["client"]]}'
+                 f'{", ".join(gaps)}. Write it like:\n  {examples()[launch["client"]]}'
                  for launch, gaps in problems]
         print('\n'.join(lines), file=sys.stderr)
         return 2

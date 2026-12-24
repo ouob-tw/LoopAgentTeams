@@ -72,6 +72,7 @@ def plan(args):
     result = subprocess.run([sys.executable, SPAWN, 'plan', *flags], text=True, capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr.strip())
+    print(result.stderr, end='', file=sys.stderr)  # what is wrong with the host's model settings
     route = json.loads(result.stdout)
     sys.path.insert(0, str(SPAWN.parent))
     from routing import client
@@ -279,12 +280,16 @@ def dispatch(args):
             if args.isolate_home:
                 isolate(row)
             output.write(brief(dict(row, criteria=criteria(ticket['body']) if ticket else []), record))
+        # The launch uses this, so settings changed in between do not touch a row already dispatched.
+        Path(row['brief'] + '.route.json').write_text(json.dumps(route) + '\n')
         doc['updated_at'] = ledger.now()
         _journal.append(path, tip, doc, 'dispatch')
     prompt = f"Your task from {record['agent']} is in {row['brief']}. Read that file and follow it."
     print('--hcom-prompt', shlex.quote(prompt), flush=True)
     print('cd ' + shlex.quote(args.worktree) + ' && ' + shlex.join(['uv', 'run', '--no-project', 'python', str(SPAWN), 'spawn',
-                               *flags, '--name', record['agent'], '--tag', args.tag, '--brief', row['brief']]))
+                               *flags, '--name', record['agent'], '--tag', args.tag, '--brief', row['brief'],
+                               # an hcom-spawn from before the settings file has no such option
+                               *(['--recorded'] if SPAWN.with_name('model_config.py').is_file() else [])]))
 
 
 def register(groups):

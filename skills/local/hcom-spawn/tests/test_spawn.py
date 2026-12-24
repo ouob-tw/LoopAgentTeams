@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 
@@ -151,6 +152,48 @@ printf "%s\n" "$@"
         brief.write_text('- model: claude-sonnet-5-6\n')
         self.assertIn('claude', self.cli(*args))
 
+    def models(self, text):
+        path = self.root / '.config/lat/models.toml'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_the_host_settings_reach_the_plan_the_launch_and_the_hook(self):
+        self.models('[models]\nastra = "gpt-9-astra"\n[routes]\nreview = ["astra high"]\n')
+        self.assertEqual(self.plan('review'), [['gpt-9-astra', 'high']])
+        self.assertEqual(self.plan('review', '--skill-model', 'opus')[0], ['claude-opus-5-6', 'medium'])
+        self.assertIn('--skill-model takes sonnet, opus', self.refused('review', '--skill-model', 'gpt-6.3-astra'))
+        brief = self.root / 'job.md'
+        brief.write_text('task\n')
+        lines = self.cli('spawn', 'review', '--name', 'me', '--tag', 'me-review', '--brief', str(brief))
+        self.assertEqual(lines[8:11], ['gpt-9-astra', '-c', 'model_reasoning_effort="high"'])
+        self.cli(script='spawn-guard.py', payload={'tool_input': {'command': ['HCOM_TASK=review', 'hcom', *lines]}})
+        self.models('[models]\nastra = \n')
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'plan', 'review'], env=self.env,
+                                text=True, capture_output=True, cwd=self.root)
+        self.assertEqual(json.loads(result.stdout), [['gpt-9-astra', 'high']])
+        self.assertIn('第 2 行語法錯誤', result.stderr)
+
+    def test_a_recorded_route_is_launched_whatever_the_settings_say_now(self):
+        brief = self.root / 'row-1-x.brief.md'
+        brief.write_text('- model: gpt-6.2-sol\n')
+        saved = Path(f'{brief}.route.json')
+        args = ('spawn', 'backend', '--recorded', '--name', 'me', '--tag', 'me-job', '--brief', str(brief))
+        self.cli(*args, code=2)
+        record = '[["gpt-6.2-sol", "high"], ["claude-opus-5-6", "low"]]'
+        saved.write_text(record)
+        for settings in ('[models]\nsol = "gpt-9-sol"\n', '[routes]\nbackend = ["opus high"]\n', 'broken'):
+            self.models(settings)
+            self.assertEqual(self.cli(*args)[8:11], ['gpt-6.2-sol', '-c', 'model_reasoning_effort="high"'])
+            self.assertEqual(saved.read_text(), record)
+        self.assertTrue(self.cli(*args, '--model', 'gpt-6.2-sol', '--effort', 'high', '--cap', 'high'))
+        for other in (('--model', 'gpt-6.3-astra'), ('--effort', 'low'), ('--cap', 'medium')):
+            with self.subTest(other):
+                self.cli(*args, *other, code=2)
+        self.switch(worker=False)
+        self.cli(*args, code=2)
+        saved.write_text('[["claude-opus-5-6", "low"], ["gpt-6.2-sol", "high"]]')
+        self.assertIn('claude-opus-5-6', self.cli(*args))
+
     def test_empty_brief_is_refused_before_anything_launches(self):
         brief = self.root / 'empty.md'
         brief.write_text('')
@@ -243,9 +286,13 @@ printf "%s\n" "$@"
     def test_agy_is_never_picked_without_a_model(self):
         sys.path.insert(0, str(SCRIPTS))
         self.addCleanup(sys.path.remove, str(SCRIPTS))
-        from routing import ROUTES, TABLE, VENDORS, client, route
+        from routing import ROUTES, TABLE, VENDORS, client, route, settings
+        settings.cache_clear()
+        self.addCleanup(settings.cache_clear)
         for task in ROUTES:
-            for model, _ in route(task):
+            with patch.dict(os.environ, self.env, clear=True):
+                steps = route(task)
+            for model, _ in steps:
                 self.assertIn(client(model), VENDORS)
             self.cli('plan', task, '--vendor', 'agy', code=2)
         self.cli('plan', 'review', '--vendor', 'antigravity', '--skill-model', 'gpt-6.2-sol', code=2)
