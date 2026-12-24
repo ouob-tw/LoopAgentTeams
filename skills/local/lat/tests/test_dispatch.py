@@ -232,6 +232,22 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             self.assertEqual(launch[8], row['model'])
             self.assertIn(row['brief'], launch[-1])
 
+    def test_the_worker_switch_decides_the_recorded_model_and_refuses_codex_before_a_row(self):
+        (self.root / '.config/lat').mkdir(parents=True, exist_ok=True)
+        (self.root / '.config/lat/codex-use.json').write_text('{"worker": false}')
+        refusal = self.dispatch('--vendor', 'codex', stage='review', fail=True)
+        self.assertIn('turned off for worker agents', refusal)
+        self.assertFalse(self.path.exists() and json.loads(self.path.read_text())['items'])
+        out = self.dispatch(stage='review')
+        row, = json.loads(self.path.read_text())['items']
+        self.assertEqual((row['model'], row['client']), ('claude-opus-5-6', 'claude'))
+        line, = [x for x in out.splitlines() if 'spawn.py' in x]
+        words = shlex.split(line)
+        start = next(i for i, word in enumerate(words) if word.endswith('spawn.py'))
+        subprocess.run([sys.executable, *words[start:]], cwd=self.work, check=True, capture_output=True,
+                       **{'env': self.env})
+        self.assertEqual((self.root / 'launch').read_text().splitlines()[8], row['model'])
+
     def test_impl_on_a_branch_needs_its_own_worktree(self):
         refusal = self.dispatch('--branch', 'feature/x', stage='impl', fail=True)
         self.assertIn('`git worktree add PATH feature/x`', refusal)

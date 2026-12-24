@@ -90,6 +90,67 @@ printf "%s\n" "$@"
                 self.assertEqual(lines[-1], f'{plain} {note}' if note else plain)
                 self.assertEqual(brief.read_text(), 'task\n')
 
+    def switch(self, **values):
+        path = self.root / '.config/lat/codex-use.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(values))
+
+    def plan(self, *args):
+        if args[0] == 'backend-complex':
+            args = (*args, '--complex-reason', 'modules')
+        return json.loads(self.cli('plan', *args)[0])
+
+    def refused(self, *args):
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'plan', *args], env=self.env,
+                                text=True, capture_output=True, cwd=self.root)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        return ' '.join(result.stderr.split())
+
+    def test_worker_switch_off_moves_codex_work_to_claude_and_leaves_advisors(self):
+        tasks = ('backend', 'backend-complex', 'review', 'qa')
+        both = {task: self.plan(task) for task in [*tasks, 'frontend', 'advisor-codex']}
+        claude = {task: self.plan(task, '--vendor', 'claude') for task in tasks}
+        self.switch(worker=False, advisor=True)
+        for task in tasks:
+            with self.subTest(task=task):
+                self.assertEqual(self.plan(task), claude[task])
+        self.assertEqual(self.plan('frontend'), both['frontend'])
+        self.assertEqual(self.plan('advisor-codex'), both['advisor-codex'])
+        for explicit in (['--vendor', 'codex'], ['--model', 'gpt-6.2-sol'], ['--skill-model', 'gpt-6.2-sol']):
+            with self.subTest(explicit=explicit):
+                error = self.refused('review', *explicit)
+                self.assertIn('turned off for worker agents', error)
+                self.assertIn('--vendor claude', error)
+
+    def test_advisor_switch_off_refuses_advisor_routes_only(self):
+        backend = self.plan('backend')
+        self.switch(advisor=False)
+        self.assertEqual(self.plan('backend'), backend)
+        self.assertTrue(self.plan('analyst'))
+        for args in (['advisor-codex'], ['analyst', '--unavailable'], ['analyst', '--vendor', 'codex']):
+            with self.subTest(args=args):
+                error = self.refused(*args)
+                self.assertIn('turned off for advisors', error)
+                self.assertIn('--vendor claude', error)
+        self.assertTrue(self.plan('advisor-codex', '--vendor', 'claude')[0][0].startswith('claude-'))
+
+    def test_a_switch_that_is_not_clearly_off_is_on(self):
+        backend, advisor = self.plan('backend'), self.plan('advisor-codex')
+        for text in ('', 'not json', '[]', '{"worker": "false", "advisor": 0}', '{"worker": null}'):
+            with self.subTest(text=text):
+                self.switch()
+                (self.root / '.config/lat/codex-use.json').write_text(text)
+                self.assertEqual((self.plan('backend'), self.plan('advisor-codex')), (backend, advisor))
+
+    def test_a_row_recorded_for_another_client_than_the_switch_now_gives_is_refused(self):
+        brief = self.root / 'row-1-x.brief.md'
+        brief.write_text('- model: gpt-6.2-sol\ncli ledger start 1 --ledger /l --by "$HCOM_INSTANCE_NAME"\n')
+        self.switch(worker=False)
+        args = ('spawn', 'backend', '--name', 'me', '--tag', 'me-job', '--brief', str(brief))
+        self.cli(*args, code=2)
+        brief.write_text('- model: claude-sonnet-5-6\n')
+        self.assertIn('claude', self.cli(*args))
+
     def test_empty_brief_is_refused_before_anything_launches(self):
         brief = self.root / 'empty.md'
         brief.write_text('')
