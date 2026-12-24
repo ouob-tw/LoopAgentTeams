@@ -1177,6 +1177,10 @@ def submit(args):
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
     card = choices(card, args.category, args.free_text, args.action_only)
     _, _, options = parse(card)
+    from lat_preauth import FILL_IN, YES_PLACEHOLDER
+    if args.confirm_option == YES_PLACEHOLDER or any(FILL_IN in label for label in options.values()):
+        raise ValueError('Fill in the template first: write what each option means, and give --confirm-option the '
+                         'letter of the yes option, the one that allows the thing')
     shown, advisable = [], True
     single = found(regions(card)[1])[0]
     if subject == 'spend' and (costs or single) and args.confirm_option not in options:

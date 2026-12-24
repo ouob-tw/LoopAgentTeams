@@ -579,19 +579,29 @@ class Spending(unittest.TestCase):
                 self.assertIn('stores no yes option', problem)
                 self.assertIn('--confirm-option', problem)
 
-    def test_the_command_printed_for_a_card_without_a_stored_yes_runs(self):
-        self.votes('A')
-        for number, subject in enumerate(('none', 'account-quota'), 1):
-            record = ('# D9 q\n\n- status: answered\n- question: 要直接推送嗎\n- subject: ' + subject +
-                      '\n- options: A 直接推送（建議） / B 維持現狀\n\n## 答覆（r1，面板，x）\n\n- 答覆：A. 直接推送\n')
-            [problem] = lat_preauth.yes_problems(record)
-            command, card = problem.split('\n', 1)[1].split(" <<'CARD'\n")
-            words = shlex.split(command)
-            self.votes('AA')
-            out = self.cli(*words[words.index('ask'):], card=card.removesuffix('\nCARD'))
-            self.assertIn(f'DECIDE: D{number}', out)
-            self.assertIn('- status: pending', (self.decisions / f'D{number}.md').read_text())
-            self.assertIn('- yes-option: A 直接推送\n', (self.decisions / f'D{number}.md').read_text())
+    def test_the_template_for_a_card_without_a_stored_yes_is_filled_in_by_the_controller(self):
+        cards = dict(free_text='自由作答', action_only='A 已完成', checkbox='多選：甲 / 乙',
+                     keep_first='A 維持現狀 / B 直接推送')
+        for number, (shape, options) in enumerate(cards.items(), 1):
+            record = (f'# commerce-main-merge-15 q\n\n- status: answered\n- subject: none\n- options: {options}\n\n'
+                      '## 答覆（r1，面板，x）\n\n- 答覆：B. 直接推送\n')
+            with self.subTest(shape):
+                [problem] = lat_preauth.yes_problems(record)
+                self.assertIn('the one that allows the thing', problem)
+                self.assertIn('commerce-main-merge-15', problem.split("<<'CARD'", 1)[1])
+                self.assertNotIn('直接推送', problem)  # the tool writes no option and guesses no yes
+                command, card = problem.split('\n', 1)[1].split(" <<'CARD'\n")
+                words = shlex.split(command)[shlex.split(command).index('ask'):]
+                card = card.removesuffix('\nCARD')
+                filled = card.replace('（填入：選項一的意思）', '維持現狀').replace('（填入：選項二的意思）', '直接推送')
+                chosen = [word if word != 'YES_LETTER' else 'B' for word in words]
+                for bad_words, bad_card in ((words, card), (words, filled), (chosen, card)):
+                    with self.assertRaisesRegex(ValueError, 'Fill in the template'):
+                        self.cli(*bad_words, card=bad_card)
+                self.votes('AA')
+                out = self.cli(*chosen, card=filled)
+                self.assertIn(f'DECIDE: D{number}', out)
+                self.assertIn('- yes-option: B 直接推送\n', (self.decisions / f'D{number}.md').read_text())
 
     def test_words_that_choose_no_option_grant_and_book_nothing(self):
         card = ('# D9 q\n\n- status: answered\n- subject: spend\n- confirm-option: A 買甲\n'

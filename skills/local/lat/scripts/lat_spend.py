@@ -249,8 +249,7 @@ def spending_letter(kind, letter, data):
 def book_user(record, *, force=False, moment=None):
     """Count a charge the user approved by answering the spend question in `record`, over the limits
     or not. A booking held for another option keeps counting, since that charge may have been made
-    (release() takes it back when not). True when this call booked. `force`: the controller asked, naming the `option` when the answer
-    cannot be read."""
+    (release() takes it back when not). True when this call booked. `force`: the controller asked, so say why nothing is booked."""
     record = Path(record)
     text = record.read_text(encoding='utf-8')
     kind, letter, answer, data = preauth.chosen(text)

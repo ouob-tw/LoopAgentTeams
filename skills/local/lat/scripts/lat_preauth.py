@@ -2744,26 +2744,21 @@ def yes_problems(text):
     return [f'the answer「{answer}」 is not a yes, so it writes nothing']
 
 
+# The template's blanks, which `ask` refuses until the controller has filled them in.
+YES_PLACEHOLDER, FILL_IN = 'YES_LETTER', '（填入'
+
+
 def ask_with_yes_stored(text):
-    """Why a card storing no yes letter writes no standing setting, with the command that asks
-    again with one stored."""
-    _, data = latest_answer(text)
+    """Why a card storing no yes letter writes no standing setting, with a template that asks again
+    with one stored. The tool never guesses which option means yes: the controller writes both."""
     key = re.match(r'# (\S+)', text)
     key = key[1] if key else 'D?'
-    options = option_labels(data)
-    letter = next(iter(options), 'A')
-    stored = re.search(r'^## Original\n\n    (.+)$', text, re.M) or re.search(r'^## Card\n\n    (.+)$', text, re.M)
-    if stored:
-        title, _, body = json.loads(stored[1].splitlines()[0]).partition('\n')
-    else:
-        title = '## ' + data.get('question', key)
-        listed = options if len(options) > 1 else {'A': '寫入這個授權', 'B': '不寫入授權'}
-        letter = letter if letter in listed else 'A'
-        body = '\n'.join(f'- {name}. {label.removesuffix("（建議）")}' for name, label in listed.items())
-    card = f'{title[:43]}\n\n重問 {key}：原題沒有記下哪個選項代表同意，請再選一次。\n{body.strip()}'
-    return (f'{key} stores no yes option, so it can never write a standing grant or a limit. Ask again with a '
-            f'card that stores it, after checking that {letter} is the option that means yes:\n'
-            f'{ask_command(key, "沒有記下同意選項", data, letter, card)}')
+    card = (f'## 重問 {key}'[:43] + f'\n\n重問 {key}：原題沒有記下哪個選項代表同意，請再選一次。\n\n'
+            f'- A. {FILL_IN}：選項一的意思）\n- B. {FILL_IN}：選項二的意思）')
+    return (f'{key} stores no yes option, so it can never write a standing grant or a limit. Ask again with '
+            f'this card: write what each option means, and replace {YES_PLACEHOLDER} with the letter of the yes '
+            'option, which must be the one that allows the thing:\n'
+            f'{ask_command(key, "沒有記下同意選項", {}, YES_PLACEHOLDER, card)}')
 
 
 def named_limit_problems(text, amounts):
