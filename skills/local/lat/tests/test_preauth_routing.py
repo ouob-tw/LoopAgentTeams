@@ -393,9 +393,9 @@ class Routing(WriteCase):
     def test_an_answer_in_the_second_of_the_escalation_counts_as_after_it(self):
         self.write(self.global_file, MERGE)
         self.write(self.project_file, '[actions.merge]\nallow = false\n')
-        head = self.ready_merge(reviewer=None)
+        head = self.ready_merge(passed=False)
         self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
-                      'no reviewer is available', moment='2026-11-02T09:00:00.500000+08:00')
+                      'the tests cannot run', moment='2026-11-02T09:00:00.500000+08:00')
         self.decision('D2')
         path = self.decisions / 'D2.md'
         text = path.read_text().replace('- status:', self.offered(head), 1)
@@ -406,6 +406,29 @@ class Routing(WriteCase):
                 path.write_text(text.replace('2026-10-25T00:30:34', f'2026-11-02T{answered}'))
                 result = self.run_tool(*flags, moment='2026-11-03T00:00:00+08:00')
                 self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_a_card_for_missing_records_beside_the_users_reason_runs_on_its_yes_only(self):
+        self.write(self.global_file, MERGE)
+        git(self.repo, 'branch', 'main')
+        head = self.ready_merge(reviewer=None)
+        number = 0
+        for branch, settings in (('dev', '[actions.merge]\nallow = false\n'),
+                                 ('main', '[actions.merge]\nallow = false\nbranches = ["main"]\n')):
+            self.write(self.project_file, settings)
+            git(self.repo, 'checkout', '-q', branch)
+            for text, ran in (('B 不要合併', False), ('A. 照樣合併', True)):
+                with self.subTest(branch=branch, answer=text):
+                    number += 1
+                    self.assertIn(f'D{number}', self.ask(f'merge {branch} {head}', '--confirm-option', 'A'))
+                    self.answer(f'D{number}', text)
+                    result = self.run_tool('do', '--action', 'merge', '--branch', branch, '--commit', head,
+                                           '--question', f'D{number}', '--',
+                                           sys.executable, '-c', 'open("ran", "w").close()')
+                    self.assertEqual(result.returncode == 0, ran, result.stderr)
+                    if not ran:
+                        self.assertIn('不要合併', result.stderr)
+                    self.assertEqual((self.repo / 'ran').exists(), ran)
+            (self.repo / 'ran').unlink()
 
     def test_the_printed_placeholder_is_not_a_chinese_line(self):
         head, _ = self.exception()
