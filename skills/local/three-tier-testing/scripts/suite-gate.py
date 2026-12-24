@@ -5796,7 +5796,7 @@ def suite_cwd(root, suite):
 def glob_match(path, pattern):
     return _glob_regex(pattern).fullmatch(path) is not None
 
-@functools.lru_cache(maxsize=1024)
+@functools.lru_cache(maxsize=None)
 def _glob_regex(pattern):
     out, i = [], 0
     while i < len(pattern):
