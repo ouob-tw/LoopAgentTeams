@@ -134,11 +134,13 @@ REASON_KINDS = {'allow-false': 'a layer sets allow=false',
                 'rollback': 'the commit is an earlier production version',
                 'condition': 'a condition the tool enforces does not hold',
                 'missing-record': 'a merge has no done impl row, independent review or QA on record',
+                'recorded-failure': 'a LAT ledger holds a failed QA or an open 甲 or 乙 against it',
+                'no-ticket': 'an unpushed commit names no ticket of this project',
                 'unset': 'no layer sets allow or branches',
                 'release': 'a new version on the production branch, which the user confirms',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
-USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback', 'release')
+USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback', 'release', 'no-ticket', 'recorded-failure')
 # What two advisors may answer for (#1046): a permission no layer gave, a branch the list does not
 # name, and for production a redeploy of a deployed commit, also under allow=false. A merge that only
 # lacks records too (#1070). A condition is a gate, so it stays with the user. So does anything that
@@ -157,9 +159,10 @@ FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, t
 TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
             'normal flow (`ledger leave-tiny`)')
 ACTION_KEYS = {'allow': bool, 'branches': list, 'target': str, 'rollback': str, 'runbook': str,
-               'source': str, 'hours': str, 'timezone': str, 'worktree': str}
+               'source': str, 'hours': str, 'timezone': str, 'worktree': str,
+               'always': list}  # the user's standing yeses (lat_preauth_always)
 # Only the project knows its environments, how to roll them back and where its deploy doc is.
-PROJECT_ONLY_KEYS = ('target', 'rollback', 'runbook', 'worktree')
+PROJECT_ONLY_KEYS = ('target', 'rollback', 'runbook', 'worktree', 'always')
 ADVISOR_KEYS = {'extended': bool, 'may_settle': list, 'must_ask': list, 'source': str}
 # [unattended] holds the mode a new controller starts in; lat.py unattended reads it.
 UNATTENDED_KEYS = {'mode': str, 'ticket_confirmation': bool, 'assume_defaults': bool,
@@ -305,6 +308,13 @@ def validate(data, where, project=True):
             if isinstance(section, dict) and 'worktree' in section and (name != 'deploy-test' or not project):
                 problems.append(f'{where} [actions.{name}]: `worktree` is only for [actions.deploy-test] '
                                 'in the project layer')
+            if isinstance(section, dict) and 'always' in section:
+                import lat_preauth_always as standing
+                if name not in standing.ACTIONS or not project:
+                    problems.append(f'{where} [actions.{name}]: `always` is only for merge, push and deploys in '
+                                    'the project layer')
+                else:
+                    problems += standing.problems(section['always'], f'{where} [actions.{name}]')
     if 'advisor' in data:
         problems += section_problems(data['advisor'], ADVISOR_KEYS, f'{where} [advisor]')
     if 'unattended' in data:
@@ -346,7 +356,7 @@ def section_problems(section, keys, where):
         if kind is None:
             problems.append(f'{where}: unknown key `{key}`')
         elif not isinstance(value, kind) or (
-                kind is list and not all(isinstance(item, str) for item in value)):
+                kind is list and key != 'always' and not all(isinstance(item, str) for item in value)):
             expected = {bool: 'true or false', list: 'a list of strings', str: 'a string',
                         int: 'a whole number'}[kind]
             problems.append(f'{where}: `{key}` must be {expected}')
@@ -794,7 +804,7 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
                  '`git rebase -r --exec` or an interactive reword of the unpushed range), then '
                  'check again')] if reword else []
     if foreign:
-        problems.append(('condition', 'unpushed commits with no ticket, or a ticket on no LAT '
+        problems.append(('no-ticket', 'unpushed commits with no ticket, or a ticket on no LAT '
                                       'ledger in this repo: ' + '; '.join(foreign)))
     return problems, found
 
@@ -1260,18 +1270,20 @@ def controller_readiness(top, version, ledger, controller, session, branch):
         return own
 
 
-def recorded_objections(top, version, branch, session, folders):
+def recorded_objections(top, version, branch, session, folders, without=None):
     """What any LAT ledger in `folders` holds against a merge of `version` into `branch`: open 甲 or 乙
     findings and failed QA on the tickets it carries. The readiness check stops at a missing impl row,
-    so it may not show them. Raises ValueError when the round's own ledger or the commits cannot be read."""
+    so it may not show them. `without` (`git log` arguments) names what was there before, for a push
+    or a deploy. Raises ValueError when the round's own ledger or the commits cannot be read."""
     target = f'refs/heads/{branch}'
-    known = git(top, 'rev-parse', '--verify', '--quiet', target)
-    log = git(top, 'log', '--format=%B', version, *(['--not', target] if known else []))
+    if without is None:
+        without = ['--not', target] if git(top, 'rev-parse', '--verify', '--quiet', target) else []
+    log = git(top, 'log', '--format=%B', version, *without)
     if log == '':  # the branch already has it
         log = git(top, 'log', '-1', '--format=%B', version)
     tips = git(top, 'for-each-ref', f'--points-at={version}', '--format=%(refname:short)', 'refs/heads')
     if log is None or tips is None:
-        raise ValueError(f'cannot list the commits a merge of {version[:12]} brings')
+        raise ValueError(f'cannot list the commits {version[:12]} brings')
     tips = set(tips.split()) - {branch}
     from lat_ledger import ticket_keys
     tracker = own_tracker(top) or ''
@@ -1501,12 +1513,13 @@ def unpushed(top, version):
 
 
 def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False,
-             cannot_fix=None, controller=None):
+             cannot_fix=None, controller=None, standing=None):
     """The check's verdict as a dict: verdict (allow, fix, escalate or ask), action, target,
     basis lines, reasons, reason_kinds giving each reason's kind (REASON_KINDS) and
     reason_fixes giving each reason's agent fix or None when it needs the user, both in the
     same order. `attempt` (check and do) counts a send-back; other callers only read it.
-    `controller` is the controller's own folder when the action is in another project."""
+    `controller` is the controller's own folder when the action is in another project.
+    `standing` tries the check with that standing yes (lat_preauth_always) in place."""
     workspace = Path(workspace or Path.cwd())
     session = session or next((os.environ[key] for key in SESSION_ENVS if os.environ.get(key)),
                               None)
@@ -1546,10 +1559,23 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     effective = action_settings(layers, action)
     label = f'actions.{action}'
     allow = effective.get('allow')
+    from lat_preauth_always import covers, describe as standing_words, in_force
+    if standing is None and (standing := in_force(layers, action, branch)):
+        asked = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
+        if user_objection(shared_lat_dir(controller or top) / 'decisions', top, action, branch, asked):
+            standing = None  # The user was asked about this very work and has not said yes.
+    covered = set()  # the reasons the standing yes may let through, once the rest is known
+
+    def permission(kind, reason, layer=None):
+        """A reason about this action's own allow or branches; only here, as install-host's share the kinds."""
+        if standing and covers(standing, kind, layer):
+            covered.add(reason)
+        ask(kind, reason)
+
     if allow is None:
-        ask('unset', f'no layer sets {label}.allow')
+        permission('unset', f'no layer sets {label}.allow')
     elif allow[0] is False:
-        ask('allow-false', f'{label}.allow=false from {origin(allow[1], allow[2])}')
+        permission('allow-false', f'{label}.allow=false from {origin(allow[1], allow[2])}', allow[1])
     else:
         result['basis'].append(describe('allow', *allow, label))
     hours = effective.get('hours')
@@ -1568,10 +1594,10 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask('error', '--branch is required for this action',
                 fix='check again with --branch <branch>')
         elif branches is None:
-            ask('unset', f'no layer sets {label}.branches')
+            permission('unset', f'no layer sets {label}.branches')
         elif branch not in map(short_branch, branches[0]):
-            ask('branch-list', f'branch `{branch}` is not in {label}.branches '
-                             f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
+            permission('branch-list', f'branch `{branch}` is not in {label}.branches '
+                                      f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
         else:
             result['basis'].append(describe('branches', *branches, label))
     ledger = round_ledger(top, session)
@@ -1656,7 +1682,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             problems, found = unpushed_commit_problems(top, version, ledger, branch)
             listed = (allow and allow[0] is True and branches
                       and branch in map(short_branch, branches[0]) and not releases(top, branch, version))
-            if (listed and problems and all(kind == 'condition' for kind, *_ in problems)
+            if (listed and problems and all(kind in ('condition', 'no-ticket') for kind, *_ in problems)
                     and not user_objection(shared_lat_dir(controller or top) / 'decisions', top, action,
                                            branch, version)):
                 # The user already allowed this push: these commits are a note, not a question (#1070).
@@ -1698,6 +1724,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     if merged:
         found = integration_branch(ledger, layers)
         ask_each(controller_readiness(top, merged, ledger, controller, session, found and found[0]))
+        if branch and 'missing-record' in result['reason_kinds']:
+            # The user must see these before a yes, and no standing yes covers them (#1071).
+            ask_each(failure_problems(top, merged, branch, session, controller))
         ask_each(rerun_only_merge_problems(top, merged, ledger))
         ask_each(tiny_merge_problems(top, merged, ledger, session_name(top, session)))
     if rollback_source:
@@ -1741,6 +1770,34 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask_each(problems)
             if not problems:
                 result['basis'].append(f'every registered full suite passed for {version[:12]}')
+    if standing:
+        covered |= {reason for reason, kind in zip(result['reasons'], result['reason_kinds'])
+                    if kind in ('missing-record', 'no-ticket') and covers(standing, kind)}
+    if covered and (shipped := merged or version):
+        # It lets nothing through, and the ordinary reasons stay, when what the action ships cannot be
+        # told or holds a recorded failure or a held commit; those are then listed for the user too.
+        def listed():
+            return ('recorded-failure' in result['reason_kinds']
+                    or any(reason.startswith('held commits') for reason in result['reasons']))
+        without, stop = brought_by(top, shipped, action, branch, deploy_target(effective))
+        if not stop and not listed():
+            new = set((git(top, 'rev-list', shipped, *without) or '').split())
+            stop = [*failure_problems(top, shipped, branch, session, controller, without),
+                    *held_problems(top, new.__contains__)]
+            ask_each(stop)
+        if stop or listed():
+            covered = set()
+    if covered:
+        passed = [reason for reason in result['reasons'] if reason in covered]
+        noted = [reason for reason, kind in zip(result['reasons'], result['reason_kinds'])
+                 if reason in covered and kind in ('missing-record', 'no-ticket')]
+        keep = [reason not in covered for reason in result['reasons']]
+        for key in ('reasons', 'reason_kinds', 'reason_fixes'):
+            result[key] = [value for value, kept in zip(result[key], keep) if kept]
+        if noted:
+            result['notes'] = [*result.get('notes', []), *noted]
+        result['basis'] = [standing_words(action, standing), *result['basis'],
+                           *(f'let through by {standing["source"]}: {reason}' for reason in passed)]
     if fixes:
         result['fixes'] = fixes
     if action in DEPLOY_ACTIONS and version:
@@ -1769,10 +1826,39 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     return result
 
 
-def records_only(result, top, branch, commit):
-    """Whether a merge is stopped by missing records and by nothing the advisors may not answer for."""
+def failure_problems(top, version, branch, session, controller, without=None):
+    """recorded_objections as reasons of the check."""
+    folders = [top, *([project_folder(controller)] if controller else [])]
+    try:
+        found = recorded_objections(top, version, branch, session, folders, without)
+    except (OSError, ValueError) as error:
+        return [('error', f'cannot read what the ledgers hold against {version[:12]}: {error}')]
+    return [('recorded-failure', failure, 'fix it and record the result on that ledger') for failure in found]
+
+
+def brought_by(top, version, action, branch, target):
+    """(`git log` arguments leaving out what the action's own target already has, None), or (None, why it
+    cannot be told). A commit elsewhere, on another remote branch say, is still new to this target.
+    A target branch that is not known yet has nothing, so the whole history counts."""
+    if action in DEPLOY_ACTIONS:
+        base, _, why = last_deploy_base(top, version, action, target)
+        return (['--not', base['commit']], None) if base else (None, why)
+    if action == 'merge':
+        there = f'refs/heads/{branch}'
+    else:
+        try:
+            there = f'refs/remotes/{load_suite_gate().default_remote(Path(top))}/{branch}'
+        except (OSError, RuntimeError, ValueError) as error:
+            return None, str(error)
+    return (['--not', there] if git(top, 'rev-parse', '--verify', '--quiet', there) else []), None
+
+
+def records_only(result, top, branch, commit, user=False):
+    """Whether a merge is stopped by missing records and by nothing the advisors may not answer for.
+    `user`: the user may also answer for the recorded failures their card listed."""
     kinds = set(result['reason_kinds'])
-    return (result['action'] == 'merge' and 'missing-record' in kinds and kinds <= set(ADVISOR_KINDS)
+    return (result['action'] == 'merge' and 'missing-record' in kinds
+            and kinds <= {*ADVISOR_KINDS, *(['recorded-failure'] if user else [])}
             and bool(branch) and not releases(top, branch, commit))
 
 
@@ -2018,6 +2104,7 @@ def cmd_check(args):
 
 
 def cmd_show(args):
+    import lat_preauth_always as standing
     layers, problems, top, root = load_layers(Path(args.workspace or Path.cwd()))
     lines = ['Layers (narrowest first):']
     for layer in layers:
@@ -2037,7 +2124,12 @@ def cmd_show(args):
         effective = action_settings(layers, name)
         lines.append(f'  [actions.{name}]' + ('' if effective else ' (not set; asks)'))
         lines += [f'    {key} = {json.dumps(value, ensure_ascii=False)}  ← {origin(layer, src)}'
-                  for key, (value, layer, src) in effective.items()]
+                  for key, (value, layer, src) in effective.items() if key != 'always']
+        lines += [f'    {standing.describe(name, entry)}' + (
+                      f' (closed {entry["closed_at"]})' if 'closed_at' in entry else
+                      '' if standing.in_effect(layers, name, entry) else ' (not in effect: the settings now ask for a reason '
+                      'its card did not show)')
+                  for entry in effective.get('always', ([],))[0]]
     effective = advisor_settings(layers)
     lines.append('  [advisor]' + ('' if effective else ' (not set)'))
     lines += [f'    {key} = {json.dumps(value, ensure_ascii=False)}  ← {origin(layer, src)}'
@@ -2411,7 +2503,11 @@ def read_offer(path):
     try:
         header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
         letter, label = re.search(r'^- confirm-option: ([A-Z]) (.*)$', header, re.M).groups()
-        return dict(letter=letter, label=label.strip(),
+        always = re.search(r'^- always-option: ([A-Z]) (.*)$', header, re.M)
+        scope = re.search(r'^- always-scope: (.*)$', header, re.M)
+        never = re.search(r'^- always-never: (.*)$', header, re.M)
+        return dict(letter=letter, label=label.strip(), always=always and always.groups(),
+                    scope=scope and json.loads(scope[1]), no_scope=never and never[1],
                     reasons=set(json.loads(re.search(r'^- action-reasons: (.*)$', header, re.M)[1])),
                     revision=re.search(r'^- offer-revision: (r\d+)$', header, re.M)[1],
                     version=re.search(r'^- version: (r\d+)$', header, re.M)[1])
@@ -2510,10 +2606,22 @@ def one_line(answer):
     return '，'.join(line.strip() for line in answer.splitlines() if line.strip())
 
 
+def yes_remark(answer, letter, label):
+    """What the answer adds after option `letter`: '' for nothing, None when it does not open with it."""
+    label = plain_option(label)
+    if re.fullmatch(rf'(?:(?:選\s*)?(?i:{letter})(?:\s*[.、，,：:)）]?\s*{re.escape(label)})?|{re.escape(label)})',
+                    plain_option(answer)):
+        return ''
+    said = answer.strip().removeprefix('其他：').strip()
+    opening = re.match(rf'(?:(?:選\s*)?(?i:{letter})(?![A-Za-z0-9])(?:\s*[.、．:：)）]?\s*{re.escape(label)})?'
+                       rf'|{re.escape(label)})', said)
+    return said[opening.end():].strip().strip('，,。.、；;：:！!～~ ') if opening else None
+
+
 def require_yes(path, offer):
-    """Refuse unless the latest answer is to the offered revision and is the option that means yes,
-    alone or followed by a remark that changes nothing about it. Returns the note that came with
-    it (the remark and the board's note), or ''."""
+    """Refuse unless the latest answer is to the offered revision and is an option that means yes (the
+    plain one, or the standing one a card may add), alone or followed by a remark that changes nothing
+    about it. Returns the note that came with it (the remark and the board's note), or ''."""
     letter, label = offer['letter'], plain_option(offer['label'])
     lines = sections(path.read_text(encoding='utf-8'), '答覆')[-1]
     revision = re.match(r'## 答覆（(r\d+)，', lines[0])
@@ -2521,17 +2629,14 @@ def require_yes(path, offer):
         raise Refused(f'{path.stem} offered its reasons and yes option at revision {offer["revision"]}; the '
                       'question or its answer is at another revision. Ask again')
 
-    answer = one_line(recorded(lines))
-    yes = rf'(?:(?:選\s*)?(?i:{letter})(?:\s*[.、，,：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
-    remark = ''
-    if not re.fullmatch(yes, plain_option(answer)):
-        said = answer.strip().removeprefix('其他：').strip()
-        opening = re.match(rf'(?:(?:選\s*)?(?i:{letter})(?![A-Za-z0-9])(?:\s*[.、．:：)）]?\s*{re.escape(label)})?'
-                           rf'|{re.escape(label)})', said)
-        remark = said[opening.end():].strip().strip('，,。.、；;：:！!～~ ') if opening else ''
-        if not opening or remark and remark_problem(remark, letter, path.read_text(encoding='utf-8')):
-            raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
-                          f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
+    answer, text = one_line(recorded(lines)), path.read_text(encoding='utf-8')
+    for option, words in filter(None, (offer.get('always'), (letter, label))):
+        remark = yes_remark(answer, option, words)
+        if remark == '' or remark and not remark_problem(remark, option, text):
+            break
+    else:
+        raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
+                      f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
     return '\n'.join(filter(None, (remark, recorded(lines, '- 備註：'))))
 
 
@@ -3001,7 +3106,9 @@ def toml_value(value):
     if isinstance(value, bool):
         return 'true' if value else 'false'
     if isinstance(value, list):
-        return '[' + ', '.join(json.dumps(item, ensure_ascii=False) for item in value) + ']'
+        return '[' + ', '.join(map(toml_value, value)) + ']'
+    if isinstance(value, dict):
+        return '{' + ', '.join(f'{key} = {toml_value(item)}' for key, item in value.items()) + '}'
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -3150,8 +3257,15 @@ def grant_locked(args, top, session, target, values):
     amounts = {key: values[key] for key in SPEND_KEYS if key in values}
     values['source'] = args.source
     table = ('spend',) if amounts else ('actions', args.action)
-    before, written = write_file_layer(target, table, values)
     line = ' '.join(grant_words(args.layer, args.action, values))
+    if args.layer == 'project' and values.get('allow') is False:  # Told to ask: earlier standing yeses end.
+        from lat_preauth_always import close
+        entries = (section(file_layer('project', target)[0], table) or {}).get('always', [])
+        ended = close(entries, None, current_time().isoformat(timespec='seconds'))
+        if ended != entries:
+            values['always'] = ended
+            line += ' (closes its standing yeses)'
+    before, written = write_file_layer(target, table, values)
     try:
         append_record(top, session, round_number,
                       dict(kind='grant', grant=line, source=args.source, file=str(target)))
@@ -3473,6 +3587,8 @@ def cmd_do(args):
                         workspace=args.workspace, session=sid, attempt=attempt,
                         controller=args.controller_workspace)
 
+    import lat_preauth_always as standing
+    asked_always = None
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
     target = ' '.join(filter(None, (action, args.branch, args.commit)))
@@ -3501,7 +3617,7 @@ def cmd_do(args):
             and asks_about(path, action, args.branch, given)) and not (
             # A card `ask --action` made lists every reason, and what two votes may settle needs no
             # escalation first, whoever said yes. The checks below still hold it to that card.
-            offer and records_only(result, repo_top(args.workspace), args.branch, given)):
+            offer and records_only(result, repo_top(args.workspace), args.branch, given, user=True)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
@@ -3525,7 +3641,22 @@ def cmd_do(args):
                                                              path.parent, args.controller_workspace))
         else:
             require_human_answer(top, record, args.question)
-            if note := require_yes(path, offer):
+            note, asked_always = require_yes(path, offer), standing.said(path, offer)
+            if asked_always:
+                written = latest_note(path.read_text(encoding='utf-8'))
+                if standing.only_phrase(written):
+                    written = ''
+                if asked_always == 'phrase':  # The tool carries those words out; only another 備註 is left to read.
+                    note = written
+                if written and remark_problem(written, offer['letter'], path.read_text(encoding='utf-8')):
+                    raise Refused(f'{args.question} was answered with a standing yes and the 備註「{written}」, which '
+                                  f'may limit it, so nothing was written or run. Ask again with {again()}')
+                why = standing.refusal(path, offer, action, args.branch, args.workspace or Path.cwd())
+                if why:
+                    asked_always = None
+                    entry['notes'] = [f'未寫入以後都自動同意：{why}']
+                    print(f'This yes covers only this time; tell the user: {why}')
+            if note:
                 if not args.note_read:
                     raise Refused(f'{args.question} was answered yes with a note: 「{note}」. It may set a '
                                   "condition. Meet it, then run the same command with --note-read '<how the "
@@ -3553,7 +3684,7 @@ def cmd_do(args):
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
     if args.question and result.get('notes'):
-        entry['notes'] = result['notes']  # an allowed action's basis names them
+        entry['notes'] = [*entry.get('notes', []), *result['notes']]  # an allowed action's basis names them
     if action == 'push':
         record_release(args, top, sid, path if args.question else None)
     if repo:
@@ -3602,6 +3733,11 @@ def cmd_do(args):
                 problems.append(('condition', f'deploy-test no longer deploys {args.commit[:12]} from {worktree}'))
             if problems:
                 raise Refused('; '.join(problem[1] for problem in problems) + '; the command was not run')
+        if asked_always:
+            # Before the action: a write that fails stops it, a failed action does not take it back.
+            line = standing.grant(path, offer['scope'], args.workspace or Path.cwd(), top, sid, number)
+            print(f'granted {line}' if line else 'no new standing yes: it is in force already, or the user '
+                  'closed it on the board after this answer')
         status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit,
                                           words=command),
                             cwd=args.workspace if action == 'merge' else worktree, extra=bound)
@@ -3724,6 +3860,8 @@ def board_writes_since(top, record):
 
 def change_text(change):
     head = f'[{change["section"]}] {change["key"]}'
+    if change['key'] == 'always' and 'closed' in change:
+        return f'{head} 關閉 {"、".join(change["closed"])}'
     return f'{head} 移除' if change['value'] is None else f'{head} = {toml_value(change["value"])}'
 
 
@@ -3951,7 +4089,7 @@ def recheck(path, workspace, sid, sent):
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
     # `ask --action` already put a merge that only lacks records to the advisors.
     if result['verdict'] == 'fix' and not (read_offer(Path(path)) and records_only(
-            result, Path(elsewhere[1]) if elsewhere else workspace, short_branch(branch), commit)):
+            result, Path(elsewhere[1]) if elsewhere else workspace, short_branch(branch), commit, user=True)):
         return (f'{detail} 的原因都是 Agent 可修，退回負責的 Agent 依 check 列的 Fix 修正後重查，'
                 f'不要問使用者；同一動作退回超過 {SEND_BACK_LIMIT} 次才轉主控（escalate）'), None
     if exempt:

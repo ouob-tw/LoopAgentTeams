@@ -118,6 +118,29 @@ test.skipIf(!CHROME)('results name their source; clearing deploy-test deletes it
 	expect(readFileSync(projectFile, 'utf8')).toContain('branches = ["dev", "rel"]');
 }, 60_000);
 
+test.skipIf(!CHROME)('a standing yes names its branch, source and what it lets through, and closing it leaves the others (#1071)', async () => {
+	const entry = (branch: string, source: string) => `{branch = "${branch}", kinds = ["unset", "missing-record"], source = "${source}", at = "2026-12-24T00:00:00+00:00"}`;
+	writeFileSync(globalFile, '');
+	writeFileSync(projectFile, `[actions.merge]\nalways = [${entry('main', 'D12')}, ${entry('release/1.0', 'D13')}]\n`);
+	const tab = await openTab();
+	const ALWAYS = `[...${SECTION}.querySelectorAll('tr.always')]`;
+	await tab.until(`${ALWAYS}.length === 2`, 'both entries');
+	const shown = await tab.eval(`${ALWAYS}.map((tr) => tr.innerText.replace(/\\s+/g, ' ')).join(' | ')`);
+	for (const words of ['main 來自 D12', 'release/1.0 來自 D13', '不問直接做', '自動放過：沒有預先授權設定、審查或驗收紀錄不齊']) expect(shown).toContain(words);
+	await tab.eval(`${SECTION}.querySelector('button[aria-label="關閉自動同意：合併 main"]').click()`);
+	await tab.until(`${ALWAYS}.length === 1`, 'the closed entry gone');
+	expect(await tab.eval(`${ALWAYS}[0].innerText`)).toContain('release/1.0');
+	expect(readFileSync(projectFile, 'utf8')).toMatch(/source = "D12", at = "[^"]+", closed_at = "[^"]+"\}, \{branch = "release\/1\.0"/);
+	// 要問 pressed while the project says so already still ends what was written over it.
+	writeFileSync(projectFile, `[actions.merge]\nallow = false\nbranches = ["main"]\nalways = [{branch = "main", kinds = ["allow-false"], source = "D14", at = "2026-12-24T00:00:00+00:00", over = ["project"]}]\n`);
+	await openTab();
+	await tab.until(`${ALWAYS}.length === 1 && ${ALWAYS}[0].innerText.includes('不問直接做')`, 'the entry over the project setting');
+	await tab.eval(`${allow('merge', 'ask')}.click()`);
+	await tab.until(`${ALWAYS}.length === 0`, 'the entry ended');
+	expect(readFileSync(projectFile, 'utf8')).toMatch(/allow = false[^]*closed_at/);
+	expect(await tab.eval(alertText)).toBe('');
+}, 60_000);
+
 test.skipIf(!CHROME)('外觀修改 offers 沿用全域 on the project layer and saves each choice to [actions.appearance]', async () => {
 	writeFileSync(globalFile, `${GLOBAL}\n[actions.appearance]\nallow = true\n`);
 	writeFileSync(projectFile, '# project notes\n');

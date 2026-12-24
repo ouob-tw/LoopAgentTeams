@@ -47,6 +47,7 @@ def session(args):
 
 
 MARK = '⚠️ '
+ALWAYS = '同意，以後這類都自動同意'  # added by the tool alone (lat_preauth_always)
 
 
 def sections(card):
@@ -64,7 +65,8 @@ def sections(card):
             raise ValueError('Use one 【詳細資訊】 and 【詳細資訊結束】 pair with nonempty details')
         main = '\n\n'.join(filter(None, (parts[0].rstrip('\n'), parts[4].lstrip('\n'))))
         details = parts[2].strip('\n')
-    written, noted = (re.sub(rf'^(?:- )?{MARK}.*\n?', '', part, flags=re.M)  # not the reason lines
+    # The tool's own lines do not count: the reasons, and the standing option with its explanation.
+    written, noted = (re.sub(rf'^(?:- )?{MARK}.*\n?|^- [A-Z]\. {ALWAYS}(?:\n[^\S\n]+\S.*)*\n?', '', part, flags=re.M)
                       for part in (main, details))
     if len(title) > 40 or len(written) > 800 or len(noted) > 1500:
         raise ValueError(f'title {len(title)}/40, body {len(written)}/800, details {len(noted)}/1500')
@@ -1312,6 +1314,9 @@ def submit(args):
     if args.confirm_option == YES_PLACEHOLDER or any(FILL_IN in label for label in options.values()):
         raise ValueError('Fill in the template first: write what each option means, and give --confirm-option the '
                          'letter of the yes option, the one that allows the thing')
+    if any(ALWAYS in label for label in options.values()):
+        raise ValueError(f'The tool adds the option「{ALWAYS}」itself when the user has approved this often enough; '
+                         'leave it out of the card')
     shown, advisable = [], True
     single = found(regions(card)[1])[0]
     if subject == 'spend' and (costs or single) and args.confirm_option not in options:
@@ -1410,6 +1415,21 @@ def submit(args):
         choice, votes, history = consult(context, options, bool(grant), restricted, behalf, cost=charges,
                                          by_item=judged(args))
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
+    always_scope, scope_lines = None, ''
+    if args.action:
+        import lat_preauth_always
+        # What a card says about money or the user's data is its own question every time.
+        if subject not in ('none', 'publish') or keyword_backstop(category, raw, restricted):
+            never = '題目涉及花費、刪除資料或其他一律要問的事'
+        else:
+            always_scope, never = lat_preauth_always.scope(action_line, other or workspace, sid,
+                                                           args.controller_workspace)
+        scope_lines = (f'- always-scope: {json.dumps(always_scope, ensure_ascii=False)}\n' if always_scope
+                       else f'- always-never: {line(never)}\n')
+        if action_line.split()[0] in lat_preauth.DEPLOY_ACTIONS:
+            target = lat_preauth_always.current_target(lat_preauth.load_layers(other or workspace)[0],
+                                                       action_line.split()[0])
+            scope_lines += f'- action-target: {json.dumps(target, ensure_ascii=False)}\n'
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
         if grant and grant != grants.active(grants.read(path)):
@@ -1421,7 +1441,7 @@ def submit(args):
             keys = [key for reason in shown for key in lat_preauth.reason_keys(reason)]
             extra += (f'- action: {action_line}\n- confirm-option: {args.confirm_option} {label}\n'
                       f'- action-reasons: {json.dumps(keys, ensure_ascii=False)}\n- offer-revision: r1\n'
-                      + (f'- action-workspace: {other}\n' if other else ''))
+                      + (f'- action-workspace: {other}\n' if other else '') + scope_lines)
         if args.confirm_option in options and not args.action:
             extra += f'- yes-option: {args.confirm_option} {RECOMMENDATION_SUFFIX.sub("", options[args.confirm_option])}\n'
         if costs:
@@ -1464,6 +1484,11 @@ def submit(args):
         else:
             if args.as_requested:
                 history += '\n## Request\n\n    ' + json.dumps(supplied, ensure_ascii=False) + '\n'
+            if always_scope and lat_preauth_always.repeated(shared(workspace) / 'decisions', other or workspace,
+                                                            always_scope):
+                card, letter = lat_preauth_always.with_option(card, always_scope, other or workspace)
+                if letter:
+                    extra += f'- always-option: {letter} {ALWAYS}\n'
             history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')

@@ -1,0 +1,7 @@
+{"map": [
+  {"paths": ["skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/scripts/lat_preauth_always.py", "skills/local/lat/scripts/lat_ask.py",
+             "skills/local/lat/herdr-panel/settings.py", "skills/local/lat/tests/test_preauth_always.py"],
+   "tests": ["skills/local/lat/tests/test_preauth_always.py"]},
+  {"paths": ["skills/local/lat/scripts/lat_preauth_always.py"],
+   "tests": ["skills/local/lat/tests/test_preauth_routing.py", "skills/local/lat/tests/test_release_flow.py", "board/tests/server/preauth.test.ts", "board/tests/browser/preauth-controller-page.test.ts"]}
+]}

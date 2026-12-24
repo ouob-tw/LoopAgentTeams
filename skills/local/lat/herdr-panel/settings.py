@@ -9,6 +9,7 @@ from lat_preauth import (ACTIONS, BRANCH_ACTIONS, Refused, action_settings, advi
                          board_writes_path, edit_section, file_layer, global_path, load_layers,
                          locked, project_folder, restore, section, shared_lat_dir, toml_value,
                          validate, write_text_atomic)
+from lat_preauth_always import close
 import lat_spend
 
 from lat_unattended_start import INITIAL
@@ -157,8 +158,22 @@ def board_edits(layer, data, changes, spend=None):
         if action == 'deploy-test' and layer == 'project':
             cleaners['target'] = board_target
         current = data.get('actions', {}).get(action, {})
+        closing = wanted.get('close') if isinstance(wanted, dict) else None
+        if closing is not None:
+            wanted = {key: value for key, value in wanted.items() if key != 'close'}
+            if layer != 'project' or not isinstance(closing, list) or not all(isinstance(x, str) for x in closing):
+                raise Refused('自動同意只能在專案設定逐項關閉')
         if values := board_section_edits(current, wanted, cleaners, action):
             edits[('actions', action)] = values
+        if layer == 'project' and wanted.get('allow') is False:
+            closing = None  # Told to ask: every earlier standing yes of this action ends.
+        elif not closing:
+            continue
+        if 'always' in current:
+            at = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            entries = close(current.get('always', []), closing, at)
+            if entries != current.get('always', []):
+                edits.setdefault(('actions', action), {})['always'] = entries
     if 'advisor' in changes:
         if layer != 'global':
             raise Refused('參謀範圍只能在全域設定修改')
@@ -228,11 +243,16 @@ def save(layer, target, expected_sha256, changes, unattended):
     if not edits:
         return dict(status='ok', changes=[])
     stamp = f'board:{datetime.now(timezone.utc).isoformat(timespec="seconds")}'
-    listed = [dict(section='.'.join(table), key=k, value=v)
+    def closed_by(table, entries):
+        before = original.get('actions', {}).get(table[-1], {}).get('always', [])
+        return [entry.get('branch') or entry.get('target') or table[-1] for entry in entries if entry not in before]
+    listed = [dict(section='.'.join(table), key=k, value=v, **(
+                  dict(closed=closed_by(table, v)) if k == 'always' else {}))
               for table, values in edits.items() for k, v in values.items()]
     expected = tomllib.loads(text)
     for table, values in edits.items():
-        values['source'] = stamp
+        if values.keys() != {'always'}:  # each standing yes keeps its own source
+            values['source'] = stamp
         text = edit_section(text, table, values)
         dest = expected
         for part in table:

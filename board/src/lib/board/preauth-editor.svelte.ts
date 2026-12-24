@@ -87,6 +87,11 @@ export class PreauthEditor {
 		if (!edited) return;
 		// An unset global reads as 要問 already: pressing it says nothing new.
 		if (this.scope === 'global' && choice === 'ask' && edited.allow === 'inherit') return;
+		// 要問 also ends the standing yeses, even where the setting said so already.
+		if (this.scope === 'project' && choice === 'ask') {
+			const open = (this.layer?.actions[action]?.always ?? []).filter((entry) => !entry.closed_at);
+			edited.close = open.map((entry) => entry.branch ?? entry.target ?? '');
+		}
 		edited.allow = choice;
 		void this.save();
 	}
@@ -95,6 +100,14 @@ export class PreauthEditor {
 		const edited = this.form?.actions[action];
 		if (!edited) return;
 		edited.branches = branches;
+		void this.save();
+	}
+
+	/** Close the standing yes of an action at one branch or target. */
+	closeAlways(action: string, place: string) {
+		const edited = this.form?.actions[action];
+		if (!edited || edited.close.includes(place)) return;
+		edited.close = [...edited.close, place];
 		void this.save();
 	}
 
