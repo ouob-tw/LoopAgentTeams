@@ -5,9 +5,11 @@
 	// off (保留中), when it was turned on by hand under its reserve (本週例外), and why the rule did
 	// nothing when it could not judge or CPA refused its change. Usable while the group is read live;
 	// when CPA cannot be read the section stays, with why: the last accounts read (CPA refusing the
-	// key) with their controls shut, or the reason alone.
+	// key) with their controls shut, or the reason alone. The two switches above them
+	// (CodexUseSwitches.svelte, #1073) do not need CPA.
 	import type { QuotaAccount, QuotaGroup } from '#lib/board/quota.ts';
 	import CodexAccountControls from './CodexAccountControls.svelte';
+	import CodexUseSwitches from './CodexUseSwitches.svelte';
 
 	let { group, now }: { group: QuotaGroup | undefined; now: number } = $props();
 
@@ -16,11 +18,13 @@
 	const othersOn = (account: QuotaAccount) => accounts.some((other) => other !== account && other.state?.kind !== 'disabled');
 </script>
 
-{#if group}
-	<section class="group" data-codex-settings>
-		<header>
-			<h2>Codex 帳號設定</h2>
-		</header>
+<section class="group" data-codex-settings>
+	<header>
+		<h2>Codex 帳號設定</h2>
+	</header>
+	<!-- Kept on this host, not in CPA: shown and usable whatever the accounts' reading says. -->
+	<CodexUseSwitches />
+	{#if group}
 		<p class="hint" id="codex-reserve-hint">保留：每週額度剩這個 % 以下就停用，重置後自動恢復；留空不保留。</p>
 		{#if !group.ok}
 			<p class="failed" role="status">⚠ 讀不到 CPA（{group.reason}），現在不能調整{accounts.length ? '；以下是上次讀到的設定' : ''}</p>
@@ -47,8 +51,8 @@
 			{/each}
 		</ul>
 		{/if}
-	</section>
-{/if}
+	{/if}
+</section>
 
 <style>
 	/* Set apart from the usage above it, as the reset credits are. */

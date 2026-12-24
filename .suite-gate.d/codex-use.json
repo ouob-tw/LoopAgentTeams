@@ -1,0 +1,6 @@
+{"map": [
+  {"paths": ["skills/local/hcom-spawn/scripts/codex_use.py", "skills/local/hcom-spawn/scripts/spawn.py"],
+   "tests": ["skills/local/hcom-spawn/tests/test_spawn.py", "skills/local/lat/tests/test_dispatch.py", "skills/local/lat/tests/test_ask_voter.py"]},
+  {"paths": ["board/src/lib/board/codex-use.ts", "board/src/lib/server/codex-use.ts", "board/src/routes/api/quota/codex-use/+server.ts", "board/src/lib/components/CodexUseSwitches.svelte"],
+   "tests": ["board/tests/browser/quota-codex-use-page.test.ts", "board/tests/server/preview.test.ts", "board/tests/server/morari-pass.test.ts", "board/tests/server/line-agent-pass.test.ts", "board/tests/server/test-login.test.ts", "board/tests/browser/quota-account-page.test.ts", "board/tests/browser/quota-reserve-page.test.ts", "board/tests/browser/quota-refused-page.test.ts", "board/tests/browser/quota-page.test.ts"]}
+]}

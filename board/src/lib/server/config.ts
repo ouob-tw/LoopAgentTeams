@@ -42,6 +42,8 @@ export interface BoardConfig {
 	reportsDir: string;
 	/** Where the status line recorder keeps each Claude session's context use, quota and cache. */
 	usageDir: string;
+	/** The 額度 tab's two Codex switches, a host file hcom-spawn and LAT's advisor vote read too. */
+	codexUseFile: string;
 	/** The user's own stylesheet, loaded after the built-in styles on every device. May not exist. */
 	userStylePath: string;
 	/** Command that runs the LAT panel helper; the board appends `board <command>`. */
@@ -429,6 +431,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		// 須與 `skills/local/lat/scripts/lat_duty.py` 一致
 		reportsDir: env.LAT_REPORTS_DIR || join(stateHome(env), 'lat/reports'),
 		usageDir: env.LAT_USAGE_DIR || join(stateHome(env), 'lat/usage'),
+		codexUseFile: join(configHome(env), 'lat/codex-use.json'),
 		userStylePath: join(env.LAT_BOARD_CONFIG_DIR || join(configHome(env), 'lat/board'), 'user.css'),
 		helperCommand: helperCommand(env),
 		latDir: latFolder(env),

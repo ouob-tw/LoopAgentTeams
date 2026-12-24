@@ -66,7 +66,8 @@ class VotersEnd(unittest.TestCase):
         for tool in TOOLS:
             (programs / tool).write_text(WRAPPER)
             (programs / tool).chmod(0o755)
-        env = patch.dict(os.environ, FAKE_PIDS=str(self.pids), PATH=f'{programs}:/usr/bin:/bin')
+        env = patch.dict(os.environ, FAKE_PIDS=str(self.pids), PATH=f'{programs}:/usr/bin:/bin',
+                         XDG_CONFIG_HOME=home.name)
         env.start()
         self.addCleanup(env.stop)
         self.addCleanup(self.end_started)
@@ -159,6 +160,29 @@ class VotersEnd(unittest.TestCase):
                     self.end_started()
                 self.assertEqual(len(self.started()), 6)
                 self.assertTrue(all(map(alive, strangers)))
+
+
+class AdvisorSwitch(unittest.TestCase):
+    def test_codex_off_is_recorded_at_once_without_a_call(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        (Path(home.name) / 'lat').mkdir()
+        (Path(home.name) / 'lat/codex-use.json').write_text('{"worker": true, "advisor": false}')
+        asked = []
+
+        def ballot(tool, *_):
+            asked.append(tool)
+            return 'A', 'fits', 'none'
+
+        def model(tool, unattended):
+            self.assertNotEqual(tool, 'codex')
+            return 'test-model', 'medium'
+
+        with (patch.dict(os.environ, XDG_CONFIG_HOME=home.name), patch.object(votes, 'vote', ballot),
+              patch.object(votes, 'plan', model)):
+            choice, _, history = votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B'], False, [])
+        self.assertEqual((choice, sorted(asked)), ('A', ['agy', 'claude']))
+        self.assertIn('- 0 codex off failed must_ask=disabled — ', history)
 
 
 if __name__ == '__main__':

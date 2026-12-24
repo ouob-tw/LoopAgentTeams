@@ -69,6 +69,7 @@ export const PREVIEW_RULES: Record<string, PreviewRule> = {
 	'POST /api/quota/redeem': 'refused',
 	'POST /api/quota/account': 'refused',
 	'POST /api/quota/reserve': 'refused',
+	'POST /api/quota/codex-use': 'refused',
 	'POST /api/task-proposals/[id]/challenge': 'refused',
 	'POST /api/task-proposals/[id]/approve': 'refused',
 	'POST /api/task-proposals/[id]/reject': 'refused',
