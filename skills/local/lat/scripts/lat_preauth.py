@@ -2286,8 +2286,17 @@ def option_labels(data):
 def read_choice(answer, data):
     """(kind, letter) of one answer to the record whose fields are `data`. Kinds: 'option' (the
     letter names what they chose), 'yes' (a yes naming no option), 'no' (refused or put off) and
-    'unreadable' (a question, several options, or words that pick nothing)."""
+    'unreadable' (a question, several options, or words that pick nothing). Only what the user
+    added is judged: an option's own words never refuse it on a card that stores its yes letter."""
     answer = answer.strip().removeprefix('其他：').strip().strip('「」').strip()
+    labels = {key: squeezed(label) for key, label in option_labels(data).items()}
+    words_only = squeezed(answer)
+    same = [key for key, label in labels.items() if label == words_only]
+    if len(same) == 1:  # The option's own words, typed without its letter.
+        answer = f'{same[0]}. {option_labels(data)[same[0]]}'
+    elif len(words_only) >= 4 and any(words_only in label for label in labels.values()):
+        return 'unreadable', ''
+    stored = any(data.get(key) for key in ('confirm-option', 'yes-option', 'option-costs'))
     yes = YES_WORDS.match(answer)
     rest = answer[yes.end():].lstrip(' ，,、:：') if yes else answer
     found = LETTER.match(rest)
@@ -2296,7 +2305,9 @@ def read_choice(answer, data):
     if found:
         # What the user added: a board answer repeats the option's own words, which may say 不.
         said, words = squeezed(rest[found.end():]), squeezed(label)
-        added = '' if words.startswith(said) else said.removeprefix(words)
+        common = os.path.commonprefix([said, words])
+        added = ('' if words.startswith(said) else
+                 said[len(common):] if len(common) >= 4 or common == words else said)
         # Without the option's words to compare with, only a short remark or its opening counts.
         put_off = PUT_OFF.search(added) if label or len(added) <= 20 else PUT_OFF.match(added)
     else:  # Free words: a long instruction that says 不要 somewhere is not a no to the question.
@@ -2305,10 +2316,12 @@ def read_choice(answer, data):
         if found and PLAIN_NO.match(added) or not found and not yes:
             return 'no', letter
         return 'unreadable', letter
-    if ASKS_BACK.search(answer) or SEVERAL.match(rest):
+    if ASKS_BACK.search(added if found else answer) or SEVERAL.match(rest):
         return 'unreadable', ''
     if found:
-        return ('no' if REFUSAL.match(label) or label.startswith(('做法要改', '要改')) else 'option'), letter
+        # A card from before yes letters were stored has only the words to tell a no option.
+        refuses = not stored and (REFUSAL.match(label) or label.startswith(('做法要改', '要改')))
+        return ('no' if refuses else 'option'), letter
     return ('yes' if yes else 'unreadable'), ''
 
 

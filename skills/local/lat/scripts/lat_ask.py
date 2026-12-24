@@ -1074,6 +1074,7 @@ def recent_user_answers(workspace):
     answer first: a 「不」there covers the action too, and only the advisors can tell whether it is
     the same matter. Returns (entries, how many were left out, whether a refusal was among them)."""
     import lat_preauth
+    import lat_spend
     found, since = [], grants.now() - timedelta(days=ANSWER_DAYS)
     for path in (shared(workspace) / 'decisions').glob('*.md'):
         text = path.read_text()
@@ -1091,7 +1092,11 @@ def recent_user_answers(workspace):
                 label = options.get(letter, '')
                 entry = dict(id=path.stem, question=data.get('question'), options=data.get('options'),
                              answer=said[-1])
-                found.append((when, kind == 'no' or bool(re.search(NO_WORDS, f'{said[-1]} {label}')), entry))
+                # An option the card marks as yes or paid is no refusal, whatever its words say.
+                approved = kind == 'option' and (letter == data.get('yes-option', '').split(' ', 1)[0]
+                                                 or lat_spend.option_cost(data, letter)[0])
+                refused = kind == 'no' or not approved and bool(re.search(NO_WORDS, f'{said[-1]} {label}'))
+                found.append((when, refused, entry))
     found.sort(key=lambda item: item[0], reverse=True)
     kept, used, lost = [], 0, []
     for when, refused, entry in sorted(found, key=lambda item: not item[1]):

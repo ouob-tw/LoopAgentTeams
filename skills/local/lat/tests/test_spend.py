@@ -408,6 +408,25 @@ class Spending(unittest.TestCase):
         ('好，不用再問', 'unreadable', ''), ('A 不要', 'no', 'A'),
     ]
 
+    def test_a_paid_option_is_a_yes_whatever_its_words_say(self):
+        labels = ('不要大包，改買小包', '不用訂閱，單買一次', '取消舊方案，改買能不能用的小包')
+        self.limits(case=5, month=10)
+        for number, label in enumerate(labels, 1):
+            with self.subTest(label=label):
+                self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                         '--option-cost', 'A=30', '--option-cost', 'B=7',
+                         card=f'## 要買哪一個？\n\n- A. 大包\n- B. {label}')
+                self.answer(f'D{number}', f'B. {label}')
+                self.assertEqual(self.used(), 7 * number)
+
+    def test_the_words_of_an_option_are_never_read_as_a_refusal(self):
+        data = {'options': 'A 大包 / B 不要大包，改買小包', 'yes-option': 'A 大包'}
+        for answer, kind, letter in (('B', 'option', 'B'), ('B. 不要大包，改買小包', 'option', 'B'),
+                                     ('其他：不要大包，改買小包', 'option', 'B'), ('不要大包', 'unreadable', ''),
+                                     ('B. 不要大包，不過要藍色', 'option', 'B'), ('B 先不要', 'no', 'B')):
+            with self.subTest(answer=answer):
+                self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))
+
     def test_one_reading_of_an_answer(self):
         data = {'options': 'A 甲 / B 乙 / C 兩者都做'}
         for answer, kind, letter in self.ANSWERS:
