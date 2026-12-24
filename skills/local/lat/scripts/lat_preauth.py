@@ -2240,7 +2240,8 @@ def reason_keys(reason):
 def open_reasons(action_line, workspace, sid, controller=None):
     """For the question card of `merge|push <branch> [commit]` or `deploy-* [commit]`: the action
     line with its commit pinned to a full SHA, every reason the check holds against it now, fixable
-    or not, the declared --cannot-fix text, and the reasons' kinds."""
+    or not, the declared --cannot-fix text, and the reasons' kinds. Raises while the agent still has a
+    reason to fix: the card's yes could not run."""
     words = action_line.split() + [None, None]
     action = words[0]
     if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
@@ -2256,6 +2257,15 @@ def open_reasons(action_line, workspace, sid, controller=None):
                           controller=controller)
     except DO_ERRORS as error:
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
+    fixable = [(kind, reason, fix) for kind, reason, fix in zip(
+        result['reason_kinds'], result['reasons'], result['reason_fixes']) if fix]
+    # Missing records alone, or what the advisors and then a user's yes may cover, still get a card (#1070).
+    if (not result.get('escalated') and any(kind != 'missing-record' for kind, _, _ in fixable)
+            and not records_only(result, repo_top(workspace), branch, commit, user=True)):
+        raise ValueError(f'No question yet: the agent has to fix these before {action} can be asked about. '
+                         + ' '.join(f'Agent fix first: {reason} → {fix}' for _, reason, fix in fixable)
+                         + ' If no agent can fix one, or the user already agreed to an exception, run '
+                         + declare_command(action, branch, commit, workspace) + ' and ask again.')
     return (' '.join(filter(None, (action, branch, commit))),
             [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'),
             result['reason_kinds'])

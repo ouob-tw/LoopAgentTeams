@@ -451,6 +451,18 @@ class Routing(WriteCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
 
+    def test_no_card_while_a_reason_the_agent_can_fix_is_open(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(passed=False)
+        for name in ('codex', 'claude', 'agy'):
+            self.write(self.bin / name, f'#!/bin/sh\ntouch {self.root}/called\nexit 99\n')
+        refused = self.ask(f'merge dev {head}', '--confirm-option', 'A', fail=True)
+        self.assertIn('Agent fix first', refused)
+        self.assertIn('suite-gate.py affected', refused)
+        self.assertFalse((self.root / 'called').exists())
+        self.assertFalse(list(self.decisions.glob('D*.md')))
+
     def test_only_an_answer_after_escalation_waives_agent_fixes(self):
         self.write(self.global_file, MERGE)
         self.write(self.project_file, '[actions.merge]\nallow = false\n')
@@ -1134,6 +1146,7 @@ class AdvisorSettlement(Routing):
         self.withdrawn('D2', f'merge dev {later}')
         self.assertIn('DECIDE:', self.ask(f'merge dev {later}', '--confirm-option', 'A'))
         # The no holds by itself, also for what the withdrawn question did not cover.
+        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix', 'nobody can')
         self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
 
     def test_an_earlier_settlement_does_not_run_after_the_users_question_is_withdrawn(self):
@@ -1174,6 +1187,8 @@ class AdvisorSettlement(Routing):
             '- status:', f'- action: merge dev {head}\n- status:', 1)
         (self.decisions / 'D1.md').unlink()
         (other / '.lat/decisions/D9.md').write_text(text)
+        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, *where, '--cannot-fix',
+                      'nobody can')
         self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A', *where))
 
     def test_the_latest_answer_counts_by_its_time_not_by_its_number(self):

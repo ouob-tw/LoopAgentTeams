@@ -526,12 +526,16 @@ class Questions(unittest.TestCase):
         key.parent.mkdir(exist_ok=True)
         key.touch(mode=0o600)
         key.write_text('OPENROUTER_API_KEY=fixture-key\n')
-        calls, replies = [], iter(replies)
+        calls, replies, extra = [], list(replies), []
+        self.addCleanup(lambda: self.assertEqual(extra, [], 'model calls beyond the replies'))
 
         def opened(opener, request, data=None, timeout=None):
             self.assertEqual(request.full_url, 'https://openrouter.ai/api/v1/decisions')
             calls.append(json.loads(request.data))
-            reply = next(replies)
+            if not replies:
+                extra.append(1)
+                raise URLError('no reply left')
+            reply = replies.pop(0)
             if isinstance(reply, Exception):
                 raise reply
             if not isinstance(reply, str):
@@ -596,7 +600,7 @@ class Questions(unittest.TestCase):
                 ('assumption', 'assumed', ['--assume-class', 'test', '--revert', 'Beta']),
                 ('sample', 'prototype-decided', ['--sample', 'example.html'])), 3):
             if category == 'sample':
-                model = self.model()  # the grant covers samples: a model call would fail the test
+                model = self.model(0)  # one score, for the ask after the grant ends
             self.cli('ask', '--subject', 'none', '--category', category, *flags)
             path = self.decisions / f'D{i}.md'
             text = path.read_text()

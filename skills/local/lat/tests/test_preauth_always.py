@@ -25,11 +25,14 @@ class Always(WriteCase):
         super().setUp()
         self.write(self.global_file, ASKS)
 
-    def question(self, action='merge dev {}', subject='none', where=(), card=None, **ready):
+    def question(self, action='merge dev {}', subject='none', where=(), card=None, stuck=False, **ready):
         """A new commit and the user's card about it: (its key, its text on the panel)."""
         self.asked += 1
         git(self.repo, 'commit', '-q', '--allow-empty', '-m', f'work {self.asked} (#1)')
         self.head = self.ready_merge(**ready)
+        if stuck:  # an open agent fix allows a card only once declared unfixable
+            self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', self.head,
+                          '--cannot-fix', 'nobody can')
         self.CARD = card or type(self).CARD
         out = self.translated(('ask', '--client', 'claude', '--category', 'other', '--subject', subject, '--action',
                                action.format(self.head), '--confirm-option', 'A', *where))
@@ -226,8 +229,8 @@ class Always(WriteCase):
         for name, options in dict(
                 spend=dict(subject='spend'), data=dict(subject='delete-user-data'),
                 worded=dict(card=self.CARD.replace('都做過。', '都做過，會刪除使用者資料。')),
-                qa=dict(mutate=failing), jia=dict(mutate=finding('甲')), yi=dict(mutate=finding('乙')),
-                tests=dict(passed=False)).items():
+                qa=dict(mutate=failing), jia=dict(mutate=finding('甲'), stuck=True), yi=dict(mutate=finding('乙'), stuck=True),
+                tests=dict(passed=False, stuck=True)).items():
             with self.subTest(name):
                 key, card = self.question(**options)
                 self.assertNotIn(OPTION, card)
