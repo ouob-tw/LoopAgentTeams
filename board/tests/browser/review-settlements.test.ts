@@ -67,7 +67,7 @@ test.skipIf(!CHROME)('a settlement outside unattended mode brings the tab, its c
 	await tab.eval(`document.querySelector('${TAB}').click()`);
 	await tab.until(`!!document.querySelector('${PANEL} [data-group="settlements"] [data-delegated]')`, 'the settlements listed');
 	expect(await tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} [data-group]')].map((entry) => entry.dataset.group)`)).toEqual(['settlements']);
-	expect(await tab.eval<string>(text(`${PANEL} [data-delegated="D-NAME"] .row`))).toMatch(/^◇ 參謀定案：欄位名稱要叫 name 還是 title？\s*看看 ›$/);
+	expect(await tab.eval<string>(text(`${PANEL} [data-delegated="D-NAME"] .row`))).toMatch(/^◇ 參謀定案：欄位名稱要叫 name 還是 title？\s*看看 ›\s*參謀 2:1 定案$/);
 
 	await tab.eval(`document.querySelector('${PANEL} [data-delegated="D-NAME"] .row').click()`);
 	await tab.until(`!!document.querySelector('${PANEL} [data-delegated="D-NAME"] .detail')`, 'the row opened');

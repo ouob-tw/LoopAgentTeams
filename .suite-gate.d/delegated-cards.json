@@ -5,6 +5,11 @@
    "tests": ["board/tests/browser/delegated-cards.test.ts"]},
   {"paths": ["board/src/lib/components/DelegatedRow.svelte", "board/src/lib/board/delegated.ts", "board/src/lib/board/delegated-ui.svelte.ts", "skills/local/lat/herdr-panel/grants.py"],
    "tests": ["board/tests/browser/delegated-cards.test.ts", "board/tests/browser/review-tab.test.ts", "board/tests/unit/review.test.ts"]},
+  {"paths": ["board/src/lib/components/DelegatedRow.svelte", "board/src/lib/board/delegated.ts", "board/src/lib/board/delegated-ui.svelte.ts",
+             "board/src/lib/components/ReviewPanel.svelte", "board/src/lib/board/review.ts", "board/src/lib/board/types.ts",
+             "skills/local/lat/herdr-panel/grants.py", "board/tests/browser/review-settlements.test.ts"],
+   "tests": ["board/tests/browser/review-settlements.test.ts"]},
+  {"paths": ["board/src/lib/board/types.ts"], "tests": ["board/tests/unit/item-label.test.ts"]},
   {"paths": ["board/tests/unit/delegated.test.ts"], "tests": ["board/tests/unit/delegated.test.ts"]},
   {"paths": ["board/tests/server/delegated.test.ts"], "tests": ["board/tests/server/delegated.test.ts"]},
   {"paths": ["board/tests/browser/delegated-cards.test.ts"], "tests": ["board/tests/browser/delegated-cards.test.ts"]}
