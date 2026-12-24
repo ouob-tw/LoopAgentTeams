@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { jsonLines, morariPass, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { jsonLines, morariPass, setModels, sleep, startFixture, until, type Fixture } from '../harness.ts';
 import type { AutomationRun, AutomationSnapshot, AutomationTask } from '../../src/lib/board/automation.ts';
 
 let fixture: Fixture;
@@ -463,4 +463,19 @@ test('after a restart: a broken file is an error, a half-written temporary is ig
 		[next.id, 'success'],
 		['cut-1', 'failed']
 	]);
+});
+
+test('a checker sent without a model gets the one the host settings give now', async () => {
+	const review = { enabled: true, checklist: ['備份檔存在'] };
+	expect((await create(commandTask({ name: '預設複查', review }))).review).toMatchObject({ client: 'codex', model: 'gpt-6.1-sol' });
+	setModels(fixture, '[uses]\nreview-codex = "gpt-9-sol"\nreview-claude = "claude-opus-9"\n');
+	try {
+		expect((await create(commandTask({ name: '設定複查', review }))).review).toMatchObject({ client: 'codex', model: 'gpt-9-sol' });
+		expect((await create(commandTask({ name: '設定複查二', review: { ...review, client: 'claude' } }))).review.model).toBe('claude-opus-9');
+		const offered = await (await send('/api/models', 'GET')).json();
+		expect(offered.review).toEqual({ claude: 'claude-opus-9', codex: 'gpt-9-sol' });
+		expect(offered.models.codex).toContain('gpt-9-sol');
+	} finally {
+		setModels(fixture, null);
+	}
 });

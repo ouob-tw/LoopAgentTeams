@@ -49,9 +49,9 @@ const read = new WeakMap<object, { at: number; models: string[] | null; names: R
 /** The families by display name from the latest `agy models` read: empty until one succeeds. */
 export const agyFamilyNames = (config: object): Record<string, string> => read.get(config)?.names ?? {};
 
-/** The lists to offer now: the config's, with agy's models from its latest `agy models` read. A
+/** The lists without the host's model settings (`model-config.ts` adds those): the config's, with agy's models from its latest `agy models` read. A
  *  read that is due starts in the background; this one answers with what is known. */
-export function modelOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyCommand' | 'agyModelsFixed'>): ModelOptions {
+export function agyOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyCommand' | 'agyModelsFixed'>): ModelOptions {
 	if (!config.agyCommand || config.agyModelsFixed) return config.modelOptions;
 	let state = read.get(config);
 	if (!state) read.set(config, (state = { at: 0, models: null, names: {}, running: false }));

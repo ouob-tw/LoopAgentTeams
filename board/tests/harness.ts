@@ -7,7 +7,7 @@ import { runHerdr } from './fake-herdr.mjs';
 import { freshFetch } from './fresh-fetch.ts';
 import { withOwner } from './with-owner.ts';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ArchivePage } from '../src/lib/board/archive.ts';
 import type { AutomationSnapshot } from '../src/lib/board/automation.ts';
 import { connectBoard, type LinkState } from '../src/lib/board/client.ts';
@@ -212,6 +212,21 @@ let foundPython = '';
 
 /** The board's task-proposal acceptor (hooks/task-proposal-acceptor.py). */
 export const PROPOSAL_ACCEPTOR = join(ROOT, 'hooks/task-proposal-acceptor.py');
+
+/** hcom-spawn's model settings reader. */
+export const MODEL_CONFIG = join(ROOT, '../skills/local/hcom-spawn/scripts/model_config.py');
+/** The setting that makes a board built in the test itself read the model settings of `home`, never the host's. */
+export const modelConfigEnv = (home: string) => ({
+	LAT_BOARD_MODEL_CONFIG_COMMAND: JSON.stringify(['env', `HOME=${home}`, `XDG_CONFIG_HOME=${home}/.config`, `XDG_STATE_HOME=${home}/.local/state`, uvPython(), MODEL_CONFIG])
+});
+
+/** Write the host's model settings of a fixture's board; null takes the file away. */
+export function setModels(fixture: Pick<Fixture, 'dir'>, text: string | null): void {
+	const file = join(fixture.dir, 'home/.config/lat/models.toml');
+	mkdirSync(dirname(file), { recursive: true });
+	if (text === null) rmSync(file, { force: true });
+	else writeFileSync(file, text);
+}
 
 /** The board password every fixture sets unless told not to. A test value, not a real password. */
 export const PASSWORD = 'test-password-一二三';
@@ -603,6 +618,8 @@ export async function startFixture(
 		...(options.cpa ? { LAT_BOARD_CPA_URL: options.cpa.url, LAT_BOARD_CPA_MANAGEMENT_KEY_FILE: join(dir, 'cpa-key') } : {}),
 		// Translation and tidy fall back to Haiku through a fake Claude CLI; never the real one.
 		LAT_BOARD_HAIKU_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-claude.mjs'), dir]),
+		// The real reader of the model settings, on this board's own HOME; never the host's.
+		LAT_BOARD_MODEL_CONFIG_COMMAND: JSON.stringify([uvPython(), MODEL_CONFIG]),
 		// 任務提案: the folder, the socket agents send to and the acceptor on it; never the real ones.
 		LAT_BOARD_PROPOSALS_DIR: join(dir, 'task-proposals'),
 		LAT_BOARD_PROPOSAL_SOCKET: join(dir, 'task-proposal.sock'),

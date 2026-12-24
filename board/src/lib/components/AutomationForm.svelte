@@ -10,7 +10,6 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import {
 		AGENT_EFFORTS,
-		DEFAULT_REVIEW_MODEL,
 		dateOf,
 		everyDaysOf,
 		grantHours,
@@ -21,9 +20,10 @@
 		type AgentEffort,
 		type AutomationTask,
 		type FixedCheck,
-		type ScheduleType
+		type ScheduleType,
+		type TaskModels
 	} from '#lib/board/automation.ts';
-	import { saveTask, type FieldErrors } from '#lib/board/automation-actions.ts';
+	import { readModels, saveTask, type FieldErrors } from '#lib/board/automation-actions.ts';
 	import { SCOPE_KEYS, SCOPE_LABEL, type UnattendedScope } from '#lib/board/unattended.ts';
 	import FolderTrustWarning from './FolderTrustWarning.svelte';
 
@@ -67,19 +67,32 @@
 	let reviewTouched = $state(from !== null);
 	let checklist = $state(from?.review.checklist.join('\n') ?? '');
 	let reviewClient = $state<AgentClient>(from?.review.client ?? defaultReviewClient('command'));
-	let reviewModel = $state(from?.review.model ?? DEFAULT_REVIEW_MODEL[defaultReviewClient('command')]);
+	let reviewModel = $state(from?.review.model ?? '');
 	let reviewEffort = $state<AgentEffort>(from?.review.effort ?? 'medium');
 	/** Once the checker's client is chosen by hand, the task's own client no longer moves it. */
 	let reviewPicked = $state(from !== null);
+	/** The models to offer and the checker's own ones, as the host's settings give them now. */
+	let models = $state<TaskModels | null>(null);
+	let modelsFailed = $state(false);
+	const reviewDefault = (of: AgentClient) => (models && !('failure' in models.review) ? models.review[of] : '');
+	$effect(() => {
+		void readModels().then((read) => {
+			models = read;
+			modelsFailed = !read;
+			// Nothing typed meanwhile, nor saved with the task.
+			if (!reviewModel) reviewModel = reviewDefault(reviewClient);
+		});
+	});
+	const modelNotice = $derived(modelsFailed ? '無法讀取模型清單，請直接輸入模型名稱' : (models?.notice ?? null));
 	/** The checker follows the task: the other client than its agent, until chosen by hand. */
 	function followTask() {
 		if (reviewPicked) return;
 		reviewClient = defaultReviewClient(kind, client);
-		reviewModel = DEFAULT_REVIEW_MODEL[reviewClient];
+		reviewModel = reviewDefault(reviewClient);
 	}
 	function pickReviewClient(next: AgentClient) {
 		reviewPicked = true;
-		if (next !== reviewClient) reviewModel = DEFAULT_REVIEW_MODEL[next];
+		if (next !== reviewClient) reviewModel = reviewDefault(next);
 		reviewClient = next;
 	}
 
@@ -135,6 +148,11 @@
 
 {#snippet error(field: string)}
 	{#if errors[field]}<p class="error" data-error={field}>{errors[field]}</p>{/if}
+{/snippet}
+
+{#snippet choices(id: string, of: AgentClient)}
+	<datalist {id}>{#each models?.models[of] ?? [] as option (option)}<option value={option}></option>{/each}</datalist>
+	{#if modelNotice}<p class="fixed" data-model-notice>{modelNotice}</p>{/if}
 {/snippet}
 
 {#if untrusted}
@@ -223,7 +241,8 @@
 		</div>
 		{@render error('client')}
 		<label for="automation-model">模型</label>
-		<input id="automation-model" name="model" type="text" bind:value={model} aria-invalid={!!errors.model} />
+		<input id="automation-model" name="model" type="text" list="automation-models" autocomplete="off" bind:value={model} aria-invalid={!!errors.model} />
+		{@render choices('automation-models', client)}
 		{@render error('model')}
 		<span class="label" id="automation-effort">強度</span>
 		<div class="seg" role="group" aria-labelledby="automation-effort">
@@ -306,7 +325,8 @@
 		</div>
 		{@render error('reviewClient')}
 		<label for="automation-review-model">檢查用的模型</label>
-		<input id="automation-review-model" name="reviewModel" type="text" bind:value={reviewModel} aria-invalid={!!errors.reviewModel} />
+		<input id="automation-review-model" name="reviewModel" type="text" list="automation-review-models" autocomplete="off" bind:value={reviewModel} aria-invalid={!!errors.reviewModel} />
+		{@render choices('automation-review-models', reviewClient)}
 		{@render error('reviewModel')}
 		<span class="label" id="automation-review-effort">檢查的強度</span>
 		<div class="seg" role="group" aria-labelledby="automation-review-effort">

@@ -51,7 +51,8 @@ import {
 import { queued, typedText } from './send.ts';
 import { clearFailedLaunch, launchWithRetry, startFailure } from './launch-retry.ts';
 import { launchDefaults } from './client-settings.ts';
-import { agyFamilyNames, modelOptionsNow } from './agy-models.ts';
+import { agyFamilyNames } from './agy-models.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendFollow, appendLaunch, appendMode, LAUNCH, readLaunches, type LaunchFollowed } from './launch-record.ts';
 import { actingTestDevice } from './acting.ts';
@@ -103,6 +104,7 @@ export async function listLaunches(board: Board): Promise<LaunchList> {
 	const { stateDir, launchWaitMs } = board.config;
 	let projects: Project[] = [];
 	let projectsError: string | null = null;
+	const { options: modelOptions, notice: modelNotice } = await modelOptionsNow(board.config);
 	try {
 		projects = await listProjects(board);
 	} catch (error) {
@@ -115,9 +117,9 @@ export async function listLaunches(board: Board): Promise<LaunchList> {
 		const launches = [...all.filter((launch) => launch.role !== 'agent').slice(0, LISTED_LAUNCHES), ...all.filter((launch) => launch.role === 'agent').slice(0, LISTED_LAUNCHES)];
 		const deadlines = launches.filter((launch) => launch.state === 'starting').map((launch) => Date.parse(launch.time) + launchWaitMs);
 		const refreshAfterMs = deadlines.length ? Math.max(0, Math.min(...deadlines) - board.config.now()) : null;
-		return { refreshAfterMs, projects, projectsError, launches, workspaceFolders: workspaceFolders(all), logError: null, modelOptions: modelOptionsNow(board.config), home: homedir() };
+		return { refreshAfterMs, projects, projectsError, launches, workspaceFolders: workspaceFolders(all), logError: null, modelOptions, modelNotice, home: homedir() };
 	} catch (error) {
-		return { refreshAfterMs: null, projects, projectsError, launches: [], workspaceFolders: {}, logError: (error as Error).message, modelOptions: modelOptionsNow(board.config), home: homedir() };
+		return { refreshAfterMs: null, projects, projectsError, launches: [], workspaceFolders: {}, logError: (error as Error).message, modelOptions, modelNotice, home: homedir() };
 	}
 }
 

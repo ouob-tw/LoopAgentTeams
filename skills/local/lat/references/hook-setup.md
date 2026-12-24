@@ -85,7 +85,7 @@ It refuses held commits and controller pushes that `preauth do` did not start. N
 
 Check that `hcom-spawn/scripts/spawn.py plan advisor-codex`, `plan advisor-claude` and `plan advisor-claude-unattended` print the expected models. LAT runs Codex, Claude and Antigravity in parallel for each advisor vote.
 
-Antigravity uses [agy](https://antigravity.google/docs/cli/getting-started): install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, put `~/.local/bin` on the controller's PATH, run `agy login` interactively and confirm `agy models` lists `gemini-4-hydrogen-medium`. LAT calls `agy --model gemini-4-hydrogen-medium -p <prompt>`. If agy is unavailable, including when it runs out of quota, Codex and Claude both have to agree. See [Questions and advisors](questions.md#categories) for the voting rules.
+Antigravity uses [agy](https://antigravity.google/docs/cli/getting-started): install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, put `~/.local/bin` on the controller's PATH, run `agy login` interactively and confirm `agy models` lists the model that `hcom-spawn/scripts/model_config.py show` prints under `uses["agy-advisor"]`. LAT calls `agy --model <that model> -p <prompt>`. If agy is unavailable, including when it runs out of quota, Codex and Claude both have to agree. See [Questions and advisors](questions.md#categories) for the voting rules.
 
 ## Board helper
 

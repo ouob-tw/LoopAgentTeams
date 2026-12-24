@@ -92,6 +92,15 @@
 	border-radius: var(--radius);
 	box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
 }
+/* As wide as its choices need, up to the limit above; the notes wrap to that width. */
+.picker .menu:not(.status) {
+	width: max-content;
+}
+.picker .menu:not(.status) > .note {
+	box-sizing: border-box;
+	width: 0;
+	min-width: calc(100% - 1.2rem);
+}
 .picker .items {
 	display: flex;
 	flex-direction: column;
@@ -101,14 +110,16 @@
 }
 .picker .menu button {
 	display: flex;
-	gap: 0.6rem;
+	/* A model named in the host's settings may be too long for one line. */
+	flex-wrap: wrap;
+	gap: 0 0.6rem;
 	align-items: baseline;
 	padding: 0.35rem 0.6rem;
 	border: 0;
 	background: none;
 	font-size: max(0.85rem, var(--min-font, 0px));
 	text-align: left;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 }
 /* The full id or level, so two short names never leave a choice unclear. */
 .picker .menu small {

@@ -1,4 +1,12 @@
 {"map": [
   {"paths": ["skills/local/hcom-spawn/scripts/model_config.py", "skills/local/hcom-spawn/scripts/models.json", "skills/local/hcom-spawn/scripts/routing.py", "skills/local/hcom-spawn/scripts/spawn.py", "skills/local/hcom-spawn/tests/routes-baseline.json", "skills/local/hcom-spawn/tests/test_model_config.py"],
-   "tests": ["skills/local/hcom-spawn/tests/test_model_config.py", "skills/local/hcom-spawn/tests/test_spawn.py", "skills/local/hcom-spawn/tests/test_spawn_guard.py", "skills/local/lat/tests/test_dispatch.py", "skills/local/lat/tests/test_ask_voter.py"]}
+   "tests": ["skills/local/hcom-spawn/tests/test_model_config.py", "skills/local/hcom-spawn/tests/test_spawn.py", "skills/local/hcom-spawn/tests/test_spawn_guard.py", "skills/local/lat/tests/test_dispatch.py", "skills/local/lat/tests/test_ask_voter.py"]},
+  {"paths": ["skills/local/hcom-spawn/scripts/model_config.py", "skills/local/hcom-spawn/scripts/models.json", "board/src/lib/server/model-config.ts", "board/tests/unit/model-config.test.ts"],
+   "tests": ["board/tests/unit/model-config.test.ts", "skills/local/hcom-spawn/tests/test_block_start_ack.py"]},
+  {"paths": ["board/src/lib/server/model-config.ts", "board/src/lib/server/agy-models.ts", "board/src/routes/api/models/**", "board/src/lib/components/PickerMenu.svelte", "board/src/lib/components/ModelPicker.svelte", "board/src/lib/components/AgentModelPicker.svelte", "board/src/lib/components/AutomationForm.svelte", "board/src/lib/components/NewController.svelte", "board/tests/browser/model-menus-page.test.ts"],
+   "tests": ["board/tests/browser/model-menus-page.test.ts"]},
+  {"paths": ["board/src/lib/server/model-config.ts"],
+   "tests": ["board/tests/unit/luna-fallback.test.ts", "board/tests/server/model.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/server/launch.test.ts", "board/tests/server/launch-agy.test.ts", "board/tests/server/automation.test.ts", "board/tests/server/wake.test.ts"]},
+  {"paths": ["skills/local/*/SKILL.md", "skills/local/lat/references/**", "skills/local/**/scripts/**", "board/README.md", "docs/lat-board.md", "board/src/**", "skills/local/hcom-spawn/tests/test_no_fixed_models.py"],
+   "tests": ["skills/local/hcom-spawn/tests/test_no_fixed_models.py"]}
 ]}

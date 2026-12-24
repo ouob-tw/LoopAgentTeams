@@ -63,6 +63,8 @@ export interface BoardConfig {
 	agyCommand: string[] | null;
 	/** `LAT_BOARD_MODEL_OPTIONS` sets agy's models: `agy models` is not read. */
 	agyModelsFixed: boolean;
+	/** Command that reads the host's model settings (`model-config.ts`); null when there is none to run. */
+	modelConfigCommand: string[] | null;
 	helperTimeoutMs: number;
 	/** Command that types into a controller's client; the board appends `<HCOM name> <text> --enter`. */
 	injectCommand: string[];
@@ -143,8 +145,9 @@ export interface BoardConfig {
 	/** The same for translating English replies of a conversation into Chinese. */
 	translateCommand: string[];
 	translateTimeoutMs: number;
-	/** Command that runs one text-only turn of the Claude CLI on Haiku, standing in for Codex in
-	 *  translation and tidy while luna's quota is out; the board appends `--system-prompt <prompt>`. */
+	/** Command that runs one text-only turn of the Claude CLI, standing in for Codex in
+	 *  translation and tidy while luna's quota is out; the board appends `--model` unless it names one, and
+	 *  `--system-prompt <prompt>`. */
 	haikuCommand: string[];
 	/** Command that runs a Codex app server as the user's own, to list the skills Codex can call in a folder. */
 	skillsCommand: string[];
@@ -315,14 +318,12 @@ const TEXT_ONLY_CODEX = [
 	].flatMap((setting) => ['-c', setting])
 ];
 
-/** One turn of the Claude CLI on Haiku that only rewrites text: safe mode leaves out CLAUDE.md,
+/** One turn of the Claude CLI that only rewrites text, `--model` added per turn (luna-fallback.ts): safe mode leaves out CLAUDE.md,
  *  skills, plugins, hooks and MCP servers; no tools, no MCP servers, no slash commands or skills,
  *  and no session kept. The answer comes as one JSON object (claude-turn.ts). */
 const TEXT_ONLY_CLAUDE = [
 	'claude',
 	'-p',
-	'--model',
-	'claude-haiku-5-5',
 	'--safe-mode',
 	'--tools',
 	'',
@@ -371,6 +372,15 @@ function latFolder(env: Env): string {
 	const build = buildDir();
 	const carried = build && join(build, 'lat-tools/lat');
 	return carried && existsSync(carried) ? carried : resolve('../skills/local/lat');
+}
+
+/** hcom-spawn's `model_config.py`, installed beside the LAT skill. Like `agyCommand`, null without a
+ *  HOME, so a config built for a test never reads the real host's settings. */
+function modelConfigCommand(env: Env): string[] | null {
+	const given = commandFrom(env, 'LAT_BOARD_MODEL_CONFIG_COMMAND');
+	if (given) return given;
+	if (!env.HOME || !isAbsolute(env.HOME)) return null;
+	return ['uv', 'run', '--no-project', 'python', join(latFolder(env), '../hcom-spawn/scripts/model_config.py')];
 }
 
 function helperCommand(env: Env): string[] {
@@ -446,6 +456,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		agyHooksFile: join(env.HOME || homedir(), '.gemini/config/hooks.json'),
 		agyCommand: agyCommand(env),
 		agyModelsFixed: agyModelsFixed(env.LAT_BOARD_MODEL_OPTIONS),
+		modelConfigCommand: modelConfigCommand(env),
 		// A missed change may wait out one read and then need a second one; both must fit in the
 		// fallback deadline, and each runs the helper twice in a row (the list, then the answered
 		// questions and sent answers), so the helper never gets more than a quarter of it.

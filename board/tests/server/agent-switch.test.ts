@@ -12,13 +12,14 @@ import {
 	AGENT_HCOM_UNKNOWN_SWITCH_REASON,
 	AGENT_NO_OPEN_SWITCH_REASON,
 	AGENT_NOT_LINKED_SWITCH_REASON,
+	NOT_OFFERED_REASON,
 	type AgentModelStatus,
 	type SwitchResponse,
 	type SwitchView
 } from '../../src/lib/board/models.ts';
 import { appendSent } from '../../src/lib/server/sent-log.ts';
 import type { Agent } from '../../src/lib/board/types.ts';
-import { checkRunHere, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { checkRunHere, setModels, sleep, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -831,4 +832,17 @@ test('a connected page whose status poll sees the resumed Codex pane before its 
 	expect(fixture.helperArgs('list').length).toBe(reads + 1);
 	for (const snapshot of page.snapshots.slice(first)) expect(snapshot.agents.filter((agent) => agent.client === 'codex')).toHaveLength(1);
 	page.close();
+});
+
+test("a model of the host's settings is offered for an agent and taken for its switch", async () => {
+	setModels(fixture, '[uses]\nreview-claude = "claude-opus-9"\n');
+	try {
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		expect(status.options?.models.filter((model) => model === 'claude-opus-9')).toHaveLength(1);
+		const { body } = await post('/api/agents/model', { session: 's-claude', model: 'claude-opus-9', effort: null });
+		expect(body.reason).not.toBe(NOT_OFFERED_REASON);
+		expect(hcomCalls().filter((args) => args[0] === 'r').at(-1)).toContain('claude-opus-9');
+	} finally {
+		setModels(fixture, null);
+	}
 });

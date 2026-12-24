@@ -254,6 +254,7 @@
 	{/snippet}
 
 	{#snippet notes(kind: Kind)}
+		{#if kind === 'model' && modelStatus?.notice}<p class="note" data-model-notice>{modelStatus.notice}</p>{/if}
 		<p class="note">選好模型與思考強度後按 ✓ 一次套用。要等它這一回合做完才能切換；切換時原分頁會關掉，在新分頁以新設定接回同一段對話。</p>
 		{#if kind === 'model' && modelStatus?.lock === 'unknown'}
 			<p class="note">{LOCK_UNKNOWN_TEXT}：{modelStatus.lockReason}</p>

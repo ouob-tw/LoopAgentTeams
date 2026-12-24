@@ -23,7 +23,7 @@ import {
 } from '../../src/lib/board/models.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import type { WakeResponse, WakeView } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, logged, NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-model-'));
 const commandEnv = {
@@ -1024,4 +1024,29 @@ test('malformed switches are rejected, and a browser that is not logged in can n
 	expect((await fixture.fetch('/api/model', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(401);
 	expect((await fixture.fetch('/api/model?controller=nobody', { cookie })).status).toBe(404);
 	expect((await change('nobody', null, 'low')).body.reason).toBe('看板目前的資料裡沒有這個主控，沒有送出。');
+});
+
+test("a model of the host's settings is offered and taken for a switch and a wake, at once after the file changes", async () => {
+	const { id } = await running('claude');
+	expect((await change(id, 'claude-opus-9', null)).body.reason).toBe(NOT_OFFERED_REASON);
+	setModels(fixture, '[models]\nopus = "claude-opus-9"\n');
+	try {
+		const status = await offer(id);
+		expect(status.options?.models.filter((model) => model === 'claude-opus-9')).toHaveLength(1);
+		expect(status.notice).toBeNull();
+		expect((await change(id, 'claude-opus-9', null)).body.ok).toBe(true);
+		expect(resumes().at(-1)).toContain('claude-opus-9');
+		const gone = await running('claude');
+		hcomPlan({ agents: [] });
+		fixture.list([]);
+		fixture.report(gone.id, { tag: 'DONE', hcom_name: gone.name, client: 'claude', workspace: gone.workspace, summary: '交付' });
+		await fixture.refresh(cookie);
+		const woken = await fixture.fetch('/api/wake', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: gone.id, text: '繼續', model: 'claude-opus-9', effort: null }), cookie });
+		expect((await woken.json()).ok).toBe(true);
+		expect(resumes().at(-1)).toContain('claude-opus-9');
+		setModels(fixture, '[models]\nopus = 3\n');
+		expect((await offer(gone.id)).notice).toContain('[models] opus');
+	} finally {
+		setModels(fixture, null);
+	}
 });

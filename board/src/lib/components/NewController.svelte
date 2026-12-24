@@ -586,6 +586,7 @@
 					{/each}
 				</select>
 			</label>
+			{#if form.list?.modelNotice}<p class="note wide" data-model-notice>{form.list.modelNotice}</p>{/if}
 			{#if !target}
 				<div class="mode">
 					<span id="mode-label">模式</span>
@@ -869,6 +870,9 @@
 		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
 		overflow-wrap: anywhere;
+	}
+	.note.wide {
+		flex: 1 0 100%;
 	}
 	form > .primary {
 		align-self: flex-start;

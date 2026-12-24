@@ -14,7 +14,7 @@ import { HAIKU_HOLD_MS } from '../../src/lib/server/luna-fallback.ts';
 import { createTranslator } from '../../src/lib/server/translate.ts';
 import { tidy } from '../../src/lib/server/voice.ts';
 import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, limitedAccount, spentAccount, startFakeCpa, type FakeCpa } from '../fake-cpa.ts';
-import { NODE } from '../harness.ts';
+import { modelConfigEnv, NODE } from '../harness.ts';
 
 const TOKEN = 'secret-asr-token-should-stay-out-of-journal';
 const SPEECH = '这是一段不该出现在日志里的语音辨识结果请整理';
@@ -38,7 +38,8 @@ const board = (seconds = '2', cpa?: { url: string; keyFile?: string }): BoardCon
 		LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS: seconds,
 		LAT_BOARD_TIDY_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-codex.mjs'), dir]),
 		LAT_BOARD_TRANSLATE_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-codex.mjs'), dir]),
-		LAT_BOARD_HAIKU_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), dir, '--model', 'claude-haiku-5-5'])
+		LAT_BOARD_HAIKU_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), dir]),
+		...modelConfigEnv(dir)
 	});
 const codexPlan = (plan: object) => writeFileSync(join(dir, 'codex.json'), JSON.stringify(plan));
 const claudePlan = (plan: object) => writeFileSync(join(dir, 'claude.json'), JSON.stringify(plan));
@@ -95,7 +96,7 @@ test('tidy: Codex out of quota, Haiku tidies the same transcript with the same p
 	expect(call.system).toBe(`${thread.baseInstructions}\n\n${thread.developerInstructions}`);
 	// The switch is logged once, with its time and nothing of the speech.
 	const switched = lines.filter((line) => line.startsWith('[luna-fallback]'));
-	expect(switched).toEqual(['[luna-fallback] Codex usage limit at 2026-11-18T02:00:00.000Z: translation and tidy use Haiku until 2026-11-18T02:30:00.000Z']);
+	expect(switched).toEqual(['[luna-fallback] Codex usage limit at 2026-11-18T02:00:00.000Z: translation and tidy use Claude until 2026-11-18T02:30:00.000Z']);
 	journalIsClean();
 });
 
@@ -295,7 +296,7 @@ test('Haiku failing after the switch fails as before with the reason naming Haik
 	expect(codexCalls()).toHaveLength(2);
 });
 
-test('the Haiku turn runs the configured command with only the system prompt added, the text on standard input', async () => {
+test('the Haiku turn runs the configured command with only the model and the system prompt added, the text on standard input', async () => {
 	await tidy(board(), SPEECH);
 	const [call] = claudeCalls();
 	expect(call.args.slice(0, 3)).toEqual(['--model', 'claude-haiku-5-5', '--system-prompt']);
@@ -308,8 +309,6 @@ test('the default Haiku command is one text-only Claude CLI turn: no tools, MCP,
 	expect(command).toEqual([
 		'claude',
 		'-p',
-		'--model',
-		'claude-haiku-5-5',
 		'--safe-mode',
 		'--tools',
 		'',
@@ -331,7 +330,7 @@ test('tidy: Codex stuck after CPA\'s 429, every account cooling for its quota: H
 	expect(Date.now() - started).toBeLessThan(5_000);
 	expect(cpa.calls).toEqual([{ path: '/v8/management/credentials', authorization: `Bearer ${FAKE_CPA_KEY}` }]);
 	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([
-		'[luna-fallback] Codex usage limit at 2026-11-18T02:00:00.000Z: translation and tidy use Haiku until 2026-11-18T02:30:00.000Z'
+		'[luna-fallback] Codex usage limit at 2026-11-18T02:00:00.000Z: translation and tidy use Claude until 2026-11-18T02:30:00.000Z'
 	]);
 	journalIsClean();
 	// Within the 30 minutes neither Codex nor CPA is asked, for translation too.

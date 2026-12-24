@@ -1,30 +1,33 @@
-// Text turns that Codex `gpt-6-luna` answers, with Haiku (`claude-haiku-5-5` through the Claude
-// CLI, claude-turn.ts) retrying any failed Codex turn: conversation translation and the tidying of
-// long speech. Only a usage-limit failure switches every turn to Haiku for HAIKU_HOLD_MS; a timeout,
-// overload, CPA failure or other failure retries Haiku for that turn only. After the hold, or after
-// any non-quota failure, the next turn tries luna first. The switch is kept in memory only, shared
-// by translation and tidy: a restarted board starts on luna.
+// Text turns that Codex answers, with Claude (one turn of its CLI, claude-turn.ts) retrying any failed
+// Codex turn: conversation translation and the tidying of long speech. The host's model settings
+// (model-config.ts) give both models, read for each turn; by default they are Codex's luna and
+// Claude's Haiku, which this file is named after. Only a usage-limit failure switches every turn to
+// Claude for HAIKU_HOLD_MS; a timeout, overload, CPA failure or other failure retries Claude for that
+// turn only. After the hold, or after any non-quota failure, the next turn tries Codex first. The
+// switch is kept in memory only, shared by translation and tidy: a restarted board starts on Codex.
 import { claudeTurn, type ClaudeTurn } from './claude-turn.ts';
 import { codexTurn, type CodexTurn, type Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
+import { modelFor } from './model-config.ts';
 import { codexQuotaSpent } from './quota.ts';
 
-/** How long turns go straight to Haiku after Codex's quota was found to have run out. */
+/** How long turns go straight to Claude after Codex's quota was found to have run out. */
 export const HAIKU_HOLD_MS = 30 * 60_000;
 
-/** Until when each board's turns go straight to Haiku, in milliseconds. */
+/** Until when each board's turns go straight to Claude, in milliseconds. */
 const haikuUntil = new WeakMap<BoardConfig, number>();
 
-export interface TextTurn extends CodexTurn {
-	/** Starts the journal line of a failed Haiku turn, e.g. `[voice] Haiku tidy`. */
-	haikuJournal: string;
+export interface TextTurn extends Omit<CodexTurn, 'model'> {
+	/** The fixed use whose model Codex runs. `journal` names Codex; a Claude turn's line names its model instead. */
+	use: 'voice-tidy' | 'translate';
 }
 
-/** Which model answered, or failed to: `BOTH` when Codex failed and Haiku's retry failed too. */
-export type TextOutcome = Outcome<string> & { by: 'Codex' | 'Haiku' | typeof BOTH };
+/** Which model answered, or failed to: Codex, Claude's by its family name, or `Codex 與 <that>`
+ *  when Codex failed and the retry failed too. */
+export type TextOutcome = Outcome<string> & { by: string };
 
-/** Who failed when Haiku's retry of a failed Codex turn fails too. */
-export const BOTH = 'Codex 與 Haiku';
+/** Whether both Codex and Claude's retry failed. */
+export const bothFailed = (by: string) => by.startsWith('Codex 與 ');
 
 export interface Runners {
 	codex: (turn: CodexTurn) => Promise<Outcome<string>>;
@@ -33,22 +36,43 @@ export interface Runners {
 
 const RUNNERS: Runners = { codex: codexTurn, haiku: claudeTurn };
 
-/** The turn answered by luna, or retried by Haiku after luna fails. */
+/** A Claude model by its family, `Haiku`; `Claude` for a name of another shape. */
+function familyOf(model: string): string {
+	const family = /^claude-([a-z]+)/.exec(model)?.[1];
+	return family ? family[0].toUpperCase() + family.slice(1) : 'Claude';
+}
+
+/** The command of a Claude turn and what to call its model. A `--model` that `LAT_BOARD_HAIKU_COMMAND`
+ *  gives itself goes before the host's settings. */
+async function claudeCommand(config: BoardConfig): Promise<{ command: string[]; name: string } | { reason: string }> {
+	const command = config.haikuCommand;
+	const at = command.findIndex((part) => part === '--model' || part.startsWith('--model='));
+	if (at >= 0) return { command, name: familyOf(command[at] === '--model' ? (command[at + 1] ?? '') : command[at].slice('--model='.length)) };
+	const found = await modelFor(config, 'claude-fallback');
+	return found.ok ? { command: [...command, '--model', found.model], name: familyOf(found.model) } : { reason: found.reason };
+}
+
+/** The turn answered by Codex, or retried by Claude after Codex fails. */
 export async function textTurn(config: BoardConfig, turn: TextTurn, runners: Runners = RUNNERS): Promise<TextOutcome> {
-	const haiku = async (): Promise<TextOutcome> => ({
-		...(await runners.haiku({
-			command: config.haikuCommand,
+	const { use, ...asked } = turn;
+	const haiku = async (): Promise<TextOutcome> => {
+		const claude = await claudeCommand(config);
+		if ('reason' in claude) return { ok: false, reason: claude.reason, by: 'Claude' };
+		const done = await runners.haiku({
+			...claude,
 			timeoutMs: turn.timeoutMs,
 			// The same prompt Codex gets: its base instructions, then the developer ones.
 			system: [turn.baseInstructions, turn.instructions].filter(Boolean).join('\n\n'),
 			input: turn.input,
 			secrets: turn.secrets,
-			journal: turn.haikuJournal
-		})),
-		by: 'Haiku'
-	});
+			journal: turn.journal.replace('Codex', claude.name)
+		});
+		return { ...done, by: claude.name };
+	};
 	if (config.now() < (haikuUntil.get(config) ?? 0)) return haiku();
-	const done = await runners.codex({ ...turn, quotaSpent: () => codexQuotaSpent(config.cpa, turn.model, config.now) });
+	const found = await modelFor(config, use);
+	if (!found.ok) return { ok: false, reason: found.reason, by: 'Codex' };
+	const done = await runners.codex({ ...asked, model: found.model, quotaSpent: () => codexQuotaSpent(config.cpa, found.model, config.now) });
 	if (done.ok) return { ...done, by: 'Codex' };
 	if (done.usageLimit) {
 		const now = config.now();
@@ -56,12 +80,12 @@ export async function textTurn(config: BoardConfig, turn: TextTurn, runners: Run
 		if (now >= (haikuUntil.get(config) ?? 0)) {
 			haikuUntil.set(config, now + HAIKU_HOLD_MS);
 			console.error(
-				`[luna-fallback] Codex usage limit at ${new Date(now).toISOString()}: translation and tidy use Haiku until ${new Date(now + HAIKU_HOLD_MS).toISOString()}`
+				`[luna-fallback] Codex usage limit at ${new Date(now).toISOString()}: translation and tidy use Claude until ${new Date(now + HAIKU_HOLD_MS).toISOString()}`
 			);
 		}
 	}
 	const fallback = await haiku();
 	if (fallback.ok) return fallback;
 	// Each reason already names its model, so the two are joined as they are.
-	return { ok: false, reason: `${done.reason}；${fallback.reason}`, by: BOTH };
+	return { ok: false, reason: `${done.reason}；${fallback.reason}`, by: `Codex 與 ${fallback.by}` };
 }

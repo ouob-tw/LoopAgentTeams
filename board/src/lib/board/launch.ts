@@ -283,6 +283,8 @@ export interface LaunchList {
 	logError: string | null;
 	/** What the model and effort fields offer each client. */
 	modelOptions: ModelOptions;
+	/** What is wrong with the host's model settings, for beside the model menu; null when nothing is. */
+	modelNotice: string | null;
 	/** The home folder of the user running the board: `~` in the folder box. */
 	home: string;
 }

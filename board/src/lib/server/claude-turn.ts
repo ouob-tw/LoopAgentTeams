@@ -10,6 +10,8 @@ import { ownEnv } from './hcom.ts';
 
 export interface ClaudeTurn {
 	command: string[];
+	/** What the failure reasons call the model, e.g. `Haiku`. */
+	name: string;
 	timeoutMs: number;
 	/** The system prompt; it replaces Claude Code's own. */
 	system: string;
@@ -52,7 +54,7 @@ export function claudeTurn(turn: ClaudeTurn): Promise<Outcome<string>> {
 			child = spawn(command, [...args, '--system-prompt', turn.system], { cwd: tmpdir(), env: ownEnv(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
 		} catch (error) {
 			log((error as Error).message, null, '');
-			return resolve({ ok: false, reason: `Haiku 沒有完成：${(error as Error).message}` });
+			return resolve({ ok: false, reason: `${turn.name} 沒有完成：${(error as Error).message}` });
 		}
 		let settled = false;
 		let stdout = '';
@@ -67,12 +69,12 @@ export function claudeTurn(turn: ClaudeTurn): Promise<Outcome<string>> {
 			if (!outcome.ok) log(logged ?? outcome.reason, ended, stderrTooLong ? '' : stderr);
 			resolve(outcome);
 		};
-		const timer = setTimeout(() => finish({ ok: false, reason: `Haiku 逾時（${turn.timeoutMs / 1000} 秒）` }), turn.timeoutMs);
-		child.on('error', (error) => finish({ ok: false, reason: `Haiku 沒有完成：${error.message}` }));
+		const timer = setTimeout(() => finish({ ok: false, reason: `${turn.name} 逾時（${turn.timeoutMs / 1000} 秒）` }), turn.timeoutMs);
+		child.on('error', (error) => finish({ ok: false, reason: `${turn.name} 沒有完成：${error.message}` }));
 		child.stdout!.setEncoding('utf8');
 		child.stdout!.on('data', (chunk: string) => {
 			stdout += chunk;
-			if (stdout.length > STDOUT_MAX) finish({ ok: false, reason: 'Haiku 回應太長' });
+			if (stdout.length > STDOUT_MAX) finish({ ok: false, reason: `${turn.name} 回應太長` });
 		});
 		child.stderr!.setEncoding('utf8');
 		child.stderr!.on('data', (chunk: string) => {
@@ -89,12 +91,12 @@ export function claudeTurn(turn: ClaudeTurn): Promise<Outcome<string>> {
 		child.on('close', (code, signal) => {
 			const ended = code !== null ? `exit ${code}` : `signal ${signal}`;
 			const text = stdout.trim();
-			if (!text) return finish({ ok: false, reason: 'Haiku 提前結束' }, ended);
+			if (!text) return finish({ ok: false, reason: `${turn.name} 提前結束` }, ended);
 			let answer: { is_error?: unknown; result?: unknown; subtype?: unknown };
 			try {
 				answer = JSON.parse(text.slice(text.lastIndexOf('\n') + 1));
 			} catch {
-				return finish({ ok: false, reason: 'Haiku 回應看不懂' }, ended);
+				return finish({ ok: false, reason: `${turn.name} 回應看不懂` }, ended);
 			}
 			const result = typeof answer.result === 'string' ? answer.result.trim() : '';
 			// Claude Code may put its usage-limit notice in place of the answer without marking an error.
@@ -102,9 +104,9 @@ export function claudeTurn(turn: ClaudeTurn): Promise<Outcome<string>> {
 				const full = result || (answer.is_error === true && typeof answer.subtype === 'string' ? answer.subtype : '沒有回覆');
 				const why = full.length > REASON_MAX ? `${full.slice(0, REASON_MAX)}…` : full;
 				// Only Claude Code's own error text goes in the journal: a result that is not one may be
-				// Haiku's translation or tidied speech, which no secret covers.
+				// the model's translation or tidied speech, which no secret covers.
 				const ownError = answer.is_error === true || CLAUDE_USAGE_LIMIT.test(result) || !result;
-				return finish({ ok: false, reason: `Haiku 沒有完成：${why}` }, ended, ownError ? undefined : 'Haiku 沒有完成：結束碼不是 0');
+				return finish({ ok: false, reason: `${turn.name} 沒有完成：${why}` }, ended, ownError ? undefined : `${turn.name} 沒有完成：結束碼不是 0`);
 			}
 			finish({ ok: true, value: result }, ended);
 		});

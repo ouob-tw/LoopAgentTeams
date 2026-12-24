@@ -1,7 +1,7 @@
 // The 自動化 tab's requests: save a task, 立即執行, 暫停／恢復, read a run's output. Each answer
 // comes back in words for the page; the new state reaches every page through the event stream.
 import { request } from './api.ts';
-import type { AutomationRun, AutomationSnapshot, AutomationTask } from './automation.ts';
+import type { AutomationRun, AutomationSnapshot, AutomationTask, TaskModels } from './automation.ts';
 import type { RecordedSession } from './run-sessions.ts';
 
 export type FieldErrors = Record<string, string>;
@@ -24,6 +24,12 @@ export async function saveTask(id: string | null, form: unknown): Promise<Done<A
 	const path = id === null ? '/api/automation' : `/api/automation/${encodeURIComponent(id)}`;
 	const result = await request<AutomationTask & { folderUntrusted?: true }>(path, post(id === null ? 'POST' : 'PUT', form));
 	return result.ok ? { ok: true, value: result.value } : failed(result, '沒有存成功，請再試一次。');
+}
+
+/** The models the form offers now; null when they could not be asked for. */
+export async function readModels(): Promise<TaskModels | null> {
+	const result = await request<TaskModels>('/api/models');
+	return result.ok ? result.value : null;
 }
 
 export async function runTask(id: string): Promise<Done> {

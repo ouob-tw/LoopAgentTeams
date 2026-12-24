@@ -8,7 +8,7 @@
 // Each translation is answered as soon as Codex closes its reply, before the rest of the batch;
 // while Codex still writes a reply, its complete sentences so far go to every request waiting for
 // it as progress, never saved.
-// When luna fails, or while its quota is out, Haiku translates instead, the whole batch in one answer
+// When Codex fails, or while its quota is out, Claude translates instead, the whole batch in one answer
 // (luna-fallback.ts).
 import { writeJson } from './state-file.ts';
 import { createHash } from 'node:crypto';
@@ -17,15 +17,13 @@ import { join } from 'node:path';
 import { MAX_LENGTH, swapCode, type TranslatedLine } from '../board/translate.ts';
 import type { Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
-import { BOTH, textTurn, type TextTurn } from './luna-fallback.ts';
+import { bothFailed, textTurn, type TextTurn } from './luna-fallback.ts';
 import { toTraditional } from './traditional.ts';
 
 const FILE = 'translations.json';
 const SHORT_LENGTH = 1000;
 const BATCH_LENGTH = 4000;
 const BATCH_COUNT = 8;
-/** Fixed, so a change to Codex's own default does not change it. */
-const MODEL = 'gpt-6-luna';
 /** A use is written down at most this often, so cached reads do not rewrite the file each time. */
 const USE_PRECISION_MS = 60 * 60_000;
 /** How long a failure is answered as it was without asking Codex again; after that a reopened
@@ -172,7 +170,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 		const answered = new Set<Job>();
 		/** How much of the streamed text held no new closed reply. */
 		let scanned = 0;
-		/** Who wrote the replies: only Codex streams, Haiku's come with the end of the turn. */
+		/** Who wrote the replies: only Codex streams, Claude's come with the end of the turn. */
 		let by = 'Codex';
 		/** Answer one job with its translated reply; none, or more than one, is a failure. */
 		const answer = (job: Job, parts: string[] | undefined) => {
@@ -217,7 +215,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 			const done = await turn({
 				command: config.translateCommand,
 				timeoutMs: config.translateTimeoutMs,
-				model: MODEL,
+				use: 'translate',
 				effort: 'low',
 				baseInstructions: BASE_INSTRUCTIONS,
 				instructions: INSTRUCTIONS,
@@ -225,7 +223,6 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 				// Every original and masked reply stays out of the journal.
 				secrets: batch.flatMap((job) => [job.text, job.masked]),
 				journal: '[translate] Codex translation',
-				haikuJournal: '[translate] Haiku translation',
 				// A reply goes out once Codex closes it; a later repeat of it is not seen. Only what came
 				// after the last closed reply is looked through again.
 				onText: (text) => {
@@ -243,7 +240,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 			if ('by' in done) by = String(done.by);
 			if (!done.ok) {
 				// The page puts it after 「翻譯失敗，顯示原文」, so it does not say 翻譯失敗 again.
-				const reason = by === BOTH ? `${BOTH} 都失敗：${done.reason}` : done.reason;
+				const reason = bothFailed(by) ? `${by} 都失敗：${done.reason}` : done.reason;
 				batch.forEach((job) => answered.has(job) || finish(job, { ok: false, reason }));
 				return;
 			}

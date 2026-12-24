@@ -78,6 +78,7 @@ export interface ReviewSpec {
 	checklist: string[];
 	/** The checking agent: by default the other client than the task's own agent. */
 	client: AgentClient;
+	/** Empty only while the check is off and none was chosen. */
 	model: string;
 	effort: AgentEffort;
 }
@@ -86,8 +87,17 @@ export interface ReviewSpec {
 export const defaultReviewClient = (kind: 'command' | 'agent', agentClient?: AgentClient): AgentClient =>
 	kind === 'agent' && agentClient === 'codex' ? 'claude' : 'codex';
 
-/** Each client's model a checking agent starts with until one is chosen. */
-export const DEFAULT_REVIEW_MODEL: Record<AgentClient, string> = { claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol' };
+/** Each client's model a checking agent starts with until one is chosen, from the host's model
+ *  settings (`model-config.ts`); why they could not be read otherwise. */
+export type ReviewModels = Record<AgentClient, string> | { failure: string };
+
+/** What `GET /api/models` answers: the models the 自動化 form offers. */
+export interface TaskModels {
+	models: Record<AgentClient, string[]>;
+	review: ReviewModels;
+	/** What is wrong with the host's model settings; null when nothing is. */
+	notice: string | null;
+}
 
 export const EFFORT_TEXT: Record<AgentEffort, string> = { low: '低', medium: '中', high: '高' };
 export const clientName = (client: AgentClient) => (client === 'codex' ? 'Codex' : 'Claude');

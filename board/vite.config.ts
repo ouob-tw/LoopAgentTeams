@@ -93,7 +93,10 @@ export default defineConfig({
 					// Beside client/, which is served, never inside it.
 					cpSync(MAPS_STAGE, join(out, MAPS_DIR), { recursive: true });
 					// The LAT tools of this commit, which the preview board runs (#1041).
-					cpSync(join(import.meta.dirname, '../skills/local/lat'), join(out, 'lat-tools/lat'), { recursive: true, filter: (path) => !/\/(tests|__pycache__)$/.test(path) });
+					// hcom-spawn goes with them: the model settings are read by its `model_config.py`.
+					for (const skill of ['lat', 'hcom-spawn']) {
+						cpSync(join(import.meta.dirname, '../skills/local', skill), join(out, 'lat-tools', skill), { recursive: true, filter: (path) => !/\/(tests|__pycache__)$/.test(path) });
+					}
 				}
 			}
 		})
