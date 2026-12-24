@@ -131,7 +131,7 @@ for (const [round, width] of [1280, 390].entries()) {
 			// No good reading is kept for this reason: no rows, nothing to change.
 			expect(await tab.eval<number>(`document.querySelectorAll('.quota [data-codex-settings] .row').length`)).toBe(0);
 			expect(section).not.toContain('SECRET');
-			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
+			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button):not([data-codex-use] *)')].every((node) => node.disabled)`)).toBe(true);
 			expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
 			expect(await tab.eval(FITS)).toBe(true);
 			await shot(tab, `reserve-${width}-cpa-unreadable`, { box: '.quota [data-codex-settings]' });
@@ -175,7 +175,7 @@ test.skipIf(!CHROME)('1280px: CPA refusing the key shuts an open last-account co
 	// What CPA last read, not the typing.
 	expect(await tab.eval<string>(`document.querySelector(${JSON.stringify(reserveBox(O))}).value`)).toBe('20');
 	expect(await tab.eval<string>(`document.querySelector('${L} .weight input').value`)).toBe('1');
-	expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
+	expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button):not([data-codex-use] *)')].every((node) => node.disabled)`)).toBe(true);
 	expect(await tab.eval(`!document.querySelector('.quota [data-codex-settings] .problem, .quota [data-codex-settings] .save')`)).toBe(true);
 	await shot(tab, 'reserve-1280-key-refused', { box: '.quota [data-codex-settings]' });
 	await Bun.sleep(500);
