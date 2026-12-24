@@ -1096,7 +1096,7 @@ class Questions(unittest.TestCase):
         quota = subprocess.CalledProcessError(1, 'agy', stderr='quota exhausted')
         unknown = dict(vote='Z', reason='unknown option', must_ask='none')
         for tool, failure in [('agy', FileNotFoundError()), ('agy', quota), ('claude', unknown),
-                              ('codex', subprocess.TimeoutExpired('codex', 120))]:
+                              ('codex', subprocess.CalledProcessError(1, 'codex'))]:  # a timeout has a stand-in
             others = [name for name in ('codex', 'claude', 'agy') if name != tool]
             for other_vote, expected in [('A', 'advisor-resolved A'), ('B', 'DECIDE:')]:
                 with self.subTest(tool=tool, failure=failure, other_vote=other_vote):

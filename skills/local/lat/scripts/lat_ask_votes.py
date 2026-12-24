@@ -1,4 +1,5 @@
-"""One-shot votes. No tool use, shared conversation, or same-family replacement."""
+"""One-shot votes. No tool use or shared conversation. Only the Codex seat has a stand-in, the other
+Claude advisor model (ouob-tw/LoopAgentTeams-work#1072)."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
@@ -56,6 +57,21 @@ def codex_advisor_on():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.codex_use()['advisor']
+
+
+def codex_quota_empty():
+    """True only when lat-quota, read as hcom-spawn's spawn.py reads it, shows nothing left."""
+    scripts = Path(__file__).resolve().parents[2] / 'hcom-spawn/scripts'
+    try:
+        if str(scripts) not in sys.path:
+            sys.path.append(str(scripts))  # spawn.py imports its neighbours by name
+        spec = importlib.util.spec_from_file_location('spawn', scripts / 'spawn.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        quota = module.quota_left('codex')
+        return bool(quota) and quota[0] <= 0
+    except Exception:  # An unread quota never costs a vote: Codex is then asked.
+        return False
 
 
 def unique_fields(pairs):
@@ -135,9 +151,7 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
         return None, type(error).__name__, 'invalid-declared' if named else 'invalid'
 
 
-def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
-    if tool == 'codex' and not codex_advisor_on():
-        return [('off', None, '參謀的 Codex 開關已關閉', 'disabled')]
+def collect_vote(who, tool, model_for, prompt, options, rules, direct, lifeline):
     attempts = []
     for _ in range(2):
         try:
@@ -145,10 +159,30 @@ def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
             choice, reason, flag = vote(tool, model, effort, prompt, options, rules, direct, lifeline)
         except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError) as error:
             model, choice, reason, flag = 'unavailable', None, type(error).__name__, 'invalid'
-        attempts.append((model, choice, reason, flag))
-        if choice:
+        attempts.append((who, model, choice, reason, flag))
+        # A Codex that timed out once is not waited for again: the stand-in votes.
+        if choice or (tool == 'codex' and reason == 'TimeoutExpired'):
             break
     return attempts
+
+
+def codex_seat(missing, model_for, stand_in_for, *ballot):
+    """Codex's vote, or the stand-in's when Codex cannot vote. `missing` keeps the reason, once
+    found, for the later rounds of the same question."""
+    attempts = []
+    if not missing:
+        if not codex_advisor_on():
+            missing.append('參謀的 Codex 開關已關閉')
+        elif codex_quota_empty():
+            missing.append('Codex 沒有可用額度')
+    if not missing:
+        attempts = collect_vote('codex', 'codex', model_for, *ballot)
+        _, _, choice, reason, _ = attempts[-1]
+        if choice or reason != 'TimeoutExpired':
+            return attempts
+        missing.append('Codex 逾時')
+    return attempts + [(who, model, choice, f'{missing[0]}：{reason}', flag)
+                       for who, model, choice, reason, flag in collect_vote('補位', 'claude', stand_in_for, *ballot)]
 
 
 DELEGATED = 'Technical details, reasonable assumptions and sample selection are delegated within scope. '
@@ -224,6 +258,12 @@ def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_
     def model_for(tool):
         return plan(tool, unattended)
 
+    @cache
+    def stand_in_for(tool):
+        # The Claude advisor route the Claude seat does not use.
+        return plan(tool, not unattended)
+
+    missing = []
     tools = ('codex', 'claude', 'agy')
     history = '\n## Ballots\n'
     last = []
@@ -234,21 +274,22 @@ def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_
             # The first round is independent. Each debate round sees the same previous ballots.
             for number in range(4):
                 request = prompt + ('\nPrevious opinions: ' + json.dumps(last, ensure_ascii=False) if last else '')
-                pending = [pool.submit(collect_vote, tool, model_for, request, options, rules, direct, read_end)
-                           for tool in tools]
+                ballot = (request, options, rules, direct, read_end)
+                pending = [pool.submit(codex_seat, missing, model_for, stand_in_for, *ballot) if tool == 'codex'
+                           else pool.submit(collect_vote, tool, tool, model_for, *ballot) for tool in tools]
                 last = []
                 flagged, asking = False, 0
-                for tool, future in zip(tools, pending):
+                for future in pending:
                     attempts = future.result()
-                    for model, choice, reason, flag in attempts:
-                        history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
+                    for who, model, choice, reason, flag in attempts:
+                        history += f'- {number} {who} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
                     if choice is None:
-                        flagged |= any(attempt[3] == 'invalid-declared' for attempt in attempts)
+                        flagged |= any(attempt[4] == 'invalid-declared' for attempt in attempts)
                     else:
                         # A mandatory item from any advisor outranks the count.
                         flagged |= flag in rules
                         asking += choice == 'human' or flag in OPEN
-                    last.append((tool, model, choice, reason))
+                    last.append((who, model, choice, reason))
                 # Two advisors saying the user should be asked outrank any count.
                 if flagged or asking >= 2:
                     break
