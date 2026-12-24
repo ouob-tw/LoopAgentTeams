@@ -402,8 +402,10 @@ class Withdraw(unittest.TestCase):
         self.assertEqual(self.files(), before)
         path = self.lat / f'decisions/{keys[1]}.md'
         path.write_text(path.read_text().replace('- advisor: needs-human', '- advisor: voting'))
-        self.cli('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '使用者取消')
-        for key in keys:
+        out = self.cli('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '使用者取消')
+        self.assertIn('Withdrew these open questions', out)
+        for key, title in zip(keys, ('甲題？', '乙題？')):
+            self.assertIn(f'- {key} r1 「{title}」', out)
             self.assertIn('- status: withdrawn', self.record(key))
             self.assertIn('- 原因：使用者取消\n- 依據：session deactivate --force-unfinished, session one\n', self.record(key))
         self.assertEqual((self.board(), self.waiting()), ([], 0))

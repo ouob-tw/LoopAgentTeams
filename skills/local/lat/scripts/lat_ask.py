@@ -337,17 +337,20 @@ def row_remedy(workspace, key, data):
 
 
 def withdraw_all(workspace, sid, reason):
-    """End a session's questions with its reason, or change nothing when an answer waits to be recorded."""
+    """End a session's questions with its reason, or change nothing when an answer waits to be recorded.
+    Returns the questions it withdrew."""
     waiting = open_questions(workspace, sid)
     if sent := [key for key, data in waiting.items() if 'submitted' in data]:
         raise ValueError(f"The user already answered {', '.join(sent)}. Record the answer first "
                          '(references/questions.md); nothing was changed')
     listed = ''.join(panel.read_text() for panel in panels(workspace))
-    half_done = [path.stem for path in (shared(workspace) / 'decisions').glob('*.md')
+    half_done = {path.stem: data for path in (shared(workspace) / 'decisions').glob('*.md')
                  if f'\n{path.stem} · r' in listed and (data := fields(path.read_text())).get('status') == 'withdrawn'
-                 and owns(sid, data)]
-    for key in [*half_done, *waiting]:
+                 and owns(sid, data)}
+    ended = {**half_done, **waiting}
+    for key in ended:
         withdraw(workspace, sid, key, reason, f'session deactivate --force-unfinished, session {sid}', force=True)
+    return ended
 
 
 def hand_over(workspace, sid, successor):
