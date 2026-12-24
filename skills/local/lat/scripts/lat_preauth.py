@@ -1862,6 +1862,12 @@ def records_only(result, top, branch, commit, user=False):
             and bool(branch) and not releases(top, branch, commit))
 
 
+def card_may_waive(result, top, branch, commit):
+    """Whether a card listing every reason may be asked, and its yes run, before escalation."""
+    return (all(kind == 'missing-record' for kind, fix in zip(result['reason_kinds'], result['reason_fixes']) if fix)
+            or records_only(result, top, branch, commit, user=True))
+
+
 def send_back_path(top, session):
     return shared_lat_dir(top) / 'v2/preauth-send-backs' / f'{session}.json'
 
@@ -2240,7 +2246,8 @@ def reason_keys(reason):
 def open_reasons(action_line, workspace, sid, controller=None):
     """For the question card of `merge|push <branch> [commit]` or `deploy-* [commit]`: the action
     line with its commit pinned to a full SHA, every reason the check holds against it now, fixable
-    or not, the declared --cannot-fix text, and the reasons' kinds."""
+    or not, the declared --cannot-fix text, and the reasons' kinds. Raises while the agent still has a
+    reason to fix: the card's yes could not run."""
     words = action_line.split() + [None, None]
     action = words[0]
     if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
@@ -2256,6 +2263,14 @@ def open_reasons(action_line, workspace, sid, controller=None):
                           controller=controller)
     except DO_ERRORS as error:
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
+    fixable = [(kind, reason, fix) for kind, reason, fix in zip(
+        result['reason_kinds'], result['reasons'], result['reason_fixes']) if fix]
+    # Missing records alone, or what the advisors and then a user's yes may cover, still get a card (#1070).
+    if not result.get('escalated') and not card_may_waive(result, repo_top(workspace), branch, commit):
+        raise ValueError(f'No question yet: the agent has to fix these before {action} can be asked about. '
+                         + ' '.join(f'Agent fix first: {reason} → {fix}' for _, reason, fix in fixable)
+                         + ' If no agent can fix one, or the user already agreed to an exception, run '
+                         + declare_command(action, branch, commit, workspace) + ' and ask again.')
     return (' '.join(filter(None, (action, branch, commit))),
             [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'),
             result['reason_kinds'])
@@ -3617,7 +3632,7 @@ def cmd_do(args):
             and asks_about(path, action, args.branch, given)) and not (
             # A card `ask --action` made lists every reason, and what two votes may settle needs no
             # escalation first, whoever said yes. The checks below still hold it to that card.
-            offer and records_only(result, repo_top(args.workspace), args.branch, given, user=True)):
+            offer and card_may_waive(result, repo_top(args.workspace), args.branch, given)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
