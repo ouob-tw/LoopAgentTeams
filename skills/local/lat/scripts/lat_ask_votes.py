@@ -267,7 +267,10 @@ def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_
     @cache
     def stand_in_for(tool):
         # The Claude advisor route the Claude seat does not use.
-        return plan(tool, not unattended)
+        found = plan(tool, not unattended)
+        if found[0] == model_for(tool)[0]:  # the settings changed between the two seats' reads
+            raise ValueError('The stand-in would be the Claude seat again')
+        return found
 
     missing = []
     tools = ('codex', 'claude', 'agy')

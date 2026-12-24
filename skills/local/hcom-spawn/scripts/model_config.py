@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 import copy
 import fcntl
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -219,8 +220,8 @@ def merge(settings):
 def pairs(table, task, vendor=None, unavailable=False):
     """The (alias, effort) steps of a task. A route for one client that only points at another route
     keeps that client's steps, or takes the built-in ones when none is left."""
-    def split(order):
-        return [(alias, level) for alias, *levels in map(str.split, order) for level in levels]
+    def split(order):  # each step once
+        return list(dict.fromkeys((alias, level) for alias, *levels in map(str.split, order) for level in levels))
 
     if unavailable:
         return split(table['unavailable'][task])
@@ -491,7 +492,7 @@ def change(item, value, expect=None, save=True):
 
 # Does the model exist?
 
-NOT_FOUND = re.compile(r'may not exist|unrecognized_model|model_not_found|(?:unknown|unrecogni[sz]ed|invalid|no such) model'
+NOT_FOUND = re.compile(r'may not exist|model_not_found|(?:unknown|unrecogni[sz]ed|invalid|no such) model|unknown provider for model'
                        r'|not a valid model|model\b[^\n]{0,120}(?:does not exist|not found|not supported)', re.I)
 REASONS = [
     ('quota', '額度', r'usage limit|hit your (?:\w+ )?limit|quota|rate.?limit|too many requests|insufficient (?:credit|balance)|\b(?:402|429)\b'),
@@ -501,13 +502,14 @@ REASONS = [
 ]
 
 
-def judge(client, model, output):
-    """Refused for a failed call: only a clear statement about the model means it does not exist."""
-    said = ' '.join(output.split())[-300:]
-    if NOT_FOUND.search(output):
+def judge(client, model, error, output=''):
+    """Refused for a failed call. `error` is what the provider answered: only a clear statement there means
+    the model does not exist. `output` is what else the client printed, for the reason when there is none."""
+    said = ' '.join((error or output).split())[-300:]
+    if NOT_FOUND.search(error):
         return Refused('not_found', f'{client} 沒有模型 {model}，或這個帳號不能用：{said}')
     for reason, label, pattern in REASONS:
-        if re.search(pattern, output, re.I):
+        if re.search(pattern, error or output, re.I):
             return unconfirmed(client, model, reason, label, said)
     return unconfirmed(client, model, 'other', '原因不明', said)
 
@@ -582,18 +584,40 @@ def agy_list():
         return set()
 
 
+def replied(client, out):
+    """(answer, the provider's error) in a client's output; None for one it does not have. Only that error
+    may say the model does not exist: Codex and Claude Code also print a "not found" of their own for a
+    model they do not know yet, whatever the provider then answers."""
+    if client == 'agy':
+        return out.strip() or None, None
+    answer = error = None
+    for line in out.splitlines():
+        try:
+            event = json.loads(line)
+            if client == 'claude' and event['is_error'] is False:
+                answer = event['result']
+            elif client == 'claude':
+                error = f'{event.get("api_error_status") or ""} {event["result"]}'.strip()
+            elif event['type'] == 'turn.failed':
+                error = event['error']['message']
+            elif event['type'] == 'item.completed' and event['item']['type'] == 'agent_message':
+                answer = event['item']['text']
+        except (ValueError, KeyError, TypeError):
+            continue
+    return answer, error
+
+
 def answered(client, model, command, text=''):
     code, out, err = call(command, text)
-    failed = code or not out.strip()
-    if '--output-format' in command and not failed:
-        try:
-            failed = json.loads(out.strip().splitlines()[-1])['is_error'] is not False
-        except (ValueError, KeyError, TypeError):
-            failed = True
-    # A client may report a limit or another model in place of an answer and still exit 0.
-    limit = re.search(r"you['’]ve hit your|usage limit reached", out, re.I)
-    if failed or limit or NOT_FOUND.search(err):
-        raise judge(client, model, f'{out}\n{err}')
+    answer, error = replied(client, out)
+    # agy marks no error as the provider's: the line has to name the model.
+    named = '\n'.join(line for line in f'{out}\n{err}'.splitlines() if model in line) if client == 'agy' else ''
+    if error or code or not answer:
+        raise judge(client, model, error or named, f'{out}\n{err}' if client == 'agy' else err)
+    if re.search(r"^you['’]ve hit your|usage limit reached", answer, re.I):  # in place of an answer, with exit 0
+        raise judge(client, model, '', answer)
+    if NOT_FOUND.search(named):
+        raise unconfirmed(client, model, 'other', '可能換了別的模型回答', named[-300:])
 
 
 def app_server(model):
@@ -641,7 +665,7 @@ def app_server(model):
             if late.is_set():
                 raise subprocess.TimeoutExpired('codex', TRIAL_SECONDS) from None
             err.seek(0)
-            raise judge('codex', model, err.read().decode(errors='replace')) from None
+            raise judge('codex', model, '', err.read().decode(errors='replace')) from None
         finally:
             timer.cancel()
             end(process)
@@ -676,7 +700,7 @@ def decision(model):
         raise judge('openrouter', model, f'HTTP {error.code} {said}') from None
     except TimeoutError:
         raise subprocess.TimeoutExpired('openrouter', TRIAL_SECONDS) from None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         if isinstance(getattr(error, 'reason', None), TimeoutError):
             raise subprocess.TimeoutExpired('openrouter', TRIAL_SECONDS) from None
         raise unconfirmed('openrouter', model, 'connection', '連線', str(error)) from None
@@ -685,7 +709,8 @@ def decision(model):
 
 
 def trial(client, model, effort, use=None):
-    """Call the model once, the way the work that uses it does; Refused when it does not answer."""
+    """Call the model once, the way the work that uses it does, asking the client for JSON so that its own
+    messages and the provider's error stay apart; Refused when it does not answer."""
     try:
         if client == 'openrouter':
             decision(model)
@@ -694,7 +719,7 @@ def trial(client, model, effort, use=None):
         elif client == 'agy':
             answered(client, model, ['agy', '--model', model, '-p', PROMPT])
         elif client == 'codex':
-            answered(client, model, ['codex', 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
+            answered(client, model, ['codex', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
                                      '-c', f'model_reasoning_effort="{effort}"', '--model', model, '-'], PROMPT)
         elif use == 'claude-fallback':
             answered(client, model, ['claude', '-p', '--model', model, '--safe-mode', '--tools', '',
@@ -702,7 +727,7 @@ def trial(client, model, effort, use=None):
                                      '--output-format', 'json', '--system-prompt', PROMPT], 'ok')
         else:
             answered(client, model, ['claude', '-p', '--no-session-persistence', '--tools', '',
-                                     '--model', model, '--effort', effort], PROMPT)
+                                     '--model', model, '--effort', effort, '--output-format', 'json'], PROMPT)
     except subprocess.TimeoutExpired:
         raise unconfirmed(client, model, 'timeout', f'逾時，等了 {TRIAL_SECONDS} 秒') from None
     except OSError as error:

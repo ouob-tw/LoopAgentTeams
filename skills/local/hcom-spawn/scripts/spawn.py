@@ -85,6 +85,9 @@ def recorded_route(a, brief):
             raise ValueError
     except (OSError, ValueError, TypeError, IndexError):
         raise ValueError(f'Cannot read the route recorded in {brief}.route.json. {again}') from None
+    if (a.model or model) != model or (a.effort or level) != level or LEVELS.index(level) > LEVELS.index(a.cap):
+        raise ValueError(f'This row records {model} {level}, not what --model, --effort or --cap ask for. {again} '
+                         'with them')
     if tool == 'codex' and not codex_use()['advisor' if is_advisor(a.task) else 'worker']:
         raise ValueError(f'This row records {model}, but Codex has been turned off since. {again}')
     return steps

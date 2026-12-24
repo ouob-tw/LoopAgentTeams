@@ -185,6 +185,10 @@ printf "%s\n" "$@"
             self.models(settings)
             self.assertEqual(self.cli(*args)[8:11], ['gpt-6.2-sol', '-c', 'model_reasoning_effort="high"'])
             self.assertEqual(saved.read_text(), record)
+        self.assertTrue(self.cli(*args, '--model', 'gpt-6.2-sol', '--effort', 'high', '--cap', 'high'))
+        for other in (('--model', 'gpt-6.3-astra'), ('--effort', 'low'), ('--cap', 'medium')):
+            with self.subTest(other):
+                self.cli(*args, *other, code=2)
         self.switch(worker=False)
         self.cli(*args, code=2)
         saved.write_text('[["claude-opus-5-6", "low"], ["gpt-6.2-sol", "high"]]')

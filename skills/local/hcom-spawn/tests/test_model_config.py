@@ -62,20 +62,38 @@ if args == ['app-server']:
             print(json.dumps(dict(method='turn/completed', params=dict(turn=turn))))
         sys.stdout.flush()
     sys.exit()
+json_out = '--json' in args or 'json' in args
+args = [one for one in args if one != '--json']
 known = {
     'codex': lambda: args == ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-c',
                               value('-c'), '--model', value('--model'), '-'],
     'claude': lambda: args == (
         ['-p', '--model', value('--model'), '--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
          '--no-session-persistence', '--output-format', 'json', '--system-prompt', value('--system-prompt')]
-        if '--output-format' in args else
-        ['-p', '--no-session-persistence', '--tools', '', '--model', value('--model'), '--effort', value('--effort')]),
+        if '--safe-mode' in args else
+        ['-p', '--no-session-persistence', '--tools', '', '--model', value('--model'), '--effort', value('--effort'),
+         *(['--output-format', 'json'] if json_out else [])]),
     'agy': lambda: args == ['--model', value('--model'), '-p', value('-p')]}
 if not known[tool]() or tool != 'agy' and not sys.stdin.read():
     sys.exit(64)
-if '--output-format' in args:
-    say = json.dumps(dict(is_error=bool(code), result=say))
-print(say, file=sys.stderr if code and tool == 'codex' else sys.stdout)
+# What codex-cli 0.164.0 and Claude Code 2.1.358 print for a model they do not know themselves, whatever the
+# provider then answers (recorded on 2026-12-25 against a local fake provider).
+if tool == 'codex':
+    unknown = f'Model metadata for `{value("--model")}` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
+    if json_out:
+        for event in (dict(type='item.completed', item=dict(id='item_0', type='error', message=unknown)), dict(type='turn.started'),
+                      *([dict(type='error', message=say), dict(type='turn.failed', error=dict(message=say))] if code else
+                        [dict(type='item.completed', item=dict(id='item_1', type='agent_message', text=say)), dict(type='turn.completed')])):
+            print(json.dumps(event))
+    else:
+        print('warning: ' + unknown, file=sys.stderr)
+        print(say, file=sys.stderr if code else sys.stdout)
+elif tool == 'claude':
+    print(f'[claude-code:unrecognized_model] {{"model":"{value("--model")}","query_source":"sdk"}}', file=sys.stderr)
+    print(json.dumps(dict(is_error=bool(code), api_error_status=None, result=say)) if json_out else say)
+else:
+    print(env.get('FAKE_NOTE', ''), file=sys.stderr)
+    print(say)
 sys.exit(code)
 ''' % sys.executable
 
@@ -157,6 +175,7 @@ class Reading(Settings):
         self.write(FILE)
         self.assertEqual(self.route('backend'), ['gpt-6.1-sol medium', 'claude-opus-5-6 high'])
         self.assertEqual(self.route('review', vendor='claude'), ['claude-opus-5-6 high'])
+        self.assertEqual(config.pairs(config.merge(dict(routes=dict(qa=['sol low low', 'sol low']))), 'qa'), [('sol', 'low')])
         self.assertEqual(self.route('review'), ['gpt-6.3-astra medium', 'gpt-6.3-astra high'])
         self.assertEqual(self.route('review', skill_model='sol')[0], 'gpt-6.1-sol medium')
         self.assertEqual(self.route('review', skill_model='claude-opus-5-6')[0], 'claude-opus-5-6 medium')
@@ -316,12 +335,17 @@ class Existence(Settings):
             'models.opus': ('claude-nope-9', "There's an issue with the selected model (claude-nope-9). It may not "
                                              'exist or you may not have access to it.'),
             'models.sol': ('gpt-nope-9', "The 'gpt-nope-9' model is not supported when using Codex with a ChatGPT account."),
+            'uses.review-codex': ('gpt-nope-9', 'unexpected status 404 Not Found: The model `gpt-nope-9` does not exist or you '
+                                                'do not have access to it., url: https://x/v1/responses'),
+            'uses.claude-fallback': ('claude-nope-9', "There's an issue with the selected model (claude-nope-9). It may not "
+                                                      'exist or you may not have access to it.'),
             'uses.translate': ('gpt-nope-9', "The 'gpt-nope-9' model is not supported when using Codex with a ChatGPT account."),
             'uses.ui-copy': ('gemini-nope-9', 'unknown model gemini-nope-9')}
         for item, (model, said) in missing.items():
             for text, code, reason in (
                     (said, 'not_found', None), ("You've hit your usage limit.", 'unconfirmed', 'quota'),
                     ('Not logged in · Please run /login', 'unconfirmed', 'login'),
+                    ('unexpected status 401 Unauthorized: token expired', 'unconfirmed', 'login'),
                     ('Invalid API key', 'unconfirmed', 'key'), ('Connection refused', 'unconfirmed', 'connection'),
                     ('something odd', 'unconfirmed', 'other')):
                 with self.subTest(item=item, text=text):
@@ -330,6 +354,9 @@ class Existence(Settings):
                     self.assertEqual('目前無法確認' in error['message'], code == 'unconfirmed')
         # Claude Code may print its limit in place of an answer and still exit 0.
         self.assertEqual(self.refused('set', 'models.opus', 'claude-opus-9', FAKE_SAY="You've hit your limit")['reason'], 'quota')
+        # agy answering for another model is neither a yes nor a no.
+        self.assertEqual(self.refused('set', 'uses.ui-copy', 'gemini-9-high',
+                                      FAKE_NOTE='unknown model gemini-9-high, using the default')['reason'], 'other')
         self.assertFalse(self.path.exists())
 
     def test_a_client_that_hangs_or_is_missing_is_not_a_missing_model(self):
@@ -345,6 +372,9 @@ class Existence(Settings):
 
         class Fake(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
+                if answer['code'] == 'garbage':
+                    self.wfile.write(b'garbage\r\n\r\n')
+                    return
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 good = self.headers['Authorization'] == 'Bearer test-key' and set(body) == {'model', 'state', 'questions', 'provider'}
                 self.send_response(answer['code'] if good else 400)
@@ -367,7 +397,8 @@ class Existence(Settings):
         with patch.object(config, 'DECISION_URL', f'http://127.0.0.1:{server.server_port}/'):
             for code, body, expected in ((400, 'liquid/d9 is not a valid model ID', ('not_found', None)),
                                          (401, 'no', ('unconfirmed', 'key')), (402, 'no', ('unconfirmed', 'quota')),
-                                         (503, 'no', ('unconfirmed', 'connection')), (200, '{}', ('unconfirmed', 'other'))):
+                                         (503, 'no', ('unconfirmed', 'connection')),
+                                         ('garbage', '', ('unconfirmed', 'connection')), (200, '{}', ('unconfirmed', 'other'))):
                 with self.subTest(code):
                     answer.update(code=code, body=body)
                     error = self.refused(*args)
