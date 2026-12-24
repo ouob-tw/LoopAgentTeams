@@ -2407,28 +2407,6 @@ def one_line(answer):
     return '，'.join(line.strip() for line in answer.split('\n') if line.strip())
 
 
-def field_value(lines, at, prefix):
-    """The whole value of the record field at lines[at]: every line up to the next field or
-    heading, empty ones included. The one reader of a recorded answer and its note."""
-    value = [lines[at].removeprefix(prefix)]
-    for more in lines[at + 1:]:
-        if re.match(r'- |#{1,6} ', more):
-            break
-        value.append(more.removeprefix('  '))
-    return '\n'.join(value).strip()
-
-
-def recorded(lines, prefix='- 答覆：'):
-    """The latest value of the field in `lines`, or ''."""
-    at = next((at for at in reversed(range(len(lines))) if lines[at].startswith(prefix)), None)
-    return '' if at is None else field_value(lines, at, prefix)
-
-
-def one_line(answer):
-    """Later lines of an answer are read like a remark after the first."""
-    return '，'.join(line.strip() for line in answer.split('\n') if line.strip())
-
-
 def require_yes(path, offer):
     """Refuse unless the latest answer is to the offered revision and is the option that means yes,
     alone or followed by a remark that changes nothing about it. Returns the note that came with

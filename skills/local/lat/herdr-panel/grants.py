@@ -200,11 +200,11 @@ def review(workspace, sid, number, versions, path, since=None):
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
                               revert_to=data.get('revert'), state=state, answered_at=answered_at,
                               state_label=f'{label}（{answered_at}）' if answered_at else label,
-                              answer=answer[-1] if answer else None))
+                              answer=answer or None))
         elif data.get('status') in ('pending', 'answered', 'approved'):
             asked.append(dict(id=key, title=title, state='open' if data['status'] == 'pending' else 'answered',
                               answered_at=answered_at,
-                              answer=answer[-1] if answer else None))
+                              answer=answer or None))
     view = dict(goals=goals, asked=asked, items=items, settlements=settlements,
                 grant=goals[-1]['goal'] if goals else '')
     return dict(status='ok', path=str(path) if items or asked or settlements else None, view=view,
