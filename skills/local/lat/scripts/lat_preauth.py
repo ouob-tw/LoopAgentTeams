@@ -2190,11 +2190,11 @@ def asked_time(header):
 
 
 def user_objection(decisions, top, action, branch, commit):
-    """The question that keeps this action with the user, or None. A no, or a question still
-    pending or withdrawn unanswered, holds the commit it asked about and every later commit containing it, until the user
-    says yes, after that no or after that question was asked, to a commit that contains it. A record without a stored yes option holds only its own
-    commit, and only when pending or plainly refusing. One about a commit this repository does not
-    have holds nothing."""
+    """The question that keeps this action with the user, or None. A no, or a question still pending
+    or withdrawn unanswered, holds the commit it asked about and every later commit containing it,
+    until the user says yes, after that no or after that question was asked, to a commit that
+    contains it. A record without a stored yes option holds only its own commit, and only when
+    pending or plainly refusing. One about a commit this repository does not have holds nothing."""
     def tree(version):
         return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}')
 

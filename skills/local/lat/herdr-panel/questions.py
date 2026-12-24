@@ -1370,11 +1370,22 @@ def _submitted(section):
 WITHDRAWN = "已撤回，沒有答覆。"
 
 
+def _typed_text(section):
+    """Everything the user typed into a section: the answer area and what stands after it."""
+    archive = _archive_match(section["raw"])
+    current = section["raw"][:archive.start()] if archive else section["raw"]
+    if section["answer_start"] is None:  # The answer area is damaged, so nothing tells what is typed.
+        return one_line(current[section["status_end"]:])
+    return one_line(f"{section['answer']}\n{current[section['answer_end']:]}")
+
+
 def _withdrawn_section(section, reason, at):
     """The question as the archive keeps it, so the board lists it among the processed ones."""
     note = ""
-    if section["checked"] and section["answer"]:  # Sent between the two halves of a withdrawal.
-        note = f"備註：撤回後才送出、沒有採用的答覆：{one_line(section['answer'])}\n"
+    if typed := _typed_text(section):
+        # A sent one was sent between the two halves of a withdrawal.
+        kind = "撤回後才送出、沒有採用的答覆" if section["checked"] else "使用者打了字但沒有送出，不是答覆"
+        note = f"備註：{kind}：{typed}\n"
     body = f"{section['body']}\n\n" if section["body"] else ""
     return (f"## {section['title']}\n{section['id']} · r{section['revision']} · 已記錄 · {at}\n\n{body}"
             f"答覆：{WITHDRAWN}原因：{one_line(reason)}\n{note}\n- [x] 送出\n\n")
@@ -1385,7 +1396,8 @@ def withdraw_question(questions_paths, decision_path, reason, source, *, voting=
 
     The record changes first, so a question left on a panel by an interruption takes no answer; a
     rerun finishes it with the first reason, source and time. ``questions_paths`` are the panel files
-    that may list it. ``voting`` also takes a question the advisors still vote on.
+    that may list it. ``voting`` also takes a question the advisors still vote on. Returns what the
+    user had typed without sending it, or ``""``.
     """
     if not reason.strip() or not source.strip():
         raise ValueError("--reason and --source must not be blank")
@@ -1422,6 +1434,7 @@ def withdraw_question(questions_paths, decision_path, reason, source, *, voting=
         kept = (_record_sections(text, "撤回") or [[]])[-1]
         reason = _recorded_field(kept, "- 原因：") or reason
         at = _recorded_field(kept, "- 時間：") or _iso_time(now)
+        typed = "，".join(filter(None, (_typed_text(section) for _, _, section in listed if not section["checked"])))
         for path, document, section in listed:
             archive_path = _archive_path(path)
             _append_archive(archive_path, [_withdrawn_section(section, reason, at)])
@@ -1430,6 +1443,7 @@ def withdraw_question(questions_paths, decision_path, reason, source, *, voting=
             _append_journal(panel_journal_path(path), document, updated, kind="withdraw", details={
                 "questions_path": _question_key(path), "withdrawn_question": question_id,
                 "archive_path": str(archive_path)}, now=now)
+        return typed
 
 
 def move_waiting_questions(source, target, asked):

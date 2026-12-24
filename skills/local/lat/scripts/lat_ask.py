@@ -303,10 +303,37 @@ def withdraw(workspace, sid, key, reason, source, *, force=False):
     listed = [panel for panel in panels(workspace) if f'\n{key} · r' in panel.read_text()]
     # Without a panel section, its own panel's lock still keeps a concurrent publication out.
     listed = listed or [shared(workspace) / 'questions' / f'{panel_name(sid)}.md']
-    panel_module().withdraw_question(listed, path, reason, source, voting=force)
+    typed = panel_module().withdraw_question(listed, path, reason, source, voting=force)
+    if typed:
+        print(f'{key}: the user had typed this without sending it. It is no answer; it is kept in the archived '
+              f'card: {typed}', file=sys.stderr)
     for panel in listed:
         panel_module('bindings').refresh_status_display(panel)
     return data
+
+
+def replaceable(workspace, data):
+    """Whether `--replaces` reaches the row this question blocks: only the current ledger of the
+    session that asked, not one of an earlier controller or round."""
+    import lat_ledger
+    asker, number = data.get('session'), data.get('blocked-round')
+    return not number or controller(asker)[1] == asker and lat_ledger.current(workspace, asker) == row_ledger(workspace, data)
+
+
+def row_ledger(workspace, data):
+    return workspace / '.lat/v2/ledgers' / f"{data['session']}-r{data['blocked-round']}.json"
+
+
+def row_remedy(workspace, key, data):
+    """How work blocked by a withdrawn question goes on."""
+    row = data['blocked-row']
+    if replaceable(workspace, data):
+        return f'ask its replacement with ask --row {row} --replaces {key}, or cancel the row'
+    command = shlex.join(['uv', 'run', '--no-project', 'python', str(Path(__file__).resolve().with_name('lat.py')),
+                          'ledger', 'cancel', row, '--ledger', str(row_ledger(workspace, data)),
+                          '--reason', f'{key} was withdrawn'])
+    return (f'row {row} is in an earlier ledger, which a replacement question cannot reach. Cancel it there with '
+            f'`{command}`, then add the work again in the current ledger')
 
 
 def withdraw_all(workspace, sid, reason):
@@ -1206,7 +1233,7 @@ def submit(args):
         data = withdraw(workspace, sid, args.withdraw, args.reason or '', args.source or '')
         print(f'{args.withdraw} withdrawn. That is no answer and no consent.')
         if row := data.get('blocked-row'):
-            print(f'Row {row} stays blocked: ask again with --row {row} --replaces {args.withdraw}, or cancel the row.')
+            print(f'Row {row} stays blocked: {row_remedy(workspace, args.withdraw, data)}.')
         return
     if args.reason is not None or args.source is not None:
         raise ValueError('--reason and --source go with --withdraw ID')
@@ -1248,6 +1275,9 @@ def submit(args):
     if args.replaces:
         old = decision(workspace, args.replaces)
         data = fields(old.read_text()) if old.exists() else {}
+        if (data.get('status') == 'withdrawn' and 'blocked-row' in data and owns(sid, data)
+                and not replaceable(workspace, data)):
+            raise ValueError(f'{args.replaces}: {row_remedy(workspace, args.replaces, data)}')
         if args.row is None or data.get('session') != sid or data.get('status') != 'withdrawn':
             raise ValueError('--replaces takes a withdrawn question of this session and the --row it blocks')
     if not card_piped(sys.stdin):

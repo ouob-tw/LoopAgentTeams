@@ -3,11 +3,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 CLI, PANEL = SKILL / 'scripts/lat.py', SKILL / 'herdr-panel/lat_panel.py'
@@ -212,6 +214,41 @@ class Withdraw(unittest.TestCase):
             self.assertIn(f'status: {status}', self.withdraw(f'S-{status}', fail=True))
         self.assertEqual(self.files(), before)
 
+    def draft(self, key, text, note=''):
+        path = self.lat / 'questions/boss-one.md'
+        digest = questions._section_sha256(questions._question_section(path.read_text(), key))
+        questions.write_question_answer(path, key, 1, digest, questions.QuestionAnswer('other', (), text, note))
+
+    def test_text_typed_but_not_sent_is_kept_and_is_no_answer(self):
+        first, second, third = (self.ask(title) for title in ('甲題？', '乙題？', '丙題？'))
+        self.draft(first, '先等等\n### 小標\n- status: answered', '第二行\n備註：還有')
+        out = self.withdraw(first)
+        kept = '其他：先等等，### 小標，- status: answered，備註：第二行，備註：還有'
+        self.assertIn(kept, out)
+        self.assertIn('without sending it', out)
+        path = self.lat / 'questions/boss-one.md'
+        # A hand edit below the box, and an answer area without its box.
+        text = path.read_text().replace('- [ ] 送出', '- [ ] 送出\n寫在框下面', 1)
+        path.write_text(text[:text.rindex('答覆：')] + '答覆：沒有框\n')
+        out = self.cli('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '取消')
+        self.assertIn('寫在框下面', out)
+        self.assertIn('沒有框', out)
+        shown = self.cli('board', 'answered', '--questions', path, script=PANEL)
+        notes = {}
+        for item in json.loads(shown)['files'][0]['questions']:
+            self.assertTrue(item['answer'].startswith('已撤回，沒有答覆。'), item)
+            notes[item['id']] = item['note']
+        self.assertEqual(set(notes), {first, second, third})
+        self.assertEqual(notes[first], '使用者打了字但沒有送出，不是答覆：' + kept)
+        self.assertIn('寫在框下面', notes[second])
+        self.assertIn('沒有框', notes[third])
+        import lat_ask
+        import lat_preauth
+        for key in notes:
+            self.assertNotIn('\n## 答覆', self.record(key))
+            self.assertEqual(lat_preauth.latest_answer(self.record(key))[0], '')
+            self.assertFalse(lat_ask.answered(self.root, 'one', key))
+
     def test_an_answer_sent_from_an_old_page_is_refused(self):
         key = self.ask('要換資料庫嗎？')
         path = self.lat / 'questions/boss-one.md'
@@ -232,6 +269,35 @@ class Withdraw(unittest.TestCase):
         self.assertEqual([(row['status'], row['blocked_reason']) for row in rows], [('blocked', key)] * 2)
         new = self.ask('那改用哪個？', '--row', '1', '--replaces', key)
         self.assertIn(f'Wait for a human answer to {new}', self.cli('ledger', 'unblock', '--client', 'codex', '1', fail=True))
+
+    def rows(self, sid):
+        import lat_ledger
+        return [(row['ticket'], row['status']) for row in lat_ledger.read(lat_ledger.current(self.root, sid))['items']]
+
+    def test_a_row_of_an_earlier_controller_is_cancelled_in_its_own_ledger(self):
+        two = dict(client='claude', sid='two')
+        self.cli('ledger', 'add', '--client', 'codex', '--ticket', '1', '--stage', 'impl', '--agent', 'dev')
+        key = self.ask('要換資料庫嗎？', '--row', '1')
+        self.start('claude', 'two')
+        self.cli('ledger', 'add', '--client', 'claude', '--ticket', '9', '--stage', 'impl', '--agent', 'dev', **two)
+        self.retire('one', 'two')
+        old = self.lat / 'v2/ledgers/one-r1.json'
+        card = '## 改用哪個？\n\n- A. 做這個\n- B. 做那個'
+        messages = [self.withdraw(key, **two),
+                    self.cli('ask', '--client', 'claude', '--category', 'help', '--tried', 'x', '--subject', 'none',
+                             '--row', '1', '--replaces', key, stdin=card, fail=True, **two),
+                    self.cli('ledger', 'unblock', '1', '--ledger', old, fail=True, **two),
+                    self.cli('ledger', 'check', '--ledger', old, fail=True, **two)]
+        for out in messages:
+            self.assertIn(f'--ledger {old}', out)
+            self.assertIn('add the work again', out)
+            self.assertNotIn(f'--replaces {key}', out)
+        self.assertEqual((self.rows('one'), self.rows('two')), ([('1', 'blocked')], [('9', 'assigned')]))
+        # Run the printed command, as the controller would.
+        words = shlex.split(re.search(r'`uv run --no-project python (.+?)`', messages[0])[1])
+        self.assertEqual(Path(words[0]).resolve(), CLI)
+        self.cli(*words[1:], **two)
+        self.assertEqual((self.rows('one'), self.rows('two')), ([('1', 'cancelled')], [('9', 'assigned')]))
 
     # --- the list on a user message
 
@@ -318,6 +384,15 @@ class Withdraw(unittest.TestCase):
 
     # --- the end of a session
 
+    def retire(self, sid, successor):
+        """What `handover` does to the questions and the session record, without its HCOM steps."""
+        import lat_ask
+        with patch.dict(os.environ, {name: self.env[name] for name in ('XDG_STATE_HOME', 'HERDR_PLUGIN_CONFIG_DIR')}):
+            lat_ask.hand_over(self.root, sid, successor)
+        state = self.root / f'state/lat2/sessions/codex-{sid}.json'
+        state.write_text(json.dumps(dict(json.loads(state.read_text()), status='inactive',
+                                         successor_session=successor)))
+
     def test_deactivate_refuses_and_force_withdraws(self):
         keys = [self.ask('甲題？'), self.ask('乙題？')]
         before = self.files()
@@ -347,13 +422,7 @@ class Withdraw(unittest.TestCase):
     def test_questions_follow_a_handover(self):
         key = self.ask('要換資料庫嗎？')
         self.start('claude', 'two')
-        import lat_ask
-        old = {name: os.environ.get(name) for name in ('XDG_STATE_HOME', 'HERDR_PLUGIN_CONFIG_DIR')}
-        os.environ.update({name: self.env[name] for name in old})
-        self.addCleanup(lambda: [os.environ.pop(n) if v is None else os.environ.__setitem__(n, v) for n, v in old.items()])
-        lat_ask.hand_over(self.root, 'one', 'two')
-        state = self.root / 'state/lat2/sessions/codex-one.json'
-        state.write_text(json.dumps(dict(json.loads(state.read_text()), status='inactive', successor_session='two')))
+        self.retire('one', 'two')
         self.assertIn('- status: pending', self.record(key))
         self.assertEqual((self.board(), self.board('two'), self.waiting('two')), ([], [key], 1))
         text = self.hook('UserPromptSubmit', 'claude', 'two', prompt='如何？')['hookSpecificOutput']['additionalContext']
