@@ -438,7 +438,14 @@ def session_change(args, sid, path):
         import lat_ask
         # Before the ledger lock: `ask` takes a question's lock first and the ledger's inside it.
         if args.force_unfinished:
-            lat_ask.withdraw_all(Path(record['workspace']), sid, args.reason)
+            ended = {}
+            try:
+                for key, data in lat_ask.withdraw_all(Path(record['workspace']), sid, args.reason):
+                    ended[key] = data
+            finally:
+                if ended:
+                    print('Withdrew these open questions; tell the user which ones:\n' + question_list(ended),
+                          file=sys.stderr)
         elif waiting := lat_ask.open_questions(Path(record['workspace']), sid):
             raise ValueError('These questions are still open:\n' + question_list(waiting) + '\nWithdraw each one ('
                              + withdraw_command(args.client) + '), record an answer the user already gave, or use '

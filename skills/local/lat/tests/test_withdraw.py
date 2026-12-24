@@ -402,13 +402,27 @@ class Withdraw(unittest.TestCase):
         self.assertEqual(self.files(), before)
         path = self.lat / f'decisions/{keys[1]}.md'
         path.write_text(path.read_text().replace('- advisor: needs-human', '- advisor: voting'))
-        self.cli('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '使用者取消')
-        for key in keys:
+        out = self.cli('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '使用者取消')
+        self.assertIn('Withdrew these open questions', out)
+        for key, title in zip(keys, ('甲題？', '乙題？')):
+            self.assertIn(f'- {key} r1 「{title}」', out)
             self.assertIn('- status: withdrawn', self.record(key))
             self.assertIn('- 原因：使用者取消\n- 依據：session deactivate --force-unfinished, session one\n', self.record(key))
         self.assertEqual((self.board(), self.waiting()), ([], 0))
         import lat_ask
         self.assertFalse(lat_ask.set_advisor(path, 'voting', 'publishing'))  # a late vote changes nothing
+
+    def test_force_that_fails_midway_lists_what_it_withdrew(self):
+        first, second = self.ask('甲題？'), self.ask('乙題？')
+        panel = next(path for path in (self.lat / 'questions').glob('*.md') if f'\n{second} · r' in path.read_text())
+        text = panel.read_text()
+        panel.write_text(text + '\n' + text[text.index('## 乙題？'):])  # a damaged panel: the second card twice
+        force = ('session', 'deactivate', '--client', 'codex', '--force-unfinished', '--reason', '使用者取消')
+        out = self.cli(*force, fail=True)
+        self.assertIn(f'- {first} r1 「甲題？」', out)
+        self.assertNotIn(f'- {second} r1', out)
+        self.assertIn('- status: withdrawn', self.record(first))
+        self.assertIn('- status: pending', self.record(second))
 
     def test_force_with_an_unrecorded_answer_changes_nothing(self):
         self.ask('甲題？')
