@@ -26,6 +26,9 @@ export interface Registration {
 	/** Lists its conversations, and takes what the user says to it (#1034); without them the page has neither. */
 	conversationsCommand?: string[];
 	sendCommand?: string[];
+	/** List what each person or group may use, and change one of it (#1068); the page needs both. */
+	permissionsCommand?: string[];
+	setPermissionCommand?: string[];
 }
 
 export const residentsDir = (stateDir: string) => join(stateDir, 'residents');
@@ -46,7 +49,7 @@ export function parseRegistration(value: unknown): Registration {
 		if (!isAbsolute(argv[0] as string)) throw new Error(`${key} 的執行檔要寫完整路徑`);
 		return argv as string[];
 	};
-	const optional = (key: 'conversationsCommand' | 'sendCommand') => (data[key] === undefined ? {} : { [key]: command(key) });
+	const optional = (key: 'conversationsCommand' | 'sendCommand' | 'permissionsCommand' | 'setPermissionCommand') => (data[key] === undefined ? {} : { [key]: command(key) });
 	return {
 		id,
 		name: name.trim(),
@@ -55,14 +58,16 @@ export function parseRegistration(value: unknown): Registration {
 		pauseCommand: command('pauseCommand'),
 		resumeCommand: command('resumeCommand'),
 		...optional('conversationsCommand'),
-		...optional('sendCommand')
+		...optional('sendCommand'),
+		...optional('permissionsCommand'),
+		...optional('setPermissionCommand')
 	};
 }
 
 /** The host command's add: the fields, that each program can be run and that systemd knows the user service. */
 export async function addResident(stateDir: string, systemctl: string[], value: unknown): Promise<Registration> {
 	const entry = parseRegistration(value);
-	for (const argv of [entry.statusCommand, entry.pauseCommand, entry.resumeCommand, entry.conversationsCommand, entry.sendCommand]) {
+	for (const argv of [entry.statusCommand, entry.pauseCommand, entry.resumeCommand, entry.conversationsCommand, entry.sendCommand, entry.permissionsCommand, entry.setPermissionCommand]) {
 		if (!argv) continue;
 		try {
 			accessSync(argv[0], constants.X_OK);
@@ -261,7 +266,8 @@ export function createResidents(options: {
 				checkedAt: data?.checkedAt ?? null,
 				busy: busy.get(id) ?? null,
 				chats: !!entry?.conversationsCommand,
-				sends: !!entry?.sendCommand
+				sends: !!entry?.sendCommand,
+				permissions: !!entry?.permissionsCommand && !!entry.setPermissionCommand
 			};
 		});
 		return { revision: ++revision, residents };

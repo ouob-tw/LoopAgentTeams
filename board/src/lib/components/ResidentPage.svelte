@@ -11,6 +11,7 @@
 	import { residentAct } from '#lib/board/resident-actions.ts';
 	import { duration, RESIDENT_RESULTS, residentState, residentTime, STALE_MS, type ResidentAction, type ResidentResult, type ResidentsSnapshot, type ResidentView } from '#lib/board/residents.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
+	import ResidentPermissions from './ResidentPermissions.svelte';
 	import TestDenied from './TestDenied.svelte';
 	import Transcript from './Transcript.svelte';
 	import TranslateToggle from './TranslateToggle.svelte';
@@ -44,7 +45,10 @@
 	}
 
 	const talks = $derived(view.chats && !view.broken);
+	const permits = $derived(view.permissions && !view.broken);
 	let details = $state(false);
+	/** Closed again it is gone: opened, it reads anew (#1068). */
+	let permissions = $state(false);
 	const id = $derived(view.id);
 	$effect(() => {
 		const followed = talks ? id : null;
@@ -69,6 +73,14 @@
 
 {#snippet state()}
 	<p class="state {main.tone}" data-state={main.kind}><span aria-hidden="true">{main.icon}</span> {main.label}</p>
+{/snippet}
+
+{#snippet permissionsToggle()}
+	{#if permits}
+		<button type="button" class="more" data-permissions-toggle aria-expanded={permissions} onclick={() => (permissions = !permissions)}>
+			權限<span class="chevron" class:open={permissions}><ChevronDown size="1em" /></span>
+		</button>
+	{/if}
 {/snippet}
 
 {#snippet body()}
@@ -156,10 +168,14 @@
 		<header>
 			<h2>{view.name}</h2>
 			{@render state()}
-			<button type="button" class="more" data-details aria-expanded={details} onclick={() => (details = !details)}>
-				狀態與操作<span class="chevron" class:open={details}><ChevronDown size="1em" /></span>
-			</button>
+			<div class="toggles">
+				{@render permissionsToggle()}
+				<button type="button" class="more" data-details aria-expanded={details} onclick={() => (details = !details)}>
+					狀態與操作<span class="chevron" class:open={details}><ChevronDown size="1em" /></span>
+				</button>
+			</div>
 		</header>
+		{#if permits && permissions}<ResidentPermissions {id} />{/if}
 		{#if details}{@render body()}{/if}
 	</article>
 	<div class="switcher">
@@ -191,6 +207,8 @@
 	<article class="resident" data-resident-page={view.id}>
 		<h2>{view.name}</h2>
 		{@render state()}
+		{@render permissionsToggle()}
+		{#if permits && permissions}<ResidentPermissions {id} />{/if}
 		{@render body()}
 	</article>
 {/if}
@@ -294,12 +312,16 @@
 		margin: 0;
 		font-size: max(1.05rem, var(--min-font, 0px));
 	}
+	.toggles {
+		display: flex;
+		gap: 1.2rem;
+		margin-left: auto;
+	}
 	.more {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.2rem;
 		min-height: 44px;
-		margin-left: auto;
 		padding: 0;
 		border: 0;
 		background: none;

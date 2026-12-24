@@ -6,7 +6,7 @@
 // - `later`: 通行證可用, not open yet: refused until its ticket opens it by changing the word to `pass`.
 // Each entry also names the action in a few words: what the settings show of a use, with no address.
 // - `passkey`: 需要 passkey: the user's own passkey approves it; the pass can only ask the user.
-// - `device`: 只限登入裝置: other people's chats with a resident agent, and speaking to it as the owner.
+// - `device`: 只限登入裝置: other people's chats with a resident agent, speaking to it as the owner, and what each person may use of it.
 // - `login`: 登入管理: logins, devices, passkeys, TOTP and password, and the pass itself.
 //
 // Reads are open; the streams and the page are left `later`: a stream outlives a disabled pass, and
@@ -167,6 +167,8 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/residents/[id]/transcript/events': ['device', '常駐 Agent 對話即時更新'],
 	'GET /api/residents/[id]/transcript/mine': ['device', '讀常駐 Agent 對話中我的訊息'],
 	'POST /api/residents/[id]/send': ['device', '傳話給常駐 Agent'],
+	'GET /api/residents/[id]/permissions': ['device', '讀常駐 Agent 的權限'],
+	'POST /api/residents/[id]/permissions': ['device', '變更常駐 Agent 的權限'],
 
 	// --- 登入管理 ----------------------------------------------------------------------------------
 	'GET /login': ['login', '登入'],

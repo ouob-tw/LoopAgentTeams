@@ -866,12 +866,20 @@ Agent 頁與主控頁的分頁列在「對話紀錄」後面有「終端」（�
 - 送出失敗時文字留著並寫出原因，重新整理也還在。沒收到回應時再按一次送出，同一句話不會送兩次；清空後重打，或對話裡已經出現那句話，就算新的一則。
 - 看板只讀得到該 agent 最近一次成功回報所列的對話。測試用登入的裝置只能看；Morari 與 LINE agent 通行證兩者都不行。
 
+**權限**：登記了 `permissionsCommand` 與 `setPermissionCommand` 的 agent，內容頁多一個「權限」，點開後每人或每個群組一列，每項功能一個開關，點了就生效。
+
+- 每次點開都重新讀取。一次只能變更一個開關，處理中轉圈，完成後寫出結果；失敗時開關回到原狀並寫出原因。
+- 虛線加鎖頭的開關不能變更，原因寫在同一列。
+- 頁面開著時別處改過同一人的設定，這次點擊不會覆寫，改顯示最新狀態。
+- 沒收到可用的回應時會重新讀取，以讀到的狀態為準。
+- 測試用登入的裝置只能看；預覽看板不能變更；Morari 與 LINE agent 通行證都不能讀也不能改。
+
 沒有登記 `conversationsCommand` 的 agent 只顯示狀態，草稿要在聊天軟體裡同意。
 
 - 有頁面開著時每 10 秒檢查一次，所有頁面共用；沒有頁面時不定期檢查。資料超過 30 秒沒更新會寫出最後檢查時間。
 - 暫停與恢復以操作後重新檢查到的結果為準，失敗會寫原因；正在處理的那一批照常做完。同一個 agent 一次只能做一個操作。
 - 重新啟動只重啟登記的那個服務。
-- 每次操作記在看板狀態目錄的 `resident-actions.jsonl`（時間、動作、結果、來源裝置，傳話不記內容；Morari 通行證寫「Morari 助理」）。
+- 每次操作記在看板狀態目錄的 `resident-actions.jsonl`（時間、動作、結果、來源裝置，傳話不記內容，權限不記對象；Morari 通行證寫「Morari 助理」）。
 - 測試用登入的裝置只能看，不能操作。
 
 **登記與移除**只能在主機上做（登記內容包含看板會執行的指令），網頁與 API 都不行。在 `board/` 目錄：
@@ -893,11 +901,13 @@ bun run board resident remove <id>
   "pauseCommand": ["/絕對路徑/agent", "pause"],
   "resumeCommand": ["/絕對路徑/agent", "resume"],
   "conversationsCommand": ["/絕對路徑/agent", "conversations", "--json"],
-  "sendCommand": ["/絕對路徑/agent", "say"]
+  "sendCommand": ["/絕對路徑/agent", "say"],
+  "permissionsCommand": ["/絕對路徑/agent", "permissions", "--json"],
+  "setPermissionCommand": ["/絕對路徑/agent", "set-permission"]
 }
 ```
 
-最後兩個選填；只填 `sendCommand` 時畫面和都沒填一樣。`service` 是 systemd 使用者服務；指令是參數陣列，不經 shell，執行檔寫完整路徑。同一個 `id` 再 `add` 一次是更新。登記檔壞掉或權限不是 0600 時，只有它自己的卡片顯示錯誤。
+最後四個選填；只填 `sendCommand` 時畫面和對話、傳話都沒填一樣，兩個權限指令要一起填才會出現「權限」。`service` 是 systemd 使用者服務；指令是參數陣列，不經 shell，執行檔寫完整路徑。同一個 `id` 再 `add` 一次是更新。登記檔壞掉或權限不是 0600 時，只有它自己的卡片顯示錯誤。
 
 **狀態指令**在 5 秒內印出一份 JSON 並以 0 結束（服務停著時也一樣）；暫停與恢復指令存下要求就以 0 結束，10 秒內。時間一律 UTC（`2026-01-02T03:04:05Z`），看板顯示台灣時間。`null` 表示 agent 無法得知；只有 `since`、`waiting`、`model`、`lastDoneAt`、各連線的 `since`，以及 `recent` 每筆的 `draft`、`ms`、`failure` 可以是 `null`。`activity` 為 `blocked` 時 `reason` 與 `retryAt` 都要有值，否則卡片顯示「無法讀取」。
 
@@ -936,6 +946,22 @@ bun run board resident remove <id>
 **對話紀錄裡的提示**：程式交給 client 的提示，要把人說的話放在自成一段的 JSON 清單：段落之間空一行，該段第一行以 `Messages, oldest first` 開頭、冒號結尾，下一行起是 `[{"from":"名稱","at":"UTC 時間","type":"TEXT","text":"內容"}]`。看板只顯示這份清單裡的話；找不到時只顯示「程式提示」。
 
 **傳話指令**從標準輸入讀 `{"version":1,"requestId":"<UUID>","text":"…","seen":"<通知編號>"}`（`seen` 是送出時畫面上最新一則通知的 `id`，沒有時是 `null`；只說「好」時，用來判斷使用者看過哪個問題），收下就在 10 秒內以 0 結束並印出 `{"version":1,"status":"accepted | duplicate","held":null}`；同一個 `requestId` 再來一次要回 `duplicate`，不能重做。`held` 是暫時不處理的原因：`paused`、`stopped`、`quota`、`login`、`service_down`，其他字一律顯示「尚未處理」。以其他結束碼結束表示什麼都沒收下，標準錯誤的最後一行是給使用者看的簡短原因，不要含路徑。
+
+**列出權限指令**在 5 秒內印出一份不超過 1 MB 的 JSON 並以 0 結束。`abilities` 決定有哪些開關與名稱，每個 `subjects` 都要有全部的 `key`（英文字母開頭，英數字、`_`、`-`，最長 40 字）。`ref` 是固定不變的代號，不要用真實 ID；`revision` 在這個對象的設定改變時跟著變。`problem` 是設定沒有生效的原因，`reason` 是開關不能變更的原因，都直接顯示給使用者。任何一處不符格式，整份不採用。
+
+```json
+{
+  "version": 1,
+  "abilities": [{ "key": "reports", "label": "報表" }],
+  "subjects": [{
+    "ref": "固定代號", "name": "顯示名稱", "tail": "ID 末 4 碼", "kind": "person | group",
+    "revision": "目前版本", "problem": null,
+    "abilities": { "reports": { "on": true, "can_change": true, "reason": null } }
+  }]
+}
+```
+
+**切換權限指令**從標準輸入讀 `{"version":1,"request_id":"<UUID>","ref":"…","ability":"reports","on":true,"revision":"…"}`，在 10 秒內以 0 結束並印出 `{"version":1,"result":"changed | unchanged | conflict | refused","reason":null,"subject":{…}}`；`subject` 是該對象目前的狀態，格式同上，找不到時是 `null`。`revision` 已不是目前版本時回 `conflict`，不能寫入；同一個 `request_id` 再來一次不能重做。其他結束碼一律當作結果不明，標準錯誤不顯示。
 
 ## 資源分頁
 
