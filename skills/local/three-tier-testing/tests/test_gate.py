@@ -414,6 +414,16 @@ if not (root / 'hcom-unconfirmed').exists():
         return root
 
 
+class MatchingTests(unittest.TestCase):
+    def test_each_pattern_is_compiled_once_however_many_there_are(self):
+        """A map past 1024 patterns, matched in turn, used to recompile every one (#1069)."""
+        patterns = [f'compiled-once/{i}/**/*.py' for i in range(1500)]
+        with unittest.mock.patch.object(gate.re, 'compile', wraps=gate.re.compile) as compiling:
+            for path in ('compiled-once/0/a.py', 'compiled-once/1499/b/c.py'):
+                self.assertEqual(sum(gate.glob_match(path, p) for p in patterns), 1)
+        self.assertEqual(compiling.call_count, len(patterns))
+
+
 class RunAndReuseTests(GateCase):
 
     def test_content_changed_during_the_run_is_recorded_but_not_reused(self):
