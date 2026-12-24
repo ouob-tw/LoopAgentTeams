@@ -1017,10 +1017,11 @@ def _list_item_value(lines, at, prefix):
     """The value of the list item at ``lines[at]``, with its continuation lines (``_indented``)."""
     value = [lines[at][len(prefix):]]
     for line in lines[at + 1:]:
-        if not line.startswith("  "):
+        # ``_indented`` keeps an empty line empty; what follows it is still the value.
+        if line.strip() and not line.startswith("  "):
             break
         value.append(line[2:])
-    return "\n".join(value)
+    return "\n".join(value).rstrip("\n")
 
 
 def find_request_answer(decisions_path, request_id, source=None):

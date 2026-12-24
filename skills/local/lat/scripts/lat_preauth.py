@@ -2124,7 +2124,7 @@ def answer_line(path, header):
     if not found:
         return '', None
     lines = found[-1]
-    text = next((line.split('：', 1)[1].strip() for line in lines if re.match(r'- 答覆：', line)), '')
+    text = one_line(recorded(lines))
     options = re.search(r'^- options: (.*)$', header, re.M)
     if options and re.fullmatch(r'[A-Z]', text):
         labels = dict(option.strip().partition(' ')[::2] for option in options[1].split(' / '))
@@ -2354,7 +2354,7 @@ def restated(action):
 def harmless(text, action):
     """Whether every clause of `text` agrees or names a chore on the side."""
     verbs = restated(action)
-    clauses = [clause.strip() for clause in re.split(r'[，,。；;、！!（）()．.：:~～]+', re.sub(r'\n\s*', '', text))]
+    clauses = [clause.strip() for clause in re.split(r'[，,。；;、！!（）()．.：:~～\n]+', text)]
     return all(REMARK_ACK.fullmatch(clause) or REMARK_CHORE.fullmatch(clause)
                or re.fullmatch(rf'(?:就)?(?:直接)?(?:{verbs})(?:到|進)?', clause) for clause in clauses if clause)
 
@@ -2385,6 +2385,50 @@ def remark_problem(remark, offer, path):
     return bool(REMARK_DOUBT.search(text) or REMARK_LETTER.search(text)) or not harmless(text, action)
 
 
+def field_value(lines, at, prefix):
+    """The whole value of the record field at lines[at]: every line up to the next field or
+    heading, empty ones included. The one reader of a recorded answer and its note."""
+    value = [lines[at].removeprefix(prefix)]
+    for more in lines[at + 1:]:
+        if re.match(r'- |#{1,6} ', more):
+            break
+        value.append(more.removeprefix('  '))
+    return '\n'.join(value).strip()
+
+
+def recorded(lines, prefix='- 答覆：'):
+    """The latest value of the field in `lines`, or ''."""
+    at = next((at for at in reversed(range(len(lines))) if lines[at].startswith(prefix)), None)
+    return '' if at is None else field_value(lines, at, prefix)
+
+
+def one_line(answer):
+    """Later lines of an answer are read like a remark after the first."""
+    return '，'.join(line.strip() for line in answer.split('\n') if line.strip())
+
+
+def field_value(lines, at, prefix):
+    """The whole value of the record field at lines[at]: every line up to the next field or
+    heading, empty ones included. The one reader of a recorded answer and its note."""
+    value = [lines[at].removeprefix(prefix)]
+    for more in lines[at + 1:]:
+        if re.match(r'- |#{1,6} ', more):
+            break
+        value.append(more.removeprefix('  '))
+    return '\n'.join(value).strip()
+
+
+def recorded(lines, prefix='- 答覆：'):
+    """The latest value of the field in `lines`, or ''."""
+    at = next((at for at in reversed(range(len(lines))) if lines[at].startswith(prefix)), None)
+    return '' if at is None else field_value(lines, at, prefix)
+
+
+def one_line(answer):
+    """Later lines of an answer are read like a remark after the first."""
+    return '，'.join(line.strip() for line in answer.split('\n') if line.strip())
+
+
 def require_yes(path, offer):
     """Refuse unless the latest answer is to the offered revision and is the option that means yes,
     alone or followed by a remark that changes nothing about it. Returns the note that came with
@@ -2396,18 +2440,7 @@ def require_yes(path, offer):
         raise Refused(f'{path.stem} offered its reasons and yes option at revision {offer["revision"]}; the '
                       'question or its answer is at another revision. Ask again')
 
-    def item(prefix):
-        for at, line in enumerate(lines):
-            if line.startswith(prefix):
-                value = [line.removeprefix(prefix)]
-                for more in lines[at + 1:]:
-                    if not more.startswith('  '):
-                        break
-                    value.append(more[2:])
-                return '\n'.join(value)
-        return ''
-
-    answer = item('- 答覆：')
+    answer = one_line(recorded(lines))
     yes = rf'(?:(?:選\s*)?(?i:{letter})(?:\s*[.、，,：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
     remark = ''
     if not re.fullmatch(yes, plain_option(answer)):
@@ -2418,7 +2451,7 @@ def require_yes(path, offer):
         if not opening or remark and remark_problem(remark, offer, path):
             raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
                           f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
-    return '\n'.join(filter(None, (remark, item('- 備註：').strip())))
+    return '\n'.join(filter(None, (remark, recorded(lines, '- 備註：'))))
 
 
 def repo_flags(workspace, controller):
@@ -2658,7 +2691,7 @@ def ask_once_more(text):
 
 def latest_answer(text):
     """(the latest answer of a record, the record's fields)."""
-    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1]
+    answer = one_line(recorded(text.splitlines()))
     return answer, dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
 
 

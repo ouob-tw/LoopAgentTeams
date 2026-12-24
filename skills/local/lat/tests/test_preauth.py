@@ -1243,7 +1243,7 @@ class YesWithRemark(PreauthCase):
 
     SHA = 'd490f237175970c342514dfd0e9012a4c4c1070a'
     KEPT = ('A', 'A 不要再問', '其他：A 不要再問', 'a，之後記得回報', 'A（順便清掉舊資料夾）', 'A. 好', 'A 順便開票',
-            'A. 可以合併，合併完回報', 'A 不用再問我', 'A 別再重複問', 'A 合併到 dev', 'A d490f23 沒錯', 'A 記得\n  寫交付紀錄')
+            'A. 可以合併，合併完回報', 'A 不用再問我', 'A 別再重複問', 'A 合併到 dev', 'A d490f23 沒錯', 'A\n  記得回報')
     ASKED = ('A 但先不要合併', 'A 明天再做', 'A 等我回來', 'A 如果測試過了', 'A 除非有衝突', 'A 大概可以吧', 'A？',
              'A 或 B', 'A/B', 'A B', 'A 還是 B 好', 'A，另外也做 B', 'A 不要', 'A 不行', 'A 算了', 'A 取消',
              'A 不要再問，但先等一下', 'A abcdef1234', 'A 合併到 main', 'A 順便推送', 'A 順便部署上線', 'A 晚上十點',
@@ -1279,6 +1279,33 @@ class YesWithRemark(PreauthCase):
             for spelled in (answer, f'其他：{answer}'):
                 with self.subTest(answer=spelled):
                     self.assertIsNone(self.read(spelled))
+
+    def test_an_empty_line_does_not_hide_the_rest_of_the_answer(self):
+        for answer in ('A 記得回報\n\n  但先不要推送', 'A\n\n  但先不要推送', 'A\n\n\n  不要'):
+            with self.subTest(answer=answer):
+                self.assertIsNone(self.read(answer))
+        self.assertEqual(self.read('A\n\n'), '')
+        self.assertIsNotNone(self.read('A 記得回報\n\n  順便開票'))
+        self.assertIn('但先不要', self.read('A\n- 備註：好\n\n  但先不要推送'))
+
+    def test_every_reader_sees_the_whole_answer(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import lat_preauth
+        for answer in ('A\n\n  但先不要買', 'A\n  但先不要買', 'A\n但先不要買', 'A\n\n\n  不要'):
+            with self.subTest(answer=answer):
+                self.assertIsNone(self.read(answer))
+                text = self.record(answer).read_text() + '- 來源：面板\n'
+                self.assertIn('不要', lat_preauth.latest_answer(text)[0])
+                self.assertNotEqual(lat_preauth.chosen(text)[0], 'option')
+                self.assertNotIn('來源', lat_preauth.latest_answer(text)[0])
+        text = self.record('A\n- 備註：好\n\n  但先不要推送\n- 來源：面板').read_text()
+        self.assertIn('但先不要推送', lat_preauth.recorded(text.splitlines(), '- 備註：'))
+
+    def test_the_panel_reads_past_an_empty_line(self):
+        sys.path.insert(0, str(SCRIPTS.parent / 'herdr-panel'))
+        import questions
+        lines = ['- 答覆：A', '', '  但先不要推送', '', '- 來源：面板']
+        self.assertEqual(questions._list_item_value(lines, 0, '- 答覆：'), 'A\n\n但先不要推送')
 
     def test_a_chore_word_never_carries_a_tail(self):
         chores = ('請通知我', '請回報我', '記得寫測試', '請開票', '順便清掉', '記得回報', '順便開票', '完成後通知我', '記得關票', '順便寫紀錄', '記得', '麻煩清', '請寫', '記得整理好')

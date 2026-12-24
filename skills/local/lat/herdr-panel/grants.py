@@ -159,7 +159,7 @@ def settled_item(key, data, text, title, since):
                 state='overturned' if overturned else 'open', cost=data.get('cost-usd'),
                 state_label=data.get('settled-by', '照這樣做了'),
                 answered_at=data.get('overturned-at'),
-                answer=(re.findall(r'^- 答覆：(.+)', text, re.M) or [None])[-1])
+                answer=preauth.recorded(text.splitlines()) or None)
 
 
 def review(workspace, sid, number, versions, path, since=None):
@@ -184,7 +184,7 @@ def review(workspace, sid, number, versions, path, since=None):
             settlements.append(settled)
         if not match:
             continue
-        answer = re.findall(r'^- 答覆：(.+)', text, re.M)
+        answer = preauth.recorded(text.splitlines())
         dates = re.findall(r'^## 答覆（r\d+，[^，]+，(.+)）$', text, re.M)
         answered_at = dates[-1] if dates and answer else None
         kind = kinds.get(data.get('advisor', '').removeprefix('proxy '))
