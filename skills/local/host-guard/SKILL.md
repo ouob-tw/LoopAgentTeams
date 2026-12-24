@@ -1,6 +1,6 @@
 ---
 name: host-guard
-description: Use when a command was blocked by host-guard, or before reading a .env, key file or client config holding keys (~/.codex/config.toml, ~/.claude.json) or loading secrets, running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host, or touching ~/vm or ~/vm-busi. Covers loading secrets without printing them, pinning load to a few cores, capping test memory, searching narrowly, heredocs that stay literal, safe deletes, killing by PID, host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, installing LoopAgentTeams skills when `bunx skills add` was blocked, and installing the hook.
+description: Use when a command was blocked by host-guard, or before reading a .env, key file or client config holding keys (~/.codex/auth.json, ~/.claude.json) or loading secrets, running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host, or touching ~/vm or ~/vm-busi. Covers loading secrets without printing them, pinning load to a few cores, capping test memory, searching narrowly, heredocs that stay literal, safe deletes, killing by PID, host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, installing LoopAgentTeams skills when `bunx skills add` was blocked, and installing the hook.
 ---
 
 # 共用主機保護（host-guard）
@@ -44,8 +44,9 @@ uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw
 
 2026-12-09 一位 Agent 讀 `~/.codex/config.toml`，把本機 CLIProxyAPI 的金鑰印進輸出，所以這些設定檔比照金鑰檔擋下，擋與放行的指令同上（多擋 `source`：它會把檔案當指令執行並印出錯誤行）：
 
-- 內建名單：`~/.codex/config.toml`、`~/.codex/auth.json`、`~/.claude/.credentials.json`、`~/.claude.json`、`~/.claude/backups/`、`~/cliproxyapi/config.yaml`、`~/cliproxyapi/auths/`、`~/cliproxyapi/secrets.txt`；設了 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 時，那裡的同名檔也算。結尾 `/` 是資料夾，底下全部都算。
-- 內建名單中家目錄底下的項目，在任何資料夾下的同一段路徑也算（暫存 HOME 裡的副本、`/root/.codex/config.toml`）；檔名後面多一段的備份（`config.toml.bak`、`.claude.json.backup`）也算，範本（`config.toml.example`）不算。
+- 內建名單：`~/.codex/auth.json`、`~/.claude/.credentials.json`、`~/.claude.json`、`~/.claude/backups/`、`~/cliproxyapi/config.yaml`、`~/cliproxyapi/auths/`、`~/cliproxyapi/secrets.txt`；設了 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 時，那裡的同名檔也算。結尾 `/` 是資料夾，底下全部都算。
+- `~/.codex/config.toml` 本身沒有金鑰（模型、插件、MCP 等設定），讀取、搜尋、就地修改都放行；它的備份（`config.toml.bak-…`，舊版本可能還留著金鑰）照樣擋。這個檔案裡又放了金鑰時，在 `secret_paths` 加回 `~/.codex/config.toml`。
+- 內建名單中家目錄底下的項目，在任何資料夾下的同一段路徑也算（暫存 HOME 裡的副本、`/root/.codex/auth.json`）；檔名後面多一段的備份（`auth.json.bak`、`.claude.json.backup`）也算，範本（`auth.json.example`）不算。
 - 名單可在設定檔的 `secret_paths` 加路徑，不用改程式（見[設定](#設定)）；加的路徑只擋那個位置與它的備份。
 - 要查或改設定：把 Python 腳本存成檔案，在腳本裡寫設定檔路徑，只改需要的鍵，只印鍵名或「有／沒有」，不印值，再用 `uv run --no-project python 腳本` 執行。路徑寫在腳本的命令列參數、`python -c` 或餵給 Python 的 heredoc 都會擋。`cp F F.bak` 備份與 `ls`、`test -f`、`stat`、`grep -l` 放行。
 
