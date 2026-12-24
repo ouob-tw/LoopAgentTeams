@@ -2341,7 +2341,9 @@ PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同�
 PLAIN_NO = re.compile(r'(?:還是)?(?:先不|暫時?不|暫緩|取消|不要(?!超過|再)|不用(?!再)|不買|不做|不行|不可|不同意|改天|之後再|下個?月|晚點)')
 ASKS_BACK = re.compile(r'[?？]\s*[」』]?\s*$|嗎\s*[。」]?\s*$|會不會|能不能')
 YES_WORDS = re.compile(r'好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
-SEVERAL = re.compile(r'[A-Za-z]\s*(?:[+＋&/、和與]|or\b)\s*[A-Za-z](?![A-Za-z])')
+SEVERAL = re.compile(r'(?<![A-Za-z])([A-Za-z])\s*(?:[+＋&＆/／、,，]|和|與|跟|及|或[是者]?|還是|or\b|and\b)\s*'
+                     r'(?:選\s*)?([A-Za-z])(?![A-Za-z0-9-])')
+FULL_WIDTH = str.maketrans({chr(code): chr(code - 0xfee0) for code in (*range(0xff21, 0xff3b), *range(0xff41, 0xff5b))})
 LETTER = re.compile(r'(?:選\s*)?([A-Za-z])(?![A-Za-z0-9-])')
 
 
@@ -2354,46 +2356,115 @@ def option_labels(data):
     return dict(re.findall(r'(?:^|[/／]\s*)([A-Z]) (.*?)(?=\s*[/／]\s*[A-Z] |$)', data.get('options', '')))
 
 
+def names_several(text, labels):
+    """Whether `text` joins two options of the card, as in 「A 或 B」."""
+    return any(a.upper() != b.upper() and {a.upper(), b.upper()} <= (set(labels) or {a.upper(), b.upper()})
+               for a, b in SEVERAL.findall(text.translate(FULL_WIDTH)))
+
+
+def refusing(words):
+    return bool(PUT_OFF.search(words) or REFUSAL.match(words))
+
+
 def read_choice(answer, data):
     """(kind, letter) of one answer to the record whose fields are `data`. Kinds: 'option' (the
-    letter names what they chose), 'yes' (a yes naming no option), 'no' (refused or put off) and
-    'unreadable' (a question, several options, or words that pick nothing). Only what the user
-    added is judged: an option's own words never refuse it on a card that stores its yes letter."""
+    letter names what they chose), 'yes' (a yes naming no option), 'no' (refused or put off),
+    'ambiguous' (two options, or an option or a yes together with refusing words: only the user can
+    say which) and 'unreadable' (their own words naming no option, or a question about one). Only
+    what the user added is judged: an option's own words never refuse it on a card that stores its
+    yes letter, which is how an answer picked on the board reads."""
     answer = answer.strip().removeprefix('其他：').strip().strip('「」').strip()
-    labels = {key: squeezed(label) for key, label in option_labels(data).items()}
+    raw = option_labels(data)
+    labels = {key: squeezed(label) for key, label in raw.items()}
+    stored = any(data.get(key) for key in ('confirm-option', 'yes-option', 'option-costs'))
     words_only = squeezed(answer)
+    # Several options ticked on the board.
+    parts = answer.split('；')
+    picked = len(parts) > 1 and all(squeezed(part) in labels.values() for part in parts)
     same = [key for key, label in labels.items() if label == words_only]
     if len(same) == 1:  # The option's own words, typed without its letter.
-        answer = f'{same[0]}. {option_labels(data)[same[0]]}'
+        label = raw[same[0]]
+        # With no yes letter stored, only the words tell whether this option is the refusing one.
+        if not stored and PUT_OFF.search(label) and not REFUSAL.match(label):
+            return 'ambiguous', ''
+        answer = f'{same[0]}. {label}'
     elif len(words_only) >= 4 and any(words_only in label for label in labels.values()):
-        return 'unreadable', ''
-    stored = any(data.get(key) for key in ('confirm-option', 'yes-option', 'option-costs'))
+        unsure = refusing(words_only) or not stored and any(
+            words_only in labels[key] and refusing(label) for key, label in raw.items())
+        return ('ambiguous' if unsure else 'unreadable'), ''
     yes = YES_WORDS.match(answer)
     rest = answer[yes.end():].lstrip(' ，,、:：') if yes else answer
     found = LETTER.match(rest)
     letter = found[1].upper() if found else ''
-    label = option_labels(data).get(letter, '')
+    label = raw.get(letter, '')
+    added, repeated = '', False
     if found:
         # What the user added: a board answer repeats the option's own words, which may say 不.
         said, words = squeezed(rest[found.end():]), squeezed(label)
-        common = os.path.commonprefix([said, words])
-        added = ('' if words.startswith(said) else
-                 said[len(common):] if len(common) >= 4 or common == words else said)
-        # Without the option's words to compare with, only a short remark or its opening counts.
-        put_off = PUT_OFF.search(added) if label or len(added) <= 20 else PUT_OFF.match(added)
-    else:  # Free words: a long instruction that says 不要 somewhere is not a no to the question.
-        put_off = REFUSAL.match(answer) or (PUT_OFF.search(answer) if len(answer) <= 20 else None)
-    if put_off:
-        if found and PLAIN_NO.match(added) or not found and not yes:
-            return 'no', letter
-        return 'unreadable', letter
-    if ASKS_BACK.search(added if found else answer) or SEVERAL.match(rest):
+        if words.startswith(said):
+            repeated = said == words
+            # A piece of the option's words that refuses may name the option or turn it down.
+            if not repeated and refusing(said):
+                return 'ambiguous', ''
+        else:
+            common = os.path.commonprefix([said, words])
+            start = len(common) if len(common) >= 4 or common == words else 0
+            added = said[start:]
+            # Without the option's words to compare with, only a short remark or its opening counts.
+            if label or len(added) <= 20:
+                # A refusal may begin inside the words shared with the option and end after them.
+                put_off = next((match for match in PUT_OFF.finditer(said) if match.end() > start), None)
+            else:
+                put_off = PUT_OFF.match(said, start)
+            if put_off:
+                if PLAIN_NO.match(said, start if put_off.start() >= start
+                                  else put_off.start()):
+                    return 'no', letter
+                # The option's own refusing words, reworded (「不用問」), say nothing against it.
+                own = said[put_off.start():put_off.end() + 1]
+                return ('unreadable', letter) if len(own) > len(put_off[0]) and own in words else ('ambiguous', '')
+    elif not picked:
+        # Free words: a long instruction that says 不要 somewhere is not a no to the question.
+        if REFUSAL.match(answer) or PUT_OFF.search(answer) and len(answer) <= 20:
+            return ('no', '') if not yes else ('ambiguous', '')
+        if PUT_OFF.search(answer):
+            return 'ambiguous', ''
+    # An option that is itself 「A＋B」 may be named with those words.
+    if not repeated and not picked and not names_several(label, raw) and names_several(rest, raw):
+        return 'ambiguous', ''
+    if ASKS_BACK.search(added if found else answer):
         return 'unreadable', ''
     if found:
         # A card from before yes letters were stored has only the words to tell a no option.
         refuses = not stored and (REFUSAL.match(label) or label.startswith(('做法要改', '要改')))
         return ('no' if refuses else 'option'), letter
     return ('yes' if yes else 'unreadable'), ''
+
+
+def ask_once_more(text):
+    """Why an ambiguous answer settles nothing, with the command that puts the question to the user
+    again. The new card names the record; `--category help` keeps it from the advisors."""
+    answer, data = latest_answer(text)
+    why = (f'the answer「{answer}」 does not say which was meant, so nothing is written or booked and '
+           '--option cannot settle it; ask the user once more')
+    key = re.match(r'# (\S+)', text)
+    if not key:
+        return why
+    key = key[1]
+    stored = re.search(r'^## Original\n\n    (.+)$', text, re.M) or re.search(r'^## Card\n\n    (.+)$', text, re.M)
+    card = json.loads(stored[1].splitlines()[0]) if stored else f'## {data.get("question", key)}'
+    title, _, body = card.partition('\n')
+    card = f'{title}\n\n重問 {key}：上次的回覆分不清是哪一個，請再選一次。\n{body}'
+    from lat_session import CLIENTS
+    client = next((name for name, variable in CLIENTS.items() if os.environ.get(variable)), 'codex')
+    words = ['ask', '--client', client, '--category', 'help', '--tried', f'{key} 的回覆分不清',
+             '--subject', data.get('subject', 'none')]
+    letter = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
+    if letter:
+        words += ['--confirm-option', letter]
+    for option, cost in json.loads(data.get('option-costs', '{}')).items():
+        words += ['--option-cost', f'{option}={cost}']
+    return f"{why}:\n{lat_command()} {shlex.join(words)} <<'CARD'\n{card.rstrip()}\nCARD"
 
 
 def latest_answer(text):
@@ -2409,6 +2480,8 @@ def chosen(text, option=None):
     kind, letter = read_choice(answer, data)
     if option:
         option = option.upper()
+        if kind == 'ambiguous':
+            raise Refused(ask_once_more(text))
         if kind == 'no' or (letter and letter != option):
             raise Refused(f'the answer「{answer}」 does not choose option {option}')
         if kind != 'option':
@@ -2422,6 +2495,8 @@ def yes_problems(text, option=None):
     offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
     if kind == 'yes' or (kind == 'option' and (not offered or letter == offered)):
         return []
+    if kind == 'ambiguous':
+        return [ask_once_more(text)]
     if kind == 'unreadable':
         return [f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant']
     return [f'the answer「{answer}」 is not a yes, so it writes nothing']

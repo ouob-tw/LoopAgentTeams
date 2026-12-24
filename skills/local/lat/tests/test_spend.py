@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import shlex
 from pathlib import Path
 import sys
 import threading
@@ -401,11 +402,11 @@ class Spending(unittest.TestCase):
         ('安裝並推送', 'yes', ''), ('沒問題', 'yes', ''), ('對', 'yes', ''), ('行', 'yes', ''), ('就照你說的', 'yes', ''),
         ('其他：先不動', 'no', ''), ('A 先不要，下個月再買', 'no', 'A'), ('B. 不要', 'no', 'B'),
         ('其他：get from pd', 'unreadable', ''), ('其他：B + PASSKEY驗證？', 'unreadable', ''),
-        ('其他：C 會不會最簡單?', 'unreadable', ''), ('其他：a＋b or b？', 'unreadable', ''),
-        ('其他：a+C', 'unreadable', ''), ('陰天', 'unreadable', ''), ('移除', 'unreadable', ''),
+        ('其他：C 會不會最簡單?', 'unreadable', ''), ('其他：a＋b or b？', 'ambiguous', ''),
+        ('其他：a+C', 'ambiguous', ''), ('陰天', 'unreadable', ''), ('移除', 'unreadable', ''),
         ('DONE', 'unreadable', ''), ('用 B1-1', 'unreadable', ''), ('「直接部署上線」', 'unreadable', ''),
-        ('行不通', 'unreadable', ''), ('A，不用再問我', 'unreadable', 'A'), ('A 但不要超過 40 美元', 'unreadable', 'A'),
-        ('好，不用再問', 'unreadable', ''), ('A 不要', 'no', 'A'),
+        ('行不通', 'unreadable', ''), ('A，不用再問我', 'ambiguous', ''), ('A 但不要超過 40 美元', 'ambiguous', ''),
+        ('好，不用再問', 'ambiguous', ''), ('A 不要', 'no', 'A'),
     ]
 
     def test_a_paid_option_is_a_yes_whatever_its_words_say(self):
@@ -422,13 +423,75 @@ class Spending(unittest.TestCase):
     def test_the_words_of_an_option_are_never_read_as_a_refusal(self):
         data = {'options': 'A 大包 / B 不要大包，改買小包', 'yes-option': 'A 大包'}
         for answer, kind, letter in (('B', 'option', 'B'), ('B. 不要大包，改買小包', 'option', 'B'),
-                                     ('其他：不要大包，改買小包', 'option', 'B'), ('不要大包', 'unreadable', ''),
+                                     ('其他：不要大包，改買小包', 'option', 'B'), ('不要大包', 'ambiguous', ''),
                                      ('B. 不要大包，不過要藍色', 'option', 'B'), ('B 先不要', 'no', 'B')):
             with self.subTest(answer=answer):
                 self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))
 
+    def test_typed_answers_that_are_unclear_or_refuse_are_never_a_yes(self):
+        data = {'options': 'A 現在買大包，不用等 / B 不要大包，改買小包 / C 先不要買，下個月再說', 'yes-option': 'A 現在買大包，不用等'}
+        for answer, kind in (
+                ('A 或 B', 'ambiguous'), ('A或B', 'ambiguous'), ('A 跟 B', 'ambiguous'), ('選 A 或者選 B', 'ambiguous'),
+                ('好，A 還是 B', 'ambiguous'), ('B 不要', 'ambiguous'), ('B. 不', 'ambiguous'),
+                ('A. 現在買大包，不要', 'no'), ('B 不要大包，改天', 'no'), ('其他：先不要買', 'ambiguous'), ('先不要', 'no'), ('Ａ 或 Ｂ', 'ambiguous'), ('A,B', 'ambiguous'),
+                ('先不要買，下個月', 'ambiguous'),
+                # Board picks read as before.
+                ('A. 現在買大包，不用等', 'option'), ('B. 不要大包，改買小包', 'option'), ('C. 先不要買，下個月再說', 'option'),
+                ('B 不要大包', 'ambiguous')):
+            with self.subTest(answer=answer):
+                self.assertEqual(lat_preauth.read_choice(answer, data)[0], kind)
+
+    def test_an_options_own_words_reworded_do_not_make_an_answer_ambiguous(self):
+        data = {'options': 'A 直接跳過再跑一次，不用問 / B A＋B：先修正式站再開票'}
+        self.assertEqual(lat_preauth.read_choice('A. 直接標暫時跳過，不用問', data)[0], 'unreadable')
+        self.assertEqual(lat_preauth.read_choice('B. A＋B：先清正式站同時開票', data), ('option', 'B'))
+
+    def test_an_unclear_answer_books_and_grants_nothing_and_goes_back_to_the_user(self):
+        self.votes('AAA')
+        for _ in range(2):
+            self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                     '--option-cost', 'A=30', '--option-cost', 'B=7',
+                     card='## 要買哪一個？\n\n- A. 大包\n- B. 不要大包，改買小包')
+        for key, answer in (('D1', 'A 或 B'), ('D2', 'B 不要')):
+            self.answer(key, answer)
+            self.assertEqual(self.used(), 0)
+            for option in (None, 'A', 'B'):
+                with self.assertRaisesRegex(ValueError, 'ask the user once more'):
+                    self.command('book-spend', '--source', key, *(['--option', option] if option else []))
+                self.assertIn('ask the user once more', str(self.yes_or_why(key, option)))
+
+    def test_a_refusing_option_typed_in_full_grants_nothing_on_a_card_without_a_yes_letter(self):
+        text = ('- options: A 照做 / B 維持現狀，不要推送\n- status: answered\n\n## 答覆\n\n- 答覆：{}\n')
+        for answer in ('維持現狀，不要推送', '其他：維持現狀，不要推送'):
+            with self.subTest(answer=answer):
+                self.assertTrue(lat_preauth.yes_problems(text.format(answer)))
+                with self.assertRaises(ValueError):
+                    lat_preauth.chosen(text.format(answer), 'B')
+
+    def test_the_printed_command_asks_the_user_again_and_their_clear_answer_books_once(self):
+        self.votes('AAA')
+        self.limits()
+        self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                 '--option-cost', 'A=30', '--option-cost', 'B=7',
+                 card='## 要買哪一個？\n多跑一輪要加購。\n\n- A. 大包\n- B. 小包\n\n➡️ 建議 B：比較便宜。')
+        self.answer('D1', 'A 或 B')
+        with self.assertRaises(ValueError) as caught:
+            self.command('book-spend', '--source', 'D1')
+        command, _, card = str(caught.exception).split(':\n', 1)[1].partition(" <<'CARD'\n")
+        words = shlex.split(command)
+        self.assertIn('DECIDE: D2 r1', self.cli(*words[words.index('ask'):], card=card.removesuffix('\nCARD')))
+        self.assertIn('D1', self.card_of('D2'))
+        self.answer('D2', 'B. 小包')
+        self.assertEqual(self.used(), 7)
+
+    def yes_or_why(self, key, option):
+        try:
+            return lat_preauth.yes_problems(self.stored(key), option)
+        except ValueError as error:
+            return error
+
     def test_one_reading_of_an_answer(self):
-        data = {'options': 'A 甲 / B 乙 / C 兩者都做'}
+        data = {'options': 'A 甲 / B 乙 / C A 和 B 都做'}
         for answer, kind, letter in self.ANSWERS:
             with self.subTest(answer=answer):
                 self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))

@@ -259,6 +259,8 @@ def book_user(record, *, force=False, option=None, moment=None):
     letter = spending_letter(kind, letter, data)
     spends, amount = option_cost(data, letter) if letter else (False, None)
     if not spends:
+        if force and kind == 'ambiguous':
+            raise ValueError(preauth.ask_once_more(text))
         if force and (kind == 'unreadable' or kind == 'yes' and not letter):
             raise ValueError(f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant')
         if force:
