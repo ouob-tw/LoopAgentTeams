@@ -100,6 +100,7 @@ export const PREVIEW_RULES: Record<string, PreviewRule> = {
 	'POST /api/residents/[id]/resume': 'refused',
 	'POST /api/residents/[id]/restart': 'refused',
 	'POST /api/residents/[id]/send': 'refused',
+	'POST /api/residents/[id]/permissions': 'refused',
 };
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);

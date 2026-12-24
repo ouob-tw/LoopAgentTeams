@@ -1,10 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { NOTICE_ID_MAX, RESIDENT_TEXT_MAX, residentTextLength } from '#lib/board/resident-chats.ts';
 import { getBoard } from '#lib/server/board.ts';
-import { residentAnswer, residentSource } from '#lib/server/resident-route.ts';
+import { REQUEST_ID, residentAnswer, residentSource } from '#lib/server/resident-route.ts';
 import type { RequestHandler } from './$types';
-
-const REQUEST_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** What the user says to the agent, in the owner's own conversation. The answer says whether it
  *  was taken; the page sends the same `requestId` again when that is not known. */

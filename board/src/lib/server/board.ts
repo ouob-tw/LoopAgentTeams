@@ -61,6 +61,7 @@ import { proposalPush, type ProposalsSnapshot, type Proposer } from '../board/ta
 import { boardAgentHost } from './automation-host.ts';
 import { createAlerts, type Alerts } from './alerts.ts';
 import { createResidentConversations, type ResidentConversations } from './resident-conversations.ts';
+import { createResidentPermissions, type ResidentPermissionStore } from './resident-permissions.ts';
 import { createResidents, type Residents } from './residents.ts';
 import { createPush, type Push } from './push.ts';
 import { pushOf, type AutomationAlert } from '../board/alerts.ts';
@@ -163,6 +164,8 @@ export interface Board {
 	readonly residents: Residents;
 	/** Their conversations, asked for by the page open on one, and what the user says to them. */
 	readonly residentConversations: ResidentConversations;
+	/** What each person or group may use of a resident agent (#1068). */
+	readonly residentPermissions: ResidentPermissionStore;
 	/** The devices' Web Push subscriptions and the board's VAPID key. */
 	readonly push: Push;
 	/** Read pd's waiting requests now, as after a denial; resolves once every open page was told. */
@@ -408,6 +411,7 @@ function createBoard(): Board {
 		freshMs: Math.min(config.residentsIntervalMs, 4_000),
 		now: config.now
 	});
+	const residentPermissions = createResidentPermissions({ stateDir: liveDir, now: config.now });
 	const residents = createResidents({
 		stateDir: liveDir,
 		systemctl: config.systemctlCommand,
@@ -1298,6 +1302,7 @@ function createBoard(): Board {
 		alerts,
 		residents,
 		residentConversations,
+		residentPermissions,
 		push,
 		refreshPd: () => pdPoller.refresh(),
 		usageStyle: () => (usageStyle ??= { style: loadUsageStyle(config.stateDir), revision: Date.now() }),

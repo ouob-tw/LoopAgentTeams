@@ -47,6 +47,8 @@ export interface ResidentView {
 	/** Whether it lists its conversations, and whether it takes what the user says (#1034). */
 	chats: boolean;
 	sends: boolean;
+	/** Whether it lists permissions that can be changed here (#1068). */
+	permissions: boolean;
 }
 
 export interface ResidentsSnapshot {

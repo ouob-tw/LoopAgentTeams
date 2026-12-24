@@ -6,11 +6,14 @@
         "board/src/lib/board/residents.ts",
         "board/src/lib/board/resident-chats.ts",
         "board/src/lib/board/resident-talk.svelte.ts",
+        "board/src/lib/board/resident-permissions.ts",
         "board/src/lib/components/ResidentList.svelte",
         "board/src/lib/components/ResidentPage.svelte",
+        "board/src/lib/components/ResidentPermissions.svelte",
         "board/src/lib/components/ResidentLine.svelte",
         "board/src/lib/server/resident-conversations.ts",
         "board/src/lib/server/resident-record.ts",
+        "board/src/lib/server/resident-permissions.ts",
         "board/src/lib/server/resident-route.ts",
         "board/src/lib/server/residents.ts",
         "board/src/routes/api/residents/**",
@@ -20,14 +23,18 @@
         "board/tests/browser/residents-page.test.ts",
         "board/tests/unit/resident-chats.test.ts",
         "board/tests/server/resident-conversations.test.ts",
-        "board/tests/browser/resident-conversation-page.test.ts"
+        "board/tests/browser/resident-conversation-page.test.ts",
+        "board/tests/server/resident-permissions.test.ts",
+        "board/tests/browser/resident-permissions-page.test.ts"
       ],
       "tests": [
         "board/tests/server/residents.test.ts",
         "board/tests/browser/residents-page.test.ts",
         "board/tests/unit/resident-chats.test.ts",
         "board/tests/server/resident-conversations.test.ts",
-        "board/tests/browser/resident-conversation-page.test.ts"
+        "board/tests/browser/resident-conversation-page.test.ts",
+        "board/tests/server/resident-permissions.test.ts",
+        "board/tests/browser/resident-permissions-page.test.ts"
       ]
     }
   ]

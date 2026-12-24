@@ -129,6 +129,8 @@ export const LINE_PASS_RULES: Record<string, LineRule> = {
 	'GET /api/residents': 'no',
 	'GET /api/residents/[id]/conversations': 'no',
 	'POST /api/residents/[id]/pause': 'no',
+	'GET /api/residents/[id]/permissions': 'no',
+	'POST /api/residents/[id]/permissions': 'no',
 	'POST /api/residents/[id]/restart': 'no',
 	'POST /api/residents/[id]/resume': 'no',
 	'POST /api/residents/[id]/send': 'no',

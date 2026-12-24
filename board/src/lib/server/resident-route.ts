@@ -4,6 +4,9 @@ import { getBoard } from './board.ts';
 import type { ResidentSource } from './resident-conversations.ts';
 import { ResidentError } from './residents.ts';
 
+/** The form of the ID a page gives a request, so that the same one again is known. */
+export const REQUEST_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /** One action on a resident agent, for its three routes. The record names where it came from. */
 export async function residentAction(id: string, action: ResidentAction, locals: App.Locals): Promise<Response> {
 	return residentAnswer(() => getBoard().residents.act(id, action, residentSource(locals)));

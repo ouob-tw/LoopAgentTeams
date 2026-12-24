@@ -106,6 +106,7 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/residents/[id]/resume': 'deny',
 	'POST /api/residents/[id]/restart': 'deny',
 	'POST /api/residents/[id]/send': 'deny',
+	'POST /api/residents/[id]/permissions': 'deny',
 	'POST /api/login': 'open',
 	'POST /api/login/test': 'open',
 	'POST /api/login/totp': 'open',

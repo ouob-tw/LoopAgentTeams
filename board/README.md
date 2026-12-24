@@ -220,6 +220,8 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 對話與傳話在 `server/resident-conversations.ts`，接口在 `/api/residents/[id]/` 底下的 `conversations`、`transcript`（含 `events`、`mine`）與 `send`。清單有頁面開著那個 agent 時每 4 秒問一次；讀對話前先確認最近一次成功的回報列有那個 session，開著的串流在它被移出清單後結束。`server/resident-record.ts` 把每則提示換成其中人說的話才送出。這些對話不在狀態目錄留副本：「我說過的話」不寫快取檔，翻譯以 `unsaved` 送出、只留在記憶體。頁面重用 `Transcript.svelte`（`feed` 為 `resident:<id>`），輸入框是 `ResidentLine.svelte`，狀態在 `board/resident-talk.svelte.ts`：同一句話重送沿用同一個請求編號，草稿、編號與尚未處理的話存在 localStorage 的 `lat-board-resident-box:<id>`。
 
+權限在 `server/resident-permissions.ts`，接口是 `/api/residents/[id]/permissions`（`GET` 列出、`POST` 切換一個開關），畫面是 `ResidentPermissions.svelte`。看板不留副本，每次讀取都執行一次列出指令；開關附上頁面看到的 `revision`，是否過期由 agent 判斷。同一頁一次只送一個開關。回應不能用時結果是 `unknown`，頁面重新讀取，不推測。項目、名稱與原因都來自指令的標準輸出，標準錯誤不顯示；紀錄只寫開啟或關閉與結果，不寫對象。
+
 ## 資料怎麼更新
 
 使用方式見[使用說明](../docs/lat-board.md#資料怎麼更新)。實作上：伺服器監看面板綁定登記、各主控的問題檔與回報紀錄目錄，有變動才重讀；保底重讀的間隔見設定表的 `LAT_BOARD_FALLBACK_SECONDS`，為什麼有固定間隔見 ADR 0003 決定 1 的補記。
