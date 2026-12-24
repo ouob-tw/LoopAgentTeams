@@ -1121,6 +1121,37 @@ def decision_probability(message):
     return decision_probabilities([(DECISION_QUESTION, lambda masked: masked(message.strip())[-4000:], {})])[0]
 
 
+# Wording and threshold measured on real cards (#1075): a score from the threshold up sends the card to
+# the user without a vote.
+HANDS_ON_THRESHOLD = 0.5
+HANDS_ON_QUESTION = {
+    'type': 'noul',
+    'instructions': (
+        'The text is a question card (Traditional Chinese or English) that an AI agent wants answered. '
+        '你 / 您 / 使用者 / you is the user. Does the card ask the user to report what they saw or heard '
+        'when trying something, or to judge the look of a design shown in a demo page or picture?'
+    ),
+    'criteria': {
+        'true': (
+            "It asks whether something works or looks right on the user's own device, which visual design "
+            'or mock-up to pick or approve, or what bothered them while using it.'
+        ),
+        'false': (
+            'It asks to approve doing work (a ticket, a spec, a fix, a test, a release, a purchase) or to '
+            'choose behaviour, rules or technology that the words describe fully, even when a demo link or '
+            'later testing is mentioned.'
+        ),
+    },
+}
+
+
+def hands_on_probability(card):
+    """How likely only the user's own trial answers this card, or None when the model gave no score."""
+    asked = card.split('\n【詳細資訊】')[0]
+    return decision_probabilities(
+        [(HANDS_ON_QUESTION, lambda masked: masked(asked)[:2000], {'kind': 'hands-on'})])[0]
+
+
 def stale_state(card, message):
     """The card's title and options with the report, as the model reads them."""
     lines = '\n'.join(line for line in card.splitlines() if re.match(r'## |- |[A-Z]\. ', line))
