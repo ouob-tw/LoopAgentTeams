@@ -246,34 +246,32 @@ def spending_letter(kind, letter, data):
     return data.get('yes-option', '').split(' ', 1)[0] if kind == 'yes' and len(paid) < 2 else ''
 
 
-def book_user(record, *, force=False, option=None, moment=None):
+def book_user(record, *, force=False, moment=None):
     """Count a charge the user approved by answering the spend question in `record`, over the limits
     or not. A booking held for another option keeps counting, since that charge may have been made
     (release() takes it back when not). True when this call booked. `force`: the controller asked, naming the `option` when the answer
     cannot be read."""
     record = Path(record)
     text = record.read_text(encoding='utf-8')
-    kind, letter, answer, data = preauth.chosen(text, option)
+    kind, letter, answer, data = preauth.chosen(text)
     if data.get('subject') != 'spend' or data.get('status') not in preauth.HUMAN_ANSWERED:
         return False
     letter = spending_letter(kind, letter, data)
     spends, amount = option_cost(data, letter) if letter else (False, None)
     if not spends:
-        if force and kind == 'ambiguous':
+        if force and (kind in ('ambiguous', 'unreadable') or kind == 'yes' and not letter):
             raise ValueError(preauth.ask_once_more(text))
-        if force and (kind == 'unreadable' or kind == 'yes' and not letter):
-            raise ValueError(f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant')
         if force:
             raise ValueError(f'the answer「{answer}」 chooses nothing that spends')
         return False
+    if problem := preauth.plain_choice_problem(text, letter):
+        raise ValueError(problem)
     project, key = str(record.parent.parent.resolve()), record.stem
     moment = moment or now()
     with ledger_lock():
         found = entries()
         if any(entry.get('option') == letter for entry in held(found, project, key)):
             return False
-        if problem := preauth.plain_choice_problem(text, letter):
-            raise ValueError(problem)
         add(moment, amount, project, data.get('question', key), 'user', key, letter)
     return True
 
@@ -300,6 +298,9 @@ def release(record, reason, moment=None):
         bookings = held(found, project, record.stem)
         entry = next((entry for entry in bookings if entry.get('option') != kept), None)
         if not entry:
+            if bookings and kept and preauth.plain_choice_problem(text, kept):
+                raise ValueError(f'the latest answer of {record.stem} is unclear, so nothing is released: '
+                                 'ask the user once more')
             raise ValueError(f'the user approved the charge of {record.stem} again' if bookings else
                              f'{record.stem} has no booking to release')
         entry['released'] = dict(at=moment.isoformat(), reason=' '.join(reason.split()))
