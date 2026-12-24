@@ -2873,9 +2873,11 @@ remove_environment() (
             '[ -f "$N.pid" ] && echo started\n')
         self.live = True
         self.start_guard()
+        self.tell_guard('starting')
         code, out, err = self.script(body, timeout=self.connect + 60)
         if code == REMOTE_GONE_EXIT:
             return None
+        self.tell_guard('started')
         if code or 'started' not in out.split('\n'):
             return err.strip().splitlines()[-1] if err.strip() else f'exit {code}'
         return None
@@ -2923,24 +2925,40 @@ remove_environment() (
 
     def start_guard(self):
         """One local process per claim, in its own session, that reads a pipe only this gate
-        holds. hang_up() writes a line and it leaves; the end of the pipe without one means
-        this gate was killed, and it ends the jobs of this claim there. Without it they
-        would run until the watchdog there missed the heartbeats for self.lost seconds,
-        which stays the way out when this whole host goes down."""
+        holds. hang_up() writes `done` and it leaves; the end of the pipe without that means
+        this gate was killed, and it ends the jobs of this claim there, trying again while
+        the host does not answer. A job whose start was still on its way may appear later,
+        so after `starting` it keeps looking for as long as a start can take. It gives up
+        when the watchdog there has missed the heartbeats for self.lost seconds, which is
+        also the way out when this whole host goes down."""
         if self.guard is not None:
             return
         script = self.prelude() + self.stop_script(f'job-{self.tag}-*')
-        # Twice: a job whose start was still on its way is not there yet the first time.
-        body = ('IFS= read -r _ && exit 0\nS=$1; shift\n'
-                'printf "%s" "$S" | "$@"; sleep 3; printf "%s" "$S" | "$@"\n')
+        late = self.connect + 60
+        body = ('S=$1 LATE=$2 LOST=$3 seen=; shift 3\n'
+                'while IFS= read -r l; do [ "$l" = done ] && exit 0; seen=$l; done\n'
+                '[ "$seen" = starting ] || LATE=0\n'
+                'from=$(date +%s)\n'
+                'while :; do\n'
+                '  printf "%s" "$S" | "$@"; code=$?; past=$(( $(date +%s) - from ))\n'
+                '  [ "$code" -eq 0 ] && [ "$past" -ge "$LATE" ] && exit 0\n'
+                '  [ "$past" -ge "$LOST" ] && exit 1\n'
+                '  sleep 2\ndone\n')
         try:
             self.guard = subprocess.Popen(
-                ['/bin/sh', '-c', body, 'suite-gate-guard', script, *self.ssh_argv()],
+                ['/bin/sh', '-c', body, 'suite-gate-guard', script, str(late),
+                 str(late + remote_seconds(self.lost)), *self.ssh_argv()],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True)
         except OSError as exc:
             warn(f'no guard for the run on {self.host} ({exc}): if this gate is killed, the '
                  f'run there ends {fmt_seconds(self.lost)} later')
+
+    def tell_guard(self, line):
+        if self.guard is not None:
+            with contextlib.suppress(OSError):
+                self.guard.stdin.write(f'{line}\n'.encode())
+                self.guard.stdin.flush()
 
     def hang_up(self):
         for child in self.followers:
@@ -2948,8 +2966,8 @@ remove_environment() (
                 end_session(child.pid, child)
         self.followers = []
         if self.guard is not None:
+            self.tell_guard('done')
             with contextlib.suppress(OSError):
-                self.guard.stdin.write(b'\n')
                 self.guard.stdin.close()
             self.guard.wait()
             self.guard = None
@@ -5289,18 +5307,23 @@ def command_words(argv):
     except ValueError:
         return None
 
-def runs_registered_suite(cwd, argv):
+def registered_match(cwd, argv):
+    """(the registered full suite argv runs in cwd, whether it is in its registered form)"""
     root = repo_root(cwd)
     if root is None:
-        return False
+        return None, False
     try:
         suites = read_full_suites(load_registry(cwd) or {})
     except ValueError:
-        return False
-    here, words = rel_cwd(root, cwd), command_words(argv)
-    return any(rel_cwd(root, suite_cwd(root, s)) == here
-               and (normalize_command(argv) == s['command']
-                    or words and words == command_words([s['command']])) for s in suites)
+        return None, False
+    here = rel_cwd(root, cwd)
+    suites = [s for s in suites if rel_cwd(root, suite_cwd(root, s)) == here]
+    exact = next((s for s in suites
+                  if len(argv) == 1 and normalize_command(argv) == s['command']), None)
+    if exact:
+        return exact, True
+    words = command_words(argv)
+    return next((s for s in suites if words and words == command_words([s['command']])), None), False
 
 def new_tests_refused(root, purpose):
     """2 when this change adds test files no rule of the affected-test map selects, so that a
@@ -5320,6 +5343,14 @@ def new_tests_refused(root, purpose):
         return None
     missing = unselected_new_tests(root, base, changed, amap,
                                    select_tests(root, changed, amap, base)[0])
+    # A hotfix starts from a release branch: what that already holds is not new either.
+    for branch in ('preview', 'production') if amap['release'] and missing else ():
+        try:
+            start, _ = change_base(root, None, amap['release'][branch])
+        except RuntimeError:
+            continue
+        held = set(_git_paths(['ls-tree', '-r', '--name-only', start], root))
+        missing = [path for path in missing if path not in held]
     if not missing:
         return None
     warn_unselected(missing)
@@ -5336,22 +5367,7 @@ def warn_unselected(missing):
         warn(f'  {path}')
     warn(f'add rules in {MAP_DIR}/<topic>.json that map the files they test to them')
 
-def registered_form(cwd, argv):
-    root = repo_root(cwd)
-    if root is None:
-        return None
-    try:
-        suites = read_full_suites(load_registry(cwd) or {})
-    except ValueError:
-        return None
-    here = rel_cwd(root, cwd)
-    suites = [s for s in suites if rel_cwd(root, suite_cwd(root, s)) == here]
-    if any(len(argv) == 1 and normalize_command(argv) == s['command'] for s in suites):
-        return None
-    words = command_words(argv)
-    return next((s for s in suites if words and words == command_words([s['command']])), None)
-
-def cmd_run(rerun, purpose, reason, argv):
+def cmd_run(rerun, purpose, reason, argv, new_tests_checked=False):
     error = run_args_error(rerun, purpose, reason)
     if error:
         warn(error)
@@ -5373,12 +5389,12 @@ def cmd_run(rerun, purpose, reason, argv):
     if refusal := rerun_refused(Path.cwd(), argv, rerun, purpose):
         warn(refusal)
         return 2
-    if runs_registered_suite(Path.cwd(), argv):
+    suite, exact = registered_match(Path.cwd(), argv)
+    if suite and not new_tests_checked:
         refused = new_tests_refused(repo_root(Path.cwd()), purpose)
         if refused:
             return refused
-    suite = registered_form(Path.cwd(), argv)
-    if suite:
+    if suite and not exact:
         warn('this is the registered full suite written in another form, so its result will '
              'not be accepted by the push and install checks. The registered form:\n'
              f"  {gate_command(suite['command'], flags)}\n"
@@ -5489,7 +5505,8 @@ def prepare_dependencies(directory):
     return None
 
 def start_registered(suite, cwd, flags, started, relay):
-    argv = [sys.executable, str(SCRIPT), 'run', *flags, '--', suite['command']]
+    argv = [sys.executable, str(SCRIPT), 'run', '--new-tests-checked', *flags, '--',
+            suite['command']]
     pipe = subprocess.PIPE if relay else None
     # No signal between starting it and listing it in started with its output read; a
     # failure after Popen leaves it in started, for stop_registered.
@@ -8447,6 +8464,9 @@ def main(argv=None):
     run.add_argument('--rerun', metavar='REASON', help='ignore an existing pass')
     run.add_argument('--purpose', choices=('post-merge', 'release'))
     run.add_argument('--reason', metavar='TEXT', help='custom purpose')
+    # For the suites `run --registered` starts: it checked the commit, and what a suite writes
+    # into the checkout they share is not a new test of the change.
+    run.add_argument('--new-tests-checked', action='store_true', help=argparse.SUPPRESS)
     run.add_argument('--registered', nargs='*', metavar='SUITE', help='all or named suites in a clean HEAD checkout')
     affected = sub.add_parser('affected', help='select tests for this change')
     affected.add_argument('--base', metavar='REV', help='override the integration merge base')
@@ -8494,7 +8514,7 @@ def main(argv=None):
     if args.action == 'run':
         if not command:
             parser.error('run needs the suite command after --')
-        return cmd_run(args.rerun, args.purpose, args.reason, command)
+        return cmd_run(args.rerun, args.purpose, args.reason, command, args.new_tests_checked)
     if command:
         parser.error(f'{args.action} takes no command')
     if args.action == 'hook':

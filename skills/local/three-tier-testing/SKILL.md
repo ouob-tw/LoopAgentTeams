@@ -64,7 +64,7 @@ Include `/bin/sh` in the image and use paths under `/work` in offloaded commands
 
 The copy there has one commit of the content sent: no history, tags, other branches or remotes. An entry of `remote_needs` (`{"<dir>": [{"check": ..., "install": ...}]}`) applies to its directory and every directory below it.
 
-Stopping the gate, also by killing it, stops its run on the other host. After a lost connection the run goes on there and the gate reconnects; only when this whole host goes down does the run last until its watchdog misses the heartbeats for `remote_lost_seconds` (600 by default).
+Stopping the gate, also by killing it, stops its run on the other host. After a lost connection the run goes on there and the gate reconnects; only when this whole host goes down, or the other one stays out of reach, does the run last until its watchdog misses the heartbeats for `remote_lost_seconds` (600 by default).
 
 Use a fresh record with `mode: "container"` to verify a run on a real container host. Read `host` and `envversion` to identify the environment. A reuse entry's `reused_from` identifies the earlier result. When changing the remote runner, verify that SSH, rsync and Docker resolve to test doubles and that their destinations stay inside the test fixture before running its tests.
 

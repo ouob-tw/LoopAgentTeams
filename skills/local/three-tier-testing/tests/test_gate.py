@@ -2250,6 +2250,36 @@ else:
         self.wait_until(lambda: not self.guards(), message='the guard to leave')
         self.assertEqual(self.records(), [])
 
+    def test_the_guard_tries_until_the_host_answers(self):
+        proc, suite = self.long_run_there()
+        down = self.remotes / 's3/down'
+        down.touch()
+        proc.kill()
+        time.sleep(5)
+        self.assertIsNotNone(running_since(suite))
+        down.unlink()
+        self.wait_until(lambda: running_since(suite) is None, timeout=15,
+                        message='the suite on s3 to end after the link came back')
+        self.wait_until(lambda: not self.guards(), message='the guard to leave')
+
+    def test_the_guard_ends_a_job_that_starts_after_the_kill(self):
+        self.add_host('s3')
+        ended = self.tmp / 'stops'
+        host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'late')
+        host.connect = -57  # looks for a late start for 3 s
+        host.stop_script = lambda jobs: ''
+        host.prelude = lambda: 'x'
+        host.ssh_argv = lambda: ['/bin/sh', '-c', f'cat >> {ended}']
+        for line, least, most in (('starting', 2, 9), ('started', 1, 1)):
+            with self.subTest(line=line):
+                ended.unlink(missing_ok=True)
+                host.start_guard()
+                guard, host.guard = host.guard, None
+                guard.stdin.write(f'{line}\n'.encode())
+                guard.stdin.close()
+                self.assertEqual(guard.wait(timeout=15), 0)
+                self.assertTrue(least <= len(ended.read_text()) <= most, ended.read_text())
+
     def test_a_guard_ends_only_the_jobs_of_its_own_claim(self):
         proc, suite = self.long_run_there()
         host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'other')
@@ -2432,10 +2462,6 @@ class NewTestsBeforeFullSuitesTests(AffectedCase):
         self.write_registry()
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'its rule')
-        # Mapped is not enough: the change must select it, as `affected` requires.
-        self.registry['affected']['map'][-1]['paths'].append('tests/test_new.py')
-        self.write_registry()
-        git(self.repo, 'commit', '-qam', 'select it')
         result = self.gate('run', '--registered', *self.REASON)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
@@ -2449,6 +2475,40 @@ class NewTestsBeforeFullSuitesTests(AffectedCase):
         other = self.gate('run', *self.REASON, '--', 'true')
         self.assertEqual(other.returncode, 0, other.stderr)
         self.assertNotIn('test_new.py', other.stderr)
+
+    def test_a_file_one_suite_writes_does_not_refuse_the_next(self):
+        self.registry['affected']['map'][1]['tests'] = ['tests/test_util.py', 'tests/test_app.py']
+        root, web = self.registry['full_suites']
+        root['command'] = f'touch tests/test_made.py; sleep 3; rm tests/test_made.py; {self.full("root")}'
+        (self.repo / 'web/package-lock.json').write_text('{}')
+        npm = self.tmp / 'bin/npm'  # the suite in web starts once the file is there
+        npm.write_text('#!/bin/sh\nuntil [ -e ../tests/test_made.py ]; do sleep 0.05; done\n')
+        npm.chmod(0o755)
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'a suite that writes')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('test_made.py\n', result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+
+    def test_a_hotfix_is_not_refused_for_a_test_production_already_has(self):
+        self.registry['release_flow'] = {'integration': 'main', 'preview': 'preview',
+                                         'production': 'production'}
+        self.registry['affected']['core'] = ['tests/test_app.py']
+        self.add_new_test()
+        git(self.repo, 'branch', 'production')
+        self.touch('src/app.py', 'hotfix\n')
+        git(self.repo, 'commit', '-qam', 'hotfix')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.touch('tests/test_newer.py')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'its own new test')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('  tests/test_newer.py', result.stderr)
+        self.assertNotIn('  tests/test_new.py', result.stderr)
 
     def test_without_a_comparable_base_the_full_suites_run(self):
         self.registry['integration_branch'] = 'gone'
