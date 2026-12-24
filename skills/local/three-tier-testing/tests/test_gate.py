@@ -2229,6 +2229,49 @@ else:
         self.assertEqual(self.runs(), 1)
 
 
+    def long_run_there(self):
+        """(gate process, pid of the suite that runs on s3)"""
+        self.add_host('s3')
+        self.brake_here()
+        pid = self.tmp / 'suite.pid'
+        proc = self.start('run', '--', f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60')
+        self.wait_until(pid.exists, message='the suite to start on s3')
+        self.assertEqual([h['host'] for h in self.status()['remote']], ['s3'])
+        return proc, int(pid.read_text())
+
+    def guards(self):
+        return [c for c in processes_with_tmpdir(self.tmp).values() if 'suite-gate-guard' in c]
+
+    def test_killing_the_gate_ends_the_run_there(self):
+        proc, suite = self.long_run_there()
+        proc.kill()
+        self.wait_until(lambda: running_since(suite) is None, timeout=15,
+                        message='the suite on s3 to end')
+        self.wait_until(lambda: not self.guards(), message='the guard to leave')
+        self.assertEqual(self.records(), [])
+
+    def test_a_guard_ends_only_the_jobs_of_its_own_claim(self):
+        proc, suite = self.long_run_there()
+        host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'other')
+        self.assertIn(f'job-{host.tag}-*', host.stop_script(f'job-{host.tag}-*'))
+        [job] = list((self.remotes / 's3/home').rglob('job/job-*.wpid'))
+        done = subprocess.run(['/bin/sh', '-s'], text=True, capture_output=True, timeout=30,
+                              input=f'J={job.parent}\n' + host.stop_script(f'job-{host.tag}-*'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(running_since(suite))
+        proc.terminate()
+        self.finish(proc)
+        self.assertIsNone(running_since(suite))
+
+    def test_no_guard_is_left_after_a_run_there(self):
+        self.add_host('s3')
+        self.brake_here()
+        result = self.gate('run', '--', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], 's3')
+        self.assertEqual(self.guards(), [])
+
+
 class RemoteRetryTests(RemoteMixin, AffectedCase):
     def setUp(self):
         super().setUp()
@@ -2305,6 +2348,114 @@ class QueueTests(GateCase):
         self.assertIn('already passed', out)
         self.assertIn('waiting for t-tester', err)
         self.assertEqual(self.runs(), 1)
+
+
+class RegisteredStopTests(AffectedCase):
+    def registered_run(self):
+        """(gate process, pids of the two registered suites it started)"""
+        pids = [self.tmp / f'{name}.pid' for name in ('root', 'web')]
+        for suite, pid in zip(self.registry['full_suites'], pids):
+            suite['command'] = f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60'
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'long suites')
+        proc = self.start('run', '--registered', '--reason', 'stop test')
+        self.wait_until(lambda: all(p.exists() for p in pids), message='both suites to start')
+        return proc, [int(p.read_text()) for p in pids]
+
+    def test_a_second_signal_does_not_interrupt_the_cleanup_of_the_first(self):
+        cleaned = []
+
+        def body():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)
+            except gate.Interrupted:
+                for sig in gate.SIGNALS:
+                    os.kill(os.getpid(), sig)
+                    time.sleep(0.01)
+                cleaned.append(True)
+                raise
+        before = {sig: signal.getsignal(sig) for sig in gate.SIGNALS}
+        try:
+            code = gate._guarded(body)
+        finally:
+            for sig, handler in before.items():
+                signal.signal(sig, handler)
+        self.assertEqual((code, cleaned), (128 + signal.SIGTERM, [True]))
+
+    def test_repeated_signals_do_not_cut_off_the_cleanup(self):
+        proc, suites = self.registered_run()
+        # `uv run` forwards the signal its whole group got, so the gate gets it again.
+        while proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.0005)
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 128 + signal.SIGTERM, err)
+        self.assertEqual([running_since(p) for p in suites], [None, None], err)
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+        self.assertEqual(self.records(), [])
+
+    def test_killing_the_parent_ends_the_registered_suites(self):
+        proc, suites = self.registered_run()
+        proc.kill()
+        self.wait_until(lambda: not any(running_since(p) for p in suites), timeout=15,
+                        message='the registered suites to end')
+        self.wait_until(lambda: not processes_with_tmpdir(self.tmp),
+                        message='the gates of the suites to leave')
+        self.assertEqual(self.records(), [])
+
+
+class NewTestsBeforeFullSuitesTests(AffectedCase):
+    REASON = ('--reason', 'check')
+
+    def add_new_test(self):
+        """A new test file beside the known ones that no rule selects."""
+        self.registry['affected']['map'][1]['tests'] = ['tests/test_util.py', 'tests/test_app.py']
+        self.write_registry()
+        self.touch('tests/test_new.py')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'a new test')
+
+    def test_an_unmapped_new_test_stops_the_full_suites_before_they_run(self):
+        self.add_new_test()
+        for args in (('run', '--registered', *self.REASON),
+                     ('run', *self.REASON, '--', self.full('root'))):
+            with self.subTest(args=args):
+                result = self.gate(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('  tests/test_new.py', result.stderr)
+                self.assertIn('nothing ran', result.stderr)
+        self.assertEqual((self.full_runs(), self.records()), ([], []))
+        self.registry['affected']['map'].append(
+            {'paths': ['src/new.py'], 'tests': ['tests/test_new.py']})
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'its rule')
+        # Mapped is not enough: the change must select it, as `affected` requires.
+        self.registry['affected']['map'][-1]['paths'].append('tests/test_new.py')
+        self.write_registry()
+        git(self.repo, 'commit', '-qam', 'select it')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+
+    def test_a_release_and_other_commands_go_on(self):
+        self.add_new_test()
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('  tests/test_new.py', result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+        other = self.gate('run', *self.REASON, '--', 'true')
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertNotIn('test_new.py', other.stderr)
+
+    def test_without_a_comparable_base_the_full_suites_run(self):
+        self.registry['integration_branch'] = 'gone'
+        self.add_new_test()
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
 
 
 class MapFallbackTests(AffectedCase):

@@ -4,6 +4,7 @@ import argparse
 import collections
 import contextlib
 import copy
+import ctypes
 import difflib
 import fcntl
 import fnmatch
@@ -252,7 +253,10 @@ def remote_hosts(value):
     return hosts
 
 def warn(text):
-    print(f'suite-gate: {text}', file=sys.stderr, flush=True)
+    # Whoever read stderr may be gone (a killed parent, a closed terminal): that must not
+    # raise in the middle of a cleanup.
+    with contextlib.suppress(OSError):
+        print(f'suite-gate: {text}', file=sys.stderr, flush=True)
 
 
 _warned = set()
@@ -1162,7 +1166,23 @@ def _child_setup(fds):
     return setup
 
 def _raise_interrupted(signum, _frame):
+    # Once only: a group's signal often comes twice (`uv run` forwards the one it got too),
+    # and a second Interrupted would cut off the cleanup the first one started. A handler
+    # rather than SIG_IGN, which the cleanup's own children would inherit.
+    for sig in SIGNALS:
+        signal.signal(sig, _already_interrupted)
     raise Interrupted(signum)
+
+def _already_interrupted(_signum, _frame):
+    pass
+
+PR_SET_PDEATHSIG = 1
+
+def _end_with_parent():
+    """A preexec_fn: this child gets SIGTERM when the process that started it dies, also when
+    that was killed and could stop nothing itself."""
+    libc = ctypes.CDLL(None)
+    return lambda: libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
 
 def reclaim_leftovers(state, config):
     """Stop what holders whose gate is gone left in their group (session without one) once
@@ -2512,6 +2532,7 @@ class RemoteHost:
         self.tag = uuid.uuid4().hex[:8]  # in this claim's job names: no older job's files match
         self.live = False  # a job may be running there
         self.followers = []  # the local ssh processes following a job now
+        self.guard = None  # the local process that ends the jobs there if this gate dies
         self.environment = self.container_account = None
         self.container_cpus = None
 
@@ -2851,6 +2872,7 @@ remove_environment() (
             'i=0; while [ ! -f "$N.pid" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n'
             '[ -f "$N.pid" ] && echo started\n')
         self.live = True
+        self.start_guard()
         code, out, err = self.script(body, timeout=self.connect + 60)
         if code == REMOTE_GONE_EXIT:
             return None
@@ -2899,11 +2921,38 @@ remove_environment() (
                 except subprocess.TimeoutExpired:
                     pass
 
+    def start_guard(self):
+        """One local process per claim, in its own session, that reads a pipe only this gate
+        holds. hang_up() writes a line and it leaves; the end of the pipe without one means
+        this gate was killed, and it ends the jobs of this claim there. Without it they
+        would run until the watchdog there missed the heartbeats for self.lost seconds,
+        which stays the way out when this whole host goes down."""
+        if self.guard is not None:
+            return
+        script = self.prelude() + self.stop_script(f'job-{self.tag}-*')
+        # Twice: a job whose start was still on its way is not there yet the first time.
+        body = ('IFS= read -r _ && exit 0\nS=$1; shift\n'
+                'printf "%s" "$S" | "$@"; sleep 3; printf "%s" "$S" | "$@"\n')
+        try:
+            self.guard = subprocess.Popen(
+                ['/bin/sh', '-c', body, 'suite-gate-guard', script, *self.ssh_argv()],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+        except OSError as exc:
+            warn(f'no guard for the run on {self.host} ({exc}): if this gate is killed, the '
+                 f'run there ends {fmt_seconds(self.lost)} later')
+
     def hang_up(self):
         for child in self.followers:
             if child.poll() is None:
                 end_session(child.pid, child)
         self.followers = []
+        if self.guard is not None:
+            with contextlib.suppress(OSError):
+                self.guard.stdin.write(b'\n')
+                self.guard.stdin.close()
+            self.guard.wait()
+            self.guard = None
 
     def job_state(self, name):
         code, out, err = self.script(f'N="$J/{name}"\n'
@@ -3022,13 +3071,13 @@ remove_environment() (
                                  f'(ssh exited {code})')
             time.sleep(min(self.retry, 1.0))
 
-    def stop(self):
-        if not self.live:
-            return None
-        files = '"$J"/job-*.wpid "$J"/job-*.pid'
-        code, _, err = self.script(
-            f'for f in {files}; do [ -f "$f" ] && kill -TERM "-$(cat "$f")" 2>/dev/null; done\n'
-            'for u in "$J"/job-*.unit; do [ -f "$u" ] && [ -f "${u%.unit}.pid" ] && '
+    @staticmethod
+    def stop_script(jobs='job-*'):
+        """The shell text that ends the jobs whose names match the glob `jobs` there; it
+        exits 0 once their groups are seen gone."""
+        files = f'"$J"/{jobs}.wpid "$J"/{jobs}.pid'
+        return (f'for f in {files}; do [ -f "$f" ] && kill -TERM "-$(cat "$f")" 2>/dev/null; done\n'
+            f'for u in "$J"/{jobs}.unit; do [ -f "$u" ] && [ -f "${{u%.unit}}.pid" ] && '
             'systemctl --user stop "$(cat "$u")" >/dev/null 2>&1; done\n'
             f'i=0; while [ $i -lt {int(KILL_GRACE_SECONDS * 5)} ]; do alive=\n'
             f'  for f in {files}; do [ -f "$f" ] && kill -0 "-$(cat "$f")" 2>/dev/null '
@@ -3038,8 +3087,14 @@ remove_environment() (
             f'for f in {files}; do [ -f "$f" ] || continue\n'
             '  kill -0 "-$(cat "$f")" 2>/dev/null && exit 3; mv "$f" "$f.ended"\n'
             'done\n' + REMOVE_CONTAINER
-            + 'for marker in "$J"/job-*.container; do remove_container "${marker%.container}" '
-              '|| exit 3; done\nexit 0\n', timeout=self.connect + KILL_GRACE_SECONDS + 45)
+            + f'for marker in "$J"/{jobs}.container; do remove_container "${{marker%.container}}" '
+              '|| exit 3; done\nexit 0\n')
+
+    def stop(self):
+        if not self.live:
+            return None
+        code, _, err = self.script(self.stop_script(),
+                                   timeout=self.connect + KILL_GRACE_SECONDS + 45)
         if code:
             return err.strip() or f'exit {code}'
         self.live = False
@@ -5234,6 +5289,53 @@ def command_words(argv):
     except ValueError:
         return None
 
+def runs_registered_suite(cwd, argv):
+    root = repo_root(cwd)
+    if root is None:
+        return False
+    try:
+        suites = read_full_suites(load_registry(cwd) or {})
+    except ValueError:
+        return False
+    here, words = rel_cwd(root, cwd), command_words(argv)
+    return any(rel_cwd(root, suite_cwd(root, s)) == here
+               and (normalize_command(argv) == s['command']
+                    or words and words == command_words([s['command']])) for s in suites)
+
+def new_tests_refused(root, purpose):
+    """2 when this change adds test files no rule of the affected-test map selects, so that a
+    full suite would run for nothing: `affected` refuses them before the merge, and the rule
+    added then changes the fingerprint of every suite. A release is only told. A map that
+    cannot be read or compared is left to `affected`."""
+    registry = load_registry(root) or {}
+    if not is_mapped(registry):
+        return None
+    try:
+        amap = read_map(registry)
+        base, _ = change_base(root, None, amap['branch'])
+    except (ValueError, RuntimeError):
+        return None
+    changed = changed_files(root, base)
+    if not changed:
+        return None
+    missing = unselected_new_tests(root, base, changed, amap,
+                                   select_tests(root, changed, amap, base)[0])
+    if not missing:
+        return None
+    warn_unselected(missing)
+    if purpose == 'release':
+        warn('the release run goes on; add the rules before the next merge')
+        return None
+    warn('nothing ran: a rule added after the full suites changes their fingerprints and they '
+         'would all have to run again. Add the rules first, commit them, then run this again')
+    return 2
+
+def warn_unselected(missing):
+    warn('the affected-test map selects none of these new test files:')
+    for path in missing:
+        warn(f'  {path}')
+    warn(f'add rules in {MAP_DIR}/<topic>.json that map the files they test to them')
+
 def registered_form(cwd, argv):
     root = repo_root(cwd)
     if root is None:
@@ -5271,6 +5373,10 @@ def cmd_run(rerun, purpose, reason, argv):
     if refusal := rerun_refused(Path.cwd(), argv, rerun, purpose):
         warn(refusal)
         return 2
+    if runs_registered_suite(Path.cwd(), argv):
+        refused = new_tests_refused(repo_root(Path.cwd()), purpose)
+        if refused:
+            return refused
     suite = registered_form(Path.cwd(), argv)
     if suite:
         warn('this is the registered full suite written in another form, so its result will '
@@ -5388,9 +5494,10 @@ def start_registered(suite, cwd, flags, started, relay):
     # No signal between starting it and listing it in started with its output read; a
     # failure after Popen leaves it in started, for stop_registered.
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    end_with_parent, unblock = _end_with_parent(), _child_setup({})
     try:
-        child = subprocess.Popen(argv, cwd=cwd, stdout=pipe, stderr=pipe,
-                                 start_new_session=True, preexec_fn=_child_setup({}))
+        child = subprocess.Popen(argv, cwd=cwd, stdout=pipe, stderr=pipe, start_new_session=True,
+                                 preexec_fn=lambda: (end_with_parent(), unblock()))
         child.relays = []  # the relay threads that started
         started.append(child)
         if relay:
@@ -5489,6 +5596,9 @@ def cmd_run_registered(names, rerun, purpose, reason):
         except ValueError as exc:
             warn(f'run --registered: {exc}')
             return 2
+        refused = new_tests_refused(checkout, purpose)
+        if refused:
+            return refused
         copy_included(root, checkout, registry)
         unknown = [n for n in names if not any(named(s, n) for s in suites)]
         if unknown:
@@ -5940,11 +6050,8 @@ def cmd_affected(base, purpose=None):
         selected, fallback = select_tests(root, changed, amap, commit)
         missing = unselected_new_tests(root, commit, changed, amap, selected)
         if missing:
-            warn('the affected-test map selects none of these new test files:')
-            for path in missing:
-                warn(f'  {path}')
-            warn(f'add rules in {MAP_DIR}/<topic>.json that map the files they test to them, '
-                 'then run affected again; nothing ran')
+            warn_unselected(missing)
+            warn('then run affected again; nothing ran')
             return None
         try:
             core_tests(root, amap)  # a bad core list fails before anything runs
@@ -6229,8 +6336,8 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
         triggers = sorted({path for path, _ in fallback})
         extra['trigger_files'] = triggers
         if triggers:
-            warn('shared or unlisted files; with release_flow the core tests cover them and no '
-                 'full suite starts:')
+            warn('shared or unlisted files; with release_flow the core tests and the tests '
+                 'mapped to them cover them and no full suite starts:')
             for path, why in fallback:
                 warn(f'  {path}: {why}')
         if selected or fallback:
