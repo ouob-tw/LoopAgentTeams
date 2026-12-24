@@ -1,17 +1,24 @@
-"""Resolve a task once, before launching. Each route is a list of (model, effort) pairs."""
-import json
-from pathlib import Path
+"""Resolve a task once, before launching. Each route is a list of (model, effort) pairs. The models
+and orders come from model_config.py: the skill's table with this host's settings over it."""
+from functools import cache
 import re
 
-TABLE = json.loads(Path(__file__).with_name('models.json').read_text())
+import model_config
+
+TABLE = model_config.DEFAULTS  # for what settings cannot change: task names, efforts, reasons, scenarios
 LEVELS = TABLE['efforts']
-MODELS = TABLE['models']
 ROUTES = TABLE['routes']
 VENDORS = ('codex', 'claude')  # the vendors the route table can pick a model from
 PERMISSION = {'codex': '--yolo', 'claude': '--dangerously-skip-permissions',
               'antigravity': '--dangerously-skip-permissions'}
 MODEL_ID = r'[A-Za-z0-9][A-Za-z0-9._:/-]*'
 REASONS = TABLE['complex_reasons']
+
+
+@cache
+def settings():
+    """The settings this command runs on, read once; `notices` is for its output."""
+    return model_config.load()
 
 
 def check_reason(task, reason):
@@ -44,26 +51,21 @@ def route(task, *, vendor=None, model=None, skill_model=None, effort=None, cap='
             raise ValueError('Use --qa only with qa and a listed authentication scenario')
         task = 'qa-sol'
     if not (vendor or model) and skill_model:
-        if skill_model not in MODELS.values():
-            raise ValueError('Only a user --model may override the model table')
-        model = skill_model
+        models = settings().table['models']
+        model = models.get(skill_model, skill_model)
+        if model not in models.values():
+            raise ValueError('Only a user --model may override the model table. --skill-model takes '
+                             + ', '.join(models))
     if model:
         client(model, vendor)
         start = LEVELS.index(effort or 'medium')
         steps = [(model, level) for level in LEVELS[start:]]
     else:
-        row = task
-        if vendor:
-            choices = TABLE[vendor]
-            row = choices.get(task, choices.get('default', task))
-        if unavailable:
-            if row != 'analyst':
-                raise ValueError('Use --unavailable only for an unavailable analyst model')
-            row = TABLE['unavailable'][task]
-        steps = []
-        for group in ROUTES[row] if isinstance(row, str) else row:
-            alias, *levels = group.split()
-            steps.extend((MODELS[alias], level) for level in levels)
+        if unavailable and (task not in TABLE['unavailable'] or vendor == 'codex'):
+            raise ValueError('Use --unavailable only for an unavailable analyst model')
+        table = settings().table
+        steps = [(table['models'][alias], level)
+                 for alias, level in model_config.pairs(table, task, vendor, unavailable)]
         if effort:
             steps = steps[steps.index((steps[0][0], effort)):]
     limit = LEVELS.index(cap)

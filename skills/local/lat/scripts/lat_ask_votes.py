@@ -15,6 +15,7 @@ import tempfile
 from lat_ask_voter import NOT_FOUND, TIMED_OUT, guarded
 
 VOTE_SECONDS = 120
+TOLD = set()  # notices printed so far: every seat's plan repeats them
 # Subjects the advisors may settle (#1046): one advisor's mark no longer holds them back.
 OPEN = ('publish',)
 # Switching between the user's accounts and using paid quota is the advisors' to settle (#1047),
@@ -42,6 +43,10 @@ def plan(tool, unattended):
     route = 'advisor-' + tool + ('-unattended' if unattended and tool == 'claude' else '')
     result = subprocess.run([sys.executable, script, 'plan', route], capture_output=True,
                             text=True, check=True, timeout=10)
+    for line in (result.stderr or '').splitlines():  # what is wrong with the host's model settings
+        if line not in TOLD:
+            TOLD.add(line)
+            print(line, file=sys.stderr)
     model, effort = json.loads(result.stdout)[0]
     if not model.startswith('gpt-' if tool == 'codex' else 'claude-'):
         raise ValueError('Unexpected advisor family')

@@ -9,26 +9,27 @@ description: Use with LAT2 to launch, verify, resume and close HCOM agents, hand
 
 ## Pick the route
 
-Name the task type; the tool picks model and effort from `scripts/models.json`, and the launch hook rejects anything else.
+Name the task type; the tool picks model and effort, and the launch hook rejects anything else. `S plan <task>` prints the current escalation order.
 
-| Task | Use when | Route (escalation order) |
-|---|---|---|
-| `frontend` | UI work with clear scope | sonnet medium → opus medium/high/xhigh → fable medium |
-| `frontend-complex` | Cross-module UI, unknown cause, own design choices | opus medium/high/xhigh → fable medium |
-| `backend` | Clear scope, known cause | sol medium → opus medium/high → astra high → fable medium/high |
-| `backend-complex` | Cross-module, unknown cause, design of data or interfaces | opus medium/high → astra high → fable medium/high |
-| `mechanical` | Fully specified edits, no design decisions | sonnet low/medium → opus medium/high/xhigh → fable medium |
-| `security` | Touches login, permissions, secrets, crypto or input validation | opus high/xhigh → fable medium |
-| `review` | Any code review | astra medium/high |
-| `qa` | Acceptance testing | terra medium → 6.1 sol medium/high → astra medium |
-| `analyst` | /analyst | fable medium/high/xhigh; `--unavailable` gives astra |
+| Task | Use when |
+|---|---|
+| `frontend` | UI work with clear scope |
+| `frontend-complex` | Cross-module UI, unknown cause, own design choices |
+| `backend` | Clear scope, known cause |
+| `backend-complex` | Cross-module, unknown cause, design of data or interfaces |
+| `mechanical` | Fully specified edits, no design decisions |
+| `security` | Touches login, permissions, secrets, crypto or input validation |
+| `review` | Any code review |
+| `qa` | Acceptance testing |
+| `analyst` | /analyst; add `--unavailable` when its first model is not available |
 
-Models: sonnet = claude-sonnet-5-6, opus = claude-opus-5-6, fable = claude-fable-5-2, astra = gpt-6.3-astra, sol = gpt-6.2-sol, terra = gpt-6.1-terra. `backend-complex` needs `--complex-reason modules|interface|unknown-cause` (3+ modules; data or interface change; cause still unknown after one attempt); without one of these, use `backend`. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
+`backend-complex` needs `--complex-reason modules|interface|unknown-cause` (3+ modules; data or interface change; cause still unknown after one attempt); without one of these, use `backend`. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
 
 - Use `--qa SCENARIO` when an acceptance check involves passkeys, virtual authenticators or session expiry, revocation or anonymous access.
-- The user's choice wins: `--vendor claude|codex` when they only name a vendor, `--model ID` for a named model (verify the ID and its efforts first; Claude launches even with a wrong ID). Pass a calling skill's model as `--skill-model`, an effort ceiling as `--cap`.
+- The user's choice wins: `--vendor claude|codex` when they only name a vendor, `--model ID` for a named model (verify the ID and its efforts first; Claude launches even with a wrong ID). Pass a calling skill's model as `--skill-model` with its alias (`opus`, `astra`), an effort ceiling as `--cap`.
 - agy (Antigravity) has no route: use it only when the user names it, with `--vendor agy --model ID` (IDs from `agy models`, without the effort suffix). The tool turns its approvals off only when agy's hooks run host-guard; otherwise it says so and agy asks for each approval.
-- `S plan <task>` previews the route. `S spawn` saves it beside the brief as `<brief>.route.json`.
+- `S spawn` saves the route beside the brief as `<brief>.route.json`. `lat.py dispatch` saves it too, and the command it prints launches that record (`--recorded`), so later settings changes leave the row alone.
+- The user changes models on this host: `uv run --no-project python <hcom-spawn>/scripts/model_config.py` with `show`, `set models.opus <model>`, `restore models.opus` (`--help` has the items, the file format and the output). Change them only when the user asks. Tell the user when a launch prints a line starting with 「模型設定：」: their settings file needs fixing.
 
 ## Launch
 
@@ -66,7 +67,7 @@ Each agent opens in the Herdr workspace of the Git project it works on (a worktr
 - Stuck means two different approaches without progress, or the three-round report. Move to the next step of the saved route, never skipping. Same model with a higher effort: close it and resume with `hcom r <agent> --go --name <you>` plus `--effort X` (Claude) or `-c 'model_reasoning_effort="X"'` (Codex). A different model: launch a new agent with a hand-off of goal, state, evidence, ruled-out approaches and the next hypothesis. At the end of the route, report.
 - Resume a closed agent with `S resume <name or session ID> --name <you>`; it replays the saved flags. Verify conversation, directory, model, effort and permissions afterwards.
 - After a mass stop, use [mass-resume.py](scripts/mass-resume.py) with `--from` and `--to` UTC timestamps to preview affected LAT controllers, then add `--resume` to restore them to their recorded Herdr workspaces. A workspace marked `already resumed` may not be the original, nor one whose pane was last confirmed well before the stop (a running watcher refreshes the time about every 10 minutes) or is `unconfirmed`. Agents without a LAT session are listed separately for manual recovery only. Use the printed command only after a fresh preview. A dash means the latest stop or the live agent list prevented verification. Read the note before proceeding.
-- Codex quota stop in the current turn: confirm the provider is `cpa` in the latest applied settings (resume with `-c 'model_provider="cpa"'` if not) and continue once. A fresh quota stop on CPA hands unfinished work to Claude (astra → fable or opus; sol or terra → sonnet). Claude quota exhaustion hands backend implementation to `backend --vendor codex` (sol medium → astra high) or `backend-complex --vendor codex` (astra high); anything else goes to the user. Never buy credits or redeem resets.
+- Codex quota stop in the current turn: confirm the provider is `cpa` in the latest applied settings (resume with `-c 'model_provider="cpa"'` if not) and continue once. A fresh quota stop on CPA hands unfinished work to Claude (`--vendor claude`). Claude quota exhaustion hands backend implementation to `backend --vendor codex` or `backend-complex --vendor codex`; anything else goes to the user. Never buy credits or redeem resets.
 - Report login failures to the user without typing for the agent. Pressing keys or picking menu options for an agent is deciding for it: only do what the brief authorizes, and check the screen after each key.
 - If your own HCOM identity drops, `hcom start --as <you>` when `hcom list <you> -v` shows hooks bound; otherwise the user restarts you with `hcom r`. Then read the events you missed before continuing.
 

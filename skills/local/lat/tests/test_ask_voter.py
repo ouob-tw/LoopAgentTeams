@@ -1,5 +1,7 @@
 """A vote leaves no process behind, however it ends. The voters are fake programs, really started."""
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -284,6 +286,36 @@ class CodexStandIn(unittest.TestCase):
         choice, _, history = self.consult()
         self.assertEqual((choice, self.calls('codex'), len(self.asked)), ('A', [], 3))
         self.assertIn('- 0 補位 claude-unattended A must_ask=none — 參謀的 Codex 開關已關閉：fits', history)
+
+    def test_the_next_vote_and_its_stand_in_use_the_host_settings_and_repeat_their_notices(self):
+        self.quota([0])
+        settings = self.home / 'lat/models.toml'
+        settings.parent.mkdir()
+        state = patch.dict(os.environ, XDG_STATE_HOME=f'{self.home}/state')
+        state.start()
+        self.addCleanup(state.stop)
+
+        def consult():
+            asked, said = [], io.StringIO()
+
+            def ballot(tool, model, effort, *_):
+                asked.append((tool, model, effort))
+                return 'A', 'fits', 'none'
+
+            with (patch.object(votes, 'vote', ballot), patch.object(votes, 'TOLD', set()),
+                  contextlib.redirect_stderr(said)):
+                self.assertEqual(votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B'], False, [])[0], 'A')
+            return sorted(asked), said.getvalue()
+
+        agy = ('agy', 'gemini-4-hydrogen-medium', '')
+        self.assertEqual(consult(), ([agy, ('claude', 'claude-fable-5-2', 'medium'), ('claude', 'claude-opus-5-6', 'high')], ''))
+        settings.write_text('[models]\nfable = "claude-fable-9"\n[routes]\nadvisor-claude = ["sonnet low"]\n')
+        new = [agy, ('claude', 'claude-fable-9', 'medium'), ('claude', 'claude-sonnet-5-6', 'low')]
+        self.assertEqual(consult(), (new, ''))
+        settings.write_text('[routes]\nadvisor-claude = ["fable low"]\n')  # the stand-in would be the same model
+        asked, said = consult()
+        self.assertEqual((asked, said.count('模型設定：')), (new, 1))
+        self.assertIn('必須不同', said)
 
 
 if __name__ == '__main__':

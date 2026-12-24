@@ -10,7 +10,7 @@ import sys
 
 from codex_use import codex_use
 from launch import launch, resume as resume_placed
-from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route
+from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route, settings
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('spawn-guard.py'))
 guard = importlib.util.module_from_spec(spec)
@@ -73,6 +73,27 @@ def check_recorded(args, brief, model):
                          'row and run the same lat.py dispatch command again')
 
 
+def recorded_route(a, brief):
+    """The route dispatch wrote beside the brief: what the row records, whatever the settings say now.
+    Only Codex switched off since then stops it."""
+    again = 'Cancel the row and run the same lat.py dispatch command again'
+    try:
+        steps = [(model, level) for model, level in json.loads(Path(f'{brief}.route.json').read_text())]
+        model, level = steps[0]
+        tool = client(model, a.vendor)
+        if level not in LEVELS:
+            raise ValueError
+    except (OSError, ValueError, TypeError, IndexError):
+        raise ValueError(f'Cannot read the route recorded in {brief}.route.json. {again}') from None
+    if tool == 'codex' and not codex_use()['advisor' if is_advisor(a.task) else 'worker']:
+        raise ValueError(f'This row records {model}, but Codex has been turned off since. {again}')
+    return steps
+
+
+def is_advisor(task):
+    return task.startswith('advisor-') or task == 'analyst'
+
+
 def model_note(model):
     """The note for this model, with a leading space, or nothing: a launch never fails over it."""
     try:
@@ -86,7 +107,7 @@ def switched_route(a):
     """The route under the board's two Codex switches (ouob-tw/LoopAgentTeams-work#1073). With worker
     agents off, a task that did not name Codex takes its Claude route; anything that still asks for
     Codex is refused."""
-    advisor = a.task.startswith('advisor-') or a.task == 'analyst'
+    advisor = is_advisor(a.task)
     on = codex_use()['advisor' if advisor else 'worker']
     vendor = a.vendor
     if not (on or advisor or vendor or a.model or a.skill_model):
@@ -137,7 +158,7 @@ def main():
                        type=lambda name: guard.CLIENTS.get(name, name),
                        help='antigravity (agy) also needs --model')
         p.add_argument('--model', help='explicit user selection, including verified off-table IDs')
-        p.add_argument('--skill-model', help='model requested by the calling skill')
+        p.add_argument('--skill-model', help='model requested by the calling skill: an alias such as opus')
         p.add_argument('--effort', choices=LEVELS)
         p.add_argument('--cap', choices=LEVELS, default='xhigh')
         p.add_argument('--qa', choices=TABLE['qa_sol'])
@@ -148,6 +169,8 @@ def main():
     p.add_argument('--name', required=True)
     p.add_argument('--tag', required=True)
     p.add_argument('--brief', required=True, type=Path)
+    p.add_argument('--recorded', action='store_true',
+                   help='launch the route lat.py dispatch saved beside the brief, not the one the settings give now')
     p.add_argument('--low-quota-ok', action='store_true',
                    help='launch Codex although it is nearly out of quota')
     p = sub.add_parser('resume')
@@ -158,7 +181,11 @@ def main():
         if a.action == 'resume':
             return resume(a.target, a.name)
         check_reason(a.task, a.complex_reason)
-        steps = switched_route(a)
+        recorded = a.action == 'spawn' and a.recorded
+        if not recorded:
+            steps = switched_route(a)
+            for notice in settings().notices:
+                print(notice, file=sys.stderr)
         if a.action == 'plan':
             print(json.dumps(steps))
             return 0
@@ -171,8 +198,11 @@ def main():
             sys.path.insert(0, str(lat))
             from lat_dispatch import before_spawn
             before_spawn(a.name)
-        check_recorded(a, brief, steps[0][0])
-        Path(str(brief) + '.route.json').write_text(json.dumps(steps) + '\n')
+        if recorded:
+            steps = recorded_route(a, brief)
+        else:
+            check_recorded(a, brief, steps[0][0])
+            Path(str(brief) + '.route.json').write_text(json.dumps(steps) + '\n')
         model, level = steps[0]
         tool = client(model, a.vendor)
         quota = quota_left(tool) if tool == 'codex' and not a.low_quota_ok else None
