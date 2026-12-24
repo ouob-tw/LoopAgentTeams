@@ -554,8 +554,11 @@ class Routing(WriteCase):
 
 
 class TicketlessCommits(WriteCase):
-    """A ticketless unpushed commit whose ticket is known (the merge that brought it in, or the
-    pushed branch's ledger row or name) is the agent's to reword; otherwise the user's."""
+    """Commits without a ticket of this project: a note on an allowed push (#1070). Where they still
+    stop a push, one whose ticket is known (the merge that brought it in, or the pushed branch's
+    ledger row or name) is the agent's to reword; the rest are the user's."""
+
+    ALLOWED = '[actions.push]\nallow = true\nbranches = ["dev", "main", "live", "feat/7-x"]\n'
 
     def setUp(self):
         super().setUp()
@@ -585,13 +588,15 @@ class TicketlessCommits(WriteCase):
         return bare
 
     def test_a_merge_naming_one_ledger_ticket_makes_its_commits_agent_fixable(self):
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["feat/7-x"]\n')
         bare = self.merge_feature('merge: the feature (#7)')
         verdict = self.check('push', '--branch', 'dev')
-        self.assertEqual(verdict['verdict'], 'fix', verdict)
-        self.assertIn(f'{bare[:12]} "fix: forgot the ticket" (ticket #7 from merge', verdict['reasons'][0])
-        self.assertIn('reword', verdict['reason_fixes'][0])
+        found = next(i for i, reason in enumerate(verdict['reasons']) if 'lacks the ticket' in reason)
+        self.assertIn(f'{bare[:12]} "fix: forgot the ticket" (ticket #7 from merge', verdict['reasons'][found])
+        self.assertIn('reword', verdict['reason_fixes'][found])
 
     def test_unknown_or_ambiguous_tickets_stay_with_the_user(self):
+        self.write(self.project_file, '[actions.push]\nallow = false\nbranches = ["dev"]\n')
         self.ledger(dict(id=1, ticket='#7', stage='impl', status='done', agent='dev'),
                     dict(id=2, ticket='#8', stage='impl', status='done', agent='dev'))
         # dev merged into a feature, the feature then merged back: only the outer merge counts.
@@ -617,14 +622,108 @@ class TicketlessCommits(WriteCase):
                 self.assertIn('(no ticket)', ' '.join(verdict['reasons']))
         git(self.repo, 'reset', '-q', '--hard', 'origin/dev')
         self.commit('fix: direct on dev', 'd.txt')
-        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+        self.assertIn('(no ticket)', ' '.join(self.check('push', '--branch', 'dev')['reasons']))
 
     def test_the_pushed_branch_name_or_row_names_the_ticket(self):
         git(self.repo, 'checkout', '-q', '-b', 'feat/7-x')
         self.commit('fix: no ticket here', 'g.txt')
         verdict = self.check('push', '--branch', 'feat/7-x')
-        self.assertEqual(verdict['verdict'], 'fix', verdict)
-        self.assertIn('(ticket #7 from branch feat/7-x)', verdict['reasons'][0])
+        self.assertEqual(verdict['verdict'], 'allow', verdict)
+        self.assertIn('(ticket #7 from branch feat/7-x)', verdict['notes'][0])
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
+        self.assertIn('(ticket #7 from branch feat/7-x)', ' '.join(self.check('push', '--branch', 'feat/7-x')['reasons']))
+
+
+    def push_do(self, *extra):
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        return self.run_tool('do', '--action', 'push', '--branch', 'dev', '--commit', head, *extra, '--',
+                             'git', 'push', '-q', 'origin', 'dev')
+
+    # The unpushed commits of D177 (a ticket another project's ledger holds) and D192 (no ticket).
+    D177 = ("fix(board): a resident agent's page opened again no longer breaks (ouob-tw/LoopAgentTeams-work#1054)",
+            'merge: leaving the resident agent page no longer breaks the board (#1054)')
+    D192 = ('fix(board): an event task brings its controller back in the permission mode it had',
+            'test(lat): the controller evidence fixture records the tested content')
+
+    def test_an_allowed_push_only_notes_commits_without_a_ticket_here(self):
+        self.write(self.project_file, self.ALLOWED)
+        for number, message in enumerate((*self.D177, *self.D192, 'chore: elsewhere (acme/app#9)')):
+            self.commit(message, f'{number}.txt')
+        bare = self.merge_feature('merge: the feature (#7)')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual((verdict['verdict'], verdict['reasons']), ('allow', []))
+        basis = ' '.join(verdict['basis'])
+        for words in (*(m.split(' (')[0] for m in (*self.D177, *self.D192)), '(acme/app#9)', '(no ticket)',
+                      f'{bare[:12]} "fix: forgot the ticket" (ticket #7 from merge'):
+            self.assertIn(words, basis)
+        result = self.push_do()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[0]['kind'], 'auto')
+        self.assertIn(self.D192[0], self.run_tool('report').stdout)
+
+    def test_the_same_commits_still_stop_every_other_push(self):
+        self.commit(self.D192[0])
+        flow = {'integration_branch': 'dev', 'full_suites': [],
+                'release_flow': {'integration': 'dev', 'preview': 'preview', 'production': 'stable'}}
+        for name, settings, branch, registry in (
+                ('main', self.ALLOWED, 'main', None),
+                ('main in another spelling', self.ALLOWED.replace('"main"', '"Main"'), 'Main', None),
+                ('production branch', self.ALLOWED + '[actions.deploy-prod]\nbranches = ["live"]\n', 'live', None),
+                ('release-flow production', self.ALLOWED.replace('"live"', '"stable"'), 'stable', flow),
+                ('unlisted', self.ALLOWED, 'other', None),
+                ('allow=false', self.ALLOWED.replace('true', 'false'), 'dev', None),
+                ('allow unset', self.ALLOWED.replace('allow = true\n', ''), 'dev', None)):
+            with self.subTest(name):
+                self.write(self.project_file, settings)
+                if registry:
+                    self.write(self.repo / '.suite-gate.json', json.dumps(registry))
+                verdict = self.check('push', '--branch', branch, '--commit', 'HEAD')
+                self.assertEqual(verdict['verdict'], 'ask', verdict)
+                reason = next(i for i, text in enumerate(verdict['reasons']) if '(no ticket)' in text)
+                self.assertEqual((verdict['reason_kinds'][reason], verdict['reason_fixes'][reason]), ('condition', None))
+                (self.repo / '.suite-gate.json').unlink(missing_ok=True)
+
+    def test_a_held_commit_still_stops_an_allowed_push(self):
+        self.write(self.project_file, self.ALLOWED)
+        held = self.commit(self.D192[0])
+        self.write(self.repo / '.lat/preauth-holds.json', json.dumps(dict(holds=[dict(
+            commit=held, decision='D1', by='orch', at='2026-12-24T00:00:00+00:00', released=None)])))
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'ask', verdict)
+        self.assertEqual(verdict['reason_kinds'], ['condition'], verdict)
+        self.assertIn('held commits', verdict['reasons'][0])
+        self.assertNotEqual(self.push_do().returncode, 0)
+
+    def test_a_push_the_user_refused_or_has_yet_to_answer_is_not_waved_through(self):
+        self.write(self.project_file, self.ALLOWED)
+        head = self.commit(self.D192[0])
+        self.approval('D1', head, 'push', '--branch', 'dev', branch='dev')
+        path = self.decisions / 'D1.md'
+        answered = path.read_text()
+        for text, verdict in ((answered.replace('- 答覆：A. 可以', '- 答覆：B 先不要推'), 'ask'),
+                              (answered.replace('- status: answered', '- status: pending'), 'ask'),
+                              (answered, 'allow')):
+            with self.subTest(verdict=verdict):
+                path.write_text(text)
+                self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], verdict)
+                self.commit(f'chore: later work {len(text)}')
+                self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], verdict)
+                git(self.repo, 'reset', '-q', '--hard', head)
+        path.write_text(answered.replace('- 答覆：A. 可以', '- 答覆：B 先不要推'))
+        self.assertNotEqual(self.push_do().returncode, 0)
+
+    def test_a_push_the_user_approved_reports_the_same_note(self):
+        self.write(self.project_file, self.ALLOWED + 'hours = "00:00-00:01"\ntimezone = "UTC"\n')
+        head = self.commit(self.D192[0])
+        at = dict(moment='2026-12-24T12:00:00+00:00')
+        self.approval('D1', head, 'push', '--branch', 'dev', branch='dev', **at)
+        path = self.decisions / 'D1.md'
+        path.write_text(re.sub(r'(?m)^- action-reasons: (.*)$', lambda found: '- action-reasons: ' + json.dumps(
+            [key for reason in json.loads(found[1]) for key in lat_preauth.reason_keys(reason)]), path.read_text()))
+        result = self.run_tool('do', '--action', 'push', '--branch', 'dev', '--commit', head, '--question', 'D1',
+                               '--', 'git', 'push', '-q', 'origin', 'dev', **at)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.D192[0], self.run_tool('report').stdout)
 
 
 class FormatNamesAreNotTickets(WriteCase):
@@ -640,11 +739,13 @@ class FormatNamesAreNotTickets(WriteCase):
         self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
         self.ledger(dict(id=1, ticket='#36', stage='impl', status='in_progress', agent='dev'))
 
-    def reasons(self, message, expected='allow'):
+    def reasons(self, message, listed=False):
+        """The note the allowed push carries about its commits."""
         self.commit(message, 'f.txt')
         verdict = self.check('push', '--branch', 'dev')
-        self.assertEqual(verdict['verdict'], expected, verdict)
-        return ' '.join(verdict['reasons'])
+        self.assertEqual(verdict['verdict'], 'allow', verdict)
+        self.assertEqual(bool(verdict.get('notes')), listed, verdict)
+        return ' '.join(verdict.get('notes', []))
 
     def test_format_names_beside_the_real_ticket_are_not_listed(self):
         for message in ('fix(sshkey): import Ed25519 PKCS#8 and CRLF keys, hide stderr of a failed '
@@ -655,15 +756,15 @@ class FormatNamesAreNotTickets(WriteCase):
                 self.reasons(message)
 
     def test_a_bare_pkcs_name_is_not_a_ticket(self):
-        self.assertIn('(no ticket)', self.reasons('fix: parse PKCS#8 keys', 'ask'))
+        self.assertIn('(no ticket)', self.reasons('fix: parse PKCS#8 keys', True))
 
     def test_only_a_format_name_is_still_no_ticket(self):
-        reasons = self.reasons('fix: normalize CRLF/PKCS#8 keys', 'ask')
+        reasons = self.reasons('fix: normalize CRLF/PKCS#8 keys', True)
         self.assertIn('(no ticket)', reasons)
         self.assertNotIn('crlf/pkcs', reasons)
 
     def test_an_explicit_external_ticket_is_still_listed(self):
-        reasons = self.reasons('fix: upstream (other-owner/some-repo#5)', 'ask')
+        reasons = self.reasons('fix: upstream (other-owner/some-repo#5)', True)
         self.assertIn('other-owner/some-repo#5', reasons)
 
     def test_a_known_repo_written_in_capitals_still_counts(self):
@@ -680,7 +781,7 @@ class FormatNamesAreNotTickets(WriteCase):
         self.reasons('fix: x (ABC/DEF#9)')
 
     def test_a_capital_repo_on_no_ledger_is_a_format_name_even_for_a_ticket_number(self):
-        self.assertIn('(no ticket)', self.reasons('fix: x (ABC/DEF#9)', 'ask'))
+        self.assertIn('(no ticket)', self.reasons('fix: x (ABC/DEF#9)', True))
 
 
 class AdvisorSettlement(Routing):
@@ -732,12 +833,171 @@ class AdvisorSettlement(Routing):
         self.merge_do(head, fail=True)
         self.assertFalse((self.repo / 'ran').exists())
 
-    def test_advisors_never_waive_a_gate_condition(self):
+    # What the advisors read must say what was really reviewed and tested.
+    PROVEN = ('## 要照樣併進 dev 嗎？\n獨立審查和驗收都做過，測試 3541 項通過，只是紀錄不在這裡。\n\n'
+              '- A. 照樣合併\n- B. 不要合併\n\n➡️ A：檢查都做完了。')
+
+    def merge_vote(self, head, card=PROVEN, branch='dev'):
+        self.CARD = card
+        return self.ask(f'merge {branch} {head}', '--confirm-option', 'A')
+
+    def test_two_votes_settle_a_merge_that_only_lacks_records(self):
         self.advisors()
-        head = self.unset_merge(reviewer=None)
-        self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix',
-                      'no reviewer is available')
-        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+        self.write(self.project_file, MERGE)
+
+        def unproven(doc):
+            doc['items'][1].update(status='in_progress')
+        cases = dict(impl=dict(mutate=lambda doc: doc.update(items=[], reviews=[])), review=dict(reviewer=None),
+                     old_review=dict(stale=True), qa=dict(qa=None), open_qa=dict(mutate=unproven),
+                     all=dict(qa=None, reviewer=None))
+        for number, (name, ready) in enumerate(cases.items(), 1):
+            with self.subTest(name):
+                (self.repo / 'ran').unlink(missing_ok=True)
+                git(self.repo, 'commit', '-q', '--allow-empty', '-m', name)
+                head = self.ready_merge(**ready)
+                verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+                self.assertEqual(set(verdict['reason_kinds']), {'missing-record'}, verdict)
+                self.assertIn(f'D{number} advisor-resolved A', self.merge_vote(head))
+                self.merge_do(head, f'D{number}')
+                self.assertTrue((self.repo / 'ran').exists())
+                self.assertEqual(self.records()[-1]['kind'], 'advisor')
+        self.assertIn('參謀代決，待決 D1', self.run_tool('report').stdout)
+
+    def test_unproven_qa_alone_still_merges_without_a_question(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(qa_counts={'pass': 3, 'fail': 0, 'unproven': 2})
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', head)['verdict'], 'allow')
+
+    def test_the_send_back_names_the_vote_only_when_records_are_all_that_is_missing(self):
+        self.write(self.project_file, MERGE)
+        for ready, named in ((dict(reviewer=None), True), (dict(reviewer=None, passed=False), False)):
+            text = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit',
+                                 self.ready_merge(**ready)).stdout
+            self.assertEqual('two advisors may settle it' in text, named, text)
+
+    def test_without_two_votes_the_user_decides_and_their_yes_runs_it(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)  # every advisor program fails here
+        self.assertIn('DECIDE: D1', self.merge_vote(head))
+        self.merge_do(head, fail=True)
+        self.answer('D1', 'A')
+        self.merge_do(head)
+        self.assertEqual(self.records()[-1]['kind'], 'manual')
+
+    def test_the_card_for_a_missing_record_states_the_review_and_the_tests(self):
+        self.advisors()
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        for card in (self.PROVEN.replace('審查', '檢查'), self.PROVEN.replace('驗收', '').replace('測試', '')):
+            self.CARD = card
+            self.assertIn('what review and which tests were really done',
+                          self.cli('ask', '--client', 'claude', '--category', 'other', '--subject', 'none', '--action',
+                                   f'merge dev {head}', '--confirm-option', 'A', stdin=card, fail=True))
+        self.assertFalse(list(self.decisions.glob('D*.md')))
+
+    def assert_users(self, head, branch='dev'):
+        """No vote is held, and a settlement made anyway runs nothing."""
+        for name in ('codex', 'claude', 'agy'):
+            self.write(self.bin / name, f'#!/bin/sh\ntouch {self.root}/called\nexit 99\n')
+        self.assertIn('DECIDE:', self.merge_vote(head, branch=branch))
+        self.assertFalse((self.root / 'called').exists())
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def failing(self, doc):
+        doc['items'][1].update(qa_counts={'pass': 3, 'fail': 1, 'unproven': 0})
+
+    def test_votes_never_cover_failed_tests_failed_qa_or_open_findings(self):
+        self.write(self.project_file, MERGE)
+        self.commit('work (#1)')
+
+        def hidden(doc):  # no row covers this commit, so the check alone names only the missing row
+            doc['items'] = [dict(row, evidence={'commit': ['0' * 40]}) for row in doc['items']]
+
+        def hidden_failure(doc):
+            self.failing(doc)
+            hidden(doc)
+
+        def hidden_level(level):
+            def mutate(doc):
+                hidden(doc)
+                doc['problems'] = [dict(id=1, row=2, level=level, resolution=None)]
+            return mutate
+        for name, ready in dict(
+                no_tests=dict(reviewer=None, passed=None), failed_tests=dict(reviewer=None, passed=False),
+                finding=dict(reviewer=None, problem=True), failed_qa=dict(reviewer=None, mutate=self.failing),
+                hidden_failure=dict(mutate=hidden_failure), hidden_a=dict(mutate=hidden_level('甲')),
+                hidden_b=dict(mutate=hidden_level('乙'))).items():
+            with self.subTest(name):
+                self.gate_state.joinpath('ledger.jsonl').unlink(missing_ok=True)
+                head = self.ready_merge(**ready)
+                # Unfixed work goes back to the agent. Even declared unfixable it is no advisors' matter.
+                self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix', 'nobody')
+                self.assert_users(head)
+
+    def test_a_resolved_finding_or_a_waived_or_superseded_failure_leaves_the_vote(self):
+        self.advisors()
+        self.write(self.project_file, MERGE)
+        self.commit('work (#1)')
+
+        def settled(doc):
+            doc['items'][1].update(qa_counts={'pass': 3, 'fail': 1, 'unproven': 0}, qa_waiver='D9 r1')
+            doc['problems'] = [dict(id=1, row=2, level='甲', resolution='fixed'),
+                               dict(id=2, row=2, level='丙', resolution=None)]
+
+        def proven_later(doc):
+            self.failing(doc)
+            doc['items'].append(dict(doc['items'][1], id=3, qa_counts={'pass': 4, 'fail': 0, 'unproven': 0}))
+        for number, mutate in enumerate((settled, proven_later), 1):
+            head = self.ready_merge(reviewer=None, mutate=mutate)
+            self.assertIn(f'D{number} advisor-resolved', self.merge_vote(head))
+
+    def test_a_failure_on_an_earlier_rounds_ledger_still_holds(self):
+        self.write(self.project_file, MERGE)
+        self.commit('work (#1)')
+        self.ready_merge(mutate=self.failing)
+        ledgers = self.repo / '.lat/v2/ledgers'
+        for path in list(ledgers.iterdir()):
+            if path.name.startswith(f'{SESSION}-r1.'):
+                path.rename(ledgers / path.name.replace(SESSION, 'earlier'))
+        self.assert_users(self.ready_merge(mutate=lambda doc: doc.update(items=[], reviews=[])))
+
+    def test_a_failure_recorded_after_the_vote_stops_the_merge(self):
+        self.advisors()
+        self.write(self.project_file, MERGE)
+        self.commit('work (#1)')
+        head = self.ready_merge(reviewer=None)
+        self.assertIn('advisor-resolved', self.merge_vote(head))
+        self.ready_merge(reviewer=None, mutate=self.failing)
+        self.assertIn('cannot approve this', self.merge_do(head, fail=True))
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_votes_never_cover_a_release_branch_or_allow_false(self):
+        head = self.ready_merge(reviewer=None)
+        git(self.repo, 'branch', 'main')
+        git(self.repo, 'branch', 'stable')
+        for name, settings, branch in (
+                ('main', MERGE.replace('"dev"', '"main"'), 'main'),
+                ('allow-false', MERGE.replace('true', 'false'), 'dev'),
+                ('release-flow production', MERGE.replace('"dev"', '"stable"'), 'stable')):
+            with self.subTest(name):
+                self.write(self.project_file, settings)
+                if branch == 'stable':
+                    self.write(self.repo / '.suite-gate.json', json.dumps(dict(
+                        integration_branch='dev', full_suites=[],
+                        release_flow=dict(integration='dev', preview='preview', production='stable'))))
+                # Records missing on a release branch stay the agent's to fix until it is declared unfixable.
+                self.run_tool('check', '--action', 'merge', '--branch', branch, '--commit', head,
+                              '--cannot-fix', 'nobody can')
+                self.assert_users(head, branch)
+
+    def test_a_users_no_or_open_question_holds_a_merge_that_lacks_records(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        self.merge_vote(head)  # the advisors fail, so D1 is the user's
+        self.assert_users(head)
+        self.answer('D1', 'B 不要合併')
+        self.advisors()
+        self.assertIn('DECIDE:', self.merge_vote(head))
 
     def test_a_condition_that_appeared_after_the_settlement_needs_a_new_question(self):
         self.advisors()
@@ -1023,6 +1283,39 @@ class AdvisorSettlement(Routing):
         for key, text in (('D1', 'B 不要'), ('D2', 'A. 可以')):  # written by hand: no journal line
             self.answered(key, f'merge dev {head}', text, '2026-11-05T10:00:00')
         self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    # The cards that reached the user on 2026-12-23 and 24 with two advisors already agreeing (#1070),
+    # without the lines the tool added and without names.
+    D66 = ('## 要把「附上前次客語」合併進 Morari 嗎？\n讓 Morari 的 AI 看得到前面實際顯示的客語，能回答追問。測試 3541 項通過、'
+           '0 項失敗，審查和獨立驗收也通過；沒有用真的模型測過。\n\n- A. 可以合併（建議）\n'
+           '  合併到這台主機的 Morari dev，不推送、不部署。\n- B. 先不要合併\n  保留在分支上；擋回音的修改也要跟著等。\n\n'
+           '➡️ A：檢查都做完了，只是紀錄放在 hakkaGPT，Morari 的合併工具讀不到，所以要你同意。')
+    D177 = ('## 要把目前的 dev 推上 GitHub 嗎？\n今天合併的修改都通過測試，也都在主機或正式看板上使用了，但推送檢查找不到 #1054 '
+            '的工作紀錄，所以不能自動推送。\n\n- A. 推送 dev（建議）\n  把 dev 到 d9392f2a 為止的提交推上公開的程式庫，不動 main。\n'
+            '- B. 先不推送\n\n➡️ A：#1054 其實有完整紀錄，只是記在另一個專案的帳本裡，檢查工具讀不到。')
+    D192 = ('## `dev` 有幾個沒有票號的提交，可以推上 GitHub 嗎？\n\n這幾個提交是另一位主控依使用者指示修的稽核問題，使用者選擇不走'
+            '完整流程，所以沒開票。事後補做的獨立審查沒有找到必須修的問題，合併前測試也通過。\n\n- A. 可以推（建議）\n'
+            '- B. 先不要推，要改寫提交補上票號\n\n➡️ 建議 A：只推到 `dev`，不會上預覽站或正式站；上預覽站前還會跑全套測試。')
+
+    def test_d66_is_settled_by_the_two_votes_it_already_had(self):
+        self.advisors()
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(mutate=lambda doc: doc.update(items=[], reviews=[]))
+        self.assertIn('Finish an impl row', self.check('merge', '--branch', 'dev', '--commit', head)['reasons'][0])
+        self.assertIn('D1 advisor-resolved A', self.merge_vote(head, card=self.D66))
+        self.merge_do(head)
+
+    def test_d177_and_d192_need_no_question_and_a_card_asked_anyway_is_turned_away(self):
+        self.advisors()
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
+        self.ready_merge()
+        for card, message in ((self.D177, TicketlessCommits.D177[0]), (self.D192, TicketlessCommits.D192[0])):
+            head = self.commit(message)
+            self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'allow')
+            self.assertIn('已預先授權，直接以 lat.py preauth do 執行', self.cli(
+                'ask', '--client', 'claude', '--category', 'other', '--subject', 'none', '--action', f'push dev {head}',
+                '--confirm-option', 'A', stdin=card, fail=True))
+        self.assertFalse(list(self.decisions.glob('D*.md')))
 
 
 if __name__ == '__main__':

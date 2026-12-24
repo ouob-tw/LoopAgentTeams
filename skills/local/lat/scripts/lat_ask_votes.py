@@ -26,6 +26,8 @@ COST_HELD = ('new-payment', 'unknown-cost')
 LIMIT_RULE = '超過花費上限或金額不明的花費'
 # A user's earlier refusal of the same matter (#1047).
 REFUSED = 'user-refused'
+# The user's own must-ask rules on the same matters.
+MONEY_OR_DELETION = '花錢|花費|費用|付款|訂閱|帳號|額度|刪'
 # A ballot still broken after its retry that names one of these goes to the user while they stay with
 # the user (#1047, #1048).
 HELD = ('spend', 'delete-user-data', *COST_HELD, REFUSED)
@@ -128,7 +130,7 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
         # A broken ballot is only a failed vote, unless its mandatory field names a held item.
         marks = re.findall(r'"must_ask"\s*:\s*(\[[^\]]*\]?|"[^"]*"?)', stdout)
         # The user's own rules on the same matters count as naming them.
-        held = [*HELD, *(rule for rule in rules if re.search('花錢|花費|費用|付款|訂閱|帳號|額度|刪', rule))]
+        held = [*HELD, *(rule for rule in rules if re.search(MONEY_OR_DELETION, rule))]
         named = any(item in mark for mark in marks for item in held)
         return None, type(error).__name__, 'invalid-declared' if named else 'invalid'
 
@@ -162,11 +164,18 @@ JUDGE = ('Choose an option whenever the data lets you judge it; publishing is yo
          'your reason. ')
 
 
-def consult(context, options, unattended, rules, on_behalf=False, cost=None):
-    """`cost`: each option's declared new charge; the tool checks the winner against the limits."""
+def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_item=False):
+    """`cost`: each option's declared new charge; the tool checks the winner against the limits.
+    `by_item`: no word filter ran before this vote, so the advisors' marks alone catch a cost or a deletion."""
     money = 'Vote "human" if spending or deletion of user data is possible.\n'
     spending = ('Use spend for any cost or charge, delete-user-data for deletion of user records, ',
                 'A new subscription or payment method is spend. ')
+    if by_item:
+        money = ('No filter checked this question for costs or deletions: only your mark sends one to the user. '
+                 'Go through every option and every listed change and criterion one by one. If carrying one out '
+                 'spends money, or deletes data the user has, set must_ask to spend or delete-user-data. '
+                 'A text that only mentions fees, orders, records or deleting, a page or field about them, '
+                 'and code or temporary files being removed are neither.\n')
     if cost:
         rules = [*(rule for rule in rules if rule not in ('spend', LIMIT_RULE)), *COST_HELD]
         spending = ('Use delete-user-data for deletion of user records, ', '')

@@ -100,12 +100,15 @@ test('through the Morari pass a save writes as from a device; the branch and tar
 	expect((await saved.json()).layers.global.actions.push).toMatchObject({ allow: true, branches: ['dev'] });
 	expect(readFileSync(file, 'utf8')).toContain('source = "board:');
 	const check = (...args: string[]) => JSON.parse(tool('check', ...args, '--json').stdout);
-	// The pass's allow is in effect, and the conditions are still checked: a commit with no ticket
-	// on the branch it names, and another branch.
+	// The pass's allow is in effect: a commit with no ticket is only noted on the branch it names. On
+	// another branch that commit and the branch list still stop the push.
 	const named = check('--action=push', '--branch=dev');
-	expect(named).toMatchObject({ verdict: 'ask', reason_kinds: ['condition'] });
+	expect(named).toMatchObject({ verdict: 'allow', reasons: [] });
+	expect(named.notes.join('\n')).toContain('(no ticket)');
 	expect(named.basis[0]).toStartWith('allow=true from global (source board:');
-	expect(check('--action=push', '--branch=main').reasons.join('\n')).toContain('branch `main` is not in');
+	const other = check('--action=push', '--branch=main');
+	expect(other.reasons.join('\n')).toContain('branch `main` is not in');
+	expect(other.reasons.join('\n')).toContain('(no ticket)');
 	// A deploy with no target the file names is still asked.
 	expect(check('--action=deploy-test').verdict).not.toBe('allow');
 	// Refused as for a device: a save from an older read.

@@ -133,15 +133,17 @@ REASON_KINDS = {'allow-false': 'a layer sets allow=false',
                 'branch-list': 'the branch is not in actions.*.branches',
                 'rollback': 'the commit is an earlier production version',
                 'condition': 'a condition the tool enforces does not hold',
+                'missing-record': 'a merge has no done impl row, independent review or QA on record',
                 'unset': 'no layer sets allow or branches',
                 'release': 'a new version on the production branch, which the user confirms',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
 USER_ONLY_KINDS = ('allow-false', 'condition', 'branch-list', 'rollback', 'release')
 # What two advisors may answer for (#1046): a permission no layer gave, a branch the list does not
-# name, and for production a redeploy of a deployed commit, also under allow=false. A condition is a
-# gate, so it stays with the user. So does anything that releases.
-ADVISOR_KINDS = ('unset', 'branch-list', 'rollback')
+# name, and for production a redeploy of a deployed commit, also under allow=false. A merge that only
+# lacks records too (#1070). A condition is a gate, so it stays with the user. So does anything that
+# releases.
+ADVISOR_KINDS = ('unset', 'branch-list', 'rollback', 'missing-record')
 RELEASE_BRANCHES = ('main', 'master')
 ADVISOR_STATUSES = ('advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided')
 # Each reason also carries a fix (reason_fixes) when the agent can settle it alone; a reason
@@ -1166,20 +1168,20 @@ def readiness_problems(top, version, ledger):
     rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
     impls = [r for r in rows if r['stage'] == 'impl' and r['status'] == 'done' and covers(r)]
     if not impls:
-        return [('condition', f'Finish an impl row with independent final review and QA for {version}',
+        return [('missing-record', f'Finish an impl row with independent final review and QA for {version}',
                  'close the impl row with this commit as evidence after its final review and QA')]
     problems = []
     for row in impls:
         ticket = ticket_ref(top, row['ticket'])
         related = [r for r in rows if ticket_ref(top, r['ticket']) == ticket]
         if not reviewed(ledger, row, version):
-            problems.append(('condition', f"Row {row['id']} needs an independent final review of {version}",
+            problems.append(('missing-record', f"Row {row['id']} needs an independent final review of {version}",
                              'have an independent reviewer review this commit and record it with '
                              '`lat.py ledger review-result`'))
         qa = [r for r in related if r['stage'] == 'qa']
         if not tiny_exempt(ledger, row) and not any(
                 r['status'] == 'done' and covers(r) for r in qa):
-            problems.append(('condition', f"Finish QA for {row['ticket']} at {version}",
+            problems.append(('missing-record', f"Finish QA for {row['ticket']} at {version}",
                              'run QA on this commit and close its QA row'))
         problems += open_findings(top, ledger, row)
     return problems
@@ -1248,9 +1250,65 @@ def controller_readiness(top, version, ledger, controller, session, branch):
                 if row['stage'] == 'qa' and row_covers(row, version) and (row.get('qa_counts') or {}).get('fail'):
                     problems.append(('condition', f"Finish QA for {row['ticket']} at {version}",
                                      'run QA on this commit and close its QA row'))
-        return list(dict.fromkeys(problems))
+        # One line per reason; a gate outranks a missing record that reads the same.
+        found = {}
+        for problem in problems:
+            if problem[1] not in found or problem[0] == 'condition':
+                found[problem[1]] = problem
+        return list(found.values())
     except Exception:  # noqa: BLE001 - another project's ledger that cannot be read is no evidence
         return own
+
+
+def recorded_objections(top, version, branch, session, folders):
+    """What any LAT ledger in `folders` holds against a merge of `version` into `branch`: open 甲 or 乙
+    findings and failed QA on the tickets it carries. The readiness check stops at a missing impl row,
+    so it may not show them. Raises ValueError when the round's own ledger or the commits cannot be read."""
+    target = f'refs/heads/{branch}'
+    known = git(top, 'rev-parse', '--verify', '--quiet', target)
+    log = git(top, 'log', '--format=%B', version, *(['--not', target] if known else []))
+    if log == '':  # the branch already has it
+        log = git(top, 'log', '-1', '--format=%B', version)
+    tips = git(top, 'for-each-ref', f'--points-at={version}', '--format=%(refname:short)', 'refs/heads')
+    if log is None or tips is None:
+        raise ValueError(f'cannot list the commits a merge of {version[:12]} brings')
+    tips = set(tips.split()) - {branch}
+    from lat_ledger import ticket_keys
+    tracker = own_tracker(top) or ''
+    tickets = {((repo or tracker).lower(), number) for repo, number in ISSUE_REF.findall(log)}
+    rows, problems, seen = [], [], set()
+    for folder in folders:
+        lat = shared_lat_dir(folder).resolve()
+        if lat in seen:
+            continue
+        seen.add(lat)
+        round_ledger(folder, session)  # an unreadable one raises; repo_ledgers would skip it
+        own = own_tracker(folder) or ''
+        for name, ledger in repo_ledgers(folder):
+            for row in ledger['items']:
+                if row['status'] == 'cancelled':
+                    continue
+                keys = ticket_keys(row['ticket'], own)
+                rows.append((f'{name} row {row["id"]}', row, keys))
+                if row_covers(row, version) or row.get('branch') in tips:
+                    tickets |= keys
+                problems += [(f'{name} problem {p["id"]} ({p["level"]})', keys) for p in ledger['problems']
+                             if p['row'] == row['id'] and p['level'] in ('甲', '乙') and not p['resolution']]
+
+    def about(keys, ticket):  # a side that names no repo matches by number
+        return any(number == ticket[1] and (repo == ticket[0] or not repo or not ticket[0])
+                   for repo, number in keys)
+
+    found = [f'{label} is unresolved' for label, keys in problems if any(about(keys, t) for t in tickets)]
+    for ticket in sorted(tickets):
+        done = [(row.get('done_at') or '', label, row) for label, row, keys in rows
+                if row['stage'] == 'qa' and row['status'] == 'done' and about(keys, ticket)]
+        if not done:
+            continue
+        _, label, row = max(reversed(done), key=lambda item: item[0])  # the latest QA replaces earlier ones
+        if (row.get('qa_counts') or {}).get('fail') and not row.get('qa_waiver'):
+            found.append(f'{label}: QA of {ticket_name(ticket)} ended with FAIL')
+    return list(dict.fromkeys(found))
 
 
 def rerun_only_merge_problems(top, version, ledger):
@@ -1596,7 +1654,17 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                 fix='give a --commit or --branch that exists in this repository')
         else:
             problems, found = unpushed_commit_problems(top, version, ledger, branch)
-            ask_each(problems)
+            listed = (allow and allow[0] is True and branches
+                      and branch in map(short_branch, branches[0]) and not releases(top, branch, version))
+            if (listed and problems and all(kind == 'condition' for kind, *_ in problems)
+                    and not user_objection(shared_lat_dir(controller or top) / 'decisions', top, action,
+                                           branch, version)):
+                # The user already allowed this push: these commits are a note, not a question (#1070).
+                # One they were asked about and did not say yes to stays theirs.
+                result['notes'] = [reason for _, reason, *_ in problems]
+                result['basis'] += [f'noted, not asked: {reason}' for reason in result['notes']]
+            else:
+                ask_each(problems)
             try:
                 ask_each(held_problems(top, unpushed(top, version)))
             except ValueError as error:
@@ -1689,12 +1757,23 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         result['verdict'] = 'allow'
     elif all(result['reason_fixes']):
         result['verdict'] = 'fix'
+    if records_only(result, top, branch, merged):
+        result['settle'] = ('Only records are missing. If the review and the tests were really done, two advisors '
+                            'may settle it: run `ask` with '
+                            f"--action 'merge {branch} {merged}' and state on the card what was done")
     if result['verdict'] != 'ask' or any(result['reason_fixes']):
         # The version asked about: an explicit --commit, else what the check resolved (HEAD).
         asked = (resolve_version(top, commit) or commit) if commit else None
         key = ' '.join(filter(None, (action, branch, asked or merged or version)))
         route(result, top, session, key, attempt, cannot_fix)
     return result
+
+
+def records_only(result, top, branch, commit):
+    """Whether a merge is stopped by missing records and by nothing the advisors may not answer for."""
+    kinds = set(result['reason_kinds'])
+    return (result['action'] == 'merge' and 'missing-record' in kinds and kinds <= set(ADVISOR_KINDS)
+            and bool(branch) and not releases(top, branch, commit))
 
 
 def send_back_path(top, session):
@@ -1808,6 +1887,8 @@ def check_lines(result):
     else:
         lines += [f'Agent fix first (not for the user): {reason} → {fix}'
                   for reason, fix in pairs if fix]
+    if result.get('settle'):
+        lines.append(result['settle'])
     return lines
 
 
@@ -2067,11 +2148,11 @@ def reason_keys(reason):
 def open_reasons(action_line, workspace, sid, controller=None):
     """For the question card of `merge|push <branch> [commit]` or `deploy-* [commit]`: the action
     line with its commit pinned to a full SHA, every reason the check holds against it now, fixable
-    or not, and the declared --cannot-fix text."""
+    or not, the declared --cannot-fix text, and the reasons' kinds."""
     words = action_line.split() + [None, None]
     action = words[0]
     if action not in (*BRANCH_ACTIONS, *DEPLOY_ACTIONS):
-        return action_line, [], None
+        return action_line, [], None, []
     branch, commit = words[1:3] if action in BRANCH_ACTIONS else (None, words[1])
     branch = short_branch(branch) if branch else branch
     try:
@@ -2084,7 +2165,8 @@ def open_reasons(action_line, workspace, sid, controller=None):
     except DO_ERRORS as error:
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
     return (' '.join(filter(None, (action, branch, commit))),
-            [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'))
+            [' '.join(reason.split()) for reason in result['reasons']], result.get('cannot_fix'),
+            result['reason_kinds'])
 
 
 def deployed_to_production(top, commit, target):
@@ -2108,12 +2190,20 @@ def branch_name(branch):
     return short_branch(branch).casefold()
 
 
-def releases(workspace, branch):
-    """Whether pushing or merging into `branch` releases: main, a configured production branch, or a
-    refspec that may name either."""
+def releases(workspace, branch, commit=None):
+    """Whether pushing or merging into `branch` releases: main, a configured production branch, the
+    release flow's (as of `commit`, else HEAD), or a refspec that may name one. A release flow that
+    cannot be read counts as naming it."""
     configured = action_settings(load_layers(workspace)[0], 'deploy-prod').get('branches')
-    return ':' in branch or branch_name(branch) in {
-        *RELEASE_BRANCHES, *map(branch_name, configured[0] if configured else [])}
+    if ':' in branch or branch_name(branch) in {
+            *RELEASE_BRANCHES, *map(branch_name, configured[0] if configured else [])}:
+        return True
+    top = git(workspace, 'rev-parse', '--show-toplevel')
+    try:
+        flow = top and load_suite_gate().release_flow_of(Path(top), commit or 'HEAD')
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return bool(flow) and branch_name(branch) == branch_name(flow['production'])
 
 
 # An answer that plainly refuses, for records made before a question stored its yes option.
@@ -2275,15 +2365,19 @@ def advisor_blocker(action_line, workspace, sid, decisions, controller=None):
         if not top:
             return f'{workspace} is not in a Git repository'
         top = Path(top)
-        if action in BRANCH_ACTIONS and branch and releases(workspace, branch):
-            return f'{action} into `{branch}` releases a new version, which the user confirms'
         version = resolve_version(head_folder(action, workspace, top), commit or 'HEAD')
+        if action in BRANCH_ACTIONS and branch and releases(workspace, branch, version):
+            return f'{action} into `{branch}` releases a new version, which the user confirms'
         if action == 'deploy-prod' and not deployed_to_production(
                 top, version, deploy_target(action_settings(load_layers(top)[0], action))):
             return ('no successful deploy-prod of this commit to this target is in the deploy history, '
                     'so it is a first production deploy, which the user confirms')
         if objection := user_objection(decisions, top, action, branch, version or commit):
             return objection
+        if action == 'merge' and version:
+            folders = [top, Path(decisions).parent.parent, *([project_folder(controller)] if controller else [])]
+            if recorded := recorded_objections(top, version, short_branch(branch), sid, folders):
+                return f'advisors cannot waive: {"; ".join(recorded)}'
         result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid,
                           controller=controller)
     except DO_ERRORS as error:
@@ -3249,8 +3343,9 @@ def report_line(entry):
         head = ' '.join(str(part) for part in (entry.get('action'), entry.get('target'),
                                                entry.get('commit')) if part)
         where = f'（動作在 {entry["action_repo"]}）' if 'action_repo' in entry else ''
+        notes = f'；備註：{"; ".join(entry["notes"])}' if entry.get('notes') else ''
         return (f'- {head}{where}：{entry.get("result")}；'
-                f'{"人工核准" if kind == "manual" else "參謀代決"}，待決 {entry.get("question")}')
+                f'{"人工核准" if kind == "manual" else "參謀代決"}，待決 {entry.get("question")}{notes}')
     if kind == 'bug-intake':
         # Records written before this condition existed have no such field.
         guard = (f'；查過沒有既有保護：{entry["no_existing_guard"]}'
@@ -3403,7 +3498,10 @@ def cmd_do(args):
                           f'this. Ask again with {again()}')
     if args.question and any(result['reason_fixes']) and not (answered_after(
             path, result.get('escalated_at'))
-            and asks_about(path, action, args.branch, given)):
+            and asks_about(path, action, args.branch, given)) and not (
+            # A card `ask --action` made lists every reason, and what two votes may settle needs no
+            # escalation first, whoever said yes. The checks below still hold it to that card.
+            offer and records_only(result, repo_top(args.workspace), args.branch, given)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
@@ -3454,6 +3552,8 @@ def cmd_do(args):
             step += f'. If no agent can fix an agent reason, first run {declare()}'
         raise Refused(f'check did not allow {action}, so the command was not run: '
                       f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
+    if args.question and result.get('notes'):
+        entry['notes'] = result['notes']  # an allowed action's basis names them
     if action == 'push':
         record_release(args, top, sid, path if args.question else None)
     if repo:
@@ -3849,7 +3949,9 @@ def recheck(path, workspace, sid, sent):
     except DO_ERRORS as error:
         return None, f'LAT 預先授權重查失敗：{error}'
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
-    if result['verdict'] == 'fix':
+    # `ask --action` already put a merge that only lacks records to the advisors.
+    if result['verdict'] == 'fix' and not (read_offer(Path(path)) and records_only(
+            result, Path(elsewhere[1]) if elsewhere else workspace, short_branch(branch), commit)):
         return (f'{detail} 的原因都是 Agent 可修，退回負責的 Agent 依 check 列的 Fix 修正後重查，'
                 f'不要問使用者；同一動作退回超過 {SEND_BACK_LIMIT} 次才轉主控（escalate）'), None
     if exempt:
