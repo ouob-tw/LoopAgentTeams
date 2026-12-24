@@ -146,12 +146,21 @@
 		gap: 0.4rem;
 	}
 	/* The parts are at the page's left and near its top here, not beside a send button: the menus
-	   open rightwards and downwards, where the page has room and scrolls. */
+	   open rightwards and downwards, where the page has room and scrolls. They are placed against
+	   the whole row, so they are never wider than it, however narrow the pane. */
+	.wake .pills {
+		position: relative;
+	}
+	.wake .pills :global(.picker) {
+		position: static;
+	}
 	.wake .pills :global(.picker .menu) {
 		top: calc(100% + 0.4rem);
 		bottom: auto;
 		left: 0;
 		right: auto;
+		min-width: min(13rem, 100%);
+		max-width: min(22rem, 100%);
 	}
 	.wake button {
 		min-height: 2.4rem;

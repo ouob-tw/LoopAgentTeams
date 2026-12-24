@@ -110,6 +110,25 @@ const MENUS: [name: string, open: () => Promise<string[]>][] = [
 	['8-closed-resume', closedResume]
 ];
 
+/** Nothing cut: each choice's text fits its box, the box is within the window, and neither end is
+ *  under a neighbouring pane or above the top. */
+async function choicesSeen(name: string) {
+	expect([name, await tab.eval(`[...document.querySelectorAll('.picker .menu [role=menuitemradio]')].filter((item) => { item.scrollIntoView({ block: 'nearest' }); const box = item.getBoundingClientRect(); return !(item.scrollWidth <= item.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth && [box.left + 2, box.right - 2].every((x) => item.contains(document.elementFromPoint(x, box.top + box.height / 2)))); }).map((item) => item.textContent.trim())`)]).toEqual([name, []]);
+}
+
+// The detail pane is narrowest just past the phone layout, narrower than a long name.
+test.skipIf(!CHROME)('a closed controller’s 接回 menu is on screen at every width', async () => {
+	setModels(fixture, `[models]\nopus = "${OWN}"\n`);
+	for (const width of [320, 375, 600, 761, 768, 1024, 1280, 1440]) {
+		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 700 });
+		await closedResume();
+		await choicesSeen(`${width}px`);
+		expect([width, await tab.eval('document.documentElement.scrollWidth <= innerWidth')]).toEqual([width, true]);
+		await tab.eval(`document.querySelector('.detail .wake .picker .menu').scrollIntoView({ block: 'nearest' })`);
+		await shot(tab, `${width}-closed-resume-widths`);
+	}
+}, 90_000);
+
 for (const width of [375, 1280]) {
 	test.skipIf(!CHROME)(`${width}px: every model menu has the settings' model once, its name whole, and the rest as before`, async () => {
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 700 });
@@ -119,12 +138,7 @@ for (const width of [375, 1280]) {
 			await shot(tab, `${width}-${name}-before`);
 			setModels(fixture, `[models]\nopus = "${OWN}"\n`);
 			expect([name, await open()]).toEqual([name, [...before, OWN]]);
-			// Nothing cut: the item's text fits its box, and the box is within the window.
-			expect(
-				await tab.eval(`[...document.querySelectorAll('.picker .menu [role=menuitemradio]')].every((item) => { const box = item.getBoundingClientRect(); return item.scrollWidth <= item.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; })`)
-			).toBe(true);
-			// Nor under a neighbouring pane or above the top: each end of each choice can be seen.
-			expect([name, await tab.eval(`[...document.querySelectorAll('.picker .menu [role=menuitemradio]')].filter((item) => { item.scrollIntoView({ block: 'nearest' }); const box = item.getBoundingClientRect(); return ![box.left + 2, box.right - 2].every((x) => item.contains(document.elementFromPoint(x, box.top + box.height / 2))); }).map((item) => item.textContent.trim())`)]).toEqual([name, []]);
+			await choicesSeen(name);
 			expect(await tab.eval(`[...document.querySelectorAll('.picker .menu > .note')].every((note) => note.getBoundingClientRect().right <= note.parentElement.getBoundingClientRect().right)`)).toBe(true);
 			// The built-in ones stay on one line each.
 			expect(
