@@ -1114,7 +1114,7 @@ Agent 用 `task-proposal` 技能提出的新自動化任務（任務提案），
 **平常怎麼用**：
 
 1. 想體驗時跟主控說一聲（例如「送預覽版」）。主控先回覆預計等多久，跑完每一套整套測試後更新預覽站，成功或失敗都會通知你；失敗時預覽站維持原版本。
-2. 打開預覽站自己的網址，用預覽站自己的帳密登入（和正式站分開）。每一頁都有「預覽版」標示與版本短編號。
+2. 打開預覽站自己的網址，用預覽站自己的 passkey，或密碼加 TOTP 登入（和正式站分開，只有密碼登不進去）。每一頁都有「預覽版」標示與版本短編號。
 3. 傳話、答題、新建、關閉等操作是**真的**，正式站看得到結果。預先授權、帳號額度、自動化等設定只能看，要改到正式站改。
 4. 體驗沒問題後，主控發一張確認題，列出這批的票、重跑才通過的測試與只靠測試把關的技能改動。你答應後，才把同一個提交推上 `main` 並發布正式版。有問題就直接說，在 `dev` 修好後再送一次。
 
@@ -1137,7 +1137,7 @@ bash board/scripts/deploy-preview.sh <提交>
 
 `.suite-gate.json` 的 `release_flow.production_source` 是正式版來源開關，沒寫就是關閉；以整合分支上已提交的值為準，本專案在第一次推上 `main` 之後打開（[ADR 0019](adr/0019-dev-preview-main.md)）。關閉時照現在的方式從 `dev` 部署看板與安裝技能。打開後，`lat.py preauth` 的 `deploy-prod` 與 `install-host` 只接受遠端 `main` 最新版（曾成功發布過的較早版本算退版，要另外核准），看板、主機技能與主機檔案用 `scripts/release.py` 一起發布。
 
-只能在主工作區執行，當作 `preauth do --action deploy-prod --commit <提交> --` 後面的指令。開關打開時，`do` 把核准的提交交給指令，指令沒有回報建置或安裝的就是那個提交（`release.py`、`deploy.sh`、`install-skills.py` 會回報）就記成失敗；`install-host` 由 `install-skills.py` 從該提交的乾淨工作目錄安裝。退版不移除那一版之後才新增的技能。它從臨時的乾淨工作目錄建置與安裝，不切換主工作區的分支，也不動未提交的檔案：
+只能在主工作區執行，當作 `preauth do --action deploy-prod --commit <提交> --` 後面的指令。開關打開時，`do` 把核准的提交交給指令，指令沒有回報建置或安裝的就是那個提交（`release.py`、`deploy.sh`、`install-skills.py` 會回報）就記成失敗；`install-host` 由 `install-skills.py` 從該提交的乾淨工作目錄安裝。退版不移除那一版之後才新增的技能。主機上的技能和要發布的內容不同時，退版與重跑也會停下，要加同樣的 `--keep-skill`／`--replace-skill`；和上次發布一致的技能則直接被退回舊內容，不會詢問。它從臨時的乾淨工作目錄建置與安裝，不切換主工作區的分支，也不動未提交的檔案：
 
 ```bash
 uv run --no-project python scripts/release.py status                    # 三部分目前各是哪個版本、退版目標
@@ -1157,7 +1157,7 @@ uv run --no-project python scripts/release.py rollback --commit <提交>   # 三
 | `~/.codex/hooks.json` 的 `PermissionRequest`、`PostToolUse`、`Stop` hook | `board/hooks/board-ask.py` | 改路徑後在 `/hooks` 重新信任 |
 | `~/.claude/settings.json` 與 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine` | `board/scripts/usage-recorder.sh` | 改路徑 |
 | `~/.local/bin/lat-quota` | `board/scripts/lat-quota`（連同 `board/src` 與它的套件） | `ln -sfn` |
-| `~/.local/bin/lat-agent-restore`、`lat-agent-restore.service` | `scripts/lat-agent-restore` | 先移除舊連結，再執行發布目錄的 `scripts/install-agent-restore.py install --apply` |
+| `~/.local/bin/lat-agent-restore`、`lat-agent-restore.service` | `scripts/lat-agent-restore` | 先 `ln -sfn <發布目錄>/scripts/lat-agent-restore ~/.local/bin/lat-agent-restore`，再執行發布目錄的 `scripts/install-agent-restore.py install --apply` |
 | `suite-gate-background-LoopAgentTeams-*.service` | `skills/local/three-tier-testing/scripts/suite-gate.py` | 執行發布目錄的那一份 `suite-gate.py install-background --repo <主工作區>`。服務的 `PATH` 取自執行時的 shell，不要在啟用了主工作區 `.venv` 的 shell 裡跑 |
 | `lat-board.service` 啟動的提案接收程式 | `board/hooks/task-proposal-acceptor.py` | 加 `Environment='LAT_BOARD_PROPOSAL_ACCEPTOR_COMMAND=["uv","run","--no-project","python","<發布目錄>/board/hooks/task-proposal-acceptor.py"]'`（絕對路徑）後重啟 |
 
