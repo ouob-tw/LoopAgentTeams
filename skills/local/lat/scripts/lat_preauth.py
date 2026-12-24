@@ -1564,15 +1564,13 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         asked = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
         if user_objection(shared_lat_dir(controller or top) / 'decisions', top, action, branch, asked):
             standing = None  # The user was asked about this very work and has not said yes.
-    if standing:
-        result['basis'].append(standing_words(action, standing))
+    covered = set()  # the reasons the standing yes may let through, once the rest is known
 
     def permission(kind, reason, layer=None):
         """A reason about this action's own allow or branches; only here, as install-host's share the kinds."""
         if standing and covers(standing, kind, layer):
-            result['basis'].append(f'let through by {standing["source"]}: {reason}')
-        else:
-            ask(kind, reason)
+            covered.add(reason)
+        ask(kind, reason)
 
     if allow is None:
         permission('unset', f'no layer sets {label}.allow')
@@ -1726,7 +1724,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     if merged:
         found = integration_branch(ledger, layers)
         ask_each(controller_readiness(top, merged, ledger, controller, session, found and found[0]))
-        if branch and (standing or 'missing-record' in result['reason_kinds']):
+        if branch and 'missing-record' in result['reason_kinds']:
             # The user must see these before a yes, and no standing yes covers them (#1071).
             ask_each(failure_problems(top, merged, branch, session, controller))
         ask_each(rerun_only_merge_problems(top, merged, ledger))
@@ -1772,24 +1770,34 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask_each(problems)
             if not problems:
                 result['basis'].append(f'every registered full suite passed for {version[:12]}')
-    if standing and (shipped := merged or version):
-        without, why = brought_by(top, shipped, action, branch, deploy_target(effective))
-        if why:
-            ask('condition', f'cannot tell which commits this {action} ships ({why}), so no standing yes covers it')
-        else:
-            if not merged:  # A merge's are read above.
-                ask_each(failure_problems(top, shipped, branch, session, controller, without))
-            if not any(reason.startswith('held commits') for reason in result['reasons']):
-                ask_each(held_problems(top, set((git(top, 'rev-list', shipped, *without) or '').split()).__contains__))
     if standing:
-        covered = [covers(standing, kind) and kind in ('missing-record', 'no-ticket')
-                   for kind in result['reason_kinds']]
-        passed = [reason for reason, skip in zip(result['reasons'], covered) if skip]
+        covered |= {reason for reason, kind in zip(result['reasons'], result['reason_kinds'])
+                    if kind in ('missing-record', 'no-ticket') and covers(standing, kind)}
+    if covered and (shipped := merged or version):
+        # It lets nothing through, and the ordinary reasons stay, when what the action ships cannot be
+        # told or holds a recorded failure or a held commit; those are then listed for the user too.
+        def listed():
+            return ('recorded-failure' in result['reason_kinds']
+                    or any(reason.startswith('held commits') for reason in result['reasons']))
+        without, stop = brought_by(top, shipped, action, branch, deploy_target(effective))
+        if not stop and not listed():
+            new = set((git(top, 'rev-list', shipped, *without) or '').split())
+            stop = [*failure_problems(top, shipped, branch, session, controller, without),
+                    *held_problems(top, new.__contains__)]
+            ask_each(stop)
+        if stop or listed():
+            covered = set()
+    if covered:
+        passed = [reason for reason in result['reasons'] if reason in covered]
+        noted = [reason for reason, kind in zip(result['reasons'], result['reason_kinds'])
+                 if reason in covered and kind in ('missing-record', 'no-ticket')]
+        keep = [reason not in covered for reason in result['reasons']]
         for key in ('reasons', 'reason_kinds', 'reason_fixes'):
-            result[key] = [value for value, skip in zip(result[key], covered) if not skip]
-        if passed:
-            result['notes'] = [*result.get('notes', []), *passed]
-            result['basis'] += [f'let through by {standing["source"]}: {reason}' for reason in passed]
+            result[key] = [value for value, kept in zip(result[key], keep) if kept]
+        if noted:
+            result['notes'] = [*result.get('notes', []), *noted]
+        result['basis'] = [standing_words(action, standing), *result['basis'],
+                           *(f'let through by {standing["source"]}: {reason}' for reason in passed)]
     if fixes:
         result['fixes'] = fixes
     if action in DEPLOY_ACTIONS and version:

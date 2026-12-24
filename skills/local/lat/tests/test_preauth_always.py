@@ -626,8 +626,8 @@ class Shipping(ReleaseCases):
             with self.subTest(name):
                 self.hidden(change)
                 verdict = self.push_check('dev2', head)
-                # The agent's to fix first, so `ask` takes no card about it.
-                self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])), ('fix', {'recorded-failure'}))
+                self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])),
+                                 ('ask', {'recorded-failure', 'allow-false', 'unset'}))
         self.ready_merge(passed=None)
         self.write(self.repo / '.lat/preauth-holds.json', json.dumps(dict(holds=[dict(
             commit=head, decision='D1', by='orch', at='2026-12-24T00:00:00+00:00', released=None)])))
@@ -653,6 +653,39 @@ class Shipping(ReleaseCases):
             with self.subTest(name):
                 self.hidden(change)
                 self.assertIn('- always-never:', self.question('deploy-prod', self.head)[1])
+
+    def test_an_open_entry_never_makes_a_check_stricter_than_none(self):
+        self.no_release_flow()
+        self.ready_merge(passed=None)
+        base = git(self.repo, 'rev-parse', 'HEAD')
+        entry = 'always = [{%s, kinds = ["allow-false"], source = "D9", at = "2026-12-24T00:00:00+00:00", over = ["project"]}]\n'
+        self.commit('flawed (#2)')
+        self.head = self.commit('later (#1)')
+
+        def same(action, table, place, *args):
+            found = []
+            for extra in ('', entry % place):
+                self.write(self.project_file, f'[actions.{action}]\n{table}\n{extra}')
+                verdict = self.check(action, *args, '--commit', self.head)
+                found.append((verdict['verdict'], verdict['reasons'], verdict['reason_kinds'], verdict['basis']))
+            self.assertEqual(found[0], found[1])
+            return found[0][0]
+        push = ('push', 'allow = true\nbranches = ["dev2"]', 'branch = "dev2"', '--branch', 'dev2')
+        self.hidden(self.HIDDEN['乙'])
+        self.assertEqual(same(*push), 'allow')  # allowed anyway: no extra checks
+        self.ready_merge(passed=None)
+        newer = self.commit('newer (#1)')
+        git(self.repo, 'reset', '-q', '--hard', self.head)
+        history = self.repo / '.lat/deploy-history.jsonl'
+        for name, record in (('first', None), ('failed', dict(commit=base, result='failed')),
+                             ('rollback', dict(commit=newer, result='succeeded'))):
+            history.unlink(missing_ok=True)
+            if record:
+                self.write(history, json.dumps(dict(action='deploy-prod', target='one', **record)) + '\n')
+            for allow, expected in (('true', None), ('false', 'ask')):
+                with self.subTest(name, allow=allow):
+                    verdict = same('deploy-prod', f'allow = {allow}\ntarget = "one"', 'target = "one"')
+                    self.assertEqual(verdict, expected or verdict)
 
     def test_a_deploy_counts_and_is_covered_by_target(self):
         self.no_release_flow()

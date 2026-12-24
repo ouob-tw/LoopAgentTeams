@@ -311,7 +311,7 @@ def grant(path, found, workspace, top, session, number):
 
 
 def close(entries, places, at):
-    """`entries` with the open ones at these branches or targets closed, every one when `places` is None. The entry stays, so the count
-    of yeses starts again from its closing time."""
+    """`entries` with the open ones at these branches or targets closed, or all when `places` is None.
+    An entry stays, so the count of yeses starts again from its closing time."""
     return [dict(entry, closed_at=at) if 'closed_at' not in entry
             and (places is None or entry.get('branch', entry.get('target')) in places) else entry for entry in entries]
