@@ -151,9 +151,9 @@ FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, t
 TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
             'normal flow (`ledger leave-tiny`)')
 ACTION_KEYS = {'allow': bool, 'branches': list, 'target': str, 'rollback': str, 'runbook': str,
-               'source': str, 'hours': str, 'timezone': str}
+               'source': str, 'hours': str, 'timezone': str, 'worktree': str}
 # Only the project knows its environments, how to roll them back and where its deploy doc is.
-PROJECT_ONLY_KEYS = ('target', 'rollback', 'runbook')
+PROJECT_ONLY_KEYS = ('target', 'rollback', 'runbook', 'worktree')
 ADVISOR_KEYS = {'extended': bool, 'may_settle': list, 'must_ask': list, 'source': str}
 # [unattended] holds the mode a new controller starts in; lat.py unattended reads it.
 UNATTENDED_KEYS = {'mode': str, 'ticket_confirmation': bool, 'assume_defaults': bool,
@@ -270,7 +270,7 @@ def global_path():
     return Path(base) / 'lat' / 'preauth.toml'
 
 
-def validate(data, where):
+def validate(data, where, project=True):
     """Problems with one layer's settings; an empty list means every key is known."""
     problems = []
     for key in data.keys() - TOP_KEYS:
@@ -296,6 +296,9 @@ def validate(data, where):
                              f'only {", ".join(STANDING_KEYS)}'
                              for key in section.keys() - set(STANDING_KEYS) if key in ACTION_KEYS]
             problems += window_problems(section, f'{where} [actions.{name}]')
+            if isinstance(section, dict) and 'worktree' in section and (name != 'deploy-test' or not project):
+                problems.append(f'{where} [actions.{name}]: `worktree` is only for [actions.deploy-test] '
+                                'in the project layer')
     if 'advisor' in data:
         problems += section_problems(data['advisor'], ADVISOR_KEYS, f'{where} [advisor]')
     if 'unattended' in data:
@@ -396,7 +399,7 @@ def file_layer(name, path):
     except tomllib.TOMLDecodeError as error:
         layer.data = {}
         return layer, [f'{name} layer {path}: malformed TOML ({error})']
-    return layer, validate(layer.data, f'{name} layer {path}')
+    return layer, validate(layer.data, f'{name} layer {path}', name == 'project')
 
 
 def load_layers(workspace):
@@ -510,6 +513,49 @@ def main_checkout_problems(top, branch, redeploy=False):
                         f'check out the tip of `{branch}` in the main checkout, then check '
                         'again'))
     return reasons
+
+
+def worktree_path(top, named):
+    """The folder `actions.deploy-test.worktree` names; a relative one starts at the main checkout."""
+    path = Path(named).expanduser()
+    return (path if path.is_absolute() else shared_lat_dir(top).parent / path).resolve()
+
+
+def named_worktree(layers, top):
+    named = action_settings(layers, 'deploy-test').get('worktree')
+    return None if named is None else worktree_path(top, named[0])
+
+
+def worktree_problems(top, named, branch):
+    """(the worktree deploy-test deploys from, or None when `named` is not one of this project,
+    problems): it must be a worktree root of the same repository, clean and at the integration
+    branch's tip."""
+    path = worktree_path(top, named)
+    fix = ('set actions.deploy-test.worktree to the root of a worktree of this project '
+           '(`git worktree list`), then check again')
+    root = git(path, 'rev-parse', '--show-toplevel') if named.strip() and path.is_dir() else None
+    if root is None:
+        return None, [('condition', f'deploy-test worktree `{named}` is not a worktree', fix)]
+    if Path(root).resolve() != path:
+        return None, [('condition', f'deploy-test worktree `{path}` is a folder inside a worktree', fix)]
+    ours, theirs = ((where / (git(where, 'rev-parse', '--git-common-dir') or '')).resolve()
+                    for where in (top, path))
+    if ours != theirs:
+        return None, [('condition', f'deploy-test worktree `{path}` belongs to another repository', fix)]
+    problems = []
+    if not branch:
+        problems.append(('condition', 'integration branch unknown (the round ledger names none and '
+                                      'no layer sets integration_branch)'))
+    elif (tip := git(path, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}')) is None:
+        problems.append(('condition', f'integration branch `{branch}` does not exist'))
+    elif (head := git(path, 'rev-parse', 'HEAD')) != tip:
+        problems.append(('condition', f'deploy-test worktree `{path}` is at {str(head)[:12]}, not at the '
+                                      f'tip of `{branch}` ({tip[:12]})',
+                         f'run `git -C {shlex.quote(str(path))} checkout --detach {branch}`, then check again'))
+    if git(path, 'status', '--porcelain', '--untracked-files=all') != '':
+        problems.append(('condition', f'deploy-test worktree `{path}` has uncommitted changes',
+                         f'commit or remove them in {path}, then check again'))
+    return path, problems
 
 
 def release_source(top):
@@ -1426,15 +1472,24 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
     elif action in MAIN_CHECKOUT_ACTIONS:
         found = integration_branch(ledger, layers)
-        redeploy = action == 'deploy-prod' and deployed_to_production(
-            top, git(top, 'rev-parse', 'HEAD'), deploy_target(effective))
-        ask_each(main_checkout_problems(top, found and found[0], redeploy))
+        named = action == 'deploy-test' and effective.get('worktree')
+        if named:
+            # Every later check reads the tree that deploys; records stay in the main checkout.
+            folder, problems = worktree_problems(top, named[0], found and found[0])
+            ask_each(problems)
+            top = folder or top
+            if folder:
+                result['basis'].append(describe('worktree', *named, label))
+        else:
+            redeploy = action == 'deploy-prod' and deployed_to_production(
+                top, git(top, 'rev-parse', 'HEAD'), deploy_target(effective))
+            ask_each(main_checkout_problems(top, found and found[0], redeploy))
         if found:
             result['basis'].append(f'integration branch `{found[0]}` from {found[1]}')
-        version = resolve_version(top, 'HEAD')
-        if commit and resolve_version(top, commit) != version:
+        version = None if named and not folder else resolve_version(top, 'HEAD')
+        if version and commit and resolve_version(top, commit) != version:
             ask('condition', f'commit `{commit}` is not HEAD',
-                fix='check out that commit in the main checkout, or give HEAD')
+                fix=f'check out that commit in {top if named else "the main checkout"}, or give HEAD')
         if action == 'deploy-prod' and version:
             ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
     if action == 'deploy-test':
@@ -2946,8 +3001,13 @@ def cmd_do(args):
     record, number = current_round(top, sid)
     if repo or args.question:
         round_ledger(top, sid)  # Also guard manual and cross-project execution.
+    # deploy-test may run in a named worktree; HEAD then means that worktree's.
+    worktree = None
+    if action == 'deploy-test':
+        worktree = named_worktree(load_layers(args.workspace or Path.cwd())[0], repo_top(args.workspace))
     if action != 'merge':
-        args.commit = resolve_version(repo_top(args.workspace), args.commit)
+        args.commit = resolve_version(worktree if worktree and worktree.is_dir() else repo_top(args.workspace),
+                                      args.commit)
         if not args.commit:
             raise Refused('unknown commit in the action repository')
 
@@ -3042,6 +3102,8 @@ def cmd_do(args):
     if action in DEPLOY_ACTIONS:
         approval = (dict(approval=entry['kind'], question=args.question) if args.question
                     else dict(approval='preauth'))
+        if worktree:
+            approval['worktree'] = str(worktree)
         deploy = deploy_entry(args, **approval)
     notices = action in MAIN_CHECKOUT_ACTIONS and not args.question
     if notices:
@@ -3067,9 +3129,19 @@ def cmd_do(args):
             bound = dict(LAT_RELEASE_COMMIT=args.commit, LAT_RELEASE_PROOF=str(proof))
             if action == 'deploy-prod':
                 bound['LAT_DEPLOY_COMMIT'] = args.commit
+        if worktree:
+            # No answer waives this: the command runs only in the tree that was checked, unchanged.
+            layers = load_layers(args.workspace or Path.cwd())[0]
+            found = integration_branch(round_ledger(top, sid), layers)
+            named = action_settings(layers, 'deploy-test').get('worktree')
+            folder, problems = worktree_problems(top, named[0], found and found[0]) if named else (None, [])
+            if folder != worktree or git(worktree, 'rev-parse', 'HEAD') != args.commit:
+                problems.append(('condition', f'deploy-test no longer deploys {args.commit[:12]} from {worktree}'))
+            if problems:
+                raise Refused('; '.join(problem[1] for problem in problems) + '; the command was not run')
         status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit,
                                           words=command),
-                            cwd=args.workspace if action == 'merge' else None, extra=bound)
+                            cwd=args.workspace if action == 'merge' else worktree, extra=bound)
         if bound and status == 0:
             reported = proof.read_text().split() if proof.exists() else []
             if not reported or set(reported) != {args.commit}:

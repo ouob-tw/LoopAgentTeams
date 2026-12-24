@@ -921,7 +921,9 @@ class TimeWindowTests(PreauthCase):
                                 verdict['reasons'])
 
 
-class AutomaticDeploy(WriteCase):
+class DeployCase(WriteCase):
+    """A project whose full suite passed, with a `do` that runs from the copied scripts."""
+
     def setUp(self):
         super().setUp()
         self.scripts = self.root / 'skills/lat/scripts'
@@ -940,6 +942,8 @@ class AutomaticDeploy(WriteCase):
                    'allow=true\ntarget="stage"\n')
         self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
 
+
+class AutomaticDeploy(DeployCase):
     def test_manual_partial_deploy_across_projects(self):
         target = self.root / 'other'
         git(self.root, 'clone', '-q', str(self.repo), str(target))
@@ -1107,6 +1111,82 @@ else:
         self.assertEqual(history['result'], 'failed')
         self.assertEqual(self.records()[0]['result'], 'failed')
         self.assertIn('通知失敗', self.run_tool('report').stdout)
+
+
+class WorktreeDeploy(DeployCase):
+    """deploy-test from a named worktree while the main checkout stays on the production commit (#1056)."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repo, 'add', '.suite-gate.json')  # the deployed commit carries its registry
+        git(self.repo, 'commit', '-q', '-m', 'ahead')
+        self.tip = git(self.repo, 'rev-parse', 'dev')
+        git(self.repo, 'checkout', '-q', '--detach', 'dev^')
+        self.site = self.repo / '.worktrees/review-site'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(self.site), 'dev')
+        self.write(self.repo / '.git/info/exclude', '.worktrees\n.lat\n')
+        self.name('.worktrees/review-site')
+
+    def name(self, path, action='deploy-test'):
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-test]\nallow=true\n'
+                   f'target="stage"\n' + (f'[actions.{action}]\n' if action != 'deploy-test' else '')
+                   + f'worktree={json.dumps(path)}\n')
+
+    def deploy(self, *extra):
+        return self.run_tool('do', '--action', 'deploy-test', '--commit', 'HEAD', '--partial', *extra,
+                             '--', sys.executable, '-c',
+                             f'import os; open({str(self.root / "ran")!r},"w").write(os.getcwd())')
+
+    def test_the_named_worktree_is_checked_and_deployed_from(self):
+        (self.repo / 'a.txt').write_text('production edit\n')  # the main folder does not matter
+        for where in (self.repo, self.site):
+            verdict = self.check('deploy-test', cwd=where)
+            self.assertEqual(verdict['verdict'], 'allow', verdict['reasons'])
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'ran').read_text(), str(self.site))
+        history = json.loads((self.repo / '.lat/deploy-history.jsonl').read_text())
+        self.assertEqual((history['commit'], history['worktree']), (self.tip, str(self.site)))
+
+    def refused(self, words):
+        verdict = self.check('deploy-test')
+        self.assertNotEqual(verdict['verdict'], 'allow')
+        self.assertIn(words, ' '.join(verdict['reasons']))
+        self.assertNotEqual(self.deploy().returncode, 0)
+        self.assertFalse((self.root / 'ran').exists())
+
+    def test_a_worktree_that_is_behind_dirty_missing_or_not_this_projects_is_refused(self):
+        other = self.root / 'clone'
+        git(self.root, 'clone', '-q', str(self.repo), str(other))
+        (self.site / 'sub').mkdir()
+        for path, words in (('nowhere', 'is not a worktree'), ('', 'is not a worktree'),
+                            (str(other), 'another repository'), (str(self.site / 'sub'), 'inside a worktree')):
+            with self.subTest(path=path):
+                self.name(path)
+                self.refused(words)
+        self.name(str(self.site))
+        (self.site / 'new.txt').write_text('x')
+        self.refused('uncommitted changes')
+        (self.site / 'new.txt').unlink()
+        git(self.site, 'checkout', '-q', 'dev^')
+        self.refused('not at the tip of `dev`')
+
+    def test_the_setting_belongs_to_the_project_layers_deploy_test_only(self):
+        for action in ('deploy-prod', 'install-host', 'deploy-preview', 'push'):
+            with self.subTest(action=action):
+                self.name('.worktrees/review-site', action)
+                self.assertIn('`worktree` is only for', ' '.join(self.check('deploy-test')['reasons']))
+        self.write(self.project_file, 'integration_branch="dev"\n')
+        self.write(self.global_file, f'[actions.deploy-test]\nworktree="{self.site}"\n')
+        self.assertIn('`worktree` is only for', ' '.join(self.check('deploy-test')['reasons']))
+
+    def test_a_worktree_that_changes_after_the_check_runs_nothing(self):
+        self.write(self.bin / 'hcom', f'#!{sys.executable}\n'
+                   'import json,sys,pathlib\n'
+                   f'pathlib.Path({str(self.site / "late.txt")!r}).write_text("x")\n'
+                   'print(json.dumps([{"name":"orch"}]))\n')
+        self.assertNotEqual(self.deploy().returncode, 0)
+        self.assertFalse((self.root / 'ran').exists())
 
 
 class ReportTests(WriteCase):
