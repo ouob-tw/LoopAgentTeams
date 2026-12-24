@@ -1238,6 +1238,120 @@ class WorktreeDeploy(DeployCase):
         self.assertFalse((self.root / 'ran').exists())
 
 
+class YesWithRemark(PreauthCase):
+    """An answer that opens with the yes option and adds a remark (#1060)."""
+
+    SHA = 'd490f237175970c342514dfd0e9012a4c4c1070a'
+    KEPT = ('A', 'A 不要再問', '其他：A 不要再問', 'a，之後記得回報', 'A（順便清掉舊資料夾）', 'A. 好', 'A 順便開票',
+            'A. 可以合併，合併完回報', 'A 不用再問我', 'A 別再重複問', 'A 合併到 dev', 'A d490f23 沒錯', 'A 記得\n  寫交付紀錄')
+    ASKED = ('A 但先不要合併', 'A 明天再做', 'A 等我回來', 'A 如果測試過了', 'A 除非有衝突', 'A 大概可以吧', 'A？',
+             'A 或 B', 'A/B', 'A B', 'A 還是 B 好', 'A，另外也做 B', 'A 不要', 'A 不行', 'A 算了', 'A 取消',
+             'A 不要再問，但先等一下', 'A abcdef1234', 'A 合併到 main', 'A 順便推送', 'A 順便部署上線', 'A 晚上十點',
+             'A 3 點再做', 'A 只合併前半', 'A 先不要合併', 'A 順便處理 #12', 'A 之後再說', 'B', 'B 之後再說', '不要',
+             '好 A', '我覺得 A 比較好', 'AB', 'A1', 'Apple', 'A 改成部署正式版', 'A 看看再說', 'A 可是我不同意')
+
+    def record(self, answer, label='可以合併'):
+        path = self.root / 'D1.md'
+        path.write_text(f'# D1 q\n\n- status: answered\n- options: A {label} / B 先不要合併\n'
+                        f'- action: merge dev {self.SHA}\n\n## 答覆（r1，面板，2026-10-25T00:00:00+00:00）\n\n'
+                        f'- 答覆：{answer}\n')
+        return path
+
+    def read(self, answer):
+        offer = dict(letter='A', label='可以合併', version='r1', revision='r1', reasons=set())
+        sys.path.insert(0, str(SCRIPTS))
+        import lat_preauth
+        try:
+            return lat_preauth.require_yes(self.record(answer), offer)
+        except lat_preauth.Refused:
+            return None
+
+    def test_a_harmless_remark_is_a_yes_with_a_note(self):
+        for answer in self.KEPT:
+            with self.subTest(answer=answer):
+                self.assertIsNotNone(self.read(answer))
+        self.assertEqual(self.read('A'), '')
+        self.assertEqual(self.read('A. 可以合併'), '')
+        self.assertEqual(self.read('其他：A 不要再問'), '不要再問')
+
+    def test_any_other_remark_goes_back_to_the_user(self):
+        for answer in self.ASKED:
+            for spelled in (answer, f'其他：{answer}'):
+                with self.subTest(answer=spelled):
+                    self.assertIsNone(self.read(spelled))
+
+    def test_a_table_of_risky_remarks_never_passes(self):
+        words = ('不要', '不行', '先停', '取消', '明天', '如果過了', '可能', '嗎', '只要部分', 'main', 'B', '另一個', '晚點')
+        for word in words:
+            for mark in (' ', '，', '。', '（{}）', '\n  ', ' 不要再問，'):
+                answer = 'A' + (mark.format(word) if '{}' in mark else mark + word)
+                with self.subTest(answer=answer):
+                    self.assertIsNone(self.read(answer))
+
+
+class ControllerEvidence(WriteCase):
+    """The controller's own review and QA count for a merge in another project (#1060)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        git(self.repo, 'checkout', '-q', '-b', 'feat')
+        self.head = self.commit('change (acme/app#1)')
+        git(self.repo, 'checkout', '-q', 'dev')
+        self.controller = self.root / 'controller'
+        self.controller.mkdir()
+        git(self.controller, 'init', '-q', '-b', 'dev')
+
+    def evidence(self, ticket='acme/app#1', commit=None, qa=True, review=True, status='active', **qa_fields):
+        commit = commit or self.head
+        path = self.controller / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        self.write(self.sessions / f'claude-{SESSION}.json', json.dumps(dict(
+            version=2, agent='orch', client='claude', session_id=SESSION, round=1,
+            workspace=str(self.controller), status=status, ledger=str(path))))
+        impl = dict(id=1, agent='dev', stage='impl', ticket=ticket, status='done', evidence={'commit': [commit]},
+                    worktree=None, branch=None)
+        items = [impl] + ([dict(impl, id=2, agent='tester', stage='qa', **qa_fields)] if qa else [])
+        doc = dict(workspace=str(self.controller), items=items, problems=[],
+                   reviews=[dict(row=1, reviewer='peer', final=True, commit=commit, findings=[])] if review else [])
+        subprocess.run([sys.executable, '-c',
+                        'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
+                        'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '
+                        'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
+                        str(SCRIPTS), str(path)],
+                       input=json.dumps(doc), text=True, check=True)
+        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
+            kind='affected-summary', purpose='pre-merge', commit=self.head, passed=True)) + '\n')
+
+    def reasons(self, named=True):
+        flags = ['--controller-workspace', str(self.controller)] if named else []
+        return ' '.join(self.check('merge', '--branch', 'dev', '--commit', self.head, *flags)['reasons'])
+
+    def test_only_matching_rows_of_the_named_controller_count(self):
+        self.evidence()
+        self.assertEqual(self.reasons(), '')
+        self.assertIn('Finish an impl row', self.reasons(named=False))
+        for name, kwargs, words in (
+                ('other repository', dict(ticket='acme/other#1'), 'Finish an impl row'),
+                ('bare number', dict(ticket='#1'), 'Finish an impl row'),
+                ('other commit', dict(commit='0' * 40), 'Finish an impl row'),
+                ('ended session', dict(status='ended'), 'Finish an impl row'),
+                ('no review', dict(review=False), 'independent final review'),
+                ('no QA', dict(qa=False), 'Finish QA'),
+                ('failed QA', dict(qa_counts=dict(passed=1, fail=1)), 'Finish QA')):
+            with self.subTest(name):
+                self.evidence(**kwargs)
+                self.assertIn(words, self.reasons())
+
+    def test_a_ledger_that_cannot_be_read_is_no_evidence(self):
+        self.evidence()
+        for path in (self.controller / '.lat/v2/ledgers').iterdir():
+            if path.is_file():
+                path.write_text('{broken\n')
+        result = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', self.head,
+                               '--controller-workspace', str(self.controller), '--json')
+        self.assertIn('Finish an impl row', ' '.join(json.loads(result.stdout)['reasons']))
+
+
 class ReportTests(WriteCase):
     def test_failed_after_notice_preserves_before_id_without_printing_none(self):
         entry = dict(kind='auto', action='deploy-test', target='staging', commit='abc1234',

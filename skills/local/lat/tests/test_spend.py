@@ -559,9 +559,9 @@ class Spending(unittest.TestCase):
 
     def test_a_reworded_yes_after_reopening_keeps_the_booking(self):
         self.limits()
-        self.choose('## 要買哪一個？\n\n- A. 直接買，不用等\n- B. 不買', 'A=5', 'B=0', vote='A')
+        self.choose('## 要買哪一個？\n\n- A. 現在買大包，不用等\n- B. 不買', 'A=5', 'B=0', vote='A')
         self.cli('ask', '--reopen', 'D1')
-        self.answer('D1', 'A 直接買，不用等了吧')
+        self.answer('D1', 'A 直接買，不用等')
         with self.assertRaisesRegex(ValueError, 'approved'):
             self.command('release-spend', '--source', 'D1', '--reason', 'x')
         self.assertEqual(self.used(), 5)

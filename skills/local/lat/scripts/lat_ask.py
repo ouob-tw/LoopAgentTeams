@@ -1201,10 +1201,11 @@ def submit(args):
         if args.controller_workspace and (lat_preauth.shared_lat_dir(Path(args.controller_workspace)).resolve()
                                           != lat_preauth.shared_lat_dir(workspace).resolve()):
             raise ValueError(f'--controller-workspace is not the workspace of this session ({workspace})')
-        action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid)
+        action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid,
+                                                                 args.controller_workspace)
         card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
         advisable = not lat_preauth.advisor_blocker(action_line, other or workspace, sid,
-                                                    shared(workspace) / 'decisions')
+                                                    shared(workspace) / 'decisions', args.controller_workspace)
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
