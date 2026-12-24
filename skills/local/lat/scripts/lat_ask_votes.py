@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+import importlib.util
 import json
 import os
 import re
@@ -42,6 +43,17 @@ def plan(tool, unattended):
     if not model.startswith('gpt-' if tool == 'codex' else 'claude-'):
         raise ValueError('Unexpected advisor family')
     return model, effort
+
+
+def codex_advisor_on():
+    """The board's 參謀 switch (ouob-tw/LoopAgentTeams-work#1073). On for an hcom-spawn without it."""
+    script = Path(__file__).resolve().parents[2] / 'hcom-spawn/scripts/codex_use.py'
+    if not script.is_file():
+        return True
+    spec = importlib.util.spec_from_file_location('codex_use', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.codex_use()['advisor']
 
 
 def unique_fields(pairs):
@@ -122,6 +134,8 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
 
 
 def collect_vote(tool, model_for, prompt, options, rules, direct, lifeline):
+    if tool == 'codex' and not codex_advisor_on():
+        return [('off', None, '參謀的 Codex 開關已關閉', 'disabled')]
     attempts = []
     for _ in range(2):
         try:

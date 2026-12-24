@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from codex_use import codex_use
 from launch import launch, resume as resume_placed
 from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route
 
@@ -61,6 +62,17 @@ def quota_way_out(args, brief, left):
     return f'Claude has {left:g}% left: run `{shlex.join(command)}`. '
 
 
+def check_recorded(args, brief, model):
+    """A LAT row records its model at dispatch; a switch changed since must not launch another client
+    under that record."""
+    if args.vendor or args.model or args.skill_model or not re.fullmatch(r'row-\d+-.*\.brief\.md', brief.name):
+        return
+    recorded = re.search(r'^- model: (\S+)$', brief.read_text(), re.M)
+    if recorded and client(recorded[1]) != client(model):
+        raise ValueError(f'This row records {recorded[1]}, but the Codex switch now gives {model}. Cancel the '
+                         'row and run the same lat.py dispatch command again')
+
+
 def model_note(model):
     """The note for this model, with a leading space, or nothing: a launch never fails over it."""
     try:
@@ -68,6 +80,24 @@ def model_note(model):
         return ' ' + notes[model.split('[')[0]]
     except (OSError, ValueError, KeyError, TypeError):
         return ''
+
+
+def switched_route(a):
+    """The route under the board's two Codex switches (ouob-tw/LoopAgentTeams-work#1073). With worker
+    agents off, a task that did not name Codex takes its Claude route; anything that still asks for
+    Codex is refused."""
+    advisor = a.task.startswith('advisor-') or a.task == 'analyst'
+    on = codex_use()['advisor' if advisor else 'worker']
+    vendor = a.vendor
+    if not (on or advisor or vendor or a.model or a.skill_model):
+        vendor = 'claude'
+    steps = route(a.task, vendor=vendor, model=a.model, skill_model=a.skill_model, effort=a.effort,
+                  cap=a.cap, qa=a.qa, unavailable=a.unavailable)
+    if not on and any(client(model, vendor) == 'codex' for model, _ in steps):
+        raise ValueError(f'Codex is turned off for {"advisors" if advisor else "worker agents"} (board 額度 tab, '
+                         f'Codex 帳號設定, {"參謀" if advisor else "工作 Agent"}). To use Claude, run the same command '
+                         'with --vendor claude and without --model, --skill-model, --effort or --unavailable')
+    return steps
 
 
 def resume(target, name):
@@ -128,8 +158,7 @@ def main():
         if a.action == 'resume':
             return resume(a.target, a.name)
         check_reason(a.task, a.complex_reason)
-        steps = route(a.task, vendor=a.vendor, model=a.model, skill_model=a.skill_model,
-                      effort=a.effort, cap=a.cap, qa=a.qa, unavailable=a.unavailable)
+        steps = switched_route(a)
         if a.action == 'plan':
             print(json.dumps(steps))
             return 0
@@ -142,6 +171,7 @@ def main():
             sys.path.insert(0, str(lat))
             from lat_dispatch import before_spawn
             before_spawn(a.name)
+        check_recorded(a, brief, steps[0][0])
         Path(str(brief) + '.route.json').write_text(json.dumps(steps) + '\n')
         model, level = steps[0]
         tool = client(model, a.vendor)
