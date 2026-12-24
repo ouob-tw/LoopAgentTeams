@@ -104,7 +104,7 @@
 		else onaway?.();
 	}
 
-	/** Open it and put the focus on it: where a phone's banner leads. */
+	/** Open it and put the focus on it: where a phone's banner and a notification's click lead. */
 	export const reveal = () => show(true);
 
 	/** The waiting request a notification opened the board at, by `key`: marked until another is. */
@@ -154,18 +154,13 @@
 	let permission = $state<NotificationPermission>(notifications ? Notification.permission : 'denied');
 
 	/** The board's service worker once active (static/pd-sw.js), or null where it cannot be had:
-	 *  notifications go through it, the one way Android Chrome allows. A click on one comes back as
-	 *  a `pd-open` message. */
+	 *  notifications go through it, the one way Android Chrome allows. A click on one comes back to
+	 *  the page, which opens this window. */
 	let worker: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null);
 	onMount(() => {
 		const container = notifications ? navigator.serviceWorker : undefined;
 		if (!container) return;
-		const opened = (event: MessageEvent) => {
-			if (event.data?.type === 'pd-open') void show(true);
-		};
 		try {
-			container.addEventListener('message', opened);
-			container.startMessages();
 			worker = container
 				.register('/pd-sw.js')
 				.then(() => container.ready)
@@ -173,7 +168,6 @@
 		} catch {
 			// No service worker here: no notifications, the panel works as before.
 		}
-		return () => container.removeEventListener('message', opened);
 	});
 
 	/** In front of the user: the tab shown and its window focused. The panel opens by itself then,

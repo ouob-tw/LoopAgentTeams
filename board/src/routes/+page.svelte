@@ -34,6 +34,7 @@
 	import { remember, remembered, type Column } from '#lib/board/prefs.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { FOCUS_GONE, FOCUS_WAIT_MS, focusIn, focusOf, pdFocusId, type PushFocus } from '#lib/board/push-focus.ts';
+	import { onWorkerMessages } from '#lib/board/worker-messages.ts';
 	import { RELINKING_TEXT } from '#lib/board/agent-actions.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { everyController, type InboxItem, type KnownAgent } from '#lib/board/types.ts';
@@ -296,10 +297,13 @@
 		want(launchFocus);
 	});
 	onMount(pageUnderCovers);
+	/** Done once the first screen is in the history. */
+	let entered = () => {};
+	const firstShown = new Promise<void>((resolve) => (entered = resolve));
 	afterNavigate(({ type }) => {
-		if (type !== 'enter') return;
+		if (type !== 'enter') return entered();
 		navigation.enter();
-		void navigation.settled().then(uncover);
+		void navigation.settled().then(uncover).then(entered);
 	});
 	onMount(() => {
 		const popped = (event: PopStateEvent) => navigation.popped(event.state);
@@ -817,22 +821,30 @@
 	const alertId = $derived(view?.kind === 'alert' ? view.id : null);
 	const alertShown = $derived(alertId === null ? undefined : board.alerts.alerts.find((alert) => alert.id === alertId));
 	const openAlert = (alert: AutomationAlert) => navigation.go({ kind: 'alert', id: alert.id }, true);
-	// A push clicked while a board tab is open: that tab shows the card, or the item it is about
-	// (static/pd-sw.js).
+	// A notification clicked while a board tab is open (static/pd-sw.js): that tab shows the item it is
+	// about, the red card, or the pd or 任務提案 window. Heard once the page's first screen is shown:
+	// a click from before then waits, so its card goes on top of the list `enter` puts first, and its
+	// window opens after the page's own start has folded one (pd's with only a notice).
 	onMount(() => {
-		const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
-		if (!container) return;
-		const opened = (event: MessageEvent) => {
-			const focus = event.data?.type === 'focus-item' ? focusOf(event.data.focus) : null;
-			if (focus) return want(focus);
-			if (event.data?.type !== 'alert-open' || typeof event.data.alert !== 'string') return;
-			navigation.setMiddle('inbox');
-			navigation.go({ kind: 'alert', id: event.data.alert }, true);
-			void board.reloadAlerts();
+		let stop: (() => void) | undefined;
+		let left = false;
+		void firstShown.then(() => {
+			if (left) return;
+			stop = onWorkerMessages(['focus-item', 'alert-open', 'proposals-open', 'pd-open'], (message) => {
+				if (message.type === 'proposals-open') return void taskProposals?.reveal();
+				if (message.type === 'pd-open') return void pdPending?.reveal();
+				const focus = message.type === 'focus-item' ? focusOf(message.focus) : null;
+				if (focus) return want(focus);
+				if (message.type !== 'alert-open' || typeof message.alert !== 'string') return;
+				navigation.setMiddle('inbox');
+				navigation.go({ kind: 'alert', id: message.alert }, true);
+				void board.reloadAlerts();
+			});
+		});
+		return () => {
+			left = true;
+			stop?.();
 		};
-		container.addEventListener('message', opened);
-		container.startMessages();
-		return () => container.removeEventListener('message', opened);
 	});
 
 	const pending = $derived(inboxState.pending);

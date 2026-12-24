@@ -102,8 +102,18 @@
 		else if (badge?.checkVisibility()) badge.focus();
 		else onaway?.();
 	}
-	/** Open it and put the focus on it: where a phone's strip leads. */
-	export const reveal = () => show(true);
+	/** Open it and put the focus on it: where a phone's strip and a notification's click lead. */
+	export function reveal() {
+		early = !proposals;
+		void show(true);
+	}
+	/** Asked for before the board's first list came: there is no window yet to put the focus on. */
+	let early = false;
+	$effect(() => {
+		if (!proposals || !early) return;
+		early = false;
+		void show(true);
+	});
 
 	/** The waiting proposal a notification opened the board at: marked until another is. */
 	let focused = $state<string | null>(null);
@@ -127,17 +137,6 @@
 		const before = known;
 		known = new Set(proposals.proposals.map((proposal) => proposal.id));
 		if (before && proposals.proposals.some((proposal) => !before.has(proposal.id))) open = true;
-	});
-
-	// The board's push for a proposal, clicked while this tab is open (static/pd-sw.js).
-	onMount(() => {
-		const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
-		if (!container) return;
-		const opened = (event: MessageEvent) => {
-			if (event.data?.type === 'proposals-open') void show(true);
-		};
-		container.addEventListener('message', opened);
-		return () => container.removeEventListener('message', opened);
 	});
 
 	/** Floats, moves and resizes on a wide screen; a phone's sheet is the page's to place. */
