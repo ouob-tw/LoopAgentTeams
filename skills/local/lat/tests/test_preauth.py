@@ -1374,7 +1374,8 @@ class ControllerEvidence(WriteCase):
                         str(SCRIPTS), str(path)],
                        input=json.dumps(doc), text=True, check=True)
         self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
-            kind='affected-summary', purpose='pre-merge', commit=self.head, passed=True)) + '\n')
+            kind='affected-summary', purpose='pre-merge', commit=self.head,
+            tree=git(self.repo, 'rev-parse', f'{self.head}^{{tree}}'), passed=True)) + '\n')
 
     def reasons(self, named=True):
         flags = ['--controller-workspace', str(self.controller)] if named else []
