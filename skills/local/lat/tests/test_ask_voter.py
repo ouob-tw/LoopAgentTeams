@@ -244,6 +244,17 @@ class CodexStandIn(unittest.TestCase):
         self.assertIn('- 0 codex codex-model failed must_ask=invalid — TimeoutExpired', history)
         self.assertIn('- 0 補位 claude-unattended A must_ask=none — Codex 逾時：fits', history)
 
+    def test_a_timed_out_retry_does_not_erase_a_declared_item(self):
+        replies = iter([(None, 'ValueError', 'invalid-declared'), (None, 'TimeoutExpired', 'invalid')])
+
+        def ballot(tool, *_):
+            return next(replies) if tool == 'codex' else ('A', 'fits', 'none')
+
+        with patch.object(votes, 'vote', ballot), patch.object(votes, 'plan', lambda *_: ('test-model', 'medium')):
+            choice, _, history = votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B'], False, [])
+        self.assertEqual(choice, 'human')
+        self.assertNotIn('補位', history)
+
     def test_a_later_round_does_not_wait_for_codex_again(self):
         self.codex = 'TimeoutExpired'
         replies = iter(['B', 'A'])

@@ -178,7 +178,8 @@ def codex_seat(missing, model_for, stand_in_for, *ballot):
     if not missing:
         attempts = collect_vote('codex', 'codex', model_for, *ballot)
         _, _, choice, reason, _ = attempts[-1]
-        if choice or reason != 'TimeoutExpired':
+        # A ballot that named a held item goes to the user: no stand-in may vote it away.
+        if choice or reason != 'TimeoutExpired' or any(attempt[4] == 'invalid-declared' for attempt in attempts):
             return attempts
         missing.append('Codex 逾時')
     return attempts + [(who, model, choice, f'{missing[0]}：{reason}', flag)
