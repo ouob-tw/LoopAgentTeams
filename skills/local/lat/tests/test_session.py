@@ -748,7 +748,7 @@ cat body
     def test_help_and_spec_from_ask_through_stop(self):
         self.cli('activate')
         def ask(*args, card='## 請確認'):
-            command = [sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args]
+            command = [sys.executable, CLI, 'ask', '--subject', 'spend', '--confirm-option', 'A', '--category', *args]
             if args and args[0] == 'help':
                 command.append('--action-only')
             return subprocess.run(command,
@@ -789,7 +789,7 @@ cat body
                 self.assertEqual(held['decision'], 'block')
                 command = re.search(r'L ask \((--category \w+ --tried) TEXT.*?\)', held['reason'])
                 self.assertIsNotNone(command, held['reason'])
-                argv = [sys.executable, CLI, 'ask', '--subject', 'spend', *command[1].split(), '已檢查']
+                argv = [sys.executable, CLI, 'ask', '--subject', 'spend', '--confirm-option', 'A', *command[1].split(), '已檢查']
                 if mode:
                     self.assertIn(mode, command[0])
                     argv.append(mode)

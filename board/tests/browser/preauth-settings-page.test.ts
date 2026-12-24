@@ -75,7 +75,7 @@ test.skipIf(!CHROME)('each change saves at once, one after another; only the off
 	const tab = await browse();
 	await loaded(tab);
 	expect(await tab.eval(`[...${SECTION}.querySelectorAll('h4')].map((h) => h.innerText)`)).toEqual([
-		'合併', '推送', '部署測試版', '部署預覽版', '部署正式版', '更新主機技能', '外觀修改', '參謀可自行定案', '參謀仍要問'
+		'花費上限（US$）', '合併', '推送', '部署測試版', '部署預覽版', '部署正式版', '更新主機技能', '外觀修改', '參謀可自行定案', '參謀仍要問'
 	]);
 	expect(await tab.eval<string>(`${SECTION}.innerText`)).not.toMatch(/target|測試環境|改驗收|開新票|花錢|刪資料|沿用全域/);
 	expect(await tab.eval(`!!${button(SECTION, '儲存')}`)).toBe(false);

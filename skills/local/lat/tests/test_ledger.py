@@ -866,7 +866,7 @@ exit 2
     def test_withdrawn_block_moves_to_its_replacement(self):
         row, old = self.escalate_as_executor()
         card = '## 第 1 列要再修一輪嗎？\n\n- A. 再修\n- B. 停下'
-        ask = ('ask', '--subject', 'spend', '--category', 'other', '--row', row)
+        ask = ('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A', '--row', row)
         self.assertIn('--replaces', self.cli(*ask, fail=True, data=card))
         self.cli(*ask, '--replaces', old, fail=True, data=card)  # still pending, not withdrawn
         decision = self.root / '.lat/decisions' / f'{old}.md'

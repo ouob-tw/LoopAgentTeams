@@ -167,7 +167,7 @@
 							shown={shown === card.id}
 							ontoggle={() => toggle(card)}
 							{wake}
-							settled={isNew ? null : settledLabel(card)}
+							settled={isNew && card.state === 'open' ? null : settledLabel(card)}
 							unsaved={isNew && !!delegatedUi.unsaved[seenKey(controller.id, card.id)]}
 						/>
 					{/each}

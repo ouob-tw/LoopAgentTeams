@@ -9,6 +9,7 @@ from lat_preauth import (ACTIONS, BRANCH_ACTIONS, Refused, action_settings, advi
                          board_writes_path, edit_section, file_layer, global_path, load_layers,
                          locked, project_folder, restore, section, shared_lat_dir, toml_value,
                          validate, write_text_atomic)
+import lat_spend
 
 from lat_unattended_start import INITIAL
 
@@ -51,10 +52,22 @@ def undo_lines(data, edits):
     return lines
 
 
+def spend_values(layer, is_global):
+    """One layer's limits in effect, in dollars; unset ones are left out."""
+    try:
+        confirmed = lat_spend.approvals()
+        found = {key: lat_spend.layer_cents(layer, key, confirmed, is_global=is_global)
+                 for key in lat_spend.KEYS}
+    except ValueError:
+        return {}
+    return {key: value / 100 for key, value in found.items() if value is not None}
+
+
 def board_view(layer):
     """One layer as the board edits it; no settings when its file has errors."""
     usable = layer.present and not layer.problems
-    return dict(path=layer.location, exists=layer.present, sha256=digest(layer),
+    return dict(spend=spend_values(layer, layer.name == 'global') if not layer.problems else {},
+                path=layer.location, exists=layer.present, sha256=digest(layer),
                 problems=layer.problems,
                 actions={name: section(layer, ('actions', name)) or {} for name in ACTIONS}
                 if usable else {},
@@ -72,7 +85,7 @@ def board_settings(workspace=None):
     if root is None:
         del views['project']
     # A file with errors makes every check ask, so nothing it says is in effect.
-    return dict(status='ok', layers=views, problems=problems,
+    return dict(status='ok', layers=views, problems=problems, spend=lat_spend.summary(),
                 effective=dict(actions={}, advisor={}) if problems else dict(
                     actions={name: origin_of(action_settings(layers, name)) for name in ACTIONS},
                     advisor=origin_of(advisor_settings(layers))),
@@ -114,16 +127,22 @@ def board_allow(value):
     return value
 
 
+def board_amount(value):
+    if type(value) not in (int, float) or not 0 <= value <= 1_000_000:
+        raise Refused('花費上限必須是 0 以上的金額')
+    return value
+
+
 def board_target(value):
     if not isinstance(value, str):
         raise Refused('測試環境必須是文字')
     return value.strip() or None
 
 
-def board_edits(layer, data, changes):
+def board_edits(layer, data, changes, spend=None):
     """Turn the board's {actions: {name: {key: value or null}}, advisor: {…}} into edits holding
     only what differs from the file. It offers only what the board may set on this layer."""
-    if not isinstance(changes, dict) or changes.keys() - {'actions', 'advisor'}:
+    if not isinstance(changes, dict) or changes.keys() - {'actions', 'advisor', 'spend'}:
         raise Refused('改動格式不對')
     edits = {}
     actions = changes.get('actions', {})
@@ -147,6 +166,11 @@ def board_edits(layer, data, changes):
         if values := board_section_edits(data.get('advisor', {}), changes['advisor'], cleaners,
                                          'advisor'):
             edits[('advisor',)] = values
+    if 'spend' in changes:
+        # Compared with what is in effect, so saving a hand-written amount confirms it.
+        cleaners = {key: board_amount for key in lat_spend.KEYS}
+        if values := board_section_edits(spend or {}, changes['spend'], cleaners, 'spend'):
+            edits[('spend',)] = values
     return edits
 
 
@@ -200,7 +224,7 @@ def save(layer, target, expected_sha256, changes, unattended):
         diff = {k: v for k, v in changes.items() if v != current.get(k) or type(v) != type(current.get(k))}
         edits = {('unattended',): diff} if diff else {}
     else:
-        edits = board_edits(layer, original, changes)
+        edits = board_edits(layer, original, changes, spend_values(loaded, layer == 'global'))
     if not edits:
         return dict(status='ok', changes=[])
     stamp = f'board:{datetime.now(timezone.utc).isoformat(timespec="seconds")}'
@@ -236,4 +260,11 @@ def save(layer, target, expected_sha256, changes, unattended):
                         to_undo=undo_lines(original, edits),
                         reason=f'紀錄寫不進去（{error}），也無法還原（{undo}），請手動改回 {target}')
         return dict(status='log_failed', reason=f'紀錄寫不進去（{error}），設定已還原')
+    if ('spend',) in edits:
+        try:
+            lat_spend.approve(target, {k: v for k, v in edits[('spend',)].items() if k != 'source'})
+        except (OSError, ValueError) as error:
+            # Without the user's copy the new amounts are not in effect; put the file back too.
+            restore(target, before, written)
+            return dict(status='log_failed', reason=f'上限沒有記下（{error}），設定已還原')
     return dict(status='ok', changes=listed, source=stamp)

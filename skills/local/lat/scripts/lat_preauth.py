@@ -159,7 +159,9 @@ ADVISOR_KEYS = {'extended': bool, 'may_settle': list, 'must_ask': list, 'source'
 UNATTENDED_KEYS = {'mode': str, 'ticket_confirmation': bool, 'assume_defaults': bool,
                    'prototype_decide': bool, 'max_hours': int, 'source': str}
 UNATTENDED_MODES = ('manual', 'unattended', 'follow-global')
-TOP_KEYS = {'version', 'actions', 'advisor', 'integration_branch', 'unattended'}
+TOP_KEYS = {'version', 'actions', 'advisor', 'integration_branch', 'unattended', 'spend'}
+# [spend] limits what two advisors may approve in new charges (lat_spend).
+SPEND_KEYS = ('per_case_usd', 'per_month_usd')
 VERSION = 1
 BRANCH_ACTIONS = ('merge', 'push')
 DEPLOY_ACTIONS = ('deploy-test', 'deploy-preview', 'deploy-prod')
@@ -298,6 +300,18 @@ def validate(data, where):
         problems += section_problems(data['advisor'], ADVISOR_KEYS, f'{where} [advisor]')
     if 'unattended' in data:
         problems += unattended_problems(data['unattended'], f'{where} [unattended]')
+    if 'spend' in data:
+        problems += spend_problems(data['spend'], f'{where} [spend]')
+    return problems
+
+
+def spend_problems(section, where):
+    if not isinstance(section, dict):
+        return [f'{where}: must be a table']
+    problems = [f'{where}: unknown key `{key}`' for key in section.keys() - {*SPEND_KEYS, 'source'}]
+    problems += [f'{where}: `{key}` must be a dollar amount of 0 or more' for key in SPEND_KEYS
+                 if key in section and (type(section[key]) not in (int, float)
+                                        or not 0 <= section[key] <= 1_000_000)]
     return problems
 
 
@@ -1801,6 +1815,13 @@ def cmd_show(args):
               for key, (value, layer, src) in effective.items()]
     if layers[0].present and 'advisor' in layers[0].data:
         lines.append(f'    專案層的 [advisor] 不生效 ({layers[0].location})')
+    import lat_spend
+    try:
+        found = lat_spend.limits(Path(args.workspace or Path.cwd()))
+        lines.append('  [spend] ' + ', '.join(f'{key} = {lat_spend.dollars(value)}'
+                                            for key, value in found.items() if value is not None))
+    except ValueError as error:
+        lines.append(f'  [spend] every new cost asks: {error}')
     print('\n'.join(lines))
     return 0
 
@@ -2241,6 +2262,116 @@ def sections(text, heading):
     return found
 
 
+# The one reading of an answer, for grants, booking, book-spend and the replies the advisors see.
+# Words that put off or refuse, after an option letter or a yes.
+PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同意|暫緩|取消|下個?月|改天|之後再|晚點|別[推併做買上]')
+# What follows the letter when it plainly puts the choice off; other remarks with such words may
+# only set a condition (「不用再問我」, 「但不要超過 40」), so they are unreadable, not a no.
+PLAIN_NO = re.compile(r'(?:還是)?(?:先不|暫時?不|暫緩|取消|不要(?!超過|再)|不用(?!再)|不買|不做|不行|不可|不同意|改天|之後再|下個?月|晚點)')
+ASKS_BACK = re.compile(r'[?？]\s*[」』]?\s*$|嗎\s*[。」]?\s*$|會不會|能不能')
+YES_WORDS = re.compile(r'好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
+SEVERAL = re.compile(r'[A-Za-z]\s*(?:[+＋&/、和與]|or\b)\s*[A-Za-z](?![A-Za-z])')
+LETTER = re.compile(r'(?:選\s*)?([A-Za-z])(?![A-Za-z0-9-])')
+
+
+def squeezed(text):
+    """An option's words without what differs between a label and the answer repeating it."""
+    return re.sub(r'（建議）|\(建議\)|[\s.、，,。：:)）（(「」]', '', text)
+
+
+def option_labels(data):
+    return dict(re.findall(r'(?:^|[/／]\s*)([A-Z]) (.*?)(?=\s*[/／]\s*[A-Z] |$)', data.get('options', '')))
+
+
+def read_choice(answer, data):
+    """(kind, letter) of one answer to the record whose fields are `data`. Kinds: 'option' (the
+    letter names what they chose), 'yes' (a yes naming no option), 'no' (refused or put off) and
+    'unreadable' (a question, several options, or words that pick nothing). Only what the user
+    added is judged: an option's own words never refuse it on a card that stores its yes letter."""
+    answer = answer.strip().removeprefix('其他：').strip().strip('「」').strip()
+    labels = {key: squeezed(label) for key, label in option_labels(data).items()}
+    words_only = squeezed(answer)
+    same = [key for key, label in labels.items() if label == words_only]
+    if len(same) == 1:  # The option's own words, typed without its letter.
+        answer = f'{same[0]}. {option_labels(data)[same[0]]}'
+    elif len(words_only) >= 4 and any(words_only in label for label in labels.values()):
+        return 'unreadable', ''
+    stored = any(data.get(key) for key in ('confirm-option', 'yes-option', 'option-costs'))
+    yes = YES_WORDS.match(answer)
+    rest = answer[yes.end():].lstrip(' ，,、:：') if yes else answer
+    found = LETTER.match(rest)
+    letter = found[1].upper() if found else ''
+    label = option_labels(data).get(letter, '')
+    if found:
+        # What the user added: a board answer repeats the option's own words, which may say 不.
+        said, words = squeezed(rest[found.end():]), squeezed(label)
+        common = os.path.commonprefix([said, words])
+        added = ('' if words.startswith(said) else
+                 said[len(common):] if len(common) >= 4 or common == words else said)
+        # Without the option's words to compare with, only a short remark or its opening counts.
+        put_off = PUT_OFF.search(added) if label or len(added) <= 20 else PUT_OFF.match(added)
+    else:  # Free words: a long instruction that says 不要 somewhere is not a no to the question.
+        put_off = REFUSAL.match(answer) or (PUT_OFF.search(answer) if len(answer) <= 20 else None)
+    if put_off:
+        if found and PLAIN_NO.match(added) or not found and not yes:
+            return 'no', letter
+        return 'unreadable', letter
+    if ASKS_BACK.search(added if found else answer) or SEVERAL.match(rest):
+        return 'unreadable', ''
+    if found:
+        # A card from before yes letters were stored has only the words to tell a no option.
+        refuses = not stored and (REFUSAL.match(label) or label.startswith(('做法要改', '要改')))
+        return ('no' if refuses else 'option'), letter
+    return ('yes' if yes else 'unreadable'), ''
+
+
+def latest_answer(text):
+    """(the latest answer of a record, the record's fields)."""
+    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1]
+    return answer, dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
+
+
+def chosen(text, option=None):
+    """read_choice of the latest answer; `option` is the letter the controller gives for an answer
+    that cannot be read."""
+    answer, data = latest_answer(text)
+    kind, letter = read_choice(answer, data)
+    if option:
+        option = option.upper()
+        if kind == 'no' or (letter and letter != option):
+            raise Refused(f'the answer「{answer}」 does not choose option {option}')
+        if kind != 'option':
+            kind, letter = 'option', option
+    return kind, letter, answer, data
+
+
+def yes_problems(text, option=None):
+    """Why the record's latest answer is not a yes, which alone may write a setting."""
+    kind, letter, answer, data = chosen(text, option)
+    offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
+    if kind == 'yes' or (kind == 'option' and (not offered or letter == offered)):
+        return []
+    if kind == 'unreadable':
+        return [f'the answer「{answer}」 cannot be read: give --option LETTER, the one they meant']
+    return [f'the answer「{answer}」 is not a yes, so it writes nothing']
+
+
+def named_limit_problems(text, amounts, option=None):
+    """A spending limit needs more than a `- grant:` line, which the controller writes: the option
+    the user chose, as they saw it, names each new amount in dollars."""
+    kind, letter, _, data = chosen(text, option)
+    label = option_labels(data).get(letter, '') if kind == 'option' else ''
+    named = [float(a or b) for a, b in re.findall(r'(?:US\$|\$|USD\s*)\s*(\d+(?:\.\d+)?)|'
+                                                  r'(\d+(?:\.\d+)?)\s*(?:美元|美金|USD)', label)]
+    problems = []
+    for key, value in amounts.items():
+        word = '單次' if key == 'per_case_usd' else '每月'
+        after = re.search(rf'{word}\D{{0,6}}(\d+(?:\.\d+)?)', label)
+        if value not in named or (after and float(after[1]) != value):
+            problems.append(f'the option the user chose does not name {key} = {value:g} US dollars')
+    return problems
+
+
 def human_answer_problems(path):
     """Why the decision record holds no human answer; an empty list means it does."""
     try:
@@ -2322,11 +2453,11 @@ def exempt_basis_problem(category, basis, decisions):
 
 def grant_words(layer, action, values):
     words = [layer, action]
-    for key in GRANT_KEYS:
+    for key in (*GRANT_KEYS, *SPEND_KEYS):
         if key in values:
             value = values[key]
             words.append(f'{key}=' + (','.join(value) if isinstance(value, list)
-                                      else 'true' if value is True else 'false'))
+                                      else str(value).lower() if isinstance(value, bool) else f'{value:g}'))
     return words
 
 
@@ -2448,7 +2579,7 @@ def edit_section(text, path, values):
     return ''.join(lines[:start + 1] + body + lines[end:])
 
 
-def write_file_layer(path, action, values):
+def write_file_layer(path, table, values):
     """Validate the resulting document before replacing any bytes."""
     try:
         original = path.read_bytes()
@@ -2461,22 +2592,29 @@ def write_file_layer(path, action, values):
         raise Refused(f'{path} is not readable TOML ({error}); fix it by hand first') from None
     if problems := validate(data, str(path)):
         raise Refused('; '.join(problems) + '; fix it by hand first')
-    updated = edit_section(text, ('actions', action), values)
-    data.setdefault('actions', {}).setdefault(action, {}).update(values)
+    updated = edit_section(text, table, values)
+    target = data
+    for part in table:
+        target = target.setdefault(part, {})
+    target.update(values)
     try:
         result = tomllib.loads(updated)
     except tomllib.TOMLDecodeError:
         result = None
     if result != data or validate(result, str(path)):
-        raise Refused(f'could not edit [actions.{action}] in {path} without touching other settings')
+        raise Refused(f'could not edit [{".".join(table)}] in {path} without touching other settings')
     return original, write_text_atomic(path, updated, expected=original)
 
 
 def cmd_grant(args):
-    if args.action not in ACTIONS:
+    spend = {key: value for key in SPEND_KEYS if (value := getattr(args, key, None)) is not None}
+    if args.action not in (*ACTIONS, 'spend'):
         raise Refused(f'`{args.action}` is not a pre-authorizable action; known: '
-                      f'{", ".join(ACTIONS)}')
-    values = {}
+                      f'{", ".join(ACTIONS)}, spend')
+    if bool(spend) != (args.action == 'spend') or (spend and (args.allow or args.branches)):
+        raise Refused('spending limits are written with --action spend and --per-case-usd and/or '
+                      '--per-month-usd, and take nothing else')
+    values = dict(spend)
     if args.allow is not None:
         values['allow'] = args.allow == 'true'
     if args.branches:
@@ -2484,7 +2622,7 @@ def cmd_grant(args):
             raise Refused(f'--branches is not for {args.action}')
         values['branches'] = args.branches
     if not values:
-        raise Refused('nothing to write: give --allow and/or --branches')
+        raise Refused('nothing to write: give --allow and/or --branches, or a spending limit')
     top, session = round_owner(args)
     target = global_path() if args.layer == 'global' else shared_lat_dir(top) / 'preauth.toml'
     # The session lock also serializes this round's log; the file lock covers other sessions.
@@ -2497,15 +2635,23 @@ def grant_locked(args, top, session, target, values):
     source = decision_path(top, record, args.source)
     problems, text = human_answer_problems(source)
     if text:
-        problems += grant_problems(text, args.layer, args.action, values)
+        option = getattr(args, 'option', None)
+        problems += yes_problems(text, option) + grant_problems(text, args.layer, args.action, values)
+        if args.action == 'spend':
+            problems += named_limit_problems(text, values, option)
     if problems:
         raise Refused('; '.join(problems))
+    amounts = {key: values[key] for key in SPEND_KEYS if key in values}
     values['source'] = args.source
-    before, written = write_file_layer(target, args.action, values)
+    table = ('spend',) if amounts else ('actions', args.action)
+    before, written = write_file_layer(target, table, values)
     line = ' '.join(grant_words(args.layer, args.action, values))
     try:
         append_record(top, session, round_number,
                       dict(kind='grant', grant=line, source=args.source, file=str(target)))
+        if amounts:
+            import lat_spend
+            lat_spend.approve(target, amounts)
     except (OSError, ValueError) as error:
         # A grant that report cannot list must not stay in effect.
         try:
@@ -2515,6 +2661,25 @@ def grant_locked(args, top, session, target, values):
                              f'undo it ({undo}); remove it by hand') from None
         raise ValueError(f'could not log the grant ({error}); {target} was restored') from None
     print(f'granted {line} (source {args.source}) → {target}')
+    return 0
+
+
+def cmd_spend(args):
+    """Book a charge the user approved in words the tool could not read, or release an advisor
+    booking of an overruled settlement."""
+    import lat_spend
+    top, session = round_owner(args)
+    record, _ = current_round(top, session)
+    path = decision_path(top, record, args.source)
+    if args.command == 'release-spend':
+        amount = lat_spend.release(path, args.reason)
+        print(f'released {"an unknown amount" if amount is None else lat_spend.dollars(amount)} booked for {args.source}')
+        return 0
+    problems, _ = human_answer_problems(path)
+    if problems:
+        raise Refused('; '.join(problems))
+    booked = lat_spend.book_user(path, force=True, option=args.option)
+    print(f'booked {args.source}' if booked else f'{args.source} is not a spend question or is already booked')
     return 0
 
 
@@ -3291,10 +3456,21 @@ def register(subparsers):
     sub = commands.add_parser('grant', parents=[common],
                               help='write one rule a human-answered decision record names')
     sub.add_argument('--layer', required=True, choices=('global', 'project'))
-    sub.add_argument('--action', required=True, help=', '.join(ACTIONS))
+    sub.add_argument('--action', required=True, help=', '.join(ACTIONS) + ', spend')
     sub.add_argument('--allow', choices=('true', 'false'))
+    sub.add_argument('--per-case-usd', type=float, help='with --action spend: one charge at most')
+    sub.add_argument('--per-month-usd', type=float, help='with --action spend: one Taipei month at most')
     sub.add_argument('--branches', nargs='+', help='branch names')
     sub.add_argument('--source', required=True, help='decision record ID with the answer')
+    sub.add_argument('--option', help='the option the user meant, when their answer cannot be read')
+    for name, text in (('book-spend', 'count a charge the user approved, when recording the answer did not'),
+                       ('release-spend', 'stop counting an overruled settlement whose charge never happened')):
+        sub = commands.add_parser(name, parents=[common], help=text)
+        sub.add_argument('--source', required=True, help='decision record ID of the spend question')
+        if name == 'release-spend':
+            sub.add_argument('--reason', required=True)
+        else:
+            sub.add_argument('--option', help='the option the user meant, when their answer cannot be read')
     commands.add_parser('report', parents=[common, across],
                         help="this round's records, grouped for the delivery report")
     hold = commands.add_parser('hold', help='commits the user chose to merge but not push: '
@@ -3341,7 +3517,7 @@ def register(subparsers):
     sub.add_argument('url', nargs='?')
 
 COMMANDS = dict(check=cmd_check, show=cmd_show, grant=cmd_grant, report=cmd_report,
-                do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push})
+                do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push, 'book-spend': cmd_spend, 'release-spend': cmd_spend})
 
 
 def dispatch(args):

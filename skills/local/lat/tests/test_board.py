@@ -364,7 +364,7 @@ exec {shlex.quote(shutil.which('git'))} "$@"
             self.assertEqual(actual['version']['goal'], op)
             deadlines.append(self.board('unattended', *self.opts)['unattended'][0]['ends_at'])
         self.assertEqual(deadlines[0], deadlines[1])
-        self.cli(LAT / 'scripts/lat.py', 'ask', '--subject=spend', '--category=other',
+        self.cli(LAT / 'scripts/lat.py', 'ask', '--subject=spend', '--category=other', '--confirm-option=A',
                  data='## Continue?\n\nA. Yes\nB. No\n')
         review = self.board('review', *self.opts)['view']
         self.assertEqual(review['asked'][0]['id'], 'D1')

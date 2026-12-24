@@ -119,8 +119,7 @@ export function overturnWords(card: Pick<DelegatedCard, 'id' | 'title' | 'answer
 
 /** A card that is no longer new, as the review tab says it: left alone it counts as agreed. */
 export function settledLabel(card: Pick<DelegatedCard, 'id' | 'title' | 'kind' | 'state' | 'answer' | 'answeredAt'>): string {
-	// A settlement keeps no record of an overturn, so seen is all that can be said of it.
-	if (card.kind === 'advisor-resolved') return '已看過';
+	if (card.kind === 'advisor-resolved' && card.state !== 'overturned') return '已看過';
 	if (card.state !== 'overturned') return '沒推翻，算同意';
 	const when = card.answeredAt ? `（${shortTime(card.answeredAt)}）` : '';
 	const words = overturnWords(card);

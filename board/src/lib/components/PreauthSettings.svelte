@@ -6,6 +6,7 @@
 	import PreauthAllow from './PreauthAllow.svelte';
 	import PreauthChips from './PreauthChips.svelte';
 	import PreauthNotices from './PreauthNotices.svelte';
+	import SpendLimits from './SpendLimits.svelte';
 	import VoiceField from './VoiceField.svelte';
 
 	const HIGHLIGHT_MS = 1_800;
@@ -70,6 +71,7 @@
 
 	{#if editor.form && !editor.layer?.problems.length}
 		{@const form = editor.form}
+		<div class:highlight={highlight === 'spend'}><SpendLimits {editor} /></div>
 		{#each PREAUTH_ACTIONS as action (action.name)}
 			<section data-anchor={action.name} class:highlight={highlight === action.name}>
 				<h4>{action.label}</h4>

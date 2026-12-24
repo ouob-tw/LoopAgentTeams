@@ -15,9 +15,19 @@ from lat_ask_voter import NOT_FOUND, TIMED_OUT, guarded
 VOTE_SECONDS = 120
 # Subjects the advisors may settle (#1046): one advisor's mark no longer holds them back.
 OPEN = ('publish',)
+# Switching between the user's accounts and using paid quota is the advisors' to settle (#1047),
+# whoever marks it.
+SETTLEABLE = ('account-quota',)
+# What a declared new cost within the user's limits still leaves to the user.
+COST_HELD = ('new-payment', 'unknown-cost')
+# The user's own must-ask entry for money (D171, D173): for a declared cost the tool checks the
+# limits itself, so an advisor's mark of it decides nothing.
+LIMIT_RULE = '超過花費上限或金額不明的花費'
+# A user's earlier refusal of the same matter (#1047).
+REFUSED = 'user-refused'
 # A ballot still broken after its retry that names one of these goes to the user while they stay with
 # the user (#1047, #1048).
-HELD = ('spend', 'account-quota', 'delete-user-data')
+HELD = ('spend', 'delete-user-data', *COST_HELD, REFUSED)
 
 
 def plan(tool, unattended):
@@ -96,7 +106,7 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
             raise ValueError('Malformed vote')
         if options and choice not in options and choice != 'human':
             raise ValueError('Unknown option')
-        if reply.get('must_ask') not in ['none', *rules, *OPEN]:
+        if reply.get('must_ask') not in ['none', *rules, *OPEN, *SETTLEABLE, LIMIT_RULE]:
             raise ValueError('Unlisted mandatory item')
         flag = reply['must_ask']
         if direct and reply.get('clear_order') is not True:
@@ -106,7 +116,7 @@ def vote(tool, model, effort, prompt, options, rules, direct, lifeline):
         # A broken ballot is only a failed vote, unless its mandatory field names a held item.
         marks = re.findall(r'"must_ask"\s*:\s*(\[[^\]]*\]?|"[^"]*"?)', stdout)
         # The user's own rules on the same matters count as naming them.
-        held = [*HELD, *(rule for rule in rules if re.search('花錢|費用|付款|訂閱|帳號|額度|刪', rule))]
+        held = [*HELD, *(rule for rule in rules if re.search('花錢|花費|費用|付款|訂閱|帳號|額度|刪', rule))]
         named = any(item in mark for mark in marks for item in held)
         return None, type(error).__name__, 'invalid-declared' if named else 'invalid'
 
@@ -138,7 +148,25 @@ JUDGE = ('Choose an option whenever the data lets you judge it; publishing is yo
          'your reason. ')
 
 
-def consult(context, options, unattended, rules, on_behalf=False):
+def consult(context, options, unattended, rules, on_behalf=False, cost=None):
+    """`cost`: each option's declared new charge; the tool checks the winner against the limits."""
+    money = 'Vote "human" if spending or deletion of user data is possible.\n'
+    spending = ('Use spend for any cost or charge, delete-user-data for deletion of user records, ',
+                'A new subscription or payment method is spend. ')
+    if cost:
+        rules = [*(rule for rule in rules if rule not in ('spend', LIMIT_RULE)), *COST_HELD]
+        spending = ('Use delete-user-data for deletion of user records, ', '')
+        money = (f'The controller declares these new charges per option: {cost}. The tool checks the '
+                 'winning one against the limits the user set, so you may approve a charge. Set must_ask to new-payment if any option starts or renews a '
+                 'subscription, upgrades a plan or adds a payment method, and to unknown-cost if the '
+                 'data does not show what will be charged or it may exceed that amount. '
+                 'Vote "human" if deletion of user data is possible.\n')
+    refusals = ''
+    if context.get('user_answers'):
+        rules = [*rules, REFUSED]
+        refusals = ('user_answers are the user\'s own recent replies to other questions. If one of them '
+                    'refused, postponed or limited the same matter this action carries out, set must_ask '
+                    'to ' + REFUSED + '. ')
     direct = context['direct_ticket']
     ballot = dict(vote='A', reason='brief Traditional Chinese', must_ask='none')
     if direct:
@@ -157,15 +185,17 @@ def consult(context, options, unattended, rules, on_behalf=False):
               'Independently classify every option. If any requires a human, set must_ask to '
               'the applicable item, regardless of your vote. Otherwise explicitly return "none". '
               'The mandatory items are ' + json.dumps(rules, ensure_ascii=False) + '. '
-              'Use spend for any cost or charge, delete-user-data for deletion of user records, '
-              'account-quota for changing accounts or quota, and launch-experience when the user must try '
+              + spending[0] +
+              ''
+              'account-quota for switching between the user\'s existing accounts or using quota already '
+              'paid for (you may settle it), and launch-experience when the user must try '
               'a new version before it goes live: pushing it to main, its first production deploy or a '
-              'hotfix release. A new subscription or payment method is spend. '
+              'hotfix release. ' + spending[1] +
               'Merges, pushes and deployments that only appear as later steps have their own check and '
               'are not launch-experience. '
               'Vote an option letter (or a concrete answer for free text). '
               + (BEHALF if on_behalf else DELEGATED) + JUDGE + check
-              + 'Vote "human" if spending or deletion of user data is possible.\n'
+              + refusals + money
               + json.dumps(context, ensure_ascii=False))
     @cache
     def model_for(tool):

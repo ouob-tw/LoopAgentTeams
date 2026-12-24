@@ -121,3 +121,14 @@ test('a value under an action names its own layer', () => {
 	expect(valueOf(undefined)).toEqual({ text: '', note: '未設定', fromGlobal: false });
 	expect(valueOf(project([]))).toEqual({ text: '（空）', note: '來自專案', fromGlobal: false });
 });
+
+test('spending limits send the changed amount; emptying deletes, and text that is no amount is sent for the helper to refuse', () => {
+	const limited: PreauthLayer = { ...layer, spend: { per_case_usd: 5, per_month_usd: 20 } };
+	const form = formFrom(limited);
+	expect(form.spend).toEqual({ per_case_usd: '5', per_month_usd: '20' });
+	form.spend.per_case_usd = '7.5';
+	form.spend.per_month_usd = '';
+	expect(changesFrom(limited, form, 'global')).toEqual({ spend: { per_case_usd: 7.5, per_month_usd: null } });
+	form.spend.per_month_usd = 'abc';
+	expect(changesFrom(limited, form, 'project').spend?.per_month_usd).toBe('abc');
+});
