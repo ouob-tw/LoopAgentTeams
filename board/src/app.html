@@ -75,6 +75,20 @@
 				}
 			})();
 		</script>
+		<script>
+			// A notification clicked now: the service worker's message (static/pd-sw.js) reaches the page
+			// as soon as its HTML is read, before the board's own scripts listen, and Chrome drops one
+			// nobody listens to. It is kept here until they do (src/lib/board/worker-messages.ts).
+			(function () {
+				var container = navigator.serviceWorker;
+				if (!container) return;
+				var early = (window.latEarlyMessages = { kept: [], heard: [] });
+				container.addEventListener('message', function (event) {
+					var type = event.data && event.data.type;
+					if (early.heard.indexOf(type) === -1) early.kept.push(event.data);
+				});
+			})();
+		</script>
 		%sveltekit.head%
 		%lat.user-style%
 	</head>

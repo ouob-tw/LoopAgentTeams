@@ -1,0 +1,4 @@
+{"map": [
+  {"paths": ["board/src/lib/board/worker-messages.ts", "board/src/app.html", "board/static/pd-sw.js", "board/src/lib/components/PdPending.svelte", "board/src/lib/components/TaskProposals.svelte", "board/src/routes/+page.svelte", "board/tests/unit/worker-messages.test.ts", "board/tests/browser/notify-click-early.test.ts"],
+   "tests": ["board/tests/unit/worker-messages.test.ts", "board/tests/browser/notify-click-early.test.ts"]}
+]}
