@@ -171,8 +171,8 @@ test('the pass is refused every route not open to it, with why, before the route
 
 test('the agent actions (#874) are open: each reaches its route, which answers a body not its own as for a device', async () => {
 	const pass = await makePass();
-	const opened = ['/api/agents/', '/api/launches', '/api/messages', '/api/model', '/api/wake', '/api/delegated/seen'];
-	const actions = Object.entries(PASS_RULES).filter(([key]) => key.startsWith('POST ') && opened.some((prefix) => key.slice(5).startsWith(prefix)));
+	const opened = ['/api/agents', '/api/launches', '/api/messages', '/api/model', '/api/wake', '/api/delegated/seen'];
+	const actions = Object.entries(PASS_RULES).filter(([key]) => key.startsWith('POST ') && opened.some((path) => `${key.slice(5)}/`.startsWith(`${path}/`)));
 	expect(actions.length).toBe(22);
 	for (const [key, [rule]] of actions) {
 		expect([key, rule]).toEqual([key, 'pass']);

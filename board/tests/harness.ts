@@ -220,6 +220,19 @@ export const modelConfigEnv = (home: string) => ({
 	LAT_BOARD_MODEL_CONFIG_COMMAND: JSON.stringify(['env', `HOME=${home}`, `XDG_CONFIG_HOME=${home}/.config`, `XDG_STATE_HOME=${home}/.local/state`, uvPython(), MODEL_CONFIG])
 });
 
+/** The setting that makes a fixture's board change model settings with fake clients
+ *  (fake-model-clients.mjs), whose files are in `dir`: a trial never reaches a real one. */
+export function fakeModelClients(dir: string): Record<string, string> {
+	const bin = join(dir, 'model-clients');
+	mkdirSync(bin, { recursive: true });
+	for (const client of ['claude', 'codex', 'agy']) {
+		writeFileSync(join(bin, client), `#!/bin/sh\nexec '${NODE}' '${join(ROOT, 'tests/fake-model-clients.mjs')}' '${dir}' ${client} "$@"\n`, { mode: 0o755 });
+	}
+	// The agy models the menus offer come from this board's own read of `agy models`.
+	const LAT_BOARD_AGY_COMMAND = JSON.stringify([join(bin, 'agy')]);
+	return { LAT_BOARD_AGY_COMMAND, LAT_BOARD_MODEL_CONFIG_COMMAND: JSON.stringify(['env', `PATH=${bin}:/usr/bin:/bin`, uvPython(), MODEL_CONFIG]) };
+}
+
 /** Write the host's model settings of a fixture's board; null takes the file away. */
 export function setModels(fixture: Pick<Fixture, 'dir'>, text: string | null): void {
 	const file = join(fixture.dir, 'home/.config/lat/models.toml');

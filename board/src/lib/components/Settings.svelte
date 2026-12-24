@@ -2,8 +2,8 @@
 	import PreviewBand from './PreviewBand.svelte';
 	import { preview } from '#lib/board/preview.ts';
 	import PreviewLock from './PreviewLock.svelte';
-	// Five categories in a list on the left (above the content at a phone's width), one shown at a time:
-	// 外觀 and 通知 are this device's; 對話與顯示, 自動化 and 帳號與分享 are marked 所有裝置共用. The header's
+	// Six categories in a list on the left (above the content at a phone's width), one shown at a time:
+	// 外觀 and 通知 are this device's; 對話與顯示, 模型, 自動化 and 帳號與分享 are marked 所有裝置共用. The header's
 	// 登出 ends only this device's login. Every panel stays mounted, so each part loads when the dialog
 	// opens, whichever category shows.
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
@@ -19,6 +19,7 @@
 	import { MIN_FONT, SCALE, SCREEN_FONT } from '#lib/board/prefs.ts';
 	import { registerSettings } from '#lib/board/settings-link.ts';
 	import { translatePref } from '#lib/board/translate-pref.svelte.ts';
+	import ModelSettings from './ModelSettings.svelte';
 	import DemoShareSettings from './DemoShareSettings.svelte';
 	import PassSettings from './PassSettings.svelte';
 	import PasskeySettings from './PasskeySettings.svelte';
@@ -34,6 +35,7 @@
 		{ id: 'look', label: '外觀', shared: false },
 		{ id: 'push', label: '通知', shared: false },
 		{ id: 'chat', label: '對話與顯示', shared: true },
+		{ id: 'models', label: '模型', shared: true },
 		{ id: 'automation', label: '自動化', shared: true },
 		{ id: 'account', label: '帳號與分享', shared: true }
 	] as const;
@@ -71,6 +73,7 @@
 	let passes = $state() as PassSettings;
 	let demoShare = $state() as DemoShareSettings;
 	let push = $state() as PushSettings;
+	let models = $state() as ModelSettings;
 
 	/** Opens at 外觀, or at `start`. With an anchor, at that pre-authorization action, once the file is
 	 *  read. */
@@ -86,6 +89,7 @@
 		void passes.load();
 		void demoShare.load();
 		void push.load();
+		void models.load();
 		void preauth.opened().then(() => {
 			if (anchor) void preauth.reveal(anchor);
 		});
@@ -255,6 +259,9 @@
 							<PushSettings bind:this={push} />
 						{:else if item.id === 'chat'}
 							{@render chat()}
+						{:else if item.id === 'models'}
+							<TestDenied />
+							<ModelSettings bind:this={models} />
 						{:else if item.id === 'automation'}
 							<TestDenied />
 							<UnattendedSettings bind:this={unattended} />

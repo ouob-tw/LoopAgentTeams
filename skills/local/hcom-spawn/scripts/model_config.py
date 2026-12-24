@@ -28,7 +28,8 @@ ITEM is the dotted place in the file: models.opus, routes.backend, routes.claude
                          uses {name: {client, label, model, default, overridden}}
   check                  ok, path, version, problems: the format of the file, without calling a model
   try ITEM VALUE...      ok, item, checked: whether `set` would accept it; saves nothing
-  set ITEM VALUE...      ok, item, changed, checked, version, notices. A route takes one VALUE per step
+  set ITEM VALUE...      ok, item, changed, checked, version, notices. A route takes one VALUE per step;
+                         the table's own model for an alias or a use restores it, without a trial
   restore ITEM           ok, item, changed, version, notices: back to the table's value
 
 `checked` is `list` (the client lists the model), `trial` (one real call answered) or `none` (no new
@@ -148,8 +149,12 @@ def places():
 
 
 def model_problem(client, value):
-    if not isinstance(value, str) or not re.fullmatch(NAMES[client], value):
-        return f'{json.dumps(value, ensure_ascii=False, default=str)} 不是 {client} 的模型名稱'
+    if isinstance(value, str) and re.fullmatch(NAMES[client], value):
+        return None
+    given = json.dumps(value, ensure_ascii=False, default=str)
+    owner = next((other for other in VENDORS if isinstance(value, str) and re.fullmatch(NAMES[other], value)), None)
+    return (f'{given} 是 {owner} 的模型，這一項只能用 {client} 的模型' if owner else
+            f'{given} 格式錯誤，不是 {client} 的模型名稱')
 
 
 def route_problem(path, value):
@@ -430,6 +435,7 @@ def edited(text, path, value):
 
 def change(item, value, expect=None, save=True):
     """Set (or restore, value None) one item; the command's result, or Refused."""
+    restoring = value is None
     path = tuple(item.split('.'))
     if path not in places():
         raise Refused('invalid', f'沒有「{item}」這個項目，可用的項目見 show')
@@ -448,6 +454,9 @@ def change(item, value, expect=None, save=True):
         if len(value) != 1:
             raise Refused('invalid', f'{shown(path)} 只能有一個模型名稱')
         value, = value
+        default = (DEFAULTS['models'][path[1]] if path[0] == 'models' else DEFAULTS['uses'][path[1]]['model'])
+        if save and value == default:  # the item goes, so a later default counts
+            value = None
     before = dict(items(settings)).get(path)
     wanted = copy.deepcopy(settings)
     place = wanted
@@ -487,7 +496,7 @@ def change(item, value, expect=None, save=True):
         raw = after.encode('utf-8')
         notices = load().notices
     result = dict(ok=True, item=item, changed=changed, version=version_of(raw), notices=notices)
-    return result if value is None else dict(result, checked=checked)
+    return result if restoring else dict(result, checked=checked)
 
 
 # Does the model exist?

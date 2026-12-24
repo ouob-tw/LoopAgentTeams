@@ -62,6 +62,8 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/quota/reserve': 'deny',
 	// Decides what real agents and advisor votes may run on.
 	'POST /api/quota/codex-use': 'deny',
+	// Decides which models they run, and a trial spends real quota.
+	'POST /api/model-settings': 'deny',
 	'POST /api/task-proposals/[id]/challenge': 'deny',
 	'POST /api/task-proposals/[id]/approve': 'deny',
 	'POST /api/task-proposals/[id]/reject': 'deny',

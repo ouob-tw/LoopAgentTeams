@@ -43,6 +43,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/ledger/rounds': ['pass', '讀任務總表'],
 	'GET /api/messages': ['pass', '讀傳話紀錄'],
 	'GET /api/model': ['pass', '讀主控模型'],
+	'GET /api/model-settings': ['pass', '讀模型設定'],
 	'GET /api/models': ['pass', '讀可選的模型'],
 	'GET /api/pd': ['pass', '讀密碼庫請求'],
 	'GET /api/preauth': ['pass', '讀預先授權'],
@@ -173,6 +174,8 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/residents/[id]/permissions': ['device', '變更常駐 Agent 的權限'],
 	// Whether new agents and advisor votes may use Codex (#1073).
 	'POST /api/quota/codex-use': ['device', '改 Codex 開關'],
+	// Which model each alias and fixed use is; a trial spends quota (#1079).
+	'POST /api/model-settings': ['device', '改模型設定'],
 
 	// --- 登入管理 ----------------------------------------------------------------------------------
 	'GET /login': ['login', '登入'],

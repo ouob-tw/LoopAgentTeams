@@ -288,6 +288,26 @@ class Editing(Settings):
         self.run_cli('set', 'models.astra', 'gpt-9-sol')
         self.assertEqual(self.path.read_text(), '[models]\nsol = "gpt-9-sol"\nastra = "gpt-9-sol"\n')
 
+    def test_choosing_the_default_removes_the_item_without_a_trial(self):
+        self.write(FILE + '[uses]\ntranslate = "gpt-9-sol"\n')
+        default = config.DEFAULTS['uses']['translate']['model']
+        result = self.run_cli('set', 'uses.translate', default)
+        self.assertEqual((result['changed'], result['checked']), (True, 'none'))
+        self.assertNotIn('translate', self.path.read_text())
+        self.assertFalse(self.run_cli('show')['uses']['translate']['overridden'])
+        self.assertFalse(self.run_cli('set', 'models.opus', config.DEFAULTS['models']['opus'])['changed'])
+        self.assertEqual(self.trials(), [])
+
+    def test_a_wrong_name_says_whether_the_client_or_the_format_is_wrong(self):
+        for item, value, said in (('models.opus', 'gpt-9-sol', '是 codex 的模型，這一項只能用 claude 的模型'),
+                                  ('models.sol', 'claude-opus-9', '是 claude 的模型，這一項只能用 codex 的模型'),
+                                  ('models.opus', 'opus 9', '格式錯誤'), ('models.opus', '', '格式錯誤')):
+            with self.subTest(item=item, value=value):
+                error = self.refused('set', item, value)
+                self.assertEqual(error['code'], 'invalid')
+                self.assertIn(said, error['message'])
+        self.assertEqual(self.trials(), [])
+
     def test_a_file_someone_else_changed_is_not_overwritten(self):
         self.write(FILE)
         version = self.run_cli('show')['version']
@@ -317,7 +337,7 @@ class Editing(Settings):
 class Existence(Settings):
     def test_a_listed_model_is_not_tried_and_its_efforts_are_checked(self):
         self.assertEqual(self.run_cli('set', 'models.sol', 'gpt-9-sol')['checked'], 'list')
-        self.assertEqual(self.run_cli('set', 'uses.agy-advisor', 'gemini-4-hydrogen-medium')['checked'], 'list')
+        self.assertEqual(self.run_cli('set', 'uses.ui-copy', 'gemini-4-hydrogen-medium')['checked'], 'list')
         self.assertEqual(self.run_cli('set', 'models.sol', 'gpt-9-weak')['checked'], 'list')
         error = self.refused('set', 'routes.backend', 'sol xhigh')
         self.assertEqual(error['code'], 'unsupported_effort')

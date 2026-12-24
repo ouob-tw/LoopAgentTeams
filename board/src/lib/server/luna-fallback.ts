@@ -8,7 +8,7 @@
 import { claudeTurn, type ClaudeTurn } from './claude-turn.ts';
 import { codexTurn, type CodexTurn, type Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
-import { modelFor } from './model-config.ts';
+import { givenFallback, modelFor } from './model-config.ts';
 import { codexQuotaSpent } from './quota.ts';
 
 /** How long turns go straight to Claude after Codex's quota was found to have run out. */
@@ -46,8 +46,8 @@ function familyOf(model: string): string {
  *  gives itself goes before the host's settings. */
 async function claudeCommand(config: BoardConfig): Promise<{ command: string[]; name: string } | { reason: string }> {
 	const command = config.haikuCommand;
-	const at = command.findIndex((part) => part === '--model' || part.startsWith('--model='));
-	if (at >= 0) return { command, name: familyOf(command[at] === '--model' ? (command[at + 1] ?? '') : command[at].slice('--model='.length)) };
+	const given = givenFallback(config);
+	if (given !== null) return { command, name: familyOf(given) };
 	const found = await modelFor(config, 'claude-fallback');
 	return found.ok ? { command: [...command, '--model', found.model], name: familyOf(found.model) } : { reason: found.reason };
 }

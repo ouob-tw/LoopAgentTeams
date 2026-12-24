@@ -104,6 +104,8 @@ export const LINE_PASS_RULES: Record<string, LineRule> = {
 	'POST /api/messages': 'act',
 	'GET /api/model': 'no',
 	'POST /api/model': 'no',
+	'GET /api/model-settings': 'no',
+	'POST /api/model-settings': 'no',
 	'GET /api/models': 'no',
 	'DELETE /api/morari-pass': 'no',
 	'GET /api/morari-pass': 'no',

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_MODEL_OPTIONS } from '../../src/lib/board/models.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
-import { modelFor, modelOptionsNow, reviewModels } from '../../src/lib/server/model-config.ts';
+import { changeModel, modelFor, modelOptionsNow, modelSettingsNow, reviewModels } from '../../src/lib/server/model-config.ts';
 import { tidy } from '../../src/lib/server/voice.ts';
 import { modelConfigEnv, NODE } from '../harness.ts';
 
@@ -109,4 +109,27 @@ test("the host's models join their own client's menu once, agy's without the eff
 	const broken = await modelOptionsNow(config);
 	expect(broken.notice).toContain('第 2 行語法錯誤');
 	expect(broken.options).toEqual(options);
+});
+
+test('the settings page: each item with its default, and a model the environment gives the fallback is said', async () => {
+	const { config, write, fail } = setUp({ LAT_BOARD_HAIKU_COMMAND: '["claude","--model=claude-haiku-7"]' });
+	fail(true);
+	expect(await modelSettingsNow(config)).toEqual({ ok: false, reason: 'no python here' });
+	expect(await changeModel(config, { item: 'models.opus', model: null, version: 'absent' })).toEqual({ ok: false, refusal: { code: 'failed', message: 'no python here' } });
+	fail(false);
+	write('[models]\nopus = "claude-opus-9"\n[uses]\nclaude-fallback = "claude-haiku-9"\n');
+	const fresh = { ...config };
+	const answer = await modelSettingsNow(fresh);
+	if (!answer.ok) throw new Error(answer.reason);
+	const { settings } = answer;
+	expect(settings.models.find(({ item }) => item === 'models.opus')).toEqual({ item: 'models.opus', label: 'opus', client: 'claude', model: 'claude-opus-9', default: 'claude-opus-5-6', overridden: true, fixedBy: null });
+	expect(settings.uses).toHaveLength(8);
+	expect(settings.uses.filter(({ fixedBy }) => fixedBy).map(({ item, fixedBy }) => [item, fixedBy])).toEqual([['uses.claude-fallback', { name: 'LAT_BOARD_HAIKU_COMMAND', model: 'claude-haiku-7' }]]);
+	// Every item's own model and default are in its client's menu.
+	for (const { client, model, default: usual } of [...settings.models, ...settings.uses]) expect(settings.options[client]).toEqual(expect.arrayContaining([model, usual]));
+	// A read that fails later keeps what was read, and says so.
+	fail(true);
+	write('[models]\n');
+	const kept = await modelSettingsNow(fresh);
+	expect(kept.ok && [kept.settings.models[1].model, kept.settings.notices]).toEqual(['claude-opus-9', ['無法讀取模型設定，沿用上次的結果（no python here）']]);
 });

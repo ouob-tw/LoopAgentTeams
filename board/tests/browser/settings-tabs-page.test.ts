@@ -1,4 +1,4 @@
-// The settings dialog's five categories (#748), in a real browser (headless Chrome, the built board),
+// The settings dialog's six categories (#748), in a real browser (headless Chrome, the built board),
 // wide and at a phone's width: one category shows at a time, 外觀 first; each setting stands in its
 // category and nowhere else; each category says whose it is; the list is left of the content, above it
 // on a phone; arrows, Home and End switch it. With LAT_BOARD_SHOTS set, each category is saved as a
@@ -20,6 +20,7 @@ const CATEGORIES = [
 	{ id: 'look', label: '外觀', scope: '這台裝置', items: ['主題', '整體大小', '最小字體', '終端字體'] },
 	{ id: 'push', label: '通知', scope: '這台裝置', items: ['推播'] },
 	{ id: 'chat', label: '對話與顯示', scope: '所有裝置共用', items: ['對話翻譯', '用量列'] },
+	{ id: 'models', label: '模型', scope: '所有裝置共用', items: ['工作類別順序'] },
 	{ id: 'automation', label: '自動化', scope: '所有裝置共用', items: ['新主控一開始的模式', '預先授權（全域）'] },
 	{ id: 'account', label: '帳號與分享', scope: '所有裝置共用', items: ['passkey', '示意頁分享'] }
 ];
@@ -32,6 +33,7 @@ const ITEMS: Record<string, string> = {
 	推播: 'section[data-push]',
 	對話翻譯: '[role="group"][aria-label="對話翻譯"]',
 	用量列: '[role="group"][aria-label="用量列"]',
+	工作類別順序: '[data-models] [data-routes]',
 	新主控一開始的模式: 'section.unattended',
 	'預先授權（全域）': 'section.preauth',
 	passkey: 'section.passkeys',
@@ -165,7 +167,7 @@ async function openSettings() {
 		'the settings dialog'
 	);
 	// Every part has read its settings.
-	await tab.until(`!!${DIALOG}.querySelector('section.preauth h4') && !!${DIALOG}.querySelector('section.unattended input') && !${DIALOG}.innerHTML.includes('讀取中')`, 'the settings read');
+	await tab.until(`!!${DIALOG}.querySelector('section.preauth h4') && !!${DIALOG}.querySelector('section.unattended input') && !!${DIALOG}.querySelector('[data-models] [data-routes]') && !${DIALOG}.innerHTML.includes('讀取中')`, 'the settings read');
 }
 
 async function key(name: string, code: number) {
@@ -175,7 +177,7 @@ async function key(name: string, code: number) {
 const theme = (value: 'light' | 'dark') => tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
 
 for (const size of SIZES) {
-	test.skipIf(!CHROME)(`the settings show one of five categories at a time, by click and by key (${size.width})`, async () => {
+	test.skipIf(!CHROME)(`the settings show one of six categories at a time, by click and by key (${size.width})`, async () => {
 		const cookie = await fixture.login(`settings-tabs-${size.width}`);
 		browser = await launchChrome();
 		tab = browser.tab;
@@ -226,9 +228,9 @@ for (const size of SIZES) {
 			['ArrowRight', 39, 2],
 			['ArrowUp', 38, 1],
 			['ArrowLeft', 37, 0],
-			['ArrowUp', 38, 4],
+			['ArrowUp', 38, 5],
 			['ArrowDown', 40, 0],
-			['End', 35, 4],
+			['End', 35, 5],
 			['Home', 36, 0],
 			['ArrowDown', 40, 1],
 			['ArrowDown', 40, 2]
@@ -285,13 +287,13 @@ test.skipIf(!CHROME)('a test device sees why each category refuses it, and can s
 			const panel = ${DIALOG}.querySelector('#settings-panel-${category.id}');
 			return {
 				noted: [...panel.querySelectorAll('[data-note="test-device"]')].filter((note) => note.checkVisibility()).length,
-				choices: [...panel.querySelectorAll('${category.id === 'automation' ? 'section.unattended button, section.unattended input' : '[role="group"] button'}')].map((control) => control.disabled),
+				choices: [...panel.querySelectorAll('${category.id === 'automation' ? 'section.unattended button, section.unattended input' : category.id === 'models' ? '[data-model-item] select' : '[role="group"] button'}')].map((control) => control.disabled),
 				inert: panel.querySelector('section.preauth')?.closest('[inert]') != null
 			};
 		})()`);
-		const shared = category.id === 'chat' || category.id === 'automation';
+		const shared = category.id === 'chat' || category.id === 'models' || category.id === 'automation';
 		// 外觀 is this device's own; 通知 explains itself only where the page can take pushes.
-		if (category.id === 'chat' || category.id === 'automation' || category.id === 'account') expect([category.id, seen.noted]).toEqual([category.id, 1]);
+		if (shared || category.id === 'account') expect([category.id, seen.noted]).toEqual([category.id, 1]);
 		if (shared) expect(seen.choices.length > 0 && seen.choices.every(Boolean)).toBe(true);
 		expect(seen.inert).toBe(category.id === 'automation');
 		await shot(tab, `390-9-test-device-${category.id}-light`);

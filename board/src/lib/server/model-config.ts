@@ -5,13 +5,16 @@
 // good read a fixed use has no model, and says why instead of guessing one.
 import { stat } from 'node:fs/promises';
 import type { ReviewModels } from '../board/automation.ts';
+import type { ModelChange, ModelItem, ModelRefusal, ModelRoute, ModelSettings, RouteKind } from '../board/model-settings.ts';
 import type { ModelOptions } from '../board/models.ts';
-import { agyModelParts, agyOptionsNow } from './agy-models.ts';
+import { agyModelIds, agyModelParts, agyOptionsNow } from './agy-models.ts';
 import type { BoardConfig } from './config.ts';
 import { runCommand } from './external.ts';
 
 const READ_TIMEOUT_MS = 10_000;
 const RETRY_MS = 30_000;
+/** Past the longest a change takes: the model lists (20 s each) and one trial (60 s). */
+const CHANGE_TIMEOUT_MS = 120_000;
 
 /** The fixed uses the board itself has. */
 export type BoardUse = 'voice-tidy' | 'translate' | 'claude-fallback' | 'review-claude' | 'review-codex';
@@ -19,6 +22,9 @@ export type BoardUse = 'voice-tidy' | 'translate' | 'claude-fallback' | 'review-
 interface Entry {
 	client: string;
 	model: string;
+	default: string;
+	/** Its name for the user; fixed uses only. */
+	label?: string;
 	/** Set by the host's file rather than the skill's table. */
 	overridden: boolean;
 }
@@ -26,8 +32,13 @@ interface Entry {
 interface Settings {
 	models: Record<string, Entry>;
 	uses: Record<string, Entry>;
+	routes: Record<string, Partial<Record<RouteKind, ModelRoute>>>;
 	/** What is wrong with the host's file, in words for the user. */
 	notices: string[];
+	problems: ModelSettings['problems'];
+	/** `default` without a file, `file`, or what a broken one is replaced by: `copy`, `fallback`. */
+	state: string;
+	version: string;
 	/** The two files the answer was made from. */
 	files: string[];
 }
@@ -65,7 +76,8 @@ function parse(text: string): Settings | null {
 		const entries = (value: unknown) => Object.values(value as Record<string, Entry>);
 		const usable = [...entries(answer.models), ...entries(answer.uses)].every((entry) => typeof entry.client === 'string' && typeof entry.model === 'string');
 		if (answer.ok !== true || !usable || !Array.isArray(answer.notices)) return null;
-		return { models: answer.models, uses: answer.uses, notices: answer.notices, files: [String(answer.path), String(answer.defaults_path)] };
+		const { models, uses, routes, notices, problems, state, version } = answer;
+		return { models, uses, routes, notices, problems, state, version, files: [String(answer.path), String(answer.defaults_path)] };
 	} catch {
 		return null;
 	}
@@ -138,3 +150,81 @@ export async function modelOptionsNow(config: Config & Parameters<typeof agyOpti
 	return { options, notice: failed || settings?.notices.join('；') || null };
 }
 
+/** The `--model` that `LAT_BOARD_HAIKU_COMMAND` gives the Claude fallback itself, which goes before
+ *  the host's settings; null when it gives none. */
+export function givenFallback(config: Pick<BoardConfig, 'haikuCommand'>): string | null {
+	const command = config.haikuCommand;
+	const at = command.findIndex((part) => part === '--model' || part.startsWith('--model='));
+	if (at < 0) return null;
+	return command[at] === '--model' ? (command[at + 1] ?? '') : command[at].slice('--model='.length);
+}
+
+type PageConfig = Config & Pick<BoardConfig, 'haikuCommand'> & Parameters<typeof modelOptionsNow>[0];
+
+/** Everything the settings dialog's 模型 category shows, or why nothing could be read yet. */
+export async function modelSettingsNow(config: PageConfig): Promise<{ ok: true; settings: ModelSettings } | { ok: false; reason: string }> {
+	const { settings, failure } = await read(config);
+	if (!settings) return { ok: false, reason: failure ?? '原因不明' };
+	const offered = (await modelOptionsNow(config)).options;
+	const items = (section: 'models' | 'uses'): ModelItem[] =>
+		Object.entries(settings[section]).map(([name, entry]) => {
+			const given = section === 'uses' && name === 'claude-fallback' ? givenFallback(config) : null;
+			return {
+				item: `${section}.${name}`,
+				label: entry.label ?? name,
+				client: entry.client,
+				model: entry.model,
+				default: entry.default,
+				overridden: entry.overridden,
+				fixedBy: given === null ? null : { name: 'LAT_BOARD_HAIKU_COMMAND', model: given }
+			};
+		});
+	const models = items('models');
+	const uses = items('uses');
+	const options: Record<string, string[]> = {};
+	for (const { client, model, default: usual } of [...models, ...uses]) {
+		// agy's names here carry the effort, which the list its own menu shows leaves out.
+		options[client] ??= client === 'agy' ? [...agyModelIds(config)] : client in offered ? [...offered[client as keyof ModelOptions].models] : [];
+		for (const name of [usual, model]) if (!options[client].includes(name)) options[client].push(name);
+	}
+	const broken = settings.problems.length > 0;
+	return {
+		ok: true,
+		settings: {
+			version: settings.version,
+			path: settings.files[0],
+			problems: settings.problems.map(({ line, message }) => ({ line: line ?? null, message })),
+			instead: broken ? (settings.state === 'copy' ? 'copy' : 'fallback') : null,
+			// A broken file is told by its problems.
+			notices: [...(failure === null ? [] : [`無法讀取模型設定，沿用上次的結果（${failure}）`]), ...(broken ? [] : settings.notices)],
+			models,
+			uses,
+			routes: Object.entries(settings.routes).map(([task, kinds]) => ({ task, kinds })),
+			options
+		}
+	};
+}
+
+/** Save one change through `model_config.py`, which checks that the model exists and that the file is
+ *  still the one the page showed. */
+export async function changeModel(config: PageConfig, { item, model, version }: ModelChange): Promise<{ ok: true; settings: ModelSettings } | { ok: false; refusal: ModelRefusal }> {
+	const failed = (message: string) => ({ ok: false, refusal: { code: 'failed', message } }) as const;
+	if (!config.modelConfigCommand) return failed('看板沒有讀取模型設定的指令');
+	// The command would take the first for an option of its own, and cannot be given the second.
+	if (model?.startsWith('-') || model?.includes('\0')) return { ok: false, refusal: { code: 'invalid', message: `${JSON.stringify(model)} 格式錯誤` } };
+	const args = model === null ? ['restore', item] : ['set', item, model];
+	const run = await runCommand(config.modelConfigCommand, [...args, '--expect', version], { timeoutMs: CHANGE_TIMEOUT_MS, killGroup: true });
+	let answer: { ok?: unknown; error?: ModelRefusal } | null = null;
+	try {
+		answer = JSON.parse(run.stdout);
+	} catch {
+		// It ended before it could answer: its own reason is all there is.
+	}
+	if (answer?.ok === true) {
+		const now = await modelSettingsNow(config);
+		return now.ok ? now : failed(`已存檔，但無法重新讀取（${now.reason}）`);
+	}
+	if (typeof answer?.error?.code !== 'string') return failed(run.failure ?? '指令的回應格式錯誤');
+	const { code, reason, message } = answer.error;
+	return { ok: false, refusal: { code, ...(reason ? { reason } : {}), message } };
+}
