@@ -1685,7 +1685,8 @@ export function createAutomation(options: {
 			// Its HCOM link paused from the board: it still runs in Herdr, so a resume would make a second one.
 			const pause = options.pausedDir ? readPauses(options.pausedDir).get(sessionId) : undefined;
 			if (pause && !isEventWait(pause)) return fail('原主控的 HCOM 通訊被暫停了，它還開著；請先在看板恢復它的通訊，再按重試接手');
-			const resumed = await host.resumeController(sessionId, readAway(task.id)?.workspace ?? null, text);
+			const away = readAway(task.id);
+			const resumed = await host.resumeController(sessionId, away?.client ?? '', away?.workspace ?? null, text);
 			if (resumed.outcome === 'started') return handed({ sessionId, resumed: { name: resumed.name } });
 			if (resumed.outcome === 'pending') return unsure(`接回還沒確定：${resumed.reason ?? '原因不明'}`);
 			return fail(`接回失敗：${resumed.reason ?? '原因不明'}`);

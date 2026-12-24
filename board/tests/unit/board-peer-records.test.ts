@@ -375,7 +375,7 @@ test('a restart is announced in the log while it runs, and stops short of `hcom 
 });
 
 test.each([
-	['handback', (host: AgentHost, id: string) => host.resumeController(id, 'wA', 'go').then((result) => result.reason ?? '')],
+	['handback', (host: AgentHost, id: string) => host.resumeController(id, 'claude', 'wA', 'go').then((result) => result.reason ?? '')],
 	['fix-round', (host: AgentHost, id: string) => host.resume(id, 'wA', 'go').then((reason) => reason ?? '')]
 ])("an event task's or a task agent's resume (%s) is held by the other board's action, and announced here", async (name, call) => {
 	const host = boardAgentHost(loadConfig(), () => board);
@@ -386,6 +386,19 @@ test.each([
 	expect(hcomRuns(`session-free-${name}`)).toHaveLength(1);
 	const marks = readPeerLines(stateDir).filter((line) => line.kind === 'restart-mark' && line.sessionId === `session-free-${name}`);
 	expect(marks.map((mark) => mark.kind === 'restart-mark' && !!mark.done)).toEqual([false, true]);
+});
+
+test('an event task brings its controller back in the permission mode it had, not the one it was launched with', async () => {
+	const sessionId = 'session-narrowed';
+	const event = { data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { name: 'narrowed', session_id: sessionId, tool: 'claude', launch_args: JSON.stringify(['--dangerously-skip-permissions']) } }, id: 90, instance: 'narrowed', ts: now(), type: 'life' };
+	appendFileSync(join(dir, 'hcom-events.jsonl'), JSON.stringify(event) + '\n');
+	writeFileSync(join(dir, 'transcripts', `${sessionId}.jsonl`), JSON.stringify({ kind: 'user', time: now(), text: '開始' }) + '\n');
+	writeFileSync(join(dir, 'transcripts', `${sessionId}.permission.json`), JSON.stringify({ mode: 'default' }));
+	await boardAgentHost(loadConfig(), () => board).resumeController(sessionId, 'claude', 'wA', 'go');
+	const resumes = hcomRuns(sessionId).filter((line) => !line.includes('"events"'));
+	expect(resumes).toHaveLength(1);
+	expect(resumes[0]).toContain('disableBypassPermissionsMode');
+	expect(resumes[0]).toMatch(/"--permission-mode","default"/);
 });
 
 test("the other board's resume is waited on until its message arrives or is lost", () => {
