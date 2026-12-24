@@ -405,8 +405,8 @@ class Spending(unittest.TestCase):
         ('其他：C 會不會最簡單?', 'unreadable', ''), ('其他：a＋b or b？', 'ambiguous', ''),
         ('其他：a+C', 'ambiguous', ''), ('陰天', 'unreadable', ''), ('移除', 'unreadable', ''),
         ('DONE', 'unreadable', ''), ('用 B1-1', 'unreadable', ''), ('「直接部署上線」', 'unreadable', ''),
-        ('行不通', 'unreadable', ''), ('A，不用再問我', 'ambiguous', ''), ('A 但不要超過 40 美元', 'ambiguous', ''),
-        ('好，不用再問', 'ambiguous', ''), ('A 不要', 'no', 'A'),
+        ('行不通', 'unreadable', ''), ('A，不用再問我', 'option', 'A'), ('A 但不要超過 40 美元', 'ambiguous', ''),
+        ('好，不用再問', 'yes', ''), ('A 不要', 'no', 'A'),
     ]
 
     def test_a_paid_option_is_a_yes_whatever_its_words_say(self):
@@ -441,9 +441,20 @@ class Spending(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertEqual(lat_preauth.read_choice(answer, data)[0], kind)
 
+    def test_being_told_not_to_ask_is_not_a_refusal(self):
+        data = {'options': 'A 大包 / B 照舊，不用問', 'yes-option': 'A 大包'}
+        for answer, kind, letter in (
+                ('A，不用再問我', 'option', 'A'), ('好，不用再問', 'yes', ''), ('A 不要再問', 'option', 'A'),
+                ('A 不要問我', 'option', 'A'), ('A 別問了', 'option', 'A'), ('A 你自己決定', 'option', 'A'),
+                ('直接做不用問', 'yes', ''), ('不要問我', 'unreadable', ''), ('你自己決定', 'unreadable', ''),
+                ('B. 照舊，不用問', 'option', 'B'), ('A 不用再問，但先不要買', 'ambiguous', ''),
+                ('A 不用訂閱', 'no', 'A')):
+            with self.subTest(answer=answer):
+                self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))
+
     def test_an_options_own_words_reworded_do_not_make_an_answer_ambiguous(self):
         data = {'options': 'A 直接跳過再跑一次，不用問 / B A＋B：先修正式站再開票'}
-        self.assertEqual(lat_preauth.read_choice('A. 直接標暫時跳過，不用問', data)[0], 'unreadable')
+        self.assertEqual(lat_preauth.read_choice('A. 直接標暫時跳過，不用問', data), ('option', 'A'))
         self.assertEqual(lat_preauth.read_choice('B. A＋B：先清正式站同時開票', data), ('option', 'B'))
 
     def test_an_unclear_answer_books_and_grants_nothing_and_goes_back_to_the_user(self):

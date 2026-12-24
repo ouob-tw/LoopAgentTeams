@@ -2340,7 +2340,7 @@ PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同�
 # only set a condition (「不用再問我」, 「但不要超過 40」), so they are unreadable, not a no.
 PLAIN_NO = re.compile(r'(?:還是)?(?:先不|暫時?不|暫緩|取消|不要(?!超過|再)|不用(?!再)|不買|不做|不行|不可|不同意|改天|之後再|下個?月|晚點)')
 ASKS_BACK = re.compile(r'[?？]\s*[」』]?\s*$|嗎\s*[。」]?\s*$|會不會|能不能')
-YES_WORDS = re.compile(r'好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
+YES_WORDS = re.compile(r'直接做(?!不)|好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
 SEVERAL = re.compile(r'(?<![A-Za-z])([A-Za-z])\s*(?:[+＋&＆/／、,，]|和|與|跟|及|或[是者]?|還是|or\b|and\b)\s*'
                      r'(?:選\s*)?([A-Za-z])(?![A-Za-z0-9-])')
 FULL_WIDTH = str.maketrans({chr(code): chr(code - 0xfee0) for code in (*range(0xff21, 0xff3b), *range(0xff41, 0xff5b))})
@@ -2354,6 +2354,15 @@ def squeezed(text):
 
 def option_labels(data):
     return dict(re.findall(r'(?:^|[/／]\s*)([A-Z]) (.*?)(?=\s*[/／]\s*[A-Z] |$)', data.get('options', '')))
+
+
+# Being told not to ask is no refusal (「A，不用再問我」).
+NO_ASK = re.compile(r'(?<!要)(?:不用|不要|不必|無須|別)\s*再?\s*(?:詢問|問)(?![題卷])(?:我|了|啦)*|(?<![我讓])(?:你)?自己決定(?:就好)?')
+
+
+def without_no_ask(text):
+    """`text` without the phrases that only say not to ask, before it is read for refusing words."""
+    return NO_ASK.sub('', text)
 
 
 def names_several(text, labels):
@@ -2374,13 +2383,17 @@ def read_choice(answer, data):
     what the user added is judged: an option's own words never refuse it on a card that stores its
     yes letter, which is how an answer picked on the board reads."""
     answer = answer.strip().removeprefix('其他：').strip().strip('「」').strip()
-    raw = option_labels(data)
+    # Taken out of the answer and the labels alike, so a repeated label still matches.
+    answer = without_no_ask(answer).strip()
+    raw = {key: without_no_ask(label) for key, label in option_labels(data).items()}
     labels = {key: squeezed(label) for key, label in raw.items()}
     stored = any(data.get(key) for key in ('confirm-option', 'yes-option', 'option-costs'))
     words_only = squeezed(answer)
     # Several options ticked on the board.
     parts = answer.split('；')
     picked = len(parts) > 1 and all(squeezed(part) in labels.values() for part in parts)
+    if not words_only:
+        return 'unreadable', ''
     same = [key for key, label in labels.items() if label == words_only]
     if len(same) == 1:  # The option's own words, typed without its letter.
         label = raw[same[0]]
