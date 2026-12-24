@@ -6,7 +6,7 @@ Rules, for Claude Code (Bash, Grep, Glob, Read, Write, Edit, NotebookEdit) and C
   or Edit, or a content Grep that would print .env, .env.* (not templates such as
   .env.example), *.env or a file under .keys/; so are recursive greps that would reach one and
   printing variables after loading one. load-env.py loads values without printing them.
-  Client and service config files that hold keys (~/.codex/config.toml, ~/.claude.json,
+  Client and service config files that hold keys (~/.codex/auth.json, ~/.claude.json,
   ~/cliproxyapi/auths/ ..., more through config.json `secret_paths`) are blocked the same way;
 - whole-disk scans: find / du / grep -r / rg / fd / tree / ls -R rooted at /, /mnt,
   /media or a configured extra root are blocked;
@@ -2483,19 +2483,23 @@ SECRET_GREP_UNCHECKED_MESSAGE = ('Blocked: Grep in content mode on {root}, and h
 
 # Client and service config files that hold keys (ouob-tw/LoopAgentTeams-work#866). A path
 # ending in / is a folder: everything below it counts. config.json `secret_paths` adds more.
-DEFAULT_SECRET_PATHS = ('~/.codex/config.toml', '~/.codex/auth.json',
+DEFAULT_SECRET_PATHS = ('~/.codex/auth.json',
                         '~/.claude/.credentials.json', '~/.claude.json', '~/.claude/backups/',
                         '~/cliproxyapi/config.yaml', '~/cliproxyapi/auths/',
                         '~/cliproxyapi/secrets.txt')
+# Files that hold no key and are read and edited freely, but whose backups may still hold one
+# from an older version (ouob-tw/LoopAgentTeams-work#1074).
+BACKUP_SECRET_PATHS = ('~/.codex/config.toml',)
 # Client folders the user can move: (variable, default, key files in it).
-CLIENT_HOMES = (('CODEX_HOME', '~/.codex', ('config.toml', 'auth.json')),
-                ('CLAUDE_CONFIG_DIR', '~/.claude', ('.credentials.json',)))
-CLIENT_HOME_DEFAULTS = {variable: default for variable, default, _ in CLIENT_HOMES}
+CLIENT_HOMES = (('CODEX_HOME', '~/.codex', ('auth.json',), ('config.toml',)),
+                ('CLAUDE_CONFIG_DIR', '~/.claude', ('.credentials.json',), ()))
+CLIENT_HOME_DEFAULTS = {variable: default for variable, default, *_ in CLIENT_HOMES}
 CLIENT_HOME_REF = re.compile(r'\$(?:\{(CODEX_HOME|CLAUDE_CONFIG_DIR)\}|(CODEX_HOME|CLAUDE_CONFIG_DIR)\b)')
 # shown: as configured; path: absolute; tail: the parts below the home folder (None outside
 # it), which code text is matched against; folder: everything below path counts; anywhere:
-# the tail also matches below any other folder (built-in entries only).
-Listed = collections.namedtuple('Listed', 'shown path tail folder anywhere')
+# the tail also matches below any other folder (built-in entries only); backups: the backups
+# of the file count, not the file itself.
+Listed = collections.namedtuple('Listed', 'shown path tail folder anywhere backups')
 LISTED_FOLDER_FILES = 200
 CONFIG_USAGE = ('To check a setting or change one in place, save a short Python script as a '
                 'file that opens the config, reads or edits only the key you need and prints '
@@ -2524,20 +2528,23 @@ class ConfigPath(str):
 
 def build_listed(extra):
     home = os.path.expanduser('~')
-    built_in = list(DEFAULT_SECRET_PATHS)
-    for variable, _, names in CLIENT_HOMES:
+    built_in, backups = list(DEFAULT_SECRET_PATHS), list(BACKUP_SECRET_PATHS)
+    for variable, _, names, backup_only in CLIENT_HOMES:
         value = os.environ.get(variable, '')
         if value.startswith('/'):
             built_in += [os.path.join(value, name) for name in names]
+            backups += [os.path.join(value, name) for name in backup_only]
     entries = []
     # a path the user adds counts only where it is, so a fixture with the same name passes
-    for shown, anywhere in [*((s, True) for s in built_in),
-                            *((s, False) for s in extra if s.startswith(('/', '~/')))]:
+    for shown, anywhere, only in [*((s, True, False) for s in built_in),
+                                  *((s, True, True) for s in backups),
+                                  *((s, False, False) for s in extra
+                                    if s.startswith(('/', '~/')))]:
         path = os.path.normpath(os.path.expanduser(shown))
         tail = None
         if home not in ('', '/') and path != home and within(path, home):
             tail = Path(os.path.relpath(path, home)).parts
-        entries.append(Listed(shown, path, tail, shown.endswith('/'), anywhere))
+        entries.append(Listed(shown, path, tail, shown.endswith('/'), anywhere, only))
     return entries
 
 
@@ -2568,12 +2575,12 @@ def listed_match(full):
             if within(full, entry.path) or tail and any(
                     parts[i:i + len(tail)] == tail for i in range(len(parts) - len(tail) + 1)):
                 return entry
-        elif within(full, entry.path) or (
+        elif not entry.backups and within(full, entry.path) or (
                 os.path.dirname(full) == os.path.dirname(entry.path)
                 and backup_name(name, os.path.basename(entry.path))):
             return entry
         elif tail and len(parts) >= len(tail) and parts[len(parts) - len(tail):-1] == \
-                tail[:-1] and (name == tail[-1] or backup_name(name, tail[-1])):
+                tail[:-1] and (name == tail[-1] and not entry.backups or backup_name(name, tail[-1])):
             return entry
     return None
 
@@ -2623,10 +2630,17 @@ def listed_in_text(text, folder=None):
     """The listed entry a piece of code run in folder names, else None. folder None (only
     naming the kind of a block message) takes a relative path as one from the home folder."""
     for entry in listed():
-        if entry.path in text or entry.shown.rstrip('/') in text:
+        def counts(end):  # for a backups entry, only a mention that goes on as a backup
+            if entry.backups and re.match(r'\*|\[|\{|\?[*?]|\.[*?\[{]', text[end:]):
+                return True  # or as a glob that reaches one (name*, name.*)
+            suffix = re.match(r'\.([\w.-]*\w)', text[end:])
+            return not entry.backups or bool(suffix) and backup_name('f.' + suffix.group(1), 'f')
+        if any(counts(m.end()) for spelled in (entry.path, entry.shown.rstrip('/'))
+               for m in re.finditer(re.escape(spelled), text)):
             return entry.shown
-        if entry.tail and any(entry.anywhere or from_home(text[:m.start()], folder)
-                              for m in listed_text_pattern(entry.tail).finditer(text)):
+        if entry.tail and any(counts(m.end()) and (
+                entry.anywhere or from_home(text[:m.start()], folder))
+                for m in listed_text_pattern(entry.tail).finditer(text)):
             return entry.shown
     return None
 
@@ -2667,7 +2681,14 @@ def listed_reached(root, keep):
                 entry.path):
             continue
         files = [entry.path]
-        if os.path.isdir(entry.path):
+        if entry.backups:
+            parent, base = os.path.split(entry.path)
+            try:
+                files = [os.path.join(parent, n) for n in sorted(os.listdir(parent))
+                         if backup_name(n, base)]
+            except OSError:
+                files = []
+        elif os.path.isdir(entry.path):
             files = []
             for base, _, names in os.walk(entry.path):
                 files += [os.path.join(base, n) for n in names]
