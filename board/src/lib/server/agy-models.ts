@@ -4,6 +4,7 @@
 // kept for an hour; until a read succeeds, or when `LAT_BOARD_MODEL_OPTIONS` sets agy's list, or
 // without an agy command (`agyCommand`), the built-in list stands.
 import type { ModelOptions } from '../board/models.ts';
+import { agyEnv } from './agy-quota.ts';
 import type { BoardConfig } from './config.ts';
 import { runCommand } from './external.ts';
 
@@ -60,7 +61,7 @@ export function agyOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyCom
 	if (due && !state.running) {
 		const kept = state;
 		kept.running = true;
-		void runCommand(config.agyCommand, ['models'], { timeoutMs: READ_TIMEOUT_MS })
+		void runCommand(config.agyCommand, ['models'], { timeoutMs: READ_TIMEOUT_MS, env: agyEnv() })
 			.then((run) => {
 				const families = run.failure ? [] : agyFamilies(run.stdout);
 				if (families.length) {

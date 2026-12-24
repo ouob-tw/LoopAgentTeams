@@ -14,6 +14,12 @@ if (args.join(' ') === 'debug models') {
 	console.log(JSON.stringify({ models: [...['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-9-sol'].map((slug) => ({ slug, visibility: 'list', supported_reasoning_levels })), weak] }));
 	process.exit();
 }
+// The real agy looks for its login in a file only when it believes it runs over SSH, and otherwise in a
+// keyring that has none on this host (seen on 2026-12-25 with the environment of the board's service).
+if (client === 'agy' && !process.env.SSH_CONNECTION) {
+	console.error('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.');
+	process.exit(1);
+}
 if (args.join(' ') === 'models') {
 	console.log('Fetching available models...\ngemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\ngemini-4-neon-medium\tGemini Neon (Medium)\ngemini-4-neon-high\tGemini Neon (High)');
 	process.exit();

@@ -133,3 +133,13 @@ test('the settings page: each item with its default, and a model the environment
 	const kept = await modelSettingsNow(fresh);
 	expect(kept.ok && [kept.settings.models[1].model, kept.settings.notices]).toEqual(['claude-opus-9', ['無法讀取模型設定，沿用上次的結果（no python here）']]);
 });
+
+test('saved but not read again: said so, instead of showing the settings from before as the saved ones', async () => {
+	const { home, config } = setUp();
+	await modelSettingsNow(config);
+	// Saves, then can no longer be read.
+	const wrapper = join(home, 'save.sh');
+	writeFileSync(wrapper, `#!/bin/sh\n[ "$1" = show ] && { echo 'no python here' >&2; exit 1; }\necho '[uses]' > "${home}/.config/lat/models.toml"\necho '{"ok": true}'\n`, { mode: 0o755 });
+	config.modelConfigCommand = [wrapper];
+	expect(await changeModel(config, { item: 'models.opus', model: 'claude-opus-9', version: 'absent' })).toEqual({ ok: false, refusal: { code: 'unread', message: 'no python here' } });
+});

@@ -59,7 +59,7 @@
 		const refusal = (answer.kind === 'http' ? answer.body : null) as Partial<ModelRefusal> | null;
 		// What the file says now, whatever kept this from being saved.
 		await load();
-		if (typeof refusal?.code !== 'string' || typeof refusal.message !== 'string') return { code: 'failed', message: '沒有收到看板的回應' };
+		if (typeof refusal?.code !== 'string' || typeof refusal.message !== 'string') return { code: 'unanswered', message: '' };
 		// Changed into a file with a mistake: trying again would not help.
 		if (refusal.code === 'conflict' && broken) return { code: 'broken', message: refusal.message };
 		return refusal as ModelRefusal;

@@ -59,6 +59,20 @@
 		} else draft = value === entry.model ? null : value;
 	}
 
+	/** The arrows open a closed menu, as on a Mac, instead of picking from it unseen: past the last
+	 *  model they would land in the text box. */
+	function open(event: KeyboardEvent & { currentTarget: HTMLSelectElement }) {
+		if (!/^(Arrow|Page|Home$|End$)/.test(event.key) || event.altKey) return;
+		const select = event.currentTarget;
+		try {
+			if (select.matches(':open')) return;
+			select.showPicker();
+			event.preventDefault();
+		} catch {
+			// A browser that cannot tell or open it keeps its own way.
+		}
+	}
+
 	function cancel() {
 		draft = null;
 		typing = false;
@@ -79,7 +93,8 @@
 		sending = null;
 		draft = null;
 		typing = false;
-		if (mine) await focus('select');
+		// A file found broken holds the menu: then to why.
+		if (mine) await focus('select:not(:disabled), .problem');
 	}
 
 	function keys(event: KeyboardEvent) {
@@ -135,6 +150,7 @@
 						aria-describedby={problem ? `${id}-problem` : undefined}
 						disabled={held}
 						value={shown}
+						onkeydown={open}
 						onchange={(event) => pick(event.currentTarget)}
 					>
 						{#each options as name (name)}
@@ -157,7 +173,7 @@
 		</div>
 	{/if}
 	{#if problem}
-		<div class="problem" role="alert" id={`${id}-problem`}>
+		<div class="problem" role="alert" tabindex="-1" id={`${id}-problem`}>
 			<p>✕ {refused!.tried}<br />{problem.text}</p>
 			{#if problem.detail}<details><summary>詳細原因</summary><p>{problem.detail}</p></details>{/if}
 		</div>
@@ -281,6 +297,10 @@
 	}
 	.icon:hover:not(:disabled) {
 		border-color: var(--line);
+	}
+	/* The light theme frames a disabled button. */
+	.actions .icon:disabled {
+		border-color: transparent;
 	}
 	.save:not(:disabled) {
 		background: var(--selected-bg);

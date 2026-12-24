@@ -46,7 +46,9 @@ export interface ModelChange {
 	version: string;
 }
 
-/** Why a change was not saved. `code` is `model_config.py`'s, or `failed` when it gave no answer. */
+/** Why a change was not saved. `code` is `model_config.py`'s, or `failed` when it gave no
+ *  answer, `unread` when it saved but the settings could not be read again, `unanswered` when the
+ *  board's own answer never came. */
 export interface ModelRefusal {
 	code: string;
 	reason?: string;
@@ -97,6 +99,10 @@ export function refusalText({ code, reason, message }: ModelRefusal): { text: st
 			return { text: '檔案已被改過，已重新讀取，請再改一次。', detail: null };
 		case 'write':
 			return { text: '存檔失敗，無法寫入設定檔。', detail: said };
+		case 'unread':
+			return { text: '已存檔，但無法重新讀取設定。', detail: said };
+		case 'unanswered':
+			return { text: '沒有收到看板的回應，可能尚未存檔，請稍後重新確認。', detail: null };
 		case 'broken':
 			return { text: '設定檔有錯，請先修正。', detail: null };
 		default:

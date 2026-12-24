@@ -65,6 +65,10 @@ export interface BoardConfig {
 	agyModelsFixed: boolean;
 	/** Command that reads the host's model settings (`model-config.ts`); null when there is none to run. */
 	modelConfigCommand: string[] | null;
+	/** The PATH that command runs with, so that it finds `uv` and the clients it asks about models: the
+	 *  board's own, then where their installers put them (`~/.local/bin`, and `~/.bun/bin` for codex),
+	 *  which a service's PATH may leave out. */
+	modelConfigPath: string;
 	helperTimeoutMs: number;
 	/** Command that types into a controller's client; the board appends `<HCOM name> <text> --enter`. */
 	injectCommand: string[];
@@ -457,6 +461,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		agyCommand: agyCommand(env),
 		agyModelsFixed: agyModelsFixed(env.LAT_BOARD_MODEL_OPTIONS),
 		modelConfigCommand: modelConfigCommand(env),
+		modelConfigPath: [env.PATH ?? process.env.PATH ?? '', ...(env.HOME && isAbsolute(env.HOME) ? [join(env.HOME, '.local/bin'), join(env.HOME, '.bun/bin')] : [])].filter(Boolean).join(delimiter),
 		// A missed change may wait out one read and then need a second one; both must fit in the
 		// fallback deadline, and each runs the helper twice in a row (the list, then the answered
 		// questions and sent answers), so the helper never gets more than a quarter of it.

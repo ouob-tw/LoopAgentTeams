@@ -3,12 +3,12 @@
 // in (no login, a revoked one, both passes, the test device, the preview board, another site's page)
 // is refused before anything runs; the same requests from a logged-in device go through.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ModelSettings } from '../../src/lib/board/model-settings.ts';
 import { LINE_PASS, PASS_HEADER } from '../../src/lib/server/morari-pass.ts';
-import { fakeModelClients, jsonLines, setModels, startFixture, type Fixture } from '../harness.ts';
+import { fakeModelClient, fakeModelClients, jsonLines, NODE, setModels, startFixture, uvPython, type Fixture } from '../harness.ts';
 
 const PATH = '/api/model-settings';
 const FILE = '# mine\n[models]\nopus = "claude-opus-8"  # keep\n';
@@ -93,4 +93,47 @@ test('a malformed request or a bad name runs no client and leaves the file alone
 	}
 	expect(trials().length).toBe(before);
 	expect(text(live)).toBe(FILE);
+}, 60_000);
+
+test('a service whose PATH has none of the clients finds each where its installer puts it', async () => {
+	// As on a host: Bun installs codex in ~/.bun/bin, the others put themselves in ~/.local/bin. The
+	// board uses its own default command, `uv run … model_config.py`, not one given by the test.
+	const dir = mkdtempSync(join(tmpdir(), 'lat-board-model-installed-'));
+	// The test's own host commands run with `bun`, found alone here: beside it may be a real codex.
+	symlinkSync(process.execPath, join(dir, 'bun'));
+	const fixture = await startFixture({
+		env: {
+			PATH: `${dir}:${dirname(NODE)}:/usr/local/bin:/usr/bin:/bin`,
+			LAT_BOARD_MODEL_CONFIG_COMMAND: '',
+			LAT_BOARD_LAT_DIR: join(import.meta.dir, '../../../skills/local/lat'),
+			UV_PYTHON: uvPython()
+		}
+	});
+	try {
+		const home = join(fixture.dir, 'home');
+		fakeModelClient(join(home, '.bun/bin'), 'codex', dir);
+		for (const client of ['claude', 'agy'] as const) fakeModelClient(join(home, '.local/bin'), client, dir);
+		mkdirSync(join(home, '.local/bin'), { recursive: true });
+		symlinkSync(Bun.which('uv')!, join(home, '.local/bin/uv'));
+		const as = await fixture.login();
+		const first = await fixture.fetch(PATH, { cookie: as });
+		expect(first.status).toBe(200);
+		let { version } = (await first.json()) as ModelSettings;
+		for (const [item, model] of [
+			['models.sol', 'gpt-9-sol'],
+			['uses.review-codex', 'gpt-9-sol'],
+			['models.opus', 'claude-opus-9'],
+			['uses.ui-copy', 'gemini-4-neon-high']
+		]) {
+			const answer = await post(fixture, { item, model, version }, { cookie: as });
+			const body = await answer.json();
+			expect([item, answer.status, body.message]).toEqual([item, 200, undefined]);
+			version = body.version;
+		}
+		// Listed ones are not tried; Claude has no list.
+		expect(jsonLines(join(dir, 'model-trials.jsonl'))).toEqual([{ client: 'claude', model: 'claude-opus-9' }]);
+	} finally {
+		await fixture.cleanup();
+		rmSync(dir, { recursive: true, force: true });
+	}
 }, 60_000);

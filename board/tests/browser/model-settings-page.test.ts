@@ -121,6 +121,13 @@ for (const width of [375, 1280]) {
 		await tab.eval(`document.querySelector('${PANEL} [data-routes]').scrollIntoView()`);
 		await frames(`${width}-1-orders`, `[data-route="backend-complex"]`);
 
+		// The arrows open the menu; they never pick from a closed one.
+		await tab.eval(`document.querySelector('${row('models.opus')} select').focus()`);
+		for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
+		expect(await tab.eval(`document.querySelector('${row('models.opus')} select').matches(':open')`)).toBe(true);
+		expect(await shown('models.opus')).toEqual({ model: 'claude-opus-5-6', mark: '預設', buttons: [] });
+		for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+
 		// Dropped before saving: nothing was sent.
 		await pick('models.opus', 'claude-sonnet-5-6');
 		expect((await shown('models.opus')).buttons).toEqual(['save', 'cancel']);
@@ -237,7 +244,7 @@ for (const width of [375, 1280]) {
 
 		// The board gone: not stuck, and said.
 		await tab.send('Network.setBlockedURLs', { urls: ['*/api/model-settings'] });
-		expect(await refused('models.opus', 'claude-opus-9')).toBe('✕ claude-opus-9\n存檔失敗：沒有收到看板的回應');
+		expect(await refused('models.opus', 'claude-opus-9')).toBe('✕ claude-opus-9\n沒有收到看板的回應，可能尚未存檔，請稍後重新確認。');
 	}, TEST_MS * 2);
 
 	test.skipIf(!CHROME)(`${width}px: a broken file says where and saves nothing until it is fixed`, async () => {
@@ -253,6 +260,7 @@ for (const width of [375, 1280]) {
 		await tab.until(locked, 'every row held');
 		await settled('models.opus');
 		expect(await problem('models.opus')).toBe('✕ claude-sonnet-5-6\n設定檔有錯，請先修正。');
+		expect(await tab.eval(`document.activeElement === document.querySelector('${row('models.opus')} .problem')`)).toBe(true);
 		expect(await tab.eval(broken)).toContain('上一份正確的設定');
 		expect((await shown('models.opus')).model).toBe('claude-opus-8');
 		await frames(`${width}-6-broken-line`);

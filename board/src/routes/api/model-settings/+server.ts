@@ -24,5 +24,5 @@ export const POST: RequestHandler = async ({ request }) => {
 	const answer = await changeModel(getBoard().config, { item, model, version });
 	if (answer.ok) return json(answer.settings);
 	log('WARNING', 'model-config', 'model_change_refused', { item, code: answer.refusal.code, reason: answer.refusal.reason ?? null });
-	return json(answer.refusal, { status: answer.refusal.code === 'failed' ? 500 : 409 });
+	return json(answer.refusal, { status: ['failed', 'unread'].includes(answer.refusal.code) ? 500 : 409 });
 };

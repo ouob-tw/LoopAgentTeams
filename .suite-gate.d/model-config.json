@@ -7,7 +7,7 @@
    "tests": ["board/tests/browser/model-menus-page.test.ts"]},
   {"paths": ["board/src/lib/server/model-config.ts"],
    "tests": ["board/tests/unit/luna-fallback.test.ts", "board/tests/server/model.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/server/launch.test.ts", "board/tests/server/launch-agy.test.ts", "board/tests/server/automation.test.ts", "board/tests/server/wake.test.ts"]},
-  {"paths": ["board/src/lib/board/model-settings.ts", "board/src/lib/server/model-config.ts", "board/src/lib/server/agy-models.ts", "board/src/routes/api/model-settings/+server.ts", "board/src/lib/components/ModelSettings.svelte", "board/src/lib/components/ModelRow.svelte", "skills/local/hcom-spawn/scripts/model_config.py", "board/tests/fake-model-clients.mjs", "board/tests/browser/model-settings-page.test.ts", "board/tests/server/model-settings.test.ts"],
+  {"paths": ["board/src/lib/board/model-settings.ts", "board/src/lib/server/model-config.ts", "board/src/lib/server/agy-models.ts", "board/src/lib/server/agy-quota.ts", "board/src/routes/api/model-settings/+server.ts", "board/src/lib/components/ModelSettings.svelte", "board/src/lib/components/ModelRow.svelte", "skills/local/hcom-spawn/scripts/model_config.py", "board/tests/fake-model-clients.mjs", "board/tests/browser/model-settings-page.test.ts", "board/tests/server/model-settings.test.ts"],
    "tests": ["board/tests/browser/model-settings-page.test.ts", "board/tests/server/model-settings.test.ts"]},
   {"paths": ["board/src/routes/api/model-settings/+server.ts"],
    "tests": ["board/tests/server/preview.test.ts", "board/tests/server/morari-pass.test.ts", "board/tests/server/line-agent-pass.test.ts", "board/tests/server/test-login.test.ts"]},

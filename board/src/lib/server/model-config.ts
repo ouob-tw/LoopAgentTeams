@@ -8,6 +8,7 @@ import type { ReviewModels } from '../board/automation.ts';
 import type { ModelChange, ModelItem, ModelRefusal, ModelRoute, ModelSettings, RouteKind } from '../board/model-settings.ts';
 import type { ModelOptions } from '../board/models.ts';
 import { agyModelIds, agyModelParts, agyOptionsNow } from './agy-models.ts';
+import { agyEnv } from './agy-quota.ts';
 import type { BoardConfig } from './config.ts';
 import { runCommand } from './external.ts';
 
@@ -56,7 +57,7 @@ interface State extends Read {
 	running: { stamp: string; done: Promise<void> } | null;
 }
 
-type Config = Pick<BoardConfig, 'modelConfigCommand' | 'now'>;
+type Config = Pick<BoardConfig, 'modelConfigCommand' | 'modelConfigPath' | 'now'>;
 
 const states = new WeakMap<object, State>();
 
@@ -83,11 +84,15 @@ function parse(text: string): Settings | null {
 	}
 }
 
+/** Run `model_config.py`, with the clients it asks within its reach and agy's login in its sight. */
+const ask = (command: string[], config: Config, args: string[], timeoutMs: number) =>
+	runCommand(command, args, { timeoutMs, killGroup: true, env: { ...agyEnv(), PATH: config.modelConfigPath } });
+
 async function run(config: Config, state: State, stamp: string): Promise<void> {
 	let failure: string | null = null;
 	if (!config.modelConfigCommand) failure = '看板沒有讀取模型設定的指令';
 	else {
-		const answer = await runCommand(config.modelConfigCommand, ['show'], { timeoutMs: READ_TIMEOUT_MS, killGroup: true });
+		const answer = await ask(config.modelConfigCommand, config, ['show'], READ_TIMEOUT_MS);
 		const settings = answer.failure === null ? parse(answer.stdout) : null;
 		if (settings) {
 			// Marks taken before the read, so a change made during it is read again. The first read is
@@ -213,7 +218,7 @@ export async function changeModel(config: PageConfig, { item, model, version }: 
 	// The command would take the first for an option of its own, and cannot be given the second.
 	if (model?.startsWith('-') || model?.includes('\0')) return { ok: false, refusal: { code: 'invalid', message: `${JSON.stringify(model)} 格式錯誤` } };
 	const args = model === null ? ['restore', item] : ['set', item, model];
-	const run = await runCommand(config.modelConfigCommand, [...args, '--expect', version], { timeoutMs: CHANGE_TIMEOUT_MS, killGroup: true });
+	const run = await ask(config.modelConfigCommand, config, [...args, '--expect', version], CHANGE_TIMEOUT_MS);
 	let answer: { ok?: unknown; error?: ModelRefusal } | null = null;
 	try {
 		answer = JSON.parse(run.stdout);
@@ -221,8 +226,10 @@ export async function changeModel(config: PageConfig, { item, model, version }: 
 		// It ended before it could answer: its own reason is all there is.
 	}
 	if (answer?.ok === true) {
+		const { failure } = await read(config);
 		const now = await modelSettingsNow(config);
-		return now.ok ? now : failed(`已存檔，但無法重新讀取（${now.reason}）`);
+		// The last good read, from before this change, must not pass for what was saved.
+		return failure === null && now.ok ? now : { ok: false, refusal: { code: 'unread', message: failure ?? '原因不明' } };
 	}
 	if (typeof answer?.error?.code !== 'string') return failed(run.failure ?? '指令的回應格式錯誤');
 	const { code, reason, message } = answer.error;
