@@ -35,6 +35,7 @@ import {
 	type ResultFile,
 	type ResultStatus
 } from '../board/task-proposals.ts';
+import type { ReviewModels } from '../board/automation.ts';
 import { expandHome, validateTask, type Automation } from './automation.ts';
 import type { BoardConfig, PasskeySite } from './config.ts';
 import type { ActingVia } from '../board/answers.ts';
@@ -69,7 +70,8 @@ export interface TaskProposals {
 	/** One proposal and its result; null when there is none. */
 	detail(id: string): ProposalDetail | null;
 	/** A verified agent's new proposal (the acceptor's `submit`). */
-	submit(proposer: Proposer, input: unknown): AcceptorReply;
+	/** `models`: what a checker proposed without a model gets. */
+	submit(proposer: Proposer, input: unknown, models?: ReviewModels): AcceptorReply;
 	/** A verified agent takes back its own waiting proposal (the acceptor's `withdraw`). */
 	withdraw(proposer: Proposer, id: unknown): AcceptorReply;
 	/** A passkey challenge to approve one proposal at the version its card showed (核准挑戰). */
@@ -387,7 +389,7 @@ export function createProposalStore(options: {
 			const result = readResult(id);
 			return { ...shownOf(id, proposal), status: result?.status ?? 'pending', result, notify: readJson<NotifyFile>(notifyPath(dir, id)) };
 		},
-		submit(proposer: Proposer, input: unknown): AcceptorReply {
+		submit(proposer: Proposer, input: unknown, models?: ReviewModels): AcceptorReply {
 			if (!isProposer(proposer)) return { ok: false, error: 'bad-request', reason: '看板沒收到查證過的提案者' };
 			if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'bad-request', reason: '提案要是一個任務的欄位（JSON 物件）' };
 			// 事件任務 (#763): only a verified LAT controller's, refused before anything is written.
@@ -398,7 +400,7 @@ export function createProposalStore(options: {
 			ensureDir();
 			const at = now();
 			// An event's process start time is read now, and its time must be ahead and within the deadline.
-			const checked = validateTask(input, home, { submit: { at, procDir } });
+			const checked = validateTask(input, home, { submit: { at, procDir }, reviewModels: models });
 			const errors = 'errors' in checked ? { ...checked.errors } : {};
 			let brief: ProposalFile['brief'] = null;
 			if ('task' in checked && checked.task.agent) {
@@ -539,6 +541,8 @@ export function createTaskProposals(options: {
 	stateDir: string;
 	passkeySite: PasskeySite | null;
 	createTask?: Automation['createApproved'];
+	/** What a checker proposed without a model gets (`model-config.ts`). */
+	reviewModels?(): Promise<ReviewModels>;
 	taskExists?(taskId: string): boolean;
 	/** An approval was found damaged and ended 核准失敗: the user is told (a push). */
 	damaged?(id: string): void;
@@ -574,7 +578,7 @@ export function createTaskProposals(options: {
 	/** The board's reply to one verified request from the acceptor; the pages hear of it after. */
 	async function replyTo(request: any): Promise<AcceptorReply> {
 		if (request.op === 'close') return closeReply(request.proposer);
-		const reply = answer(request);
+		const reply = answer(request, request.op === 'submit' ? await options.reviewModels?.() : undefined);
 		changed();
 		return reply;
 	}
@@ -588,9 +592,9 @@ export function createTaskProposals(options: {
 			return { ok: false, error: 'cannot-close', reason: `看板沒能處理關閉：${(error as Error).message}` };
 		}
 	}
-	function answer(request: any): AcceptorReply {
+	function answer(request: any, models?: ReviewModels): AcceptorReply {
 		try {
-			if (request.op === 'submit') return store.submit(request.proposer, request.proposal);
+			if (request.op === 'submit') return store.submit(request.proposer, request.proposal, models);
 			if (request.op === 'withdraw') return store.withdraw(request.proposer, request.id);
 			if (request.op === 'away') {
 				if (!isProposer(request.proposer)) return { ok: false, error: 'bad-request', reason: '看板沒收到查證過的主控' };

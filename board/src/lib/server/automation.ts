@@ -18,8 +18,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import {
 	AGENT_EFFORTS,
-	DEFAULT_REVIEW_MODEL,
 	defaultReviewClient,
+	type ReviewModels,
 	FIX_LIMIT_MINUTES,
 	MAX_EVERY_DAYS,
 	dueToday,
@@ -155,9 +155,10 @@ export function eventNoticeText(notice: EventNotice, controller?: string): strin
 export interface Automation {
 	snapshot(): AutomationSnapshot;
 	/** `by`: the signed-in device that sent the form, written to the action log with the task's
-	 *  unattended grant; an unattended task's runs start only from such a save. */
-	create(input: unknown, by?: SavedBy): Saved;
-	update(id: string, input: unknown, by?: SavedBy): Saved;
+	 *  unattended grant; an unattended task's runs start only from such a save.
+	 *  `models`: what a checker sent without a model gets. */
+	create(input: unknown, by?: SavedBy, models?: ReviewModels): Saved;
+	update(id: string, input: unknown, by?: SavedBy, models?: ReviewModels): Saved;
 	/** The task of an approved 任務提案 (#760), under the ID the approval fixed, made from the saved
 	 *  approval alone through the 新增任務 checks, its save logged as by the approving device. An
 	 *  agent task's brief becomes the board's own copy of the approved text. A task already under
@@ -281,6 +282,8 @@ export interface CheckMode {
 	paths?: boolean;
 	submit?: { at: number; procDir: string };
 	approve?: { at: number };
+	/** What a checker without a model gets; not needed for a task saved before, which has one. */
+	reviewModels?: ReviewModels;
 }
 
 /** Check a form's fields; the task as it will be saved, or every field that is wrong. */
@@ -380,10 +383,12 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 	const clientOk = givenClient === 'claude' || givenClient === 'codex';
 	if (enabled && !clientOk) errors.reviewClient = '請選檢查用 Claude 或 Codex';
 	const reviewClient: AgentSpec['client'] = clientOk ? givenClient : fallbackClient;
-	let reviewModel = reviewGiven.model === undefined ? DEFAULT_REVIEW_MODEL[reviewClient] : text(reviewGiven.model);
+	const defaults = mode.reviewModels;
+	const known = defaults && !('failure' in defaults) ? defaults[reviewClient] : '';
+	let reviewModel = reviewGiven.model === undefined ? known : text(reviewGiven.model);
 	if (!reviewModel) {
-		if (enabled) errors.reviewModel = '請填檢查用的模型';
-		else reviewModel = DEFAULT_REVIEW_MODEL[reviewClient];
+		if (enabled) errors.reviewModel = reviewGiven.model === undefined && defaults && 'failure' in defaults ? `${defaults.failure}。請填檢查用的模型` : '請填檢查用的模型';
+		else reviewModel = known;
 	}
 	let reviewEffort = reviewGiven.effort ?? 'medium';
 	if (!AGENT_EFFORTS.includes(reviewEffort)) {
@@ -405,7 +410,7 @@ function validateEventTask(body: Record<string, any>, home: string, mode: CheckM
 	const errors: FieldErrors = {};
 	if (body.handoff === 'resume') return validateResumeTask(body, errors, mode);
 	const { trigger: _trigger, event: _event, deadlineMinutes: _deadline, repeat: _repeat, handoff: _handoff, ...fields } = body;
-	const base = validateTask({ ...fields, schedule: EVENT_SCHEDULE, time: EVENT_TIME, review: undefined }, home, { paths: mode.paths });
+	const base = validateTask({ ...fields, schedule: EVENT_SCHEDULE, time: EVENT_TIME, review: undefined }, home, { paths: mode.paths, reviewModels: mode.reviewModels });
 	if ('errors' in base) Object.assign(errors, base.errors);
 	if (body.kind !== 'agent') errors.kind = '事件任務由開新 Agent 接手：kind 要是 agent';
 	if (body.agent?.unattended !== undefined && body.agent?.unattended !== null) errors.unattended = '事件任務開新 Agent 接手時不附無人模式授權';
@@ -426,7 +431,7 @@ function validateResumeTask(body: Record<string, any>, errors: FieldErrors, mode
 	if (body.review?.enabled === true) errors.review = '事件任務不附跑完後的檢查';
 	const event = checkEvent(body, errors, mode);
 	if (Object.keys(errors).length || !event) return { errors };
-	const review = { enabled: false, checklist: [], client: defaultReviewClient('agent'), model: DEFAULT_REVIEW_MODEL[defaultReviewClient('agent')], effort: 'medium' as const };
+	const review = { enabled: false, checklist: [], client: defaultReviewClient('agent'), model: '', effort: 'medium' as const };
 	return { task: { name, schedule: EVENT_SCHEDULE, time: EVENT_TIME, limitMinutes: RESUME_LIMIT_MINUTES, kind: 'agent', review, trigger: 'event', event } };
 }
 
@@ -1884,10 +1889,10 @@ export function createAutomation(options: {
 
 	return {
 		snapshot,
-		create(input, by) {
+		create(input, by, models) {
 			// 新增任務 offers no event task: one is made only from a controller's approved proposal.
 			if ((input as { trigger?: unknown } | null)?.trigger === 'event') return { ok: false, status: 400, errors: { trigger: '事件任務只能由 LAT 主控提案、在看板核准後建立' } };
-			const checked = validateTask(input, home);
+			const checked = validateTask(input, home, { reviewModels: models });
 			if ('errors' in checked) return { ok: false, status: 400, errors: checked.errors };
 			const at = new Date(now()).toISOString();
 			let id = newId();
@@ -1899,11 +1904,11 @@ export function createAutomation(options: {
 			publish();
 			return savedAs(task);
 		},
-		update(id, input, by) {
+		update(id, input, by, models) {
 			const before = tasks.get(id);
 			if (!before) return { ok: false, status: 404, errors: { task: '這個任務已不存在' } };
 			if (before.event || (input as { trigger?: unknown } | null)?.trigger === 'event') return { ok: false, status: 409, errors: { task: EVENT_UNCHANGEABLE } };
-			const checked = validateTask(input, home);
+			const checked = validateTask(input, home, { reviewModels: models });
 			if ('errors' in checked) return { ok: false, status: 400, errors: checked.errors };
 			const { source, dropped } = keptSource(before.source, checked.task);
 			const task: AutomationTask = { id, ...checked.task, paused: before.paused, createdAt: before.createdAt, updatedAt: new Date(now()).toISOString(), ...(source ? { source } : {}) };

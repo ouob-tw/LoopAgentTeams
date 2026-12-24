@@ -35,8 +35,8 @@ uv run --no-project python <本技能資料夾>/scripts/task-proposal.py
   "time": "09:00",
   "limitMinutes": 30,
   "kind": "agent",
-  "agent": { "client": "claude", "model": "claude-sonnet-5-6", "effort": "medium", "folder": "~/project", "brief": "automation/deps.md" },
-  "review": { "enabled": true, "checklist": ["報告列出每個過期套件與版本"], "client": "codex", "model": "gpt-6.1-sol", "effort": "medium" }
+  "agent": { "client": "claude", "model": "<Claude 模型>", "effort": "medium", "folder": "~/project", "brief": "automation/deps.md" },
+  "review": { "enabled": true, "checklist": ["報告列出每個過期套件與版本"], "client": "codex", "effort": "medium" }
 }
 ```
 
@@ -46,9 +46,9 @@ uv run --no-project python <本技能資料夾>/scripts/task-proposal.py
   - `{"type":"weekly","fromWeekday":1,"toWeekday":7}`（1 是星期一，不能跨過星期日）。
   - `{"type":"monthly","fromDay":1,"toDay":5}`。
 - `kind: "command"`：`"command": {"command": "…", "folder": "…", "checks": [{"type":"file","path":"…"}, {"type":"output","text":"…"}]}`。指令以 `bash -c` 執行，結束碼 0 且檢查全過才算成功。
-- `kind: "agent"`：`client` 是 `claude` 或 `codex`；`effort` 是 `low`、`medium`、`high`；`brief` 是說明檔（相對於 `folder`、完整路徑或 `~` 開頭）；`report` 可填 `oral`（預設）或 `demo`（發布成網頁）。
+- `kind: "agent"`：`client` 是 `claude` 或 `codex`；`model` 填完整名稱，使用者沒指定時從 `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/model_config.py show` 印出的 `models` 挑同一家的；`effort` 是 `low`、`medium`、`high`；`brief` 是說明檔（相對於 `folder`、完整路徑或 `~` 開頭）；`report` 可填 `oral`（預設）或 `demo`（發布成網頁）。
 - `agent.unattended`：只有使用者明確要求無人模式時才加。`{"goal":"…","done":["…"],"scope":{"ticket_confirmation":false,"assume_defaults":false,"prototype_decide":false}}`；每一項開啟都是放寬授權，照使用者的話填。
-- `review`：不給就是不檢查（看板表單對 Agent 任務預設開，建議明確填寫）。`enabled: true` 時 `checklist` 至少一條；`client` 建議和任務不同家。
+- `review`：不給就是不檢查（看板表單對 Agent 任務預設開，建議明確填寫）。`enabled: true` 時 `checklist` 至少一條；`client` 建議和任務不同家；`model` 不給就用主機設定的複查模型。
 
 ## 事件任務
 

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { tidy } from '../../src/lib/server/voice.ts';
-import { NODE } from '../harness.ts';
+import { modelConfigEnv, NODE } from '../harness.ts';
 
 const TOKEN = 'secret-asr-token-should-stay-out-of-journal';
 const SPEECH = '這是一段不該出現在日誌裡的語音辨識結果';
@@ -18,7 +18,8 @@ const config = (tidyCommand: string[], seconds = '2') =>
 		LAT_BOARD_ASR_TOKEN: TOKEN,
 		LAT_BOARD_TIDY_TIMEOUT_SECONDS: seconds,
 		LAT_BOARD_TIDY_COMMAND: JSON.stringify(tidyCommand),
-		LAT_BOARD_HAIKU_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), codexDir])
+		LAT_BOARD_HAIKU_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), codexDir]),
+		...modelConfigEnv(codexDir)
 	});
 const fakeCodex = [NODE, join(import.meta.dir, '../fake-codex.mjs'), codexDir];
 const plan = (value: object) => writeFileSync(join(codexDir, 'codex.json'), JSON.stringify(value));

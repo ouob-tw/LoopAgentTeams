@@ -5,9 +5,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { launchSettingsText, type LaunchList, type LaunchResponse, type LaunchView } from '../../src/lib/board/launch.ts';
-import { DEFAULT_UNREADABLE_TEXT, type LaunchDefaults } from '../../src/lib/board/models.ts';
+import { DEFAULT_MODEL_OPTIONS, DEFAULT_UNREADABLE_TEXT, type LaunchDefaults } from '../../src/lib/board/models.ts';
 import { gitRoot } from '../../src/lib/server/git.ts';
-import { AGENT_SHELL_ENV, checkRunHere, DAY, keptAgentShellEnv, linePass, morariPass, NODE, startFixture, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, DAY, keptAgentShellEnv, linePass, morariPass, NODE, setModels, startFixture, type Fixture } from '../harness.ts';
 
 // The fakes' plans and call logs live outside the fixture directory, because the command lines
 // have to be known before the fixture creates its own.
@@ -979,5 +979,21 @@ test('the wait can be changed with LAT_BOARD_LAUNCH_WAIT_SECONDS', async () => {
 		expect(launches.find((candidate) => candidate.id === entry!.id)?.state).toBe('overdue');
 	} finally {
 		await other.cleanup();
+	}
+});
+
+test("a model of the host's settings is listed and a launch with it is taken, without a restart", async () => {
+	const repo = folder('own-model', true);
+	expect((await launch({ folder: repo, model: 'claude-opus-9' })).status).toBe(400);
+	setModels(fixture, '[models]\nopus = "claude-opus-9"\nsol = "gpt-9-sol"\n');
+	try {
+		const { modelOptions, modelNotice } = await list();
+		expect(modelOptions.claude.models).toEqual([...DEFAULT_MODEL_OPTIONS.claude.models, 'claude-opus-9']);
+		expect(modelOptions.codex.models).toEqual([...DEFAULT_MODEL_OPTIONS.codex.models, 'gpt-9-sol']);
+		expect(modelNotice).toBeNull();
+		expect((await launch({ folder: repo, model: 'claude-opus-9' })).body.ok).toBe(true);
+		expect(hcomCalls().at(-1)!.args).toContain('claude-opus-9');
+	} finally {
+		setModels(fixture, null);
 	}
 });

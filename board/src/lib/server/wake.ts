@@ -52,6 +52,7 @@ import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
 import { findRunning } from './held-conversation.ts';
 import { clientGone } from './process-hooks.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { bypassResumeArgs, keepPermission } from './permission.ts';
 
 /** Where a model switch has stopped its client without seeing it gone. */
@@ -122,7 +123,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	const choice = { model: request.model, effort: request.effort };
 	if (chose(choice)) {
 		if (!isSwitchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
-		if (!offered(board.config.modelOptions[client], choice)) return refuse(NOT_OFFERED_REASON);
+		if (!offered((await modelOptionsNow(board.config)).options[client], choice)) return refuse(NOT_OFFERED_REASON);
 	}
 	if (await eventWaitNow(board, controller.id)) return refuse(EVENT_WAIT_REASON);
 	const plan: Plan = await check(board, entry.controllerId).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有送出：${error.message}` }));

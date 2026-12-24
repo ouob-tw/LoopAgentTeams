@@ -3,6 +3,7 @@ from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timezone
 import fcntl
 import http.client
+import importlib.util
 import io
 import json
 import os
@@ -930,7 +931,6 @@ USER_REQUEST = re.compile(
 
 
 # The question and masks come from experiment #957.
-DECISION_MODEL = 'liquid/d1.3-20261210'
 DECISION_TIMEOUT = 2
 DECISION_QUESTION = {
     'type': 'noul',
@@ -1053,11 +1053,24 @@ def request_decision(request, result):
         result.put((None, None, 'invalid_response'))
 
 
-def log_decision(probability=None, cost=None, latency_ms=None, fallback=None, **about):
+def decision_model():
+    """The model the host's settings give this use (hcom-spawn's model_config.py); None when they
+    cannot be read, and the check is then left out as without a key."""
+    script = Path(__file__).resolve().parents[2] / 'hcom-spawn/scripts/model_config.py'
+    try:
+        spec = importlib.util.spec_from_file_location('model_config', script)
+        config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(config)
+        return config.load().table['uses']['decision-model']['model']
+    except (OSError, ValueError, KeyError, ImportError):
+        return None
+
+
+def log_decision(model, probability=None, cost=None, latency_ms=None, fallback=None, **about):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     path = state / 'lat/noreply-decisions.jsonl'
     row = dict(ts=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
-               model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms, **about)
+               model=model, probability=probability, cost=cost, latency_ms=latency_ms, **about)
     if fallback:
         row['fallback'] = fallback
     try:
@@ -1071,15 +1084,16 @@ def log_decision(probability=None, cost=None, latency_ms=None, fallback=None, **
 def decision_probabilities(jobs):
     """One probability or None per `(question, state builder, log fields)`, all asked at once within
     DECISION_TIMEOUT. The builder gets the masking function, to mask before it cuts anything."""
+    model = decision_model()
     try:
-        key, fallback = decision_key(), None
+        key, fallback = decision_key(), None if model else 'no_model'
     except FileNotFoundError:
         fallback = 'missing_key'
     except (OSError, ValueError):
         fallback = 'invalid_key'
     if fallback:
         for _, _, about in jobs:
-            log_decision(fallback=fallback, **about)
+            log_decision(model, fallback=fallback, **about)
         return [None] * len(jobs)
 
     def masked(text):
@@ -1090,7 +1104,7 @@ def decision_probabilities(jobs):
 
     requests = []
     for question, state, _ in jobs:
-        data = dict(model=DECISION_MODEL, state=state(masked), questions={'q': question},
+        data = dict(model=model, state=state(masked), questions={'q': question},
                     provider={'data_collection': 'deny'})
         requests.append(urllib.request.Request(
             'https://openrouter.ai/api/v1/decisions',
@@ -1112,7 +1126,7 @@ def decision_probabilities(jobs):
             probability, cost, fallback = result.get(timeout=remaining)
         except Empty:
             probability, cost, fallback = None, None, 'timeout'
-        log_decision(probability, cost, round((time.monotonic() - started) * 1000), fallback, **about)
+        log_decision(model, probability, cost, round((time.monotonic() - started) * 1000), fallback, **about)
         found.append(probability)
     return found
 

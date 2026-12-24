@@ -53,7 +53,7 @@ description: 做或改使用者看得到的畫面時使用，決定資訊用圖�
 - 同一功能全站用同一個術語；專案有術語表或已定案的用詞就照用。
 - 改完讀一次：避免同一句重複用字（「驗證碼已寄至已驗證的信箱」）和生硬的直譯（「麥克風遭到封鎖」）。
 
-**用哪個模型寫：** 有 AGY 時，介面字串的撰寫與全面改寫交給 Gemini 4 Neon（`hcom 1 agy --model gemini-4-neon-medium`），效果最好；再由另一個模型核對意思沒變、術語一致。2026-12-19 同題比較：Neon 最符合「正式又簡短」；Opus 用詞最穩，但會刪掉必要資訊；GPT-6.3 Astra 多半只換字，句子沒變短，還會改到功能名稱。
+**用哪個模型寫：** 有 AGY 時，介面字串的撰寫與全面改寫交給 Gemini，效果最好：`hcom 1 agy --model <模型>`，模型用 `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/model_config.py show` 印出的 `uses["ui-copy"].model`；再由另一個模型核對意思沒變、術語一致。2026-12-19 同題比較：Neon 最符合「正式又簡短」；Opus 用詞最穩，但會刪掉必要資訊；GPT-6.3 Astra 多半只換字，句子沒變短，還會改到功能名稱。
 
 ## 寫需求或票
 

@@ -344,6 +344,7 @@
 	{/snippet}
 
 	{#snippet notes(kind: Kind)}
+		{#if kind === 'model' && status?.notice}<p class="note" data-model-notice>{status.notice}</p>{/if}
 		<p class="note">
 			{waking
 				? '只用在這次喚醒，送出時才套用。'

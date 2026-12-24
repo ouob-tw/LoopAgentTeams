@@ -165,6 +165,27 @@ class BlockStartAckTests(unittest.TestCase):
             self.assertEqual(set(row), {'model', 'probability', 'cost', 'latency_ms'})
             self.assertEqual((row['probability'], row['cost']), (0.85, 0.01))
 
+    def test_the_next_decision_uses_the_host_settings(self):
+        hook = load_hook()
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {
+                'HOME': home, 'XDG_CONFIG_HOME': home, 'XDG_STATE_HOME': f'{home}/state'}):
+            settings = Path(home) / 'lat/models.toml'
+            settings.parent.mkdir()
+            asked = []
+
+            def answer(request, result):
+                asked.append(json.loads(request.data)['model'])
+                result.put((0.9, 0, None))
+
+            with patch.object(hook, 'decision_key', return_value='test-key-123'), \
+                    patch.object(hook, 'request_decision', answer):
+                hook.only_acknowledges('Understood; using the issue.')
+                settings.write_text('[uses]\ndecision-model = "liquid/d9"\n')
+                hook.only_acknowledges('Understood; using the issue.')
+            self.assertEqual(asked, ['liquid/d1.3-20261210', 'liquid/d9'])
+            log = (Path(home) / 'state/lat/noreply-decisions.jsonl').read_text().splitlines()
+            self.assertEqual([json.loads(line)['model'] for line in log], asked)
+
     def test_http_failure_and_total_deadline_fall_back(self):
         hook = load_hook()
         release = Event()

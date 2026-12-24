@@ -142,7 +142,7 @@
 				{@render lead?.(kind)}
 				{#each values(kind) ?? [] as value (value)}
 					<button type="button" role="menuitemradio" aria-checked={checked(kind) === value} onclick={() => onpick(kind, value)}>
-						{short(kind, value)}<small>{value}</small>
+						{short(kind, value)}{#if short(kind, value) !== value}<small>{value}</small>{/if}
 					</button>
 				{/each}
 			</div>

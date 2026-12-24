@@ -56,6 +56,7 @@ import { loadTranslateMode, saveTranslateMode } from './translate-mode.ts';
 import { createAutomation, eventNoticeText, isDirectory, type Automation, type AutomationEvent } from './automation.ts';
 import { AGENT_GONE_REASON, closeAgent, closeOutlook } from './agent-control.ts';
 import type { EventAway } from '../board/event-tasks.ts';
+import { reviewModels } from './model-config.ts';
 import { createTaskProposals, type AcceptorReply, type TaskProposals } from './task-proposals.ts';
 import { proposalPush, type ProposalsSnapshot, type Proposer } from '../board/task-proposals.ts';
 import { boardAgentHost } from './automation-host.ts';
@@ -508,6 +509,7 @@ function createBoard(): Board {
 		procDir: config.procRoot,
 		// An approved proposal becomes a task through the automation's own checks and files.
 		createTask: (approval) => automation.createApproved(approval),
+		reviewModels: () => reviewModels(config),
 		// 為事件任務暫停並關閉自己 (#764): the record now, the client closed once the answer is back.
 		away: (proposer, taskId) => {
 			const agent = sources?.agents.find((entry) => entry.id !== null && entry.id === proposer.sessionId);

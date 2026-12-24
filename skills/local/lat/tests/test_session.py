@@ -38,6 +38,29 @@ class Session(unittest.TestCase):
                                cwd=str(self.home), last_assistant_message=message))
         return self.cli('hook', '--client', client, data=data)
 
+    def test_the_next_decision_uses_the_host_settings(self):
+        code = '''
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import lat_session as session
+session.decision_key = lambda: 'test-key'
+def answer(request, result):
+    print(json.loads(request.data)['model'])
+    result.put((0.5, 0, None))
+session.request_decision = answer
+session.decision_probability('one')
+Path(sys.argv[2]).write_text('[uses]\\ndecision-model = "liquid/d9"\\n')
+session.decision_probability('two')
+'''
+        settings = self.home / '.config/lat/models.toml'
+        settings.parent.mkdir(parents=True)
+        done = subprocess.run([sys.executable, '-c', code, CLI.parent, settings], env=self.env, cwd=self.home,
+                              text=True, capture_output=True, check=True)
+        self.assertEqual(done.stdout.split(), ['liquid/d1.3-20261210', 'liquid/d9'])
+        log = (self.home / 'lat/noreply-decisions.jsonl').read_text().splitlines()
+        self.assertEqual([json.loads(line)['model'] for line in log], done.stdout.split())
+
     def test_bare_decide_requires_ask_and_creates_no_card(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         card = '## 請在終端機登入\n登入後繼續。'

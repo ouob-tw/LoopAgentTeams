@@ -13,7 +13,8 @@ export interface ClientOptions {
 export type ModelOptions = Record<LaunchClient, ClientOptions>;
 
 /** The built-in lists; `LAT_BOARD_MODEL_OPTIONS` replaces any of them. Only what the forms offer:
- *  the board never checks that a model is really available. */
+ *  the board never checks that a model is really available. The host's own models are added to them
+ *  (`model-config.ts`). */
 export const DEFAULT_MODEL_OPTIONS: ModelOptions = {
 	claude: {
 		models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
@@ -124,6 +125,8 @@ export interface ModelStatus {
 	client: string;
 	/** What the forms offer this client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
+	/** What is wrong with the host's model settings, for beside the model menu; null when nothing is. */
+	notice: string | null;
 	/** Whether the controller's client is in hcom's agent list; null when the list could not be read. */
 	running: boolean | null;
 	/** hcom's status of the running client, e.g. `listening`. */
@@ -146,6 +149,8 @@ export function wakeChoice(status: ModelStatus | undefined, model: string | unde
 export interface AgentModelStatus {
 	/** What the form offers its client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
+	/** What is wrong with the host's model settings, for beside the model menu; null when nothing is. */
+	notice: string | null;
 	/** Codex linked to hcom only: whether its launch arguments fix the model, or that they could not be read. */
 	lock: 'free' | 'fixed' | 'unknown' | null;
 	lockReason: string | null;

@@ -66,7 +66,7 @@ export const parseAgyEmail = (stdout: string) => /^Signed in as (\S+@[^\s()]+?)\
 
 /** agy keeps its login in the desktop keyring, or in a file under SSH. A login made over SSH is
  *  unseen from a background service, which has no SSH session, so agy is told there is one. */
-const agyEnv = (): NodeJS.ProcessEnv => ({ ...process.env, SSH_CONNECTION: process.env.SSH_CONNECTION || 'lat-board' });
+export const agyEnv = (): NodeJS.ProcessEnv => ({ ...process.env, SSH_CONNECTION: process.env.SSH_CONNECTION || 'lat-board' });
 
 export function createAgyQuotaReader(command: string[], options: { now(): number }): () => Promise<QuotaGroup> {
 	let last: { at: number; group: QuotaGroup; failed: boolean } | null = null;

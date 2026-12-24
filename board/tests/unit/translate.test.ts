@@ -5,10 +5,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isEnglish, Translations, type TranslatedLine, type Translation } from '../../src/lib/board/translate.ts';
-import { codexTurn, type CodexTurn, type Outcome } from '../../src/lib/server/codex-turn.ts';
+import { codexTurn, type Outcome } from '../../src/lib/server/codex-turn.ts';
+import type { TextTurn } from '../../src/lib/server/luna-fallback.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { createTranslator, FAILURE_HOLD_MS, partial, protect, restore, translationStream, type Translator } from '../../src/lib/server/translate.ts';
-import { NODE } from '../harness.ts';
+import { modelConfigEnv, NODE } from '../harness.ts';
 
 const DAY = 24 * 60 * 60_000;
 const dirs: string[] = [];
@@ -78,16 +79,16 @@ test('a translation that dropped or repeated a marker is refused', () => {
 const codexLines = (lines: string[]) => lines.filter((line) => line !== '[translate] Haiku translation failed: Haiku 沒有完成：fake Haiku is down (exit 1)');
 
 /** A translator on a fresh state directory and a clock the test moves; Codex answers as `answer` says. */
-function setUp(answer: (turn: CodexTurn) => Promise<Outcome<string>> = async (turn) => ({ ok: true, value: turn.input.replace(/(<reply id="\d+">)\n?/g, '$1譯：').replace(/\n<\/reply>/g, '</reply>') }), env: Record<string, string> = {}) {
+function setUp(answer: (turn: TextTurn) => Promise<Outcome<string>> = async (turn) => ({ ok: true, value: turn.input.replace(/(<reply id="\d+">)\n?/g, '$1譯：').replace(/\n<\/reply>/g, '</reply>') }), env: Record<string, string> = {}) {
 	const dir = mkdtempSync(join(tmpdir(), 'lat-board-translate-'));
 	dirs.push(dir);
 	let now = Date.parse('2026-10-21T00:00:00Z');
 	// Haiku's retry of a failed Codex turn (luna-fallback.ts) is a fake Claude CLI that fails, never the real one.
 	writeFileSync(join(dir, 'claude.json'), JSON.stringify({ error: 'fake Haiku is down' }));
 	const haiku = JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), dir]);
-	const config = { ...loadConfig({ LAT_BOARD_STATE_DIR: dir, LAT_BOARD_HAIKU_COMMAND: haiku, ...env }), now: () => now };
-	const calls: CodexTurn[] = [];
-	const turn = (given: CodexTurn) => {
+	const config = { ...loadConfig({ LAT_BOARD_STATE_DIR: dir, LAT_BOARD_HAIKU_COMMAND: haiku, ...modelConfigEnv(dir), ...env }), now: () => now };
+	const calls: TextTurn[] = [];
+	const turn = (given: TextTurn) => {
 		calls.push(given);
 		return answer(given);
 	};
@@ -297,10 +298,10 @@ test('provider failure reasons redact the union of overlapping batched replies i
 	}
 });
 
-test('Codex is asked with gpt-6-luna at low effort, and the reply comes back in Traditional Chinese', async () => {
+test('Codex is asked for the translate use at low effort, and the reply comes back in Traditional Chinese', async () => {
 	const { calls, translator, ask } = setUp(async () => ({ ok: true, value: '<reply id="1">软件已经更新</reply>' }));
 	expect(await ask(translator(), ['The software was updated.'])).toEqual([{ ok: true, value: '軟體已經更新' }]);
-	expect(calls[0].model).toBe('gpt-6-luna');
+	expect(calls[0].use).toBe('translate');
 	expect(calls[0].effort).toBe('low');
 	expect(calls[0].input).toBe('<reply id="1">\nThe software was updated.\n</reply>');
 });
@@ -753,7 +754,7 @@ test('progress is the complete sentences so far: cut at 。！？!? or a line br
 /** A fake Codex turn that streams `chunks` one by one as `step` is called, then answers the whole. */
 function streaming(chunks: string[]) {
 	const steps: (() => void)[] = [];
-	const answer = (turn: CodexTurn) =>
+	const answer = (turn: TextTurn) =>
 		new Promise<Outcome<string>>((resolve) => {
 			let text = '';
 			chunks.forEach((chunk) =>

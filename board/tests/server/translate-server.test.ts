@@ -249,7 +249,7 @@ test('luna out of quota: the same batch is translated by Haiku, sent and saved, 
 	// Within the 30 minutes Codex is not started.
 	expect(await lines(['Quota three is translated.'])).toEqual({ 0: { text: '譯：Quota three is translated.' } });
 	expect(codexCalls()).toHaveLength(1);
-	expect(fixture.serverOutput()).toMatch(/\[luna-fallback\] Codex usage limit at \d{4}-\d\d-\d\dT[\d:.]+Z: translation and tidy use Haiku until/);
+	expect(fixture.serverOutput()).toMatch(/\[luna-fallback\] Codex usage limit at \d{4}-\d\d-\d\dT[\d:.]+Z: translation and tidy use Claude until/);
 	expect(fixture.serverOutput()).not.toContain('Quota one');
 });
 

@@ -80,6 +80,7 @@ import {
 	type Act,
 	type UntrackedClient
 } from './untracked-stop.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { check, findController, resume } from './wake.ts';
 
 export type Result<T> = { status: number; body: T };
@@ -111,17 +112,23 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	const client = controller.client;
 	const status: ModelStatus = {
 		client,
-		options: isSwitchClient(client) ? board.config.modelOptions[client] : null,
+		options: null,
+		notice: null,
 		running: null,
 		status: null,
 		reason: null,
 		lock: null,
 		lockReason: null
 	};
-	const [list, lock] = await Promise.all([
+	const [offer, list, lock] = await Promise.all([
+		isSwitchClient(client) ? modelOptionsNow(board.config) : null,
 		listAgents(board.config),
 		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null)
 	]);
+	if (offer && isSwitchClient(client)) {
+		status.options = offer.options[client];
+		status.notice = offer.notice;
+	}
 	if (list.ok) {
 		const agent = list.agents.find((candidate) => candidate.sessionId === controller.id);
 		status.running = agent !== undefined;
@@ -160,7 +167,7 @@ async function attempt(board: Board, request: SwitchRequest): Promise<Result<Swi
 	if (busy) return refused(busy);
 	const client = controller.client;
 	if (!isSwitchClient(client)) return refused(client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
-	if (!offered(config.modelOptions[client], choice)) return refused(NOT_OFFERED_REASON);
+	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
 
 	let open: SwitchView | null;
 	try {

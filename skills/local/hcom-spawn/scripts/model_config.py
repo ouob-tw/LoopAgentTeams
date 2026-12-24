@@ -28,7 +28,8 @@ ITEM is the dotted place in the file: models.opus, routes.backend, routes.claude
                          uses {name: {client, label, model, default, overridden}}
   check                  ok, path, version, problems: the format of the file, without calling a model
   try ITEM VALUE...      ok, item, checked: whether `set` would accept it; saves nothing
-  set ITEM VALUE...      ok, item, changed, checked, version, notices. A route takes one VALUE per step
+  set ITEM VALUE...      ok, item, changed, checked, version, notices. A route takes one VALUE per step;
+                         the table's own model for an alias or a use restores it, without a trial
   restore ITEM           ok, item, changed, version, notices: back to the table's value
 
 `checked` is `list` (the client lists the model), `trial` (one real call answered) or `none` (no new
@@ -148,8 +149,12 @@ def places():
 
 
 def model_problem(client, value):
-    if not isinstance(value, str) or not re.fullmatch(NAMES[client], value):
-        return f'{json.dumps(value, ensure_ascii=False, default=str)} 不是 {client} 的模型名稱'
+    if isinstance(value, str) and re.fullmatch(NAMES[client], value):
+        return None
+    given = json.dumps(value, ensure_ascii=False, default=str)
+    owner = next((other for other in VENDORS if isinstance(value, str) and re.fullmatch(NAMES[other], value)), None)
+    return (f'{given} 是 {owner} 的模型，這一項只能用 {client} 的模型' if owner else
+            f'{given} 格式錯誤，不是 {client} 的模型名稱')
 
 
 def route_problem(path, value):
@@ -430,6 +435,7 @@ def edited(text, path, value):
 
 def change(item, value, expect=None, save=True):
     """Set (or restore, value None) one item; the command's result, or Refused."""
+    restoring = value is None
     path = tuple(item.split('.'))
     if path not in places():
         raise Refused('invalid', f'沒有「{item}」這個項目，可用的項目見 show')
@@ -448,6 +454,9 @@ def change(item, value, expect=None, save=True):
         if len(value) != 1:
             raise Refused('invalid', f'{shown(path)} 只能有一個模型名稱')
         value, = value
+        default = (DEFAULTS['models'][path[1]] if path[0] == 'models' else DEFAULTS['uses'][path[1]]['model'])
+        if save and value == default:  # the item goes, so a later default counts
+            value = None
     before = dict(items(settings)).get(path)
     wanted = copy.deepcopy(settings)
     place = wanted
@@ -487,7 +496,7 @@ def change(item, value, expect=None, save=True):
         raw = after.encode('utf-8')
         notices = load().notices
     result = dict(ok=True, item=item, changed=changed, version=version_of(raw), notices=notices)
-    return result if value is None else dict(result, checked=checked)
+    return result if restoring else dict(result, checked=checked)
 
 
 # Does the model exist?
@@ -500,6 +509,10 @@ REASONS = [
     ('login', '登入', r'log ?in|logged (?:in|out)|unauthori[sz]ed|authenticat|token[^\n]{0,40}(?:expired|revoked|invalid|refresh)|\b(?:401|403)\b'),
     ('connection', '連線', r'connect|network|resolve|dns|unreachable|overloaded|\b5\d\d\b'),
 ]
+
+
+# Codex keeps trying a provider it cannot reach until the time is up, saying so each time.
+RECONNECTING = re.compile(r'Reconnecting[^\n]{0,200}(?:Connection failed|error sending request)', re.I)
 
 
 def judge(client, model, error, output=''):
@@ -557,6 +570,11 @@ def call(command, text='', seconds=None):
                                        start_new_session=True)
         try:
             process.wait(seconds)
+        except subprocess.TimeoutExpired as error:
+            end(process)
+            out.seek(0)
+            error.output = out.read().decode(errors='replace')
+            raise
         finally:
             end(process)
         out.seek(0)
@@ -594,6 +612,8 @@ def replied(client, out):
     for line in out.splitlines():
         try:
             event = json.loads(line)
+            if isinstance(event, list):  # Claude Code with `verbose` on: every message, the result last
+                event = event[-1]
             if client == 'claude' and event['is_error'] is False:
                 answer = event['result']
             elif client == 'claude':
@@ -625,7 +645,7 @@ def app_server(model):
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=err, text=True, cwd=folder, start_new_session=True)
-        late = threading.Event()
+        late, said = threading.Event(), []
         timer = threading.Timer(TRIAL_SECONDS, lambda: (late.set(), end(process)))
         timer.start()
 
@@ -636,6 +656,8 @@ def app_server(model):
         def until(wanted):
             for line in process.stdout:
                 message = json.loads(line)
+                if message.get('method') == 'error':
+                    said.append(line)
                 if wanted(message):
                     return message
                 if 'method' in message and 'id' in message:
@@ -663,7 +685,7 @@ def app_server(model):
                 raise judge('codex', model, json.dumps(turn.get('error'), ensure_ascii=False))
         except (EOFError, OSError, ValueError, KeyError, TypeError):
             if late.is_set():
-                raise subprocess.TimeoutExpired('codex', TRIAL_SECONDS) from None
+                raise subprocess.TimeoutExpired('codex', TRIAL_SECONDS, ''.join(said)) from None
             err.seek(0)
             raise judge('codex', model, '', err.read().decode(errors='replace')) from None
         finally:
@@ -721,14 +743,13 @@ def trial(client, model, effort, use=None):
         elif client == 'codex':
             answered(client, model, ['codex', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
                                      '-c', f'model_reasoning_effort="{effort}"', '--model', model, '-'], PROMPT)
-        elif use == 'claude-fallback':
-            answered(client, model, ['claude', '-p', '--model', model, '--safe-mode', '--tools', '',
-                                     '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
-                                     '--output-format', 'json', '--system-prompt', PROMPT], 'ok')
-        else:
-            answered(client, model, ['claude', '-p', '--no-session-persistence', '--tools', '',
-                                     '--model', model, '--effort', effort, '--output-format', 'json'], PROMPT)
-    except subprocess.TimeoutExpired:
+        else:  # one sentence, without the user's instructions, skills, hooks and MCP servers
+            answered(client, model, ['claude', '-p', '--model', model, *([] if use == 'claude-fallback' else ['--effort', effort]),
+                                     '--safe-mode', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
+                                     '--no-session-persistence', '--output-format', 'json', '--system-prompt', PROMPT], 'ok')
+    except subprocess.TimeoutExpired as error:
+        if client == 'codex' and RECONNECTING.search(error.output or ''):
+            raise unconfirmed(client, model, 'connection', '連線', f'連不上供應商，等了 {TRIAL_SECONDS} 秒') from None
         raise unconfirmed(client, model, 'timeout', f'逾時，等了 {TRIAL_SECONDS} 秒') from None
     except OSError as error:
         raise unconfirmed(client, model, 'missing', f'啟動不了 {client}', str(error)) from None

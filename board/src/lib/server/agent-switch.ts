@@ -29,6 +29,7 @@ import { queued } from './send.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendStep, openSwitch, switchView } from './switch-record.ts';
 import { closeResume, openResume } from './resume-record.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { continueSwitch, finish, newEntry, startSwitch, type SwitchTarget } from './switch.ts';
 
 type Result<T> = { status: number; body: T };
@@ -49,7 +50,8 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
 	const agent = (await board.current()).agents.find((candidate) => candidate.id === agentId);
 	if (!agent) return null;
 	const client = agent.client;
-	const status: AgentModelStatus = { options: isSwitchClient(client) ? board.config.modelOptions[client] : null, lock: null, lockReason: null };
+	const offer = isSwitchClient(client) ? await modelOptionsNow(board.config) : null;
+	const status: AgentModelStatus = { options: offer && isSwitchClient(client) ? offer.options[client] : null, notice: offer?.notice ?? null, lock: null, lockReason: null };
 	if (client === 'codex' && agent.hcom === 'linked') ({ lock: status.lock, reason: status.lockReason } = await modelLock(board.config, agentId, signal));
 	return status;
 }
@@ -101,7 +103,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice): Prom
 				: null;
 		const refused = (reason: string) => ({ status: 409, body: { ok: false, reason, entry: open, abandon: null, logError: null } });
 		if (!target) return refused(AGENT_GONE_REASON);
-		if (!isSwitchClient(target.client) || !offered(config.modelOptions[target.client], choice, target.client)) return refused(NOT_OFFERED_REASON);
+		if (!isSwitchClient(target.client) || !offered((await modelOptionsNow(config)).options[target.client], choice, target.client)) return refused(NOT_OFFERED_REASON);
 		return continueSwitch(board, target, open, choice);
 	}
 
@@ -116,7 +118,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice): Prom
 	if (isOwnPane(config, agent.herdr.pane)) return refused(AGENT_SWITCH_OWN_PANE_REASON);
 	const client = agent.client;
 	if (!isSwitchClient(client)) return refused(client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
-	if (!offered(config.modelOptions[client], choice, client)) return refused(NOT_OFFERED_REASON);
+	if (!offered((await modelOptionsNow(config)).options[client], choice, client)) return refused(NOT_OFFERED_REASON);
 	return startSwitch(board, targetOf(agent), entry);
 }
 
