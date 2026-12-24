@@ -1181,6 +1181,74 @@ def readiness_problems(top, version, ledger):
     return problems
 
 
+def controller_readiness(top, version, ledger, controller, session, branch):
+    """readiness_problems, with the review and QA of the controller's own active round when the
+    action's project has no done impl row for this version. Only rows whose full owner/repo#N a
+    merged commit cites, on this exact commit, count; a ledger that cannot be read counts as
+    no evidence."""
+    own = readiness_problems(top, version, ledger)
+    rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
+    if not own or not controller or any(
+            r['stage'] == 'impl' and r['status'] == 'done' and row_covers(r, version) for r in rows):
+        return own
+    try:
+        from lat_ledger import ticket_ref
+        folder = project_folder(controller)
+        if shared_lat_dir(folder).resolve() == shared_lat_dir(top).resolve():
+            return own
+        theirs = round_ledger(folder, session)
+        if not theirs:
+            return own
+        log = git(top, 'log', '--format=%B', version, *(['--not', f'refs/heads/{branch}'] if branch else []))
+        log = log or git(top, 'log', '-1', '--format=%B', version) or ''
+        tracker = own_tracker(top)
+        cited = {((repo or tracker or '').lower(), number) for repo, number in ISSUE_REF.findall(log)}
+        cited = {key for key in cited if key[0]}
+
+        # A bare #N is a ticket of this project's tracker; one it does not name is never guessed.
+        unnamed = set() if tracker else {number for repo, number in ISSUE_REF.findall(log) if not repo}
+
+        def evidence(row, bare_number=False):
+            match = re.fullmatch(r'([\w.-]+/[\w.-]+)#([1-9]\d*)', str(row.get('ticket')))
+            commits = [*(row['evidence'].get('commit') or []), row.get('candidate')]
+            return (bool(match) and (match[2] in unnamed if bare_number else (match[1].lower(), match[2]) in cited)
+                    and row['status'] == 'done'
+                    and row['stage'] in ('impl', 'qa') and row_covers(row, version)
+                    and any(sha and len(sha) >= SHORTEST_COMMIT and version.startswith(sha) for sha in commits)
+                    and not (row.get('qa_counts') or {}).get('fail'))
+
+        adopted = [dict(row, tiny=False) for row in theirs['items'] if evidence(row)]
+        if not any(row['stage'] == 'impl' for row in adopted):
+            if any(row['stage'] == 'impl' and evidence(row, True) for row in theirs['items']):
+                kind, reason, *fix = own[0]
+                reason += (f"; the controller's rows were not taken: these commits cite a bare #N and {top} "
+                           f'names no issue tracker. Name it with a `gh issue ... -R owner/repo` command in '
+                           f'{TRACKER_DOC}')
+                return [(kind, reason, *fix), *own[1:]]
+            return own
+        tickets = {ticket_ref(folder, row['ticket']) for row in adopted}
+        # Every row of those tickets counts for open findings, adopted as evidence or not.
+        related = {r['id'] for r in theirs['items'] if r['status'] != 'cancelled'
+                   and ticket_ref(folder, r['ticket']) in tickets}
+        merged = dict(theirs, workspace=str(top), items=adopted,
+                      reviews=theirs['reviews'], problems=theirs['problems'])
+        problems = readiness_problems(top, version, merged)
+        problems += [('condition', f"Resolve problem {p['id']} with ledger problem-update",
+                      'fix the finding, then record it with `lat.py ledger problem-update`')
+                     for p in theirs['problems']
+                     if p['row'] in related and p['level'] in ('甲', '乙') and not p['resolution']]
+        # What this project's own ledger holds against the ticket stays.
+        for row in rows:
+            if ticket_ref(top, row['ticket']) in tickets:
+                problems += open_findings(top, ledger, row)
+                if row['stage'] == 'qa' and row_covers(row, version) and (row.get('qa_counts') or {}).get('fail'):
+                    problems.append(('condition', f"Finish QA for {row['ticket']} at {version}",
+                                     'run QA on this commit and close its QA row'))
+        return list(dict.fromkeys(problems))
+    except Exception:  # noqa: BLE001 - another project's ledger that cannot be read is no evidence
+        return own
+
+
 def rerun_only_merge_problems(top, version, ledger):
     """Each group of the newest pre-merge affected summary for the version that passed only on
     the automatic rerun, as a condition, unless a review recorded on the round ledger
@@ -1369,11 +1437,12 @@ def unpushed(top, version):
 
 
 def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False,
-             cannot_fix=None):
+             cannot_fix=None, controller=None):
     """The check's verdict as a dict: verdict (allow, fix, escalate or ask), action, target,
     basis lines, reasons, reason_kinds giving each reason's kind (REASON_KINDS) and
     reason_fixes giving each reason's agent fix or None when it needs the user, both in the
-    same order. `attempt` (check and do) counts a send-back; other callers only read it."""
+    same order. `attempt` (check and do) counts a send-back; other callers only read it.
+    `controller` is the controller's own folder when the action is in another project."""
     workspace = Path(workspace or Path.cwd())
     session = session or next((os.environ[key] for key in SESSION_ENVS if os.environ.get(key)),
                               None)
@@ -1553,7 +1622,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         ask('condition', 'Give --commit with a resolvable version to merge',
             fix='check again with --commit <sha> of the version to merge')
     if merged:
-        ask_each(readiness_problems(top, merged, ledger))
+        found = integration_branch(ledger, layers)
+        ask_each(controller_readiness(top, merged, ledger, controller, session, found and found[0]))
         ask_each(rerun_only_merge_problems(top, merged, ledger))
         ask_each(tiny_merge_problems(top, merged, ledger, session_name(top, session)))
     if rollback_source:
@@ -1841,7 +1911,8 @@ def notify(args, text):
 def cmd_check(args):
     result = evaluate(args.action, branch=args.branch, commit=args.commit,
                       workspace=args.workspace, session=args.session_id, attempt=True,
-                      cannot_fix=(args.cannot_fix or '').strip() or None)
+                      cannot_fix=(args.cannot_fix or '').strip() or None,
+                      controller=args.controller_workspace)
     if result['verdict'] == 'allow' and args.action in MAIN_CHECKOUT_ACTIONS:
         result['next_steps'] = 'Use lat.py preauth do to notify, execute and record.'
     if args.json:
@@ -1987,7 +2058,7 @@ def reason_keys(reason):
     return [text]
 
 
-def open_reasons(action_line, workspace, sid):
+def open_reasons(action_line, workspace, sid, controller=None):
     """For the question card of `merge|push <branch> [commit]` or `deploy-* [commit]`: the action
     line with its commit pinned to a full SHA, every reason the check holds against it now, fixable
     or not, and the declared --cannot-fix text."""
@@ -2002,7 +2073,8 @@ def open_reasons(action_line, workspace, sid):
         if top:  # a yes to a name that moves would cover commits the user never saw
             ref = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
             commit = resolve_version(head_folder(action, workspace, Path(top)), ref) or commit
-        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid,
+                          controller=controller)
     except DO_ERRORS as error:
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
     return (' '.join(filter(None, (action, branch, commit))),
@@ -2052,7 +2124,7 @@ def answer_line(path, header):
     if not found:
         return '', None
     lines = found[-1]
-    text = next((line.split('：', 1)[1].strip() for line in lines if re.match(r'- 答覆：', line)), '')
+    text = one_line(recorded(lines))
     options = re.search(r'^- options: (.*)$', header, re.M)
     if options and re.fullmatch(r'[A-Z]', text):
         labels = dict(option.strip().partition(' ')[::2] for option in options[1].split(' / '))
@@ -2181,7 +2253,7 @@ def user_objection(decisions, top, action, branch, commit):
     return None
 
 
-def advisor_blocker(action_line, workspace, sid, decisions):
+def advisor_blocker(action_line, workspace, sid, decisions, controller=None):
     """Why only the user may approve this action now, or None when two advisors' yes is enough."""
     words = action_line.split() + [None, None]
     action = words[0]
@@ -2202,7 +2274,8 @@ def advisor_blocker(action_line, workspace, sid, decisions):
                     'so it is a first production deploy, which the user confirms')
         if objection := user_objection(decisions, top, action, branch, version or commit):
             return objection
-        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
+        result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid,
+                          controller=controller)
     except DO_ERRORS as error:
         return f'cannot check what stops {action}: {error}'
     kinds = (*ADVISOR_KINDS, 'allow-false') if action == 'deploy-prod' else ADVISOR_KINDS
@@ -2247,9 +2320,97 @@ def plain_option(text):
     return ' '.join(re.sub(r'（建議）|\(建議\)', '', text).split()).rstrip('。. ')
 
 
+# What makes a remark more than a note on the yes: it turns it down or puts it off, sets a
+# condition, asks, doubts, narrows or widens what the card said, or names a time.
+REMARK_DOUBT = re.compile(
+    r'不|別|勿|未|暫|緩|先|停|取消|拒|否|免|算了|改天|之後再|晚點|等|下[個次週周月]|'
+    r'如果|若|除非|只要|前提|的話|但|然而|可是|再[說看]|看看|'
+    r'大概|可能|也許|或|應該|好像|還是|嗎|呢|吧|[?？]|'
+    r'只|僅|部分|其中|除了|一併|連同|以外|另|'
+    r'明天|後天|今天|今晚|晚上|早上|上午|中午|下午|凌晨|週[一二三四五六日末]|周[一二三四五六日末]|星期|'
+    r'\d+\s*(?:[:：點月號日天]|分鐘|小時)|'
+    r'(?i:\b(?:no|not|but|if|unless|later|wait|tomorrow|tonight|after|before|only|except)\b|don\'t)')
+REMARK_TARGETS = re.compile(r'(?i:\b(?:main|master|dev|preview|production|release|hotfix|branch)\b)|分支|'
+                            r'正式|測試[版站]|預覽')
+REMARK_ACTIONS = dict(merge='合併', push='推送|推', deploy='部署|上線', release='發布|發版', install='安裝')
+# A letter standing alone names an option.
+REMARK_LETTER = re.compile(r'(?<![A-Za-z0-9_])[A-Za-z](?![A-Za-z0-9_])')
+
+
+# Listing risky words never ends, so a clause of a remark is kept only when it is a known harmless
+# one: agreement, or a small chore on the side. Anything else is the user's to say again.
+REMARK_ACK = re.compile(r'好(?:的|喔|啊)?|可以|同意|沒問題|沒錯|確認|(?i:ok)|謝謝|謝謝你|辛苦了|麻煩了|就這樣|照做|了解')
+# A closed form, matched whole: a free tail would carry a delay, a condition or a withdrawal.
+REMARK_CHORE = re.compile(
+    r'(?:然後|之後|事後)?(?:記得|順便|麻煩(?:你)?|請|(?:合併|推送|部署|上線|做)?(?:完成|完|好)(?:之後|後)?(?:記得)?)?\s*'
+    r'(?:回報|通知我|告訴我|跟我說|寫(?:交付)?紀錄|開(?:個|一張)?票|關票|更新文件|清(?:掉|理)舊資料夾)(?:給我)?(?:一下)?')
+REMARK_RESTATED = dict(merge='合併', push='推送|推', deploy='部署', release='發布', install='安裝')
+
+
+def restated(action):
+    return '|'.join(words for name, words in REMARK_RESTATED.items() if action.startswith(name)) or '(?!)'
+
+
+def harmless(text, action):
+    """Whether every clause of `text` agrees or names a chore on the side."""
+    verbs = restated(action)
+    clauses = [clause.strip() for clause in re.split(r'[，,。；;、！!（）()．.：:~～\n]+', text)]
+    return all(REMARK_ACK.fullmatch(clause) or REMARK_CHORE.fullmatch(clause)
+               or re.fullmatch(rf'(?:就)?(?:直接)?(?:{verbs})(?:到|進)?', clause) for clause in clauses if clause)
+
+
+def remark_problem(remark, offer, path):
+    """Whether what follows the yes option is more than a note the controller can act on."""
+    text = without_no_ask(remark).translate(FULL_WIDTH)
+    header = path.read_text(encoding='utf-8')
+    found = read_decision_action(path)
+    action, branch, commit = found or ('', None, None)
+    # The card's own commit and branch may be named; any other target is another question.
+    for sha in re.findall(r'(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])', text):
+        if not commit or not same_commit(commit, sha):
+            return True
+        text = text.replace(sha, ' ')
+    if branch:
+        text = re.sub(rf'(?<![\w/-]){re.escape(short_branch(branch))}(?![\w/-])', ' ', text)
+    # 「做吧」 and the card's own action with 吧 urge the yes on; as a whole clause 吧 is no doubt.
+    edge = r'，,。；;、！!（）()\s'
+    text = re.sub(rf'(?<![^{edge}])(?:就)?(?:做|{restated(action)})吧(?![^{edge}])', '', text)
+    verbs = '|'.join(words for name, words in REMARK_ACTIONS.items() if not action.startswith(name))
+    if re.search(r'#\d+', text) or re.search(verbs, text) or REMARK_TARGETS.search(text):
+        return True
+    labels = option_labels(dict(re.findall(r'^- ([\w -]+): (.+)$', header.split('\n## ', 1)[0], re.M)))
+    said = bare(text)
+    if any(key != offer['letter'] and bare(label) and bare(label) in said for key, label in labels.items()):
+        return True
+    return bool(REMARK_DOUBT.search(text) or REMARK_LETTER.search(text)) or not harmless(text, action)
+
+
+def field_value(lines, at, prefix):
+    """The whole value of the record field at lines[at]: every line up to the next field or
+    heading, empty ones included. The one reader of a recorded answer and its note."""
+    value = [lines[at].removeprefix(prefix)]
+    for more in lines[at + 1:]:
+        if re.match(r'- |#{1,6} ', more):
+            break
+        value.append(more.removeprefix('  '))
+    return '\n'.join(value).strip()
+
+
+def recorded(lines, prefix='- 答覆：'):
+    """The latest value of the field in `lines`, or ''."""
+    at = next((at for at in reversed(range(len(lines))) if lines[at].startswith(prefix)), None)
+    return '' if at is None else field_value(lines, at, prefix)
+
+
+def one_line(answer):
+    """Later lines of an answer are read like a remark after the first."""
+    return '，'.join(line.strip() for line in answer.split('\n') if line.strip())
+
+
 def require_yes(path, offer):
     """Refuse unless the latest answer is to the offered revision and is the option that means yes,
-    and nothing else. Returns the note that came with it, or ''."""
+    alone or followed by a remark that changes nothing about it. Returns the note that came with
+    it (the remark and the board's note), or ''."""
     letter, label = offer['letter'], plain_option(offer['label'])
     lines = sections(path.read_text(encoding='utf-8'), '答覆')[-1]
     revision = re.match(r'## 答覆（(r\d+)，', lines[0])
@@ -2257,23 +2418,18 @@ def require_yes(path, offer):
         raise Refused(f'{path.stem} offered its reasons and yes option at revision {offer["revision"]}; the '
                       'question or its answer is at another revision. Ask again')
 
-    def item(prefix):
-        for at, line in enumerate(lines):
-            if line.startswith(prefix):
-                value = [line.removeprefix(prefix)]
-                for more in lines[at + 1:]:
-                    if not more.startswith('  '):
-                        break
-                    value.append(more[2:])
-                return '\n'.join(value)
-        return ''
-
-    answer = item('- 答覆：')
+    answer = one_line(recorded(lines))
     yes = rf'(?:(?:選\s*)?(?i:{letter})(?:\s*[.、，,：:)）]?\s*{re.escape(label)})?|{re.escape(label)})'
+    remark = ''
     if not re.fullmatch(yes, plain_option(answer)):
-        raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
-                      f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
-    return item('- 備註：').strip()
+        said = answer.strip().removeprefix('其他：').strip()
+        opening = re.match(rf'(?:(?:選\s*)?(?i:{letter})(?![A-Za-z0-9])(?:\s*[.、．:：)）]?\s*{re.escape(label)})?'
+                           rf'|{re.escape(label)})', said)
+        remark = said[opening.end():].strip().strip('，,。.、；;：:！!～~ ') if opening else ''
+        if not opening or remark and remark_problem(remark, offer, path):
+            raise Refused(f'{path.stem} was not answered with {letter}「{label}」, the option that means yes, so the '
+                          f'command was not run. The answer:「{answer}」. Ask again if the user still has to decide')
+    return '\n'.join(filter(None, (remark, recorded(lines, '- 備註：'))))
 
 
 def repo_flags(workspace, controller):
@@ -2357,7 +2513,7 @@ def option_labels(data):
 
 
 # Being told not to ask is no refusal (「A，不用再問我」).
-NO_ASK = re.compile(r'(?<!要)(?:不用|不要|不必|無須|別)\s*再?\s*(?:詢問|問)(?![題卷])(?:我|了|啦)*|(?<![我讓])(?:你)?自己決定(?:就好)?')
+NO_ASK = re.compile(r'(?<!要)(?:不用|不要|不必|無須|別)\s*再?\s*(?:重複|一直)?\s*(?:詢問|問)(?![題卷])(?:我|了|啦)*|(?<![我讓])(?:你)?自己決定(?:就好)?')
 
 
 def without_no_ask(text):
@@ -2513,7 +2669,7 @@ def ask_once_more(text):
 
 def latest_answer(text):
     """(the latest answer of a record, the record's fields)."""
-    answer = (re.findall(r'^- 答覆：(.*)$', text, re.M) or [''])[-1]
+    answer = one_line(recorded(text.splitlines()))
     return answer, dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
 
 
@@ -3151,7 +3307,8 @@ def cmd_do(args):
 
     def check(attempt=False):
         return evaluate(action, branch=args.branch, commit=args.commit,
-                        workspace=args.workspace, session=sid, attempt=attempt)
+                        workspace=args.workspace, session=sid, attempt=attempt,
+                        controller=args.controller_workspace)
 
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
@@ -3199,7 +3356,7 @@ def cmd_do(args):
         by_advisors = settled_by_advisors(path)
         if by_advisors:
             require_advisor_yes(path, offer, advisor_blocker(target, args.workspace or Path.cwd(), sid,
-                                                             path.parent))
+                                                             path.parent, args.controller_workspace))
         else:
             require_human_answer(top, record, args.question)
             if note := require_yes(path, offer):
@@ -3619,7 +3776,8 @@ def recheck(path, workspace, sid, sent):
             return f'- action: {action} <分支> [版本]', None
         elsewhere = re.search(r'^- action-workspace: (.+)$', Path(path).read_text().split('\n## ', 1)[0], re.M)
         result = evaluate(action, branch=branch, commit=commit,
-                          workspace=elsewhere[1] if elsewhere else workspace, session=sid)
+                          workspace=elsewhere[1] if elsewhere else workspace, session=sid,
+                          controller=workspace if elsewhere else None)
     except DO_ERRORS as error:
         return None, f'LAT 預先授權重查失敗：{error}'
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
@@ -3653,7 +3811,7 @@ def register(subparsers):
     parser = subparsers.add_parser('preauth', help='Check, execute and report authorized actions')
     parser.set_defaults(func=dispatch)
     commands = parser.add_subparsers(dest='command', required=True)
-    sub = commands.add_parser('check', parents=[common], help='allow or ask for one action')
+    sub = commands.add_parser('check', parents=[common, across], help='allow or ask for one action')
     sub.add_argument('--action', required=True, help=', '.join(ACTIONS))
     sub.add_argument('--branch', help='target branch (merge, push)')
     sub.add_argument('--commit', help='commit the action uses')

@@ -1238,6 +1238,177 @@ class WorktreeDeploy(DeployCase):
         self.assertFalse((self.root / 'ran').exists())
 
 
+class YesWithRemark(PreauthCase):
+    """An answer that opens with the yes option and adds a remark (#1060)."""
+
+    SHA = 'd490f237175970c342514dfd0e9012a4c4c1070a'
+    KEPT = ('A', 'A 不要再問', '其他：A 不要再問', 'a，之後記得回報', 'A（順便清掉舊資料夾）', 'A. 好', 'A 順便開票',
+            'A. 可以合併，合併完回報', 'A 不用再問我', 'A 別再重複問', 'A 合併到 dev', 'A d490f23 沒錯', 'A\n  記得回報')
+    ASKED = ('A 但先不要合併', 'A 明天再做', 'A 等我回來', 'A 如果測試過了', 'A 除非有衝突', 'A 大概可以吧', 'A？',
+             'A 或 B', 'A/B', 'A B', 'A 還是 B 好', 'A，另外也做 B', 'A 不要', 'A 不行', 'A 算了', 'A 取消',
+             'A 不要再問，但先等一下', 'A abcdef1234', 'A 合併到 main', 'A 順便推送', 'A 順便部署上線', 'A 晚上十點',
+             'A 3 點再做', 'A 只合併前半', 'A 先不要合併', 'A 順便處理 #12', 'A 之後再說', 'B', 'B 之後再說', '不要',
+             '好 A', '我覺得 A 比較好', 'AB', 'A1', 'Apple', 'A 改成部署正式版', 'A 看看再說', 'A 可是我不同意')
+
+    def record(self, answer, label='可以合併'):
+        path = self.root / 'D1.md'
+        path.write_text(f'# D1 q\n\n- status: answered\n- options: A {label} / B 先不要合併\n'
+                        f'- action: merge dev {self.SHA}\n\n## 答覆（r1，面板，2026-10-25T00:00:00+00:00）\n\n'
+                        f'- 答覆：{answer}\n')
+        return path
+
+    def read(self, answer):
+        offer = dict(letter='A', label='可以合併', version='r1', revision='r1', reasons=set())
+        sys.path.insert(0, str(SCRIPTS))
+        import lat_preauth
+        try:
+            return lat_preauth.require_yes(self.record(answer), offer)
+        except lat_preauth.Refused:
+            return None
+
+    def test_a_harmless_remark_is_a_yes_with_a_note(self):
+        for answer in self.KEPT:
+            with self.subTest(answer=answer):
+                self.assertIsNotNone(self.read(answer))
+        self.assertEqual(self.read('A'), '')
+        self.assertEqual(self.read('A. 可以合併'), '')
+        self.assertEqual(self.read('其他：A 不要再問'), '不要再問')
+
+    def test_any_other_remark_goes_back_to_the_user(self):
+        for answer in self.ASKED:
+            for spelled in (answer, f'其他：{answer}'):
+                with self.subTest(answer=spelled):
+                    self.assertIsNone(self.read(spelled))
+
+    def test_an_empty_line_does_not_hide_the_rest_of_the_answer(self):
+        for answer in ('A 記得回報\n\n  但先不要推送', 'A\n\n  但先不要推送', 'A\n\n\n  不要'):
+            with self.subTest(answer=answer):
+                self.assertIsNone(self.read(answer))
+        self.assertEqual(self.read('A\n\n'), '')
+        self.assertIsNotNone(self.read('A 記得回報\n\n  順便開票'))
+        self.assertIn('但先不要', self.read('A\n- 備註：好\n\n  但先不要推送'))
+
+    def test_every_reader_sees_the_whole_answer(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import lat_preauth
+        for answer in ('A\n\n  但先不要買', 'A\n  但先不要買', 'A\n但先不要買', 'A\n\n\n  不要'):
+            with self.subTest(answer=answer):
+                self.assertIsNone(self.read(answer))
+                text = self.record(answer).read_text() + '- 來源：面板\n'
+                self.assertIn('不要', lat_preauth.latest_answer(text)[0])
+                self.assertNotEqual(lat_preauth.chosen(text)[0], 'option')
+                self.assertNotIn('來源', lat_preauth.latest_answer(text)[0])
+        text = self.record('A\n- 備註：好\n\n  但先不要推送\n- 來源：面板').read_text()
+        self.assertIn('但先不要推送', lat_preauth.recorded(text.splitlines(), '- 備註：'))
+
+    def test_the_panel_reads_past_an_empty_line(self):
+        sys.path.insert(0, str(SCRIPTS.parent / 'herdr-panel'))
+        import questions
+        lines = ['- 答覆：A', '', '  但先不要推送', '', '- 來源：面板']
+        self.assertEqual(questions._list_item_value(lines, 0, '- 答覆：'), 'A\n\n但先不要推送')
+
+    def test_a_chore_word_never_carries_a_tail(self):
+        chores = ('請通知我', '請回報我', '記得寫測試', '請開票', '順便清掉', '記得回報', '順便開票', '完成後通知我', '記得關票', '順便寫紀錄', '記得', '麻煩清', '請寫', '記得整理好')
+        tails = ('確認後合併', '再決定', '測試通過才合併', '重做', '資料庫', '再合併', '完才合併', '給我確認後才合併', '這次作廢', '撤回這次合併', '並重啟伺服器', '清掉所有資料',
+                 '並刪掉舊紀錄', '不要', '晚點', '明天', '如果過了', '嗎', '只要部分', 'main', 'B', '算了', '取消', '收回', '暫停')
+        for chore in chores:
+            for tail in tails:
+                for answer in (f'A {chore}{tail}', f'A {chore} {tail}', f'A，{chore}{tail}'):
+                    with self.subTest(answer=answer):
+                        self.assertIsNone(self.read(answer))
+        reviewed = ('請通知我確認後合併', '請回報我再決定', '請回報完整結果給我批准', '麻煩你通知 revupe 同意後合併',
+                    '記得寫測試通過才合併', '請整理好再合併', '記得整理完才能合併', '請告訴我結果我來合併', '請開票重做',
+                    '請告訴我為什麼', '順便清掉資料庫', '記得整理好再合併', '麻煩清完再合併', '請寫清楚再合併',
+                    '記得回報給我確認後才合併', '記得回報這次作廢', '順便開票撤回這次合併', '記得回報並重啟伺服器',
+                    '順便清掉所有資料', '順便更新文件並刪掉舊紀錄', '推送吧', '合併吧先不要', '做吧但先等等')
+        for remark in reviewed:
+            with self.subTest(remark=remark):
+                self.assertIsNone(self.read(f'A {remark}'))
+        for answer in ('A 做吧', 'A 合併吧', 'A，可以，謝謝你', 'A 記得回報', 'A 完成後通知我', 'A 記得關票', 'A 順便寫紀錄'):
+            with self.subTest(answer=answer):
+                self.assertIsNotNone(self.read(answer))
+
+    def test_a_table_of_risky_remarks_never_passes(self):
+        words = ('不要', '不行', '先停', '取消', '明天', '如果過了', '可能', '嗎', '只要部分', 'main', 'B', '另一個', '晚點')
+        for word in words:
+            for mark in (' ', '，', '。', '（{}）', '\n  ', ' 不要再問，'):
+                answer = 'A' + (mark.format(word) if '{}' in mark else mark + word)
+                with self.subTest(answer=answer):
+                    self.assertIsNone(self.read(answer))
+
+
+class ControllerEvidence(WriteCase):
+    """The controller's own review and QA count for a merge in another project (#1060)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        git(self.repo, 'checkout', '-q', '-b', 'feat')
+        self.head = self.commit('change (acme/app#1)')
+        git(self.repo, 'checkout', '-q', 'dev')
+        self.controller = self.root / 'controller'
+        self.controller.mkdir()
+        git(self.controller, 'init', '-q', '-b', 'dev')
+
+    def evidence(self, ticket='acme/app#1', commit=None, qa=True, review=True, status='active', **qa_fields):
+        commit = commit or self.head
+        path = self.controller / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        self.write(self.sessions / f'claude-{SESSION}.json', json.dumps(dict(
+            version=2, agent='orch', client='claude', session_id=SESSION, round=1,
+            workspace=str(self.controller), status=status, ledger=str(path))))
+        impl = dict(id=1, agent='dev', stage='impl', ticket=ticket, status='done', evidence={'commit': [commit]},
+                    worktree=None, branch=None)
+        items = [impl] + ([dict(impl, id=2, agent='tester', stage='qa', **qa_fields)] if qa else [])
+        doc = dict(workspace=str(self.controller), items=items, problems=[],
+                   reviews=[dict(row=1, reviewer='peer', final=True, commit=commit, findings=[])] if review else [])
+        subprocess.run([sys.executable, '-c',
+                        'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
+                        'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '
+                        'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
+                        str(SCRIPTS), str(path)],
+                       input=json.dumps(doc), text=True, check=True)
+        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
+            kind='affected-summary', purpose='pre-merge', commit=self.head, passed=True)) + '\n')
+
+    def reasons(self, named=True):
+        flags = ['--controller-workspace', str(self.controller)] if named else []
+        return ' '.join(self.check('merge', '--branch', 'dev', '--commit', self.head, *flags)['reasons'])
+
+    def test_only_matching_rows_of_the_named_controller_count(self):
+        self.evidence()
+        self.assertEqual(self.reasons(), '')
+        self.assertIn('Finish an impl row', self.reasons(named=False))
+        for name, kwargs, words in (
+                ('other repository', dict(ticket='acme/other#1'), 'Finish an impl row'),
+                ('bare number', dict(ticket='#1'), 'Finish an impl row'),
+                ('other commit', dict(commit='0' * 40), 'Finish an impl row'),
+                ('ended session', dict(status='ended'), 'Finish an impl row'),
+                ('no review', dict(review=False), 'independent final review'),
+                ('no QA', dict(qa=False), 'Finish QA'),
+                ('failed QA', dict(qa_counts=dict(passed=1, fail=1)), 'Finish QA')):
+            with self.subTest(name):
+                self.evidence(**kwargs)
+                self.assertIn(words, self.reasons())
+
+    def test_a_bare_number_counts_only_where_the_project_names_its_tracker(self):
+        git(self.repo, 'checkout', '-q', 'feat')
+        self.head = self.commit('bare (#7)', name='c.txt')
+        git(self.repo, 'checkout', '-q', 'dev')
+        self.evidence(ticket='acme/app#7')
+        self.assertIn('names no issue tracker', self.reasons())
+        self.write(self.repo / 'docs/agents/issue-tracker.md', 'Use `gh issue view N -R acme/app`.\n')
+        self.assertNotIn('Finish an impl row', self.reasons())
+
+    def test_a_ledger_that_cannot_be_read_is_no_evidence(self):
+        self.evidence()
+        for path in (self.controller / '.lat/v2/ledgers').iterdir():
+            if path.is_file():
+                path.write_text('{broken\n')
+        result = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', self.head,
+                               '--controller-workspace', str(self.controller), '--json')
+        self.assertIn('Finish an impl row', ' '.join(json.loads(result.stdout)['reasons']))
+
+
 class ReportTests(WriteCase):
     def test_failed_after_notice_preserves_before_id_without_printing_none(self):
         entry = dict(kind='auto', action='deploy-test', target='staging', commit='abc1234',

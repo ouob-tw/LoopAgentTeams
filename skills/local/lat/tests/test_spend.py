@@ -559,12 +559,40 @@ class Spending(unittest.TestCase):
 
     def test_a_reworded_yes_after_reopening_keeps_the_booking(self):
         self.limits()
-        self.choose('## 要買哪一個？\n\n- A. 直接買，不用等\n- B. 不買', 'A=5', 'B=0', vote='A')
+        self.choose('## 要買哪一個？\n\n- A. 現在買大包，不用等\n- B. 不買', 'A=5', 'B=0', vote='A')
         self.cli('ask', '--reopen', 'D1')
-        self.answer('D1', 'A 直接買，不用等了吧')
+        self.answer('D1', 'A 直接買，不用等')
         with self.assertRaisesRegex(ValueError, 'approved'):
             self.command('release-spend', '--source', 'D1', '--reason', 'x')
         self.assertEqual(self.used(), 5)
+
+    def test_a_later_line_of_the_answer_is_read_too(self):
+        self.limits()
+        self.votes('AAAA')
+        for number, answer in enumerate(('A\n\n但先不要買', 'A\n但先不要買', 'A. 甲\n\n\n等下個月再說'), 1):
+            self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                     '--option-cost', 'A=40', '--option-cost', 'B=0', card='## 要買哪一個？\n\n- A. 甲\n- B. 不買')
+            with self.subTest(answer=answer):
+                self.answer(f'D{number}', answer)
+                self.assertEqual(self.used(), 0)
+
+    def test_every_writer_of_an_answer_keeps_the_later_lines_readable(self):
+        offer = dict(letter='A', label='甲', version='r1', revision='r1', reasons=set())
+        for channel in ('面板', '聊天', '看板'):
+            for note in ('', '好\n\n但先不要買'):
+                path = self.root / 'D9.md'
+                path.write_text('# D9 q\n\n- status: pending\n- version: r1\n')
+                answer = 'A' if note else 'A\n\n但先不要買'
+                questions._write_decision_answer(path, dict(id='D9', revision=1), answer, note, channel=channel,
+                                                 source='test', recorded_by='test')
+                with self.subTest(channel=channel, note=note):
+                    lines = path.read_text().splitlines()
+                    if note:
+                        self.assertEqual(lat_preauth.require_yes(path, offer), note)
+                        self.assertEqual(lat_preauth.recorded(lines, '- 備註：'), note)
+                    else:
+                        self.assertRaises(lat_preauth.Refused, lat_preauth.require_yes, path, offer)
+                        self.assertIn('但先不要買', lat_preauth.recorded(lines))
 
     def test_book_spend_asks_for_the_letter_only_when_it_cannot_read_one(self):
         self.votes('AAA')

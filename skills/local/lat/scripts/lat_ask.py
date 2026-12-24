@@ -1085,17 +1085,17 @@ def recent_user_answers(workspace):
         for heading in lat_preauth.ANSWER_HEADINGS:
             for section in lat_preauth.sections(text, heading):
                 when = reply_time(section[0], data, path)
-                said = [line.removeprefix('- 答覆：') for line in section if line.startswith('- 答覆：')]
+                said = lat_preauth.one_line(lat_preauth.recorded(section))
                 if not said or when < since:
                     continue
-                kind, letter = lat_preauth.read_choice(said[-1], data)
+                kind, letter = lat_preauth.read_choice(said, data)
                 label = options.get(letter, '')
                 entry = dict(id=path.stem, question=data.get('question'), options=data.get('options'),
-                             answer=said[-1])
+                             answer=said)
                 # An option the card marks as yes or paid is no refusal, whatever its words say.
                 approved = kind == 'option' and (letter == data.get('yes-option', '').split(' ', 1)[0]
                                                  or lat_spend.option_cost(data, letter)[0])
-                refused = kind == 'no' or not approved and bool(re.search(NO_WORDS, f'{said[-1]} {label}'))
+                refused = kind == 'no' or not approved and bool(re.search(NO_WORDS, f'{said} {label}'))
                 found.append((when, refused, entry))
     found.sort(key=lambda item: item[0], reverse=True)
     kept, used, lost = [], 0, []
@@ -1201,10 +1201,11 @@ def submit(args):
         if args.controller_workspace and (lat_preauth.shared_lat_dir(Path(args.controller_workspace)).resolve()
                                           != lat_preauth.shared_lat_dir(workspace).resolve()):
             raise ValueError(f'--controller-workspace is not the workspace of this session ({workspace})')
-        action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid)
+        action_line, shown, cannot_fix = lat_preauth.open_reasons(args.action, other or workspace, sid,
+                                                                 args.controller_workspace)
         card = with_open_reasons(card, shown, cannot_fix, chinese_reasons(args, shown, cannot_fix))
         advisable = not lat_preauth.advisor_blocker(action_line, other or workspace, sid,
-                                                    shared(workspace) / 'decisions')
+                                                    shared(workspace) / 'decisions', args.controller_workspace)
     category = args.category
     metadata = spec = consensus = ''
     if category == 'spec-confirmation':
