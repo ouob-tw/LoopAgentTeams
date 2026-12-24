@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/suite-gate.py'
@@ -343,6 +345,15 @@ if not (root / 'hcom-unconfirmed').exists():
             if proc.poll() is None:
                 proc.kill()
             proc.communicate()
+        # The guard of a killed gate still uses the fake ssh, so it goes before the fixture.
+        deadline = time.monotonic() + 8
+        while (guards := {k for k, c in processes_with_tmpdir(self.tmp).items()
+                          if 'suite-gate-guard' in c}) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for pid, since in guards:
+            if running_since(pid) == since:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
 
     def records(self):
         path = self.state / 'ledger.jsonl'
@@ -2229,6 +2240,102 @@ else:
         self.assertEqual(self.runs(), 1)
 
 
+    def long_run_there(self):
+        """(gate process, pid of the suite that runs on s3)"""
+        self.add_host('s3')
+        self.brake_here()
+        pid = self.tmp / 'suite.pid'
+        proc = self.start('run', '--', f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60')
+        self.wait_until(pid.exists, message='the suite to start on s3')
+        # The gate follows the run once its start was confirmed. Killed before that, its guard
+        # looks for a late start for a minute more.
+        self.wait_until(lambda: any('/tail' in c or 'tail -c' in c for c in
+                                    processes_with_tmpdir(self.tmp).values()),
+                        message='the gate to follow the run')
+        self.assertEqual([h['host'] for h in self.status()['remote']], ['s3'])
+        return proc, int(pid.read_text())
+
+    def guards(self):
+        return [c for c in processes_with_tmpdir(self.tmp).values() if 'suite-gate-guard' in c]
+
+    def test_killing_the_gate_ends_the_run_there(self):
+        proc, suite = self.long_run_there()
+        proc.kill()
+        self.wait_until(lambda: running_since(suite) is None, timeout=15,
+                        message='the suite on s3 to end')
+        self.wait_until(lambda: not self.guards(), message='the guard to leave')
+        self.assertEqual(self.records(), [])
+
+    def test_the_guard_tries_until_the_host_answers(self):
+        proc, suite = self.long_run_there()
+        down = self.remotes / 's3/down'
+        down.touch()
+        proc.kill()
+        time.sleep(5)
+        self.assertIsNotNone(running_since(suite))
+        down.unlink()
+        self.wait_until(lambda: running_since(suite) is None, timeout=15,
+                        message='the suite on s3 to end after the link came back')
+        self.wait_until(lambda: not self.guards(), message='the guard to leave')
+
+    def test_the_guard_ends_a_job_that_starts_after_the_kill(self):
+        self.add_host('s3')
+        ended = self.tmp / 'stops'
+        host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'late')
+        host.connect = -57  # looks for a late start for 3 s
+        host.stop_script = lambda jobs: ''
+        host.prelude = lambda: 'x'
+        host.ssh_argv = lambda: ['/bin/sh', '-c', f'cat >> {ended}']
+        for line, least, most in (('starting', 2, 9), ('started', 1, 1)):
+            with self.subTest(line=line):
+                ended.unlink(missing_ok=True)
+                host.start_guard()
+                guard, host.guard = host.guard, None
+                guard.stdin.write(f'{line}\n'.encode())
+                guard.stdin.close()
+                self.assertEqual(guard.wait(timeout=15), 0)
+                self.assertTrue(least <= len(ended.read_text()) <= most, ended.read_text())
+
+    def test_the_guard_never_turns_to_another_ssh(self):
+        """Its ssh is the one found at the start; once that is gone it gives up."""
+        first, other = self.tmp / 'first', self.tmp / 'other'
+        used = self.tmp / 'other-used'
+        for directory, body in ((first, 'exit 255'), (other, f'touch {used}')):
+            directory.mkdir()
+            (directory / 'ssh').write_text(f'#!/bin/sh\n{body}\n')
+            (directory / 'ssh').chmod(0o755)
+        host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'gone')
+        path = f"{first}{os.pathsep}{other}{os.pathsep}{os.environ['PATH']}"
+        with unittest.mock.patch.dict(os.environ, PATH=path):
+            host.start_guard()
+        guard, host.guard = host.guard, None
+        (first / 'ssh').unlink()
+        guard.stdin.close()
+        self.assertEqual(guard.wait(timeout=10), 1)
+        self.assertFalse(used.exists())
+
+    def test_a_guard_ends_only_the_jobs_of_its_own_claim(self):
+        proc, suite = self.long_run_there()
+        host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'other')
+        self.assertIn(f'job-{host.tag}-*', host.stop_script(f'job-{host.tag}-*'))
+        [job] = list((self.remotes / 's3/home').rglob('job/job-*.wpid'))
+        done = subprocess.run(['/bin/sh', '-s'], text=True, capture_output=True, timeout=30,
+                              input=f'J={job.parent}\n' + host.stop_script(f'job-{host.tag}-*'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(running_since(suite))
+        proc.terminate()
+        self.finish(proc)
+        self.assertIsNone(running_since(suite))
+
+    def test_no_guard_is_left_after_a_run_there(self):
+        self.add_host('s3')
+        self.brake_here()
+        result = self.gate('run', '--', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], 's3')
+        self.assertEqual(self.guards(), [])
+
+
 class RemoteRetryTests(RemoteMixin, AffectedCase):
     def setUp(self):
         super().setUp()
@@ -2305,6 +2412,144 @@ class QueueTests(GateCase):
         self.assertIn('already passed', out)
         self.assertIn('waiting for t-tester', err)
         self.assertEqual(self.runs(), 1)
+
+
+class RegisteredStopTests(AffectedCase):
+    def registered_run(self):
+        """(gate process, pids of the two registered suites it started)"""
+        pids = [self.tmp / f'{name}.pid' for name in ('root', 'web')]
+        for suite, pid in zip(self.registry['full_suites'], pids):
+            suite['command'] = f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60'
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'long suites')
+        proc = self.start('run', '--registered', '--reason', 'stop test')
+        self.wait_until(lambda: all(p.exists() for p in pids), message='both suites to start')
+        return proc, [int(p.read_text()) for p in pids]
+
+    def test_a_second_signal_does_not_interrupt_the_cleanup_of_the_first(self):
+        cleaned = []
+
+        def body():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)
+            except gate.Interrupted:
+                for sig in gate.SIGNALS:
+                    os.kill(os.getpid(), sig)
+                    time.sleep(0.01)
+                cleaned.append(True)
+                raise
+        before = {sig: signal.getsignal(sig) for sig in gate.SIGNALS}
+        try:
+            code = gate._guarded(body)
+        finally:
+            for sig, handler in before.items():
+                signal.signal(sig, handler)
+        self.assertEqual((code, cleaned), (128 + signal.SIGTERM, [True]))
+
+    def test_repeated_signals_do_not_cut_off_the_cleanup(self):
+        proc, suites = self.registered_run()
+        # `uv run` forwards the signal its whole group got, so the gate gets it again.
+        while proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.0005)
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 128 + signal.SIGTERM, err)
+        self.assertEqual([running_since(p) for p in suites], [None, None], err)
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+        self.assertEqual(self.records(), [])
+
+    def test_killing_the_parent_ends_the_registered_suites(self):
+        proc, suites = self.registered_run()
+        proc.kill()
+        self.wait_until(lambda: not any(running_since(p) for p in suites), timeout=15,
+                        message='the registered suites to end')
+        self.wait_until(lambda: not processes_with_tmpdir(self.tmp),
+                        message='the gates of the suites to leave')
+        self.assertEqual(self.records(), [])
+
+
+class NewTestsBeforeFullSuitesTests(AffectedCase):
+    REASON = ('--reason', 'check')
+
+    def add_new_test(self):
+        """A new test file beside the known ones that no rule selects."""
+        self.registry['affected']['map'][1]['tests'] = ['tests/test_util.py', 'tests/test_app.py']
+        self.write_registry()
+        self.touch('tests/test_new.py')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'a new test')
+
+    def test_an_unmapped_new_test_stops_the_full_suites_before_they_run(self):
+        self.add_new_test()
+        for args in (('run', '--registered', *self.REASON),
+                     ('run', *self.REASON, '--', self.full('root'))):
+            with self.subTest(args=args):
+                result = self.gate(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('  tests/test_new.py', result.stderr)
+                self.assertIn('nothing ran', result.stderr)
+        self.assertEqual((self.full_runs(), self.records()), ([], []))
+        self.registry['affected']['map'].append(
+            {'paths': ['src/new.py'], 'tests': ['tests/test_new.py']})
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'its rule')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+
+    def test_a_release_and_other_commands_go_on(self):
+        self.add_new_test()
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('  tests/test_new.py', result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+        other = self.gate('run', *self.REASON, '--', 'true')
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertNotIn('test_new.py', other.stderr)
+
+    def test_a_file_one_suite_writes_does_not_refuse_the_next(self):
+        self.registry['affected']['map'][1]['tests'] = ['tests/test_util.py', 'tests/test_app.py']
+        root, web = self.registry['full_suites']
+        root['command'] = f'touch tests/test_made.py; sleep 3; rm tests/test_made.py; {self.full("root")}'
+        (self.repo / 'web/package-lock.json').write_text('{}')
+        npm = self.tmp / 'bin/npm'  # the suite in web starts once the file is there
+        npm.write_text('#!/bin/sh\nuntil [ -e ../tests/test_made.py ]; do sleep 0.05; done\n')
+        npm.chmod(0o755)
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'a suite that writes')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('test_made.py\n', result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+
+    def test_a_hotfix_is_not_refused_for_a_test_production_already_has(self):
+        self.registry['release_flow'] = {'integration': 'main', 'preview': 'preview',
+                                         'production': 'production'}
+        self.registry['affected']['core'] = ['tests/test_app.py']
+        self.add_new_test()
+        git(self.repo, 'branch', 'production')
+        self.touch('src/app.py', 'hotfix\n')
+        git(self.repo, 'commit', '-qam', 'hotfix')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.touch('tests/test_newer.py')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'its own new test')
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('  tests/test_newer.py', result.stderr)
+        self.assertNotIn('  tests/test_new.py', result.stderr)
+
+    def test_without_a_comparable_base_the_full_suites_run(self):
+        self.registry['integration_branch'] = 'gone'
+        self.add_new_test()
+        result = self.gate('run', '--registered', *self.REASON)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
 
 
 class MapFallbackTests(AffectedCase):

@@ -36,7 +36,7 @@ Gate commands are `suite-gate.py` subcommands.
 | When | Command |
 |---|---|
 | Editing and review fixes | Run chosen files directly with time and memory limits. The hook redirects registered heavy commands to a light path. |
-| Adding tests or source files | Map them in `.suite-gate.d/<topic>.json` (not `.suite-gate.json`), then check selection with `affected --base <start>`. |
+| Adding tests or source files | Map them in `.suite-gate.d/<topic>.json` (not `.suite-gate.json`), then check selection with `affected --base <start>`. Do this before any full suite: a rule changes every suite's fingerprint, so `run` refuses registered full suites while a new test file has no rule (`--purpose release` only warns). |
 | Final commit of a ticket | `affected --base <ticket start> --purpose pre-merge` once; its summary is the merge evidence. |
 | After merging a batch | One agent runs `affected --base <batch start> --purpose post-merge`. |
 | Before pushing main or a tag, or a release-flow preview branch | `run --registered --purpose release`; the pre-push hook requires full-suite passes. With `release_flow`, preview takes integration-branch commits that contain remote main, and main takes the preview tip or an approved hotfix. A failed suite reruns once with `--rerun '<why>'`. |
@@ -61,6 +61,10 @@ A registry with `"release_flow": {"integration": "dev", "preview": "preview", "p
 When a project needs a repeatable environment on other hosts, put a Dockerfile and `inputs.txt` in `.suite-gate/env/`. The gate builds on the receiving host using that directory as the build context. In `inputs.txt`, list one repository-relative regular file per line, in hash order. Blank lines and lines starting with `#` are skipped. Use `COPY inputs/<repo-relative-path> …` for listed files. The gate hashes the Dockerfile, the list itself and the listed files in order to select the image. Include build dependencies in these hash inputs.
 
 Include `/bin/sh` in the image and use paths under `/work` in offloaded commands. The gate mounts the synced checkout there, runs as the receiving account's UID and GID, and assigns a temporary home. Mark tests that need host tools or paths `local_only`. Set `"container": false` in the corresponding `full_suites` directory entry to use legacy remote-host execution for that directory. The `local_only` rules take precedence.
+
+The copy there has one commit of the content sent: no history, tags, other branches or remotes. An entry of `remote_needs` (`{"<dir>": [{"check": ..., "install": ...}]}`) applies to its directory and every directory below it.
+
+Stopping the gate, also by killing it, stops its run on the other host. After a lost connection the run goes on there and the gate reconnects; only when this whole host goes down, or the other one stays out of reach, does the run last until its watchdog misses the heartbeats for `remote_lost_seconds` (600 by default).
 
 Use a fresh record with `mode: "container"` to verify a run on a real container host. Read `host` and `envversion` to identify the environment. A reuse entry's `reused_from` identifies the earlier result. When changing the remote runner, verify that SSH, rsync and Docker resolve to test doubles and that their destinations stay inside the test fixture before running its tests.
 
