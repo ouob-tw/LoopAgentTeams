@@ -1180,6 +1180,55 @@ class WorktreeDeploy(DeployCase):
         self.write(self.global_file, f'[actions.deploy-test]\nworktree="{self.site}"\n')
         self.assertIn('`worktree` is only for', ' '.join(self.check('deploy-test')['reasons']))
 
+    def test_an_action_question_and_the_advisors_name_the_worktrees_head(self):
+        code = ('import sys, json; sys.path.insert(0, sys.argv[1]); import lat_preauth as p; '
+                'line = p.open_reasons(sys.argv[2], sys.argv[3], sys.argv[4]); '
+                'why = p.advisor_blocker(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[3] + "/.lat/decisions"); '
+                'print(json.dumps([line[0], line[1], why]))')
+        environment = dict(os.environ, XDG_CONFIG_HOME=str(self.config), XDG_STATE_HOME=str(self.root / 'state'),
+                           SUITE_GATE_STATE_DIR=str(self.gate_state), GIT_CONFIG_NOSYSTEM='1')
+        for action in ('deploy-test HEAD', 'deploy-test'):
+            with self.subTest(action=action):
+                line, reasons, why = json.loads(subprocess.check_output(
+                    [sys.executable, '-c', code, str(self.scripts), action, str(self.repo), SESSION],
+                    env=environment, text=True))
+                self.assertEqual(line, f'deploy-test {self.tip}')
+                self.assertNotIn('is not HEAD', ' '.join(reasons) + str(why))
+
+    def test_a_deploy_controlled_from_another_project_runs_in_its_own_worktree(self):
+        target = self.root / 'other'
+        git(self.root, 'clone', '-q', str(self.repo), str(target))
+        self.write(target / '.git/info/exclude', '.worktrees\n.lat\n')
+        git(target, 'branch', '-f', 'dev', 'origin/dev')
+        site = target / '.worktrees/site'
+        git(target, 'worktree', 'add', '-q', '--detach', str(site), 'dev')
+        for path in ('.worktrees/site', str(site)):
+            with self.subTest(path=path):
+                (self.root / 'ran').unlink(missing_ok=True)
+                self.write(target / '.lat/preauth.toml', 'integration_branch="dev"\n[actions.deploy-test]\n'
+                           f'allow=true\ntarget="staging"\nworktree={json.dumps(path)}\n')
+                result = self.run_tool('do', '--action', 'deploy-test', '--partial', '--commit', 'HEAD',
+                                       '--workspace', str(target), '--controller-workspace', str(self.repo), '--',
+                                       sys.executable, '-c',
+                                       f'import os; open({str(self.root / "ran")!r},"w").write(os.getcwd())',
+                                       cwd=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.root / 'ran').read_text(), str(site))
+
+    def test_a_wrong_type_is_a_settings_error_and_the_main_checkout_is_never_to_be_switched(self):
+        self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-test]\nallow=true\n'
+                   'target="stage"\nworktree=5\n')
+        result = self.deploy()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertIn('`worktree`', result.stderr)
+        self.name('.')
+        verdict = self.check('deploy-test')
+        self.assertNotEqual(verdict['verdict'], 'allow')
+        self.assertIn('main checkout', ' '.join(verdict['reasons']))
+        self.assertNotIn('checkout --detach', json.dumps(verdict))
+        self.assertNotIn('commit or remove', json.dumps(verdict))
+
     def test_a_worktree_that_changes_after_the_check_runs_nothing(self):
         self.write(self.bin / 'hcom', f'#!{sys.executable}\n'
                    'import json,sys,pathlib\n'

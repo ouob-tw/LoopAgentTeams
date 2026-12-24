@@ -523,13 +523,23 @@ def worktree_path(top, named):
 
 def named_worktree(layers, top):
     named = action_settings(layers, 'deploy-test').get('worktree')
-    return None if named is None else worktree_path(top, named[0])
+    return None if named is None else worktree_path(top, str(named[0]))
+
+
+def head_folder(action, workspace, top):
+    """The checkout whose HEAD an action means: the named worktree for deploy-test, else `top`."""
+    if action == 'deploy-test':
+        named = action_settings(load_layers(workspace)[0], action).get('worktree')
+        if named:
+            return worktree_problems(top, named[0], None)[0] or top
+    return top
 
 
 def worktree_problems(top, named, branch):
     """(the worktree deploy-test deploys from, or None when `named` is not one of this project,
     problems): it must be a worktree root of the same repository, clean and at the integration
     branch's tip."""
+    named = str(named)  # another type is a settings error the check reports
     path = worktree_path(top, named)
     fix = ('set actions.deploy-test.worktree to the root of a worktree of this project '
            '(`git worktree list`), then check again')
@@ -542,6 +552,11 @@ def worktree_problems(top, named, branch):
                     for where in (top, path))
     if ours != theirs:
         return None, [('condition', f'deploy-test worktree `{path}` belongs to another repository', fix)]
+    # Never tell anyone to move or clean the main checkout: leaving it alone is why this is set.
+    main = path == shared_lat_dir(top).parent.resolve()
+    here = f'`{path}` (the main checkout)' if main else f'`{path}`'
+    elsewhere = ('set actions.deploy-test.worktree to another worktree of this project, leaving the main '
+                 'checkout as it is, then check again')
     problems = []
     if not branch:
         problems.append(('condition', 'integration branch unknown (the round ledger names none and '
@@ -549,12 +564,13 @@ def worktree_problems(top, named, branch):
     elif (tip := git(path, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}')) is None:
         problems.append(('condition', f'integration branch `{branch}` does not exist'))
     elif (head := git(path, 'rev-parse', 'HEAD')) != tip:
-        problems.append(('condition', f'deploy-test worktree `{path}` is at {str(head)[:12]}, not at the '
+        problems.append(('condition', f'deploy-test worktree {here} is at {str(head)[:12]}, not at the '
                                       f'tip of `{branch}` ({tip[:12]})',
-                         f'run `git -C {shlex.quote(str(path))} checkout --detach {branch}`, then check again'))
+                         elsewhere if main else f'run `git -C {shlex.quote(str(path))} checkout --detach '
+                                                f'{branch}`, then check again'))
     if git(path, 'status', '--porcelain', '--untracked-files=all') != '':
-        problems.append(('condition', f'deploy-test worktree `{path}` has uncommitted changes',
-                         f'commit or remove them in {path}, then check again'))
+        problems.append(('condition', f'deploy-test worktree {here} has uncommitted changes',
+                         elsewhere if main else f'commit or remove them in {path}, then check again'))
     return path, problems
 
 
@@ -1985,7 +2001,7 @@ def open_reasons(action_line, workspace, sid):
         top = git(workspace, 'rev-parse', '--show-toplevel')
         if top:  # a yes to a name that moves would cover commits the user never saw
             ref = commit or (f'refs/heads/{branch}' if action == 'push' and branch else 'HEAD')
-            commit = resolve_version(Path(top), ref) or commit
+            commit = resolve_version(head_folder(action, workspace, Path(top)), ref) or commit
         result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
     except DO_ERRORS as error:
         raise ValueError(f'cannot read why {action} is stopped, so the question would not show it: {error}')
@@ -2179,7 +2195,7 @@ def advisor_blocker(action_line, workspace, sid, decisions):
         top = Path(top)
         if action in BRANCH_ACTIONS and branch and releases(workspace, branch):
             return f'{action} into `{branch}` releases a new version, which the user confirms'
-        version = resolve_version(top, commit or 'HEAD')
+        version = resolve_version(head_folder(action, workspace, top), commit or 'HEAD')
         if action == 'deploy-prod' and not deployed_to_production(
                 top, version, deploy_target(action_settings(load_layers(top)[0], action))):
             return ('no successful deploy-prod of this commit to this target is in the deploy history, '
@@ -3131,10 +3147,13 @@ def cmd_do(args):
                 bound['LAT_DEPLOY_COMMIT'] = args.commit
         if worktree:
             # No answer waives this: the command runs only in the tree that was checked, unchanged.
+            # The action's project, which another controller's `top` is not.
+            project = repo_top(args.workspace)
             layers = load_layers(args.workspace or Path.cwd())[0]
-            found = integration_branch(round_ledger(top, sid), layers)
+            found = integration_branch(round_ledger(project, sid), layers)
             named = action_settings(layers, 'deploy-test').get('worktree')
-            folder, problems = worktree_problems(top, named[0], found and found[0]) if named else (None, [])
+            folder, problems = (worktree_problems(project, named[0], found and found[0])
+                                if named else (None, []))
             if folder != worktree or git(worktree, 'rev-parse', 'HEAD') != args.commit:
                 problems.append(('condition', f'deploy-test no longer deploys {args.commit[:12]} from {worktree}'))
             if problems:
