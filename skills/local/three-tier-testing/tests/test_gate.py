@@ -1041,6 +1041,49 @@ class ReleaseFlowTests(AffectedCase):
                     self.assertEqual(self.covered(), self.CORE)
         self.assertEqual(self.full_runs(), [])
 
+    def test_a_shared_file_also_runs_what_the_map_gives_it(self):
+        self.registry['affected']['shared'] += ['tests/test_app.py']
+        self.registry['affected']['map'] += [
+            {'paths': ['deps.lock'], 'tests': ['tests/test_util.py']},
+            {'paths': ['deps.lock'], 'tests': []}]  # "needs no tests" takes nothing away
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'shared rules')
+        for changed, test in (('deps.lock', 'tests/test_util.py'),  # a rule names it
+                              ('tests/test_app.py', 'tests/test_app.py')):  # it is a test
+            with self.subTest(changed=changed):
+                self.start_at = rev(self.repo, 'HEAD')
+                self.commit_change(changed)
+                result = self.affected('--purpose', 'pre-merge')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.summary()['trigger_files'], [changed])
+                self.assertEqual(self.covered(), sorted([*self.CORE, test]))
+        self.assertEqual(self.full_runs(), [])
+
+    def test_a_shared_registry_or_map_file_also_runs_the_rules_that_name_it(self):
+        self.registry['affected']['shared'] += ['.suite-gate.json', '.suite-gate.d/**']
+        self.registry['affected']['map'] += [
+            {'paths': ['.suite-gate.json', '.suite-gate.d/**'], 'tests': ['tests/test_util.py']}]
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'shared config rules')
+        for changed in ('.suite-gate.json', '.suite-gate.d/more.json'):
+            with self.subTest(changed=changed):
+                self.start_at = rev(self.repo, 'HEAD')
+                if changed == '.suite-gate.json':  # only a rule is added
+                    self.registry['affected']['map'].append(
+                        {'paths': ['docs/**'], 'tests': []})
+                    self.write_registry()
+                else:
+                    self.touch(changed, json.dumps({'map': []}))
+                git(self.repo, 'add', '-A')
+                self.commit(self.repo, 'change')
+                result = self.affected('--purpose', 'pre-merge')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.summary()['trigger_files'], [changed])
+                self.assertEqual(self.covered(), sorted([*self.CORE, 'tests/test_util.py']))
+        self.assertEqual(self.full_runs(), [])
+
     def test_a_large_selection_runs_only_the_selected_and_the_core_tests(self):
         self.commit_change('web/src/page.ts')
         result = self.affected('--purpose', 'pre-merge')
@@ -2295,6 +2338,17 @@ class MapFallbackTests(AffectedCase):
         self.assertIn('REUSED pass of', self.gate('status').stdout)
         self.gate('affected')
         self.assertEqual(self.full_runs(), ['root', 'web'], 'reuse notes never block reuse')
+
+    def test_without_release_flow_a_shared_file_runs_the_full_suites_and_no_mapped_test(self):
+        self.registry['affected']['map'].append(
+            {'paths': ['deps.lock'], 'tests': ['tests/test_util.py']})
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'shared rule')
+        self.touch('deps.lock')
+        result = self.gate('affected', '--base', 'HEAD')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.full_runs(), self.ran()), (['root', 'web'], []))
 
 class LargeSelectionTests(AffectedCase):
     """With affected.full_suite_share, a selection over that share of a suite directory's test
