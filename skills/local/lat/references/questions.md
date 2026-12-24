@@ -78,6 +78,7 @@ An action question also shows the advisors every reply the user gave in the last
 - For an answer given in chat, record it. Both paths are in the main checkout:
   `uv run --no-project python <lat>/herdr-panel/lat_panel.py question record-chat --questions <main>/.lat/questions/<your HCOM name>.md --decisions <main>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
 - After the answer, release work blocked with `--row` by `ledger unblock <row>`.
+- `L ask --withdraw D1 --reason WHY --source EVIDENCE` takes back a pending card that is out of date. It is no answer and no consent: its `--row` stays blocked until `--replaces` or cancel, and its action still needs the user's yes on a new card.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
 - Include the one-line settlement count from `L session deactivate` in the delivery report. The board's 回顧 tab holds the details. If the user overrules a settlement, run `L ask --reopen D1` and follow the new answer.
 - Advisors approve an action only as [Action questions](#action-questions) allows. They cannot release a question the user has already been asked.
@@ -108,7 +109,7 @@ The user alone answers:
 - a production deploy of any other commit or target (a first production deploy) and a hotfix release,
 - a merge, push or test deploy that a written `allow=false` refuses,
 - an action stopped by a gate: tests, review, QA, holds, hours and the checkout keep the rules above,
-- an action the user was asked about and did not say yes to, or has not answered yet. This holds the commit asked about and every later commit that contains it, for the same action and target, until the user says yes, after that no or after that question was asked or reopened, to a commit that contains it. It never holds a commit without that work, such as a rollback to an earlier one. A record from before questions stored their yes option holds only its own commit, and only when pending or plainly refusing.
+- an action the user was asked about and did not say yes to, or has not answered yet, a withdrawn question included. This holds the commit asked about and every later commit that contains it, for the same action and target, until the user says yes, after that no or after that question was asked or reopened, to a commit that contains it. It never holds a commit without that work, such as a rollback to an earlier one. A record from before questions stored their yes option holds only its own commit, and only when pending or plainly refusing.
 
 ## Preview and production releases
 

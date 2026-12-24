@@ -830,12 +830,73 @@ class AdvisorSettlement(Routing):
                 path.write_text(path.read_text().replace('- status:', '- options: A 併 / B 不併\n- status:', 1))
                 self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
 
-    def test_a_withdrawn_question_is_not_the_users_to_answer(self):
+    def withdrawn(self, key, action, asked='- asked-at: 2026-10-25T00:00:00+00:00\n'):
+        """A question the user was asked and that was withdrawn unanswered."""
+        self.decision(key, status='withdrawn', answer=False)
+        path = self.decisions / f'{key}.md'
+        path.write_text(path.read_text().replace('- status:', (
+            f'- action: {action}\n- confirm-option: A 可以\n- action-reasons: []\n- offer-revision: r1\n{asked}'
+            '- status:'), 1) + '\n## 撤回\n\n- 原因：過時\n- 依據：chat\n- 時間：2026-10-25T01:00:00+00:00\n')
+
+    def test_a_withdrawn_question_keeps_its_action_with_the_user(self):
+        # ouob-tw/LoopAgentTeams-work#1065 overrides #1046 here: withdrawing is no consent.
         self.advisors()
         head = self.unset_merge()
-        self.decision('D1', status='withdrawn', answer=False)
-        path = self.decisions / 'D1.md'
-        path.write_text(path.read_text().replace('- status:', f'- action: merge dev {head}\n- status:', 1))
+        self.withdrawn('D1', f'merge dev {head}')
+        self.assertIn('DECIDE: D2', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+        refused = self.merge_do(head, key='D2', fail=True)
+        self.assertFalse((self.repo / 'ran').exists(), refused)
+        self.answer('D2', 'A')
+        self.merge_do(head, key='D2')
+        self.assertTrue((self.repo / 'ran').exists())
+        self.commit('second', 'b.txt')  # the yes covers the withdrawn card for later commits as well
+        later = self.ready_merge()
+        self.assertIn('advisor-resolved A', self.ask(f'merge dev {later}', '--confirm-option', 'A'))
+
+    def test_a_withdrawn_question_holds_a_later_commit_and_an_undated_record_too(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.commit('second', 'b.txt')
+        later = self.ready_merge()
+        for asked in ('- asked-at: 2026-10-25T00:00:00+00:00\n', ''):
+            with self.subTest(asked=asked):
+                self.withdrawn('OLD', f'merge dev {head}', asked)
+                self.assertIn('DECIDE:', self.ask(f'merge dev {later}', '--confirm-option', 'A'))
+                for path in self.decisions.glob('D*.md'):
+                    path.unlink()
+
+    def test_a_refusal_holds_when_a_later_question_is_withdrawn(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.answered('D1', f'merge dev {head}', 'B 不要', '2026-10-20T00:00:00')
+        self.commit('second', 'b.txt')
+        later = self.ready_merge()
+        self.withdrawn('D2', f'merge dev {later}')
+        self.assertIn('DECIDE:', self.ask(f'merge dev {later}', '--confirm-option', 'A'))
+        # The no holds by itself, also for what the withdrawn question did not cover.
+        self.assertIn('DECIDE:', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+
+    def test_an_earlier_settlement_does_not_run_after_the_users_question_is_withdrawn(self):
+        self.advisors()
+        head = self.unset_merge()
+        self.assertIn('D1 advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
+        self.withdrawn('D2', f'merge dev {head}')
+        refused = self.merge_do(head, fail=True)
+        self.assertIn('asked in D2, which was withdrawn', refused)
+        self.assertIn('ask the user again', refused)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_a_withdrawn_question_about_something_else_holds_nothing(self):
+        self.advisors()
+        head = self.unset_merge()
+        git(self.repo, 'checkout', '-q', '--orphan', 'elsewhere')
+        (self.repo / 'unrelated.txt').write_text('x')
+        git(self.repo, 'add', 'unrelated.txt')
+        git(self.repo, 'commit', '-q', '-m', 'unrelated')
+        unrelated = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'checkout', '-q', '-f', 'dev')
+        for number, action in enumerate((f'push dev {head}', f'merge other {head}', f'merge dev {unrelated}'), 1):
+            self.withdrawn(f'OLD-{number}', action)
         self.assertIn('advisor-resolved A', self.ask(f'merge dev {head}', '--confirm-option', 'A'))
 
     def test_a_no_recorded_in_the_action_repository_holds_for_another_controller(self):

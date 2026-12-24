@@ -2190,11 +2190,11 @@ def asked_time(header):
 
 
 def user_objection(decisions, top, action, branch, commit):
-    """The question that keeps this action with the user, or None. A no, or a question still
-    pending, holds the commit it asked about and every later commit containing it, until the user
-    says yes, after that no or after that question was asked, to a commit that contains it. A record without a stored yes option holds only its own
-    commit, and only when pending or plainly refusing. One about a commit this repository does not
-    have holds nothing."""
+    """The question that keeps this action with the user, or None. A no, or a question still pending
+    or withdrawn unanswered, holds the commit it asked about and every later commit containing it,
+    until the user says yes, after that no or after that question was asked, to a commit that
+    contains it. A record without a stored yes option holds only its own commit, and only when
+    pending or plainly refusing. One about a commit this repository does not have holds nothing."""
     def tree(version):
         return git(top, 'rev-parse', '--verify', '--quiet', f'{version}^{{tree}}')
 
@@ -2218,20 +2218,21 @@ def user_objection(decisions, top, action, branch, commit):
                 status = read_decision_status(path).status
                 header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
                 if (not found or found[0] != action or branch_name(found[1]) != branch_name(branch)
-                        or status not in ('pending', *HUMAN_ANSWERED)):
+                        or status not in ('pending', 'withdrawn', *HUMAN_ANSWERED)):
                     continue
                 elsewhere = re.search(r'^- action-workspace: (.+)$', header, re.M)
                 where = Path(elsewhere[1]) if elsewhere else folder.parent.parent
                 if shared_lat_dir(where).resolve() != shared_lat_dir(top).resolve():
                     continue
                 asked = found[2] and resolve_version(top, found[2])
-                text, stamp = ('', None) if status == 'pending' else answer_line(path, header)
+                unanswered = status in ('pending', 'withdrawn')
+                text, stamp = ('', None) if unanswered else answer_line(path, header)
             except (OSError, UnicodeDecodeError):
                 continue
             if not asked:
                 continue
             offer = read_offer(path)
-            if status == 'pending':
+            if unanswered:
                 said_no = None
             elif offer:
                 try:
@@ -2251,9 +2252,12 @@ def user_objection(decisions, top, action, branch, commit):
             else:
                 holds = contains(version, asked) if offer else same(version, asked)
                 if holds:
-                    held.append((when, path.stem, asked, said_no))
-    for when, stem, asked, said_no in held:
+                    held.append((when, path.stem, asked, said_no, status))
+    for when, stem, asked, said_no, status in held:
         if not any(answered_later(later, when) and contains(yes, asked) for later, yes in yeses):
+            if status == 'withdrawn':
+                return (f'the user was asked in {stem}, which was withdrawn unanswered; ask the user again with a '
+                        'new card')
             return (f'{stem} on this is still the user\'s to answer' if said_no is None
                     else f'the user did not say yes on {stem}')
     return None

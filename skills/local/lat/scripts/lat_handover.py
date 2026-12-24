@@ -75,6 +75,8 @@ def handover(args):
         print(f'Notified {name}', flush=True)
     close_grant(record)
     verify_successor(agents[target], record)
+    if ask := sys.modules.get('lat_ask'):
+        ask.hand_over(Path(record['workspace']), record['session_id'], agents[target]['session_id'])
     retire(path, record, target, agents[target]['session_id'], len(recipients))
     if args.close_self:
         verify_successor(agents[target], record)

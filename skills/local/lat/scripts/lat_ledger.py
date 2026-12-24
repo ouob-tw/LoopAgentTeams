@@ -452,7 +452,7 @@ def misplaced(doc, row):
         if data.get('session') != sid:
             return None
         if data.get('status') == 'withdrawn':
-            return f"{key} was withdrawn: ask its replacement with ask --row {row['id']} --replaces {key}"
+            return f"{key} was withdrawn: {lat_ask.row_remedy(workspace, key, {'blocked-row': str(row['id']), **data})}"
         if lat_ask.voting(data):
             return f'The advisors are voting on {key}; it is settled or goes to the user without you'
         if data.get('status') != 'pending' or lat_ask.on_panel(workspace, sid, key, doc.get('orchestrator')):
@@ -545,6 +545,8 @@ def unblock(doc, row):
     cause = row.get('blocks', {}).get(key)
     if not cause:
         raise ValueError('Unblock the root row that caused the block')
+    if cause['decision'] and withdrawn(doc, dict(blocks={key: cause})):
+        raise ValueError(f"{cause['decision']} is no answer. {misplaced(doc, row)}")
     if cause['decision'] and not answered(doc, cause['decision']) and not settled(doc, cause['decision']):
         raise ValueError(f"Wait for a human answer to {cause['decision']}")
     if also := also_asked(doc, row):
@@ -553,7 +555,7 @@ def unblock(doc, row):
 
 
 def withdrawn(doc, row):
-    """Every block on this row waits on a question the user withdrew, so nobody can answer it."""
+    """Every block on this row waits on a withdrawn question, so nobody can answer it."""
     def gone(key):
         lat_ask = sys.modules.get('lat_ask')
         if not lat_ask:

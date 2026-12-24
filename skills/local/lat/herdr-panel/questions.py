@@ -1,6 +1,7 @@
 """Question files, guarded answers, journals and report retention."""
 
 
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -15,7 +16,8 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from lat_ask import locked as _path_lock
-from lat_preauth import read_decision_status, write_text_atomic as _replace_locked
+from lat_preauth import (one_line, read_decision_status, recorded as _recorded_field, sections as _record_sections,
+                         write_text_atomic as _replace_locked)
 
 
 QUESTIONS_DIR = "questions"
@@ -1351,6 +1353,125 @@ def archive_recorded_questions(
             now=now,
         )
         return archived_ids
+
+
+def _read_panel(path):
+    try:
+        return _read_text_exact(path)
+    except FileNotFoundError:
+        return ""
+
+
+def _submitted(section):
+    return section["status"] != "pending" or section["malformed_submission"]
+
+
+# How the board tells a withdrawn question from an answered one (board/src/lib/board/types.ts).
+WITHDRAWN = "已撤回，沒有答覆。"
+
+
+def _typed_text(section):
+    """Everything the user typed into a section: the answer area and what stands after it."""
+    archive = _archive_match(section["raw"])
+    current = section["raw"][:archive.start()] if archive else section["raw"]
+    if section["answer_start"] is None:  # The answer area is damaged, so nothing tells what is typed.
+        return one_line(current[section["status_end"]:])
+    return one_line(f"{section['answer']}\n{current[section['answer_end']:]}")
+
+
+def _withdrawn_section(section, reason, at):
+    """The question as the archive keeps it, so the board lists it among the processed ones."""
+    note = ""
+    if typed := _typed_text(section):
+        # A sent one was sent between the two halves of a withdrawal.
+        kind = "撤回後才送出、沒有採用的答覆" if section["checked"] else "使用者打了字但沒有送出，不是答覆"
+        note = f"備註：{kind}：{typed}\n"
+    body = f"{section['body']}\n\n" if section["body"] else ""
+    return (f"## {section['title']}\n{section['id']} · r{section['revision']} · 已記錄 · {at}\n\n{body}"
+            f"答覆：{WITHDRAWN}原因：{one_line(reason)}\n{note}\n- [x] 送出\n\n")
+
+
+def withdraw_question(questions_paths, decision_path, reason, source, *, voting=False, now=None):
+    """Withdraw a pending question, which is neither an answer nor consent.
+
+    The record changes first, so a question left on a panel by an interruption takes no answer; a
+    rerun finishes it with the first reason, source and time. ``questions_paths`` are the panel files
+    that may list it. ``voting`` also takes a question the advisors still vote on. Returns what the
+    user had typed without sending it, or ``""``.
+    """
+    if not reason.strip() or not source.strip():
+        raise ValueError("--reason and --source must not be blank")
+    decision_path = Path(decision_path)
+    question_id = decision_path.stem
+    if not decision_path.is_file():
+        raise ValueError(f"decision record not found: {decision_path}")
+    with ExitStack() as locks:
+        for path in sorted(set(map(Path, questions_paths))):
+            locks.enter_context(_path_lock(path))
+        locks.enter_context(_path_lock(decision_path))
+        listed = []
+        for path in sorted(set(map(Path, questions_paths))):
+            document = _read_panel(path)
+            if any(item["id"] == question_id for item in _sections(document)):
+                listed.append((path, document, _question_section(document, question_id)))
+        text = _read_text_exact(decision_path)
+        header = text.split("\n## ", 1)[0]
+        status = read_decision_status(decision_path)
+        if status.status == "pending":
+            if any(_submitted(section) for _, _, section in listed):
+                raise ValueError(f"{question_id} has an answer the user already sent. Record that answer first "
+                                 "(references/questions.md); it cannot be withdrawn")
+            if not voting and re.search(r"^- advisor: voting$", header, re.MULTILINE):
+                raise ValueError(f"The advisors' vote on {question_id} is still running; it is not the user's yet")
+            status_line = re.search(r"^- status:.*$", text, re.MULTILINE | re.IGNORECASE)
+            text = (text[:status_line.start()] + "- status: withdrawn" + text[status_line.end():]).rstrip("\n") + (
+                f"\n\n## 撤回\n\n- 原因：{_indented(reason.strip())}\n- 依據：{_indented(source.strip())}\n"
+                f"- 時間：{_iso_time(now)}\n")
+            _replace_locked(decision_path, text)
+        elif status.status != "withdrawn" or not listed:
+            raise ValueError(f"{question_id} is not pending (status: {status.status or status.error}); "
+                             "only a pending question can be withdrawn")
+        kept = (_record_sections(text, "撤回") or [[]])[-1]
+        reason = _recorded_field(kept, "- 原因：") or reason
+        at = _recorded_field(kept, "- 時間：") or _iso_time(now)
+        typed = "，".join(filter(None, (_typed_text(section) for _, _, section in listed if not section["checked"])))
+        for path, document, section in listed:
+            archive_path = _archive_path(path)
+            _append_archive(archive_path, [_withdrawn_section(section, reason, at)])
+            updated = document[:section["start"]] + document[section["end"]:]
+            _replace_locked(path, updated)
+            _append_journal(panel_journal_path(path), document, updated, kind="withdraw", details={
+                "questions_path": _question_key(path), "withdrawn_question": question_id,
+                "archive_path": str(archive_path)}, now=now)
+        return typed
+
+
+def move_waiting_questions(source, target, asked):
+    """Move waiting questions to the successor's panel. ``asked`` maps each ID to when it was asked.
+    A submitted answer stays: its proof names the file it was sent from. Returns the moved IDs."""
+    source, target = Path(source), Path(target)
+    if _question_key(source) == _question_key(target):
+        return []
+    with ExitStack() as locks:
+        for path in sorted((source, target)):
+            locks.enter_context(_path_lock(path))
+        document, received = _read_panel(source), _read_panel(target)
+        moving = [item for item in _sections(document) if item["id"] in asked and not _submitted(item)]
+        present = {item["id"] for item in _sections(received)}
+        for section in moving:
+            if section["id"] in present:
+                continue
+            before = received
+            received = (received.rstrip("\n") + "\n\n" if received else "") + section["raw"].rstrip("\n") + "\n"
+            _append_journal(panel_journal_path(target), before, received, kind="upsert", panel_write=False,
+                            details={"questions_path": _question_key(target), "upsert_question": section["id"],
+                                     "revision": section["revision"]}, now=asked[section["id"]])
+        if moving:
+            _replace_locked(target, received)
+            for section in reversed(moving):
+                document = document[:section["start"]] + document[section["end"]:]
+            _replace_locked(source, document)
+        return [section["id"] for section in moving]
 
 
 def _question_key(questions_path):
