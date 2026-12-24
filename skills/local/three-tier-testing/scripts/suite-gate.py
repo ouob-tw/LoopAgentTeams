@@ -5763,12 +5763,46 @@ def select_tests(root, changed, amap, base=None):
             for test in tests:
                 selected.setdefault(test, []).append(why)
 
+    def apply_map(path):
+        """Select what the changed path is itself (a test) and what the rules give it;
+        False when the map says nothing about it."""
+        handled = False
+        if any(glob_match(path, p) for p in test_patterns):
+            handled = True
+            if (root / path).is_file():
+                selected.setdefault(path, []).append('test file changed')
+        for rule in rules:
+            hit = next((p for p in rule['paths'] if glob_match(path, p)), None)
+            if hit is None:
+                continue
+            handled = True
+            select_rules(path, [rule], hit)
+        return handled
+
     for path in changed:
-        if glob_match(path, f'{MAP_DIR}/*.json') and (root / path).is_file():
+        map_file = glob_match(path, f'{MAP_DIR}/*.json') and (root / path).is_file()
+        shared = next((p for p in amap['shared'] if glob_match(path, p)), None)
+        # With release_flow no full suite covers a shared file, so its mapped tests run too.
+        if amap['release'] is not None:
+            before = (base_registry(root, base)
+                      if path == REGISTRY_NAME and base is not None else None)
+            if shared or shares_registry(before):
+                why = f'shared path {shared}' if shared else 'no longer a shared path'
+                apply_map(path)
+                if map_file:
+                    select_rules(path, json.loads((root / path).read_text())['map'])
+                elif path == REGISTRY_NAME and base is not None:
+                    changes = registry_map_changes(root, before)
+                    if isinstance(changes, list):
+                        select_rules(path, changes)
+                    else:
+                        why = changes or why
+                fallback.append((path, why))
+                continue
+        if map_file:
             # A map file only adds rules: run the tests it maps to, even when shared.
             select_rules(path, json.loads((root / path).read_text())['map'])
             continue
-        shared = next((p for p in amap['shared'] if glob_match(path, p)), None)
         if path == REGISTRY_NAME and base is not None:
             before = base_registry(root, base)
             # Shared at the base too, so dropping it from shared still counts as a change.
@@ -5783,18 +5817,7 @@ def select_tests(root, changed, amap, base=None):
         if shared:
             fallback.append((path, f'shared path {shared}'))
             continue
-        handled = False
-        if any(glob_match(path, p) for p in test_patterns):
-            handled = True
-            if (root / path).is_file():
-                selected.setdefault(path, []).append('test file changed')
-        for rule in rules:
-            hit = next((p for p in rule['paths'] if glob_match(path, p)), None)
-            if hit is None:
-                continue
-            handled = True
-            select_rules(path, [rule], hit)
-        if not handled:
+        if not apply_map(path):
             fallback.append((path, 'not in the affected-test map'))
     return selected, fallback
 

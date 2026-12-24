@@ -53,7 +53,7 @@ Report the passing affected-summary run ID and the fingerprints of the groups it
 
 A registry with `"release_flow": {"integration": "dev", "preview": "preview", "production": "main"}` (`integration` equals `integration_branch`) changes these rules:
 
-- `affected` never starts a full suite. Every run that selects tests, or finds a shared or unmapped file, also runs the files in `affected.core` (paths or globs); only identical content reuses their pass. A change that needs no tests runs nothing. Shared and unmapped files are listed in the summary's `trigger_files`. `affected` fails without `affected.map` and `affected.core`.
+- `affected` never starts a full suite. Every run that selects tests, or finds a shared or unmapped file, also runs the files in `affected.core` (paths or globs); only identical content reuses their pass. A change that needs no tests runs nothing. Shared and unmapped files are listed in the summary's `trigger_files`. A shared file also runs what the map gives it: the tests of every rule whose `paths` match it, and itself when it is a test. `affected` fails without `affected.map` and `affected.core`.
 - `install-background` sets the timer to 04:30 Asia/Taipei daily with no catch-up, and `background` skips a suite only when the same content already passed. Run `install-background` again after adding or removing `release_flow`.
 
 ## Offloaded test environments
