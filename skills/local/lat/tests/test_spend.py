@@ -260,10 +260,11 @@ class Spending(unittest.TestCase):
         self.answer('D2', 'B')  # no
         self.assertEqual(self.used(), 30)
         self.buy('2')  # over the month now
-        self.answer('D3', '就買第一個')
+        self.answer('D3', '就買第一個')  # chooses no option the tool can read
         self.assertEqual(self.used(), 30)
-        self.command('book-spend', '--source', 'D3', '--option', 'A')
-        self.assertEqual(self.used(), 32)
+        with self.assertRaisesRegex(ValueError, 'ask the user once more'):
+            self.command('book-spend', '--source', 'D3')
+        self.assertEqual(self.used(), 30)
 
     def test_an_approved_charge_of_unknown_amount_is_listed_beside_the_total(self):
         self.votes('A')
@@ -379,15 +380,22 @@ class Spending(unittest.TestCase):
     def test_a_limit_must_be_named_by_the_option_the_user_chose(self):
         self.decisions.mkdir(parents=True)
         record = self.decisions / 'D173.md'
+        def stored(case, month):
+            return self.D173.format(case, month).replace('- options:', '- confirm-option: A 單次 5 美元、每月 20 美元以內\n- options:') \
+                .replace('其他：A 然後PREAUTH 可以調整限額 如何', 'A')
+
         for case, month in (('20', '100'), ('20', '5'), ('5', '100')):
-            record.write_text(self.D173.format(case, month))
+            record.write_text(stored(case, month))
             with self.assertRaisesRegex(ValueError, 'does not name'):
                 self.grant('D173', case, month)
-        record.write_text(self.D173.format('5', '20').replace(
-            '單次 5 美元、每月 20 美元以內（建議）', '藍色'))  # an unrelated question, the line added by hand
+        record.write_text(stored('5', '20').replace('單次 5 美元、每月 20 美元以內（建議）', '藍色'))  # unrelated, added by hand
         with self.assertRaisesRegex(ValueError, 'does not name'):
             self.grant('D173')
+        # The host's record stores no yes letter.
         record.write_text(self.D173.format('5', '20'))
+        with self.assertRaisesRegex(ValueError, 'stores no yes option'):
+            self.grant('D173')
+        record.write_text(stored('5', '20'))
         self.grant('D173')
         self.assertEqual(list(lat_spend.limits(self.root).values()), [500, 2000, None])
 
@@ -397,7 +405,7 @@ class Spending(unittest.TestCase):
         ('A. 已完成', 'option', 'A'), ('a', 'option', 'A'), ('C. 1.35', 'option', 'C'),
         ('C. A 和 B 都做', 'option', 'C'), ('其他：B 給我看DEMO', 'option', 'B'),
         ('其他：A 然後PREAUTH 可以調整限額 如何', 'option', 'A'), ('好 B 原間距', 'option', 'B'),
-        ('好 a 但也能用b 顯示', 'option', 'A'), ('其他：B，但先買一份', 'option', 'B'),
+        ('好 a 但也能用b 顯示', 'option', 'A'), ('其他：B，麻煩了', 'option', 'B'),
         ('「好 都做」', 'yes', ''), ('好修正 必須修  and 5 3 2 也修', 'yes', ''), ('ok accept', 'yes', ''),
         ('安裝並推送', 'yes', ''), ('沒問題', 'yes', ''), ('對', 'yes', ''), ('行', 'yes', ''), ('就照你說的', 'yes', ''),
         ('其他：先不動', 'no', ''), ('A 先不要，下個月再買', 'no', 'A'), ('B. 不要', 'no', 'B'),
@@ -459,8 +467,6 @@ class Spending(unittest.TestCase):
         for answer in ('不提高', '維持原狀', '其他：不提高'):
             with self.subTest(answer=answer):
                 self.assertTrue(lat_preauth.yes_problems(text.format(answer)))
-                with self.assertRaises(ValueError):
-                    lat_preauth.yes_problems(text.format(answer), 'A')
         self.assertEqual(lat_preauth.yes_problems(text.format('提高到單次 8 美元')), [])
 
     def test_no_piece_of_another_option_passes_for_the_yes_option(self):
@@ -481,7 +487,7 @@ class Spending(unittest.TestCase):
                     answer = before + piece + after
                     with self.subTest(card=labels, answer=answer):
                         try:
-                            refused = lat_preauth.yes_problems(text.format(answer), 'A')
+                            refused = lat_preauth.yes_problems(text.format(answer))
                         except ValueError:
                             refused = True
                         self.assertTrue(refused)
@@ -505,18 +511,15 @@ class Spending(unittest.TestCase):
         for key, answer in (('D1', 'A 或 B'), ('D2', 'B 不要')):
             self.answer(key, answer)
             self.assertEqual(self.used(), 0)
-            for option in (None, 'A', 'B'):
-                with self.assertRaisesRegex(ValueError, 'ask the user once more'):
-                    self.command('book-spend', '--source', key, *(['--option', option] if option else []))
-                self.assertIn('ask the user once more', str(self.yes_or_why(key, option)))
+            with self.assertRaisesRegex(ValueError, 'ask the user once more'):
+                self.command('book-spend', '--source', key)
+            self.assertIn('ask the user once more', str(self.yes_or_why(key)))
 
     def test_a_refusing_option_typed_in_full_grants_nothing_on_a_card_without_a_yes_letter(self):
         text = ('- options: A 照做 / B 維持現狀，不要推送\n- status: answered\n\n## 答覆\n\n- 答覆：{}\n')
         for answer in ('維持現狀，不要推送', '其他：維持現狀，不要推送'):
             with self.subTest(answer=answer):
                 self.assertTrue(lat_preauth.yes_problems(text.format(answer)))
-                with self.assertRaises(ValueError):
-                    lat_preauth.chosen(text.format(answer), 'B')
 
     def test_the_printed_command_asks_the_user_again_and_their_clear_answer_books_once(self):
         self.votes('AAA')
@@ -534,9 +537,9 @@ class Spending(unittest.TestCase):
         self.answer('D2', 'B. 小包')
         self.assertEqual(self.used(), 7)
 
-    def yes_or_why(self, key, option):
+    def yes_or_why(self, key):
         try:
-            return lat_preauth.yes_problems(self.stored(key), option)
+            return lat_preauth.yes_problems(self.stored(key))
         except ValueError as error:
             return error
 
@@ -561,10 +564,110 @@ class Spending(unittest.TestCase):
         self.limits()
         self.choose('## 要買哪一個？\n\n- A. 現在買大包，不用等\n- B. 不買', 'A=5', 'B=0', vote='A')
         self.cli('ask', '--reopen', 'D1')
-        self.answer('D1', 'A 直接買，不用等')
-        with self.assertRaisesRegex(ValueError, 'approved'):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.answer('D1', 'A 直接買，不用等')  # not the option's words: unclear, and still booked
+        with self.assertRaisesRegex(ValueError, 'approved|unclear'):
             self.command('release-spend', '--source', 'D1', '--reason', 'x')
         self.assertEqual(self.used(), 5)
+
+    def test_a_card_without_a_stored_yes_writes_nothing_whatever_is_named(self):
+        card = ('# D9 q\n\n- status: answered\n- options: A 直接推送 / B 維持現狀\n\n'
+                '## 答覆（r1，面板，x）\n\n- 答覆：{}\n')
+        for answer in ('A. 直接推送', 'B. 維持現狀', 'A', '好'):
+            with self.subTest(answer=answer):
+                [problem] = lat_preauth.yes_problems(card.format(answer))
+                self.assertIn('stores no yes option', problem)
+                self.assertIn('--confirm-option', problem)
+
+    def test_the_template_for_a_card_without_a_stored_yes_is_filled_in_by_the_controller(self):
+        cards = dict(free_text='自由作答', action_only='A 已完成', checkbox='多選：甲 / 乙',
+                     keep_first='A 維持現狀 / B 直接推送')
+        for number, (shape, options) in enumerate(cards.items(), 1):
+            record = (f'# commerce-main-merge-15 q\n\n- status: answered\n- subject: none\n- options: {options}\n\n'
+                      '## 答覆（r1，面板，x）\n\n- 答覆：B. 直接推送\n')
+            with self.subTest(shape):
+                [problem] = lat_preauth.yes_problems(record)
+                self.assertIn('the one that allows the thing', problem)
+                self.assertIn('commerce-main-merge-15', problem.split("<<'CARD'", 1)[1])
+                self.assertNotIn('直接推送', problem)  # the tool writes no option and guesses no yes
+                command, card = problem.split('\n', 1)[1].split(" <<'CARD'\n")
+                words = shlex.split(command)[shlex.split(command).index('ask'):]
+                card = card.removesuffix('\nCARD')
+                filled = card.replace('（填入：選項一的意思）', '維持現狀').replace('（填入：選項二的意思）', '直接推送')
+                chosen = [word if word != 'YES_LETTER' else 'B' for word in words]
+                for bad_words, bad_card in ((words, card), (words, filled), (chosen, card)):
+                    with self.assertRaisesRegex(ValueError, 'Fill in the template'):
+                        self.cli(*bad_words, card=bad_card)
+                self.votes('AA')
+                out = self.cli(*chosen, card=filled)
+                self.assertIn(f'DECIDE: D{number}', out)
+                self.assertIn('- yes-option: B 直接推送\n', (self.decisions / f'D{number}.md').read_text())
+
+    def test_words_that_choose_no_option_grant_and_book_nothing(self):
+        card = ('# D9 q\n\n- status: answered\n- subject: spend\n- confirm-option: A 買甲\n'
+                '- options: A 買甲 / B 不買\n\n## 答覆（r1，面板，x）\n\n- 答覆：{}\n')
+        for answer in ('等我回來', '如果測試過了', '作廢', '那就 A，等我回來', '就買甲吧，等一下', '其他：之後再說'):
+            with self.subTest(answer=answer):
+                self.assertTrue(lat_preauth.yes_problems(card.format(answer)))
+
+    def test_a_remark_after_the_advisors_booked_is_reported_and_releases_nothing(self):
+        self.limits()
+        self.choose('## 要買哪一個？\n\n- A. 現在買大包\n- B. 不買', 'A=5', 'B=0', vote='A')
+        self.cli('ask', '--reopen', 'D1')
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.answer('D1', 'A，作廢')
+        self.assertIn('作廢', said.getvalue())
+        with self.assertRaisesRegex(ValueError, 'more than which option|ask the user once more'):
+            self.command('book-spend', '--source', 'D1')
+        with self.assertRaisesRegex(ValueError, 'unclear'):
+            self.command('release-spend', '--source', 'D1', '--reason', 'x')
+        self.assertEqual(self.used(), 5)
+
+    def test_two_ticked_options_are_no_choice(self):
+        card = ('# D9 q\n\n- status: answered\n- subject: spend\n- confirm-option: A 直接推送\n'
+                '- options: A 直接推送 / B 維持現狀\n\n## 答覆（r1，面板，x）\n\n- 答覆：{}\n')
+        for answer in ('A. 直接推送；B. 維持現狀', 'B. 維持現狀；A. 直接推送', 'A；B', '直接推送；維持現狀'):
+            with self.subTest(answer=answer):
+                try:
+                    problems = lat_preauth.yes_problems(card.format(answer))
+                except lat_preauth.Refused:
+                    continue
+                self.assertTrue(problems)
+
+    # A remark that is not clearly harmless, whether typed after the option or in the 備註.
+    MORE = ('作廢', '撤回', '如果測試過了', '等我回來', '明天再說', '先不要買', '但先不要', '可以嗎', '只買一半', '改買 B')
+
+    def test_a_remark_or_a_note_that_is_not_harmless_grants_and_books_nothing(self):
+        card = ('# D9 q\n\n- status: answered\n- subject: spend\n- confirm-option: A 買甲\n'
+                '- options: A 買甲 / B 不買\n\n## 答覆（r1，面板，x）\n\n- 答覆：{}\n{}- 來源：面板\n')
+        for word in self.MORE:
+            for answer, note in ((f'A，{word}', ''), (f'A {word}', ''), (f'A. 買甲，{word}', ''), (f'好，{word}', ''),
+                                 (f'A\n\n  {word}', ''), (f'A\u2028{word}', ''), (f'A\x0c- {word}', ''),
+                                 ('A. 買甲', word), ('A', f'好\n\n  {word}'), ('A', f'好\x85{word}')):
+                text = card.format(answer, f'- 備註：{note}\n' if note else '')
+                with self.subTest(answer=answer, note=note):
+                    self.assertTrue(lat_preauth.yes_problems(text))
+        for answer, note in (('A', ''), ('A. 買甲', ''), ('好', ''), ('A 不要再問', ''), ('A', '謝謝'),
+                             ('A. 買甲', '記得回報'), ('A，麻煩了', '')):
+            with self.subTest(answer=answer, note=note):
+                self.assertEqual(lat_preauth.yes_problems(
+                    card.format(answer, f'- 備註：{note}\n' if note else '')), [])
+
+    def test_a_note_on_a_board_pick_stops_the_booking_and_is_shown(self):
+        self.limits()
+        self.votes('A')
+        self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
+                 '--option-cost', 'A=40', '--option-cost', 'B=0', card='## 要買哪一個？\n\n- A. 甲\n- B. 不買')
+        path = self.decisions / 'D1.md'
+        questions._write_decision_answer(path, dict(id='D1', revision=1), 'A. 甲', '先不要買', channel='看板',
+                                         source='test', recorded_by='test')
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            questions._book_approved_charge(path)
+        self.assertEqual(self.used(), 0)
+        self.assertIn('備註「先不要買」', said.getvalue())
+        with self.assertRaisesRegex(ValueError, '備註「先不要買」'):
+            self.command('book-spend', '--source', 'D1')
+        self.assertEqual(self.used(), 0)
 
     def test_a_later_line_of_the_answer_is_read_too(self):
         self.limits()
@@ -600,16 +703,15 @@ class Spending(unittest.TestCase):
             self.cli('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A',
                      '--option-cost', 'A=40', '--option-cost', 'B=20', '--option-cost', 'C=0',
                      card='## 要買哪一個？\n\n- A. 甲\n- B. 乙\n- C. 不買')
-        self.answer('D1', '其他：B，但先買一份')
+        self.answer('D1', '其他：B，麻煩了')
         self.assertEqual(self.used(), 20)
         for key, answer in (('D2', 'C. 不買'), ('D3', '好')):  # free; a yes that could be either paid one
             self.answer(key, answer)
         with self.assertRaisesRegex(ValueError, 'nothing that spends'):
             self.command('book-spend', '--source', 'D2')
-        with self.assertRaisesRegex(ValueError, '--option'):
+        with self.assertRaisesRegex(ValueError, 'ask the user once more'):
             self.command('book-spend', '--source', 'D3')
-        self.command('book-spend', '--source', 'D3', '--option', 'B')
-        self.assertEqual(self.used(), 40)
+        self.assertEqual(self.used(), 20)
 
     def test_a_reply_without_a_readable_time_does_not_count_as_recent_forever(self):
         self.decisions.mkdir(parents=True)

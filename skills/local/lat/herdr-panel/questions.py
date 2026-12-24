@@ -960,7 +960,8 @@ def consent_class(decisions_path, question_id, revision):
 
 def _indented(text):
     """Continuation lines of a list item, so none of them reads as a record field."""
-    return re.sub(r"\n(?=[^\n])", "\n  ", text)
+    # A rare line break (lone CR, U+2028, form feed, NEL) is stored as a plain one.
+    return re.sub(r"\n(?=[^\n])", "\n  ", "\n".join(text.splitlines()))
 
 
 def _write_decision_answer(decision_path, section, answer, note, *, channel, source,
@@ -1049,7 +1050,7 @@ def find_request_answer(decisions_path, request_id, source=None):
             continue
         if wanted not in text:
             continue
-        lines = text.splitlines()
+        lines = text.split("\n")
         starts = [at for at, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
         for start, end in zip(starts, starts[1:]):
             match = heading.match(lines[start])
