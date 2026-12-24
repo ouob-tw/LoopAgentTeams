@@ -2340,7 +2340,7 @@ PUT_OFF = re.compile(r'先不|(?<!要)不要|不用|不買|不行|不可|不同�
 # only set a condition (「不用再問我」, 「但不要超過 40」), so they are unreadable, not a no.
 PLAIN_NO = re.compile(r'(?:還是)?(?:先不|暫時?不|暫緩|取消|不要(?!超過|再)|不用(?!再)|不買|不做|不行|不可|不同意|改天|之後再|下個?月|晚點)')
 ASKS_BACK = re.compile(r'[?？]\s*[」』]?\s*$|嗎\s*[。」]?\s*$|會不會|能不能')
-YES_WORDS = re.compile(r'直接做(?!不)|好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
+YES_WORDS = re.compile(r'直接做(?=\s*(?:$|[，,。.！!]))|好(?![像不嗎])|可以(?!嗎)|同意|允許|確認|沒問題|對(?![了於])|行(?![不嗎])|就照|照做|照這|安裝並|(?:ok|yes)\b', re.I)
 SEVERAL = re.compile(r'(?<![A-Za-z])([A-Za-z])\s*(?:[+＋&＆/／、,，]|和|與|跟|及|或[是者]?|還是|or\b|and\b)\s*'
                      r'(?:選\s*)?([A-Za-z])(?![A-Za-z0-9-])')
 FULL_WIDTH = str.maketrans({chr(code): chr(code - 0xfee0) for code in (*range(0xff21, 0xff3b), *range(0xff41, 0xff5b))})
@@ -2363,6 +2363,28 @@ NO_ASK = re.compile(r'(?<!要)(?:不用|不要|不必|無須|別)\s*再?\s*(?:�
 def without_no_ask(text):
     """`text` without the phrases that only say not to ask, before it is read for refusing words."""
     return NO_ASK.sub('', text)
+
+
+# Words around a piece of an option that do not change which option it was cut from.
+AROUND = re.compile(r'^(?:那就|就|還是|我要|我選)+|(?:就好|即可|了|啦|喔|哦|吧|呢|啊|的)+$')
+
+
+def bare(text):
+    """Only the letters, digits and characters of `text`."""
+    return re.sub(r'[\W_]', '', text)
+
+
+def cut_from_another(text, raw, offered):
+    """Whether `text` is a piece of the words of an option other than the yes one (`offered`), or,
+    on a card with no yes letter, of a refusing option: no hand-given letter may make it a yes."""
+    said = bare(text)
+    if not (core := AROUND.sub('', said)):
+        return False
+    others = [bare(label) for key, label in raw.items() if (key != offered if offered else refusing(label))]
+    # A plain yes word stays one unless a label negates it (「不同意」).
+    if YES_WORDS.fullmatch(said) and not any(no + said in label for label in others for no in '不別勿'):
+        return False
+    return any(piece in label for label in others for piece in (said, core))
 
 
 def names_several(text, labels):
@@ -2395,12 +2417,15 @@ def read_choice(answer, data):
     if not words_only:
         return 'unreadable', ''
     same = [key for key, label in labels.items() if label == words_only]
+    offered = (data.get('confirm-option') or data.get('yes-option') or '').split(' ', 1)[0]
     if len(same) == 1:  # The option's own words, typed without its letter.
         label = raw[same[0]]
         # With no yes letter stored, only the words tell whether this option is the refusing one.
         if not stored and PUT_OFF.search(label) and not REFUSAL.match(label):
             return 'ambiguous', ''
         answer = f'{same[0]}. {label}'
+    elif not picked and cut_from_another(answer, raw, offered):
+        return ('no' if REFUSAL.fullmatch(words_only) else 'ambiguous'), ''
     elif len(words_only) >= 4 and any(words_only in label for label in labels.values()):
         unsure = refusing(words_only) or not stored and any(
             words_only in labels[key] and refusing(label) for key, label in raw.items())
@@ -2410,6 +2435,8 @@ def read_choice(answer, data):
     found = LETTER.match(rest)
     letter = found[1].upper() if found else ''
     label = raw.get(letter, '')
+    if not found and not picked and yes and len(same) != 1 and cut_from_another(rest, raw, offered):
+        return ('no' if REFUSAL.match(answer) else 'ambiguous'), ''
     added, repeated = '', False
     if found:
         # What the user added: a board answer repeats the option's own words, which may say 不.
@@ -2420,6 +2447,10 @@ def read_choice(answer, data):
             if not repeated and refusing(said):
                 return 'ambiguous', ''
         else:
+            # A letter followed by the words of another option picks neither.
+            after = bare(rest[found.end():])
+            if after not in bare(label) and cut_from_another(after, raw, letter):
+                return 'ambiguous', ''
             common = os.path.commonprefix([said, words])
             start = len(common) if len(common) >= 4 or common == words else 0
             added = said[start:]

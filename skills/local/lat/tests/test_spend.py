@@ -446,11 +446,50 @@ class Spending(unittest.TestCase):
         for answer, kind, letter in (
                 ('A，不用再問我', 'option', 'A'), ('好，不用再問', 'yes', ''), ('A 不要再問', 'option', 'A'),
                 ('A 不要問我', 'option', 'A'), ('A 別問了', 'option', 'A'), ('A 你自己決定', 'option', 'A'),
-                ('直接做不用問', 'yes', ''), ('不要問我', 'unreadable', ''), ('你自己決定', 'unreadable', ''),
+                ('直接做不用問', 'yes', ''), ('直接做', 'yes', ''), ('直接做，不要問我', 'yes', ''), ('直接做完再問我', 'unreadable', ''), ('直接做成網頁給我看', 'unreadable', ''),
+                ('不要問我', 'unreadable', ''), ('你自己決定', 'unreadable', ''),
                 ('B. 照舊，不用問', 'option', 'B'), ('A 不用再問，但先不要買', 'ambiguous', ''),
                 ('A 不用訂閱', 'no', 'A')):
             with self.subTest(answer=answer):
                 self.assertEqual(lat_preauth.read_choice(answer, data), (kind, letter))
+
+    def test_part_of_another_option_never_counts_for_the_yes_option(self):
+        text = ('# D9 q\n\n- options: A 提高到單次 8 美元 / B 不提高，維持原狀\n- confirm-option: A 提高到單次 8 美元\n'
+                '- status: answered\n\n## 答覆\n\n- 答覆：{}\n')
+        for answer in ('不提高', '維持原狀', '其他：不提高'):
+            with self.subTest(answer=answer):
+                self.assertTrue(lat_preauth.yes_problems(text.format(answer)))
+                with self.assertRaises(ValueError):
+                    lat_preauth.yes_problems(text.format(answer), 'A')
+        self.assertEqual(lat_preauth.yes_problems(text.format('提高到單次 8 美元')), [])
+
+    def test_no_piece_of_another_option_passes_for_the_yes_option(self):
+        cards = (('加購', '不加購，先停'), ('加購', '不加購，維持現狀'), ('提高到單次 8 美元', '不提高，維持原狀'),
+                 ('提高', '不提高，維持原狀'), ('同意照做', '不同意'), ('現在買大包', '改買小包', '都不買'))
+        for labels in cards:
+            letters = 'ABC'[:len(labels)]
+            text = ('# D9 q\n\n- options: ' + ' / '.join(f'{k} {v}' for k, v in zip(letters, labels))
+                    + f'\n- confirm-option: A {labels[0]}\n- status: answered\n\n## 答覆\n\n- 答覆：{{}}\n')
+            pieces = {label[start:end] for label in labels[1:] for start in range(len(label))
+                      for end in range(start + 1, len(label) + 1)}
+            for piece in sorted(pieces):
+                if not lat_preauth.AROUND.sub('', lat_preauth.bare(piece)) or lat_preauth.bare(piece) == lat_preauth.bare(labels[0]):
+                    continue
+                for before, after in (('', ''), ('其他：', ''), ('', '！'), ('', '了'), ('好，', ''), ('就', '吧'), ('A ', '')):
+                    if before == 'A ' and lat_preauth.bare(piece) in lat_preauth.bare(labels[0]):
+                        continue  # the letter and the yes option's own words
+                    answer = before + piece + after
+                    with self.subTest(card=labels, answer=answer):
+                        try:
+                            refused = lat_preauth.yes_problems(text.format(answer), 'A')
+                        except ValueError:
+                            refused = True
+                        self.assertTrue(refused)
+            for number, label in enumerate(labels):
+                with self.subTest(card=labels, whole=label):
+                    self.assertEqual(lat_preauth.read_choice(label, {
+                        'options': ' / '.join(f'{k} {v}' for k, v in zip(letters, labels)),
+                        'confirm-option': 'A'}), ('option', letters[number]))
 
     def test_an_options_own_words_reworded_do_not_make_an_answer_ambiguous(self):
         data = {'options': 'A 直接跳過再跑一次，不用問 / B A＋B：先修正式站再開票'}

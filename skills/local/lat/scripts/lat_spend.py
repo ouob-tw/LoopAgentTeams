@@ -288,8 +288,7 @@ def release(record, reason, moment=None):
     if 'reopened-at' not in data:
         raise ValueError(f'{record.stem} was not reopened: only an overruled settlement can be released')
     # The option the latest answer keeps; before the new answer there is none.
-    kept = '' if data.get('status') == 'pending' else (
-        letter if kind == 'unreadable' else spending_letter(kind, letter, data))
+    kept = '' if data.get('status') == 'pending' else spending_letter(kind, letter, data)
     if kept and not option_cost(data, kept)[0]:
         kept = ''
     project = str(record.parent.parent.resolve())
