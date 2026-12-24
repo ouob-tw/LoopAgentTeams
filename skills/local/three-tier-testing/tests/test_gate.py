@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/suite-gate.py'
@@ -343,6 +345,15 @@ if not (root / 'hcom-unconfirmed').exists():
             if proc.poll() is None:
                 proc.kill()
             proc.communicate()
+        # The guard of a killed gate still uses the fake ssh, so it goes before the fixture.
+        deadline = time.monotonic() + 8
+        while (guards := {k for k, c in processes_with_tmpdir(self.tmp).items()
+                          if 'suite-gate-guard' in c}) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for pid, since in guards:
+            if running_since(pid) == since:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
 
     def records(self):
         path = self.state / 'ledger.jsonl'
@@ -2279,6 +2290,24 @@ else:
                 guard.stdin.close()
                 self.assertEqual(guard.wait(timeout=15), 0)
                 self.assertTrue(least <= len(ended.read_text()) <= most, ended.read_text())
+
+    def test_the_guard_never_turns_to_another_ssh(self):
+        """Its ssh is the one found at the start; once that is gone it gives up."""
+        first, other = self.tmp / 'first', self.tmp / 'other'
+        used = self.tmp / 'other-used'
+        for directory, body in ((first, 'exit 255'), (other, f'touch {used}')):
+            directory.mkdir()
+            (directory / 'ssh').write_text(f'#!/bin/sh\n{body}\n')
+            (directory / 'ssh').chmod(0o755)
+        host = gate.RemoteHost({'host': 's3'}, 'x', dict(gate.DEFAULTS), 'gone')
+        path = f"{first}{os.pathsep}{other}{os.pathsep}{os.environ['PATH']}"
+        with unittest.mock.patch.dict(os.environ, PATH=path):
+            host.start_guard()
+        guard, host.guard = host.guard, None
+        (first / 'ssh').unlink()
+        guard.stdin.close()
+        self.assertEqual(guard.wait(timeout=10), 1)
+        self.assertFalse(used.exists())
 
     def test_a_guard_ends_only_the_jobs_of_its_own_claim(self):
         proc, suite = self.long_run_there()

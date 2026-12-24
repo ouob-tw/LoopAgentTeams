@@ -2935,6 +2935,9 @@ remove_environment() (
             return
         script = self.prelude() + self.stop_script(f'job-{self.tag}-*')
         late = self.connect + 60
+        # The program found now, never another `ssh` a later PATH lookup would come to.
+        ssh, *options = self.ssh_argv()
+        ssh = os.path.abspath(shutil.which(ssh) or ssh)
         body = ('S=$1 LATE=$2 LOST=$3 seen=; shift 3\n'
                 'while IFS= read -r l; do [ "$l" = done ] && exit 0; seen=$l; done\n'
                 '[ "$seen" = starting ] || LATE=0\n'
@@ -2942,12 +2945,12 @@ remove_environment() (
                 'while :; do\n'
                 '  printf "%s" "$S" | "$@"; code=$?; past=$(( $(date +%s) - from ))\n'
                 '  [ "$code" -eq 0 ] && [ "$past" -ge "$LATE" ] && exit 0\n'
-                '  [ "$past" -ge "$LOST" ] && exit 1\n'
+                '  { [ "$code" -eq 126 ] || [ "$code" -eq 127 ] || [ "$past" -ge "$LOST" ]; } && exit 1\n'
                 '  sleep 2\ndone\n')
         try:
             self.guard = subprocess.Popen(
                 ['/bin/sh', '-c', body, 'suite-gate-guard', script, str(late),
-                 str(late + remote_seconds(self.lost)), *self.ssh_argv()],
+                 str(late + remote_seconds(self.lost)), ssh, *options],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True)
         except OSError as exc:
