@@ -27,8 +27,8 @@ class Dispatch(unittest.TestCase):
                      'lat_ask.py', 'lat_ask_grants.py', 'lat_preauth.py', '_lat_common.py'):
             for source in (NEXT / 'lat/scripts').glob(name):
                 shutil.copy(source, scripts)
-        (scripts / 'lat_watch.py').write_text("""
-from pathlib import Path
+        # The real lookup; only the background process is replaced.
+        (scripts / 'lat_watch.py').write_text((NEXT / 'lat/scripts/lat_watch.py').read_text() + """
 def ensure_running(record):
     Path(record['workspace'], 'watch').write_text(record['ledger'])
 """)
@@ -41,9 +41,14 @@ def ensure_running(record):
 [ "$#" = 5 ] && [ "$*" = "issue view 897 --json body,state,labels" ] || exit 2
 cat "$HOME/issue"
 '''), ('hcom', r'''
+[ "$*" = "list --json" ] && { cat "$HOME/agents"; exit; }
+if [ "$1" = send ]; then
+    [ -e "$HOME/refuse" ] && { echo "no such agent" >&2; exit 1; }
+    printf '%s\n' "$@" >> "$HOME/sent"; exit
+fi
 [ "$#" = 3 ] && [ "$1" = events ] && [ "$2" = --last ] && [ "$3" = 1 ] && exit 0
 [ "$#" = 14 ] && [ "$1" = 1 ] && [ "$3" = --tag ] && [ -n "$4" ] || exit 2
-[ "$5 $6 $7 $8" = "--go --name boss --model" ] && [ -n "$9" ] || exit 2
+[ "$5 $6 $7 $8" = "--go --name $HCOM_INSTANCE_NAME --model" ] && [ -n "$9" ] || exit 2
 [ "${13}" = --hcom-prompt ] && [ -n "${14}" ] || exit 2
 case "$2 ${10} ${11} ${12}" in
     'codex -c model_reasoning_effort="medium" --yolo'|'claude --effort medium --dangerously-skip-permissions') ;;
@@ -56,8 +61,12 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             tool.write_text('#!/bin/sh\n' + script)
             tool.chmod(0o755)
         (self.root / 'issue').write_text('{"body":"- [ ] pass"}')
+        self.hcom_list(dict(name='boss', tool='codex', session_id='sid', status='active'))
         self.record = Path(self.run_cli('session', 'activate', '--integration-branch', 'main').strip())
         self.path = self.work / '.lat/v2/ledgers/sid-r1.json'
+
+    def hcom_list(self, *agents):
+        (self.root / 'agents').write_text(json.dumps(agents))
 
     def run_cli(self, *args, fail=False, data=''):
         result = subprocess.run([sys.executable, self.cli, *args], cwd=self.work,
@@ -81,22 +90,13 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.assertFalse((self.root / 'launch').exists())
         text = brief.read_text()
         for token in ('Check delivery', 'One run', 'Check log', 'mobile', 'lat',
-                      'load-env.py', 'pd run', 'English', '@boss --intent inform',
+                      'load-env.py', 'pd run', 'English', 'report --client codex --ledger',
                       'three failed', row['runs'], 'product state files'):
             self.assertIn(token, text)
         self.assertNotIn('only read', text.lower())
         # Counted attempts were spent on setup faults (retro #17, #417): the check comes first and failures count.
         self.assertIn('Run the preflight check before the first live action', text)
         self.assertIn('a failed setup attempt counts as a live action', text)
-        line, = [x for x in text.splitlines() if 'send.py' in x]
-        self.assertEqual(shlex.split(line)[4], str(self.root / 'hcom-spawn/scripts/send.py'))
-        self.assertTrue(Path(shlex.split(line)[4]).is_file())
-        self.assertIn("path (this sender tries again when HCOM's database is locked):", text)
-        (self.root / 'hcom-spawn/scripts/send.py').unlink()  # hcom-spawn not updated yet on this host
-        self.dispatch()
-        text = Path(json.loads(self.path.read_text())['items'][-1]['brief']).read_text()
-        self.assertIn("summary and path:\nhcom send @boss --intent inform", text)
-        self.assertNotIn('send.py', text)
         for action in ('wait', 'alarm'):
             line, = [x for x in text.splitlines() if f'watch {action}' in x]
             words = shlex.split(line)
@@ -104,6 +104,90 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             self.assertEqual(words[words.index('--workspace') + 1], str(self.work))
         self.run_cli('ledger', 'start', '1', '--ledger', self.path, '--by', 'worker')
         self.assertEqual(json.loads(self.path.read_text())['items'][0]['agent'], 'worker')
+
+    def send_report(self, brief, name='worker'):
+        """Run the report line of a brief exactly as the worker reads it."""
+        line, = [x for x in Path(brief).read_text().splitlines() if ' report --client ' in x]
+        words = shlex.split(line.replace('"$HCOM_INSTANCE_NAME"', name))
+        self.assertEqual(words[:4], ['uv', 'run', '--no-project', 'python'])
+        (self.root / 'sent').unlink(missing_ok=True)
+        # The worker has its own session, whichever client it runs.
+        env = {k: v for k, v in self.env.items() if not k.endswith(('THREAD_ID', 'SESSION_ID', 'CONVERSATION_ID'))}
+        return subprocess.run([sys.executable, *words[4:]], cwd=self.root, env=env, capture_output=True, text=True)
+
+    def sent(self):
+        path = self.root / 'sent'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def as_client(self, client):
+        """Activate a controller of this client; return its session ID and hcom's entry for it."""
+        sid = f'{client}-sid'
+        key = dict(codex='CODEX_THREAD_ID', claude='CLAUDE_CODE_SESSION_ID', agy='ANTIGRAVITY_CONVERSATION_ID')[client]
+        for other in ('CODEX_THREAD_ID', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID'):
+            self.env.pop(other, None)
+        self.env[key] = sid
+        self.run_cli('session', 'activate', '--client', client)
+        # hcom gives agy no session ID, only the transcript path that holds it.
+        own = (dict(tool='antigravity', transcript_path=f'/x/brain/{sid}/log.jsonl') if client == 'agy'
+               else dict(tool=client, session_id=sid))
+        return sid, dict(own, status='listening')
+
+    def test_reports_reach_a_renamed_controller_and_never_the_agent_that_took_its_name(self):
+        for client in ('codex', 'claude', 'agy'):
+            with self.subTest(client):
+                sid, own = self.as_client(client)
+                taker = dict(name='boss', tool=own['tool'], session_id='stranger', status='listening')
+                ledger = self.work / f'.lat/v2/ledgers/{sid}-r1.json'
+                self.hcom_list(taker, dict(own, name='team-newname', base_name='newname'))
+                out = self.dispatch('--client', client)
+                brief = Path(json.loads(ledger.read_text())['items'][0]['brief'])
+                for name in ('boss', 'newname'):
+                    self.assertNotIn(name, brief.read_text())
+                line, = [x for x in out.splitlines() if 'spawn.py' in x]
+                words = shlex.split(line)
+                self.assertEqual(words[words.index('--name') + 1], 'newname')
+                self.assertNotIn('boss', out)
+                result = self.send_report(brief)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.sent(), ['send', '@team-newname', '--intent', 'inform', '--name', 'worker',
+                                               '--', 'Summary and report path'])
+                self.assertIn('@team-newname', result.stdout)
+                # Renamed again after the brief was written.
+                self.hcom_list(taker, dict(own, name='third'))
+                self.assertEqual(self.send_report(brief).returncode, 0)
+                self.assertEqual(self.sent()[1], '@third')
+                for listed in ([taker], [taker, dict(own, name='third', status='inactive')], []):
+                    self.hcom_list(*listed)
+                    result = self.send_report(brief)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('NOT delivered', result.stderr)
+                    self.assertIn(f'{client} session', result.stderr)
+                    self.assertEqual(self.sent(), [])
+                # Nor does a dispatch go out under the old name.
+                self.hcom_list(taker)
+                self.assertIn(f'{client} session', self.dispatch('--client', client, fail=True))
+                self.assertEqual(len(json.loads(ledger.read_text())['items']), 1)
+
+    def test_a_report_follows_a_handover_and_says_why_hcom_refused_it(self):
+        self.dispatch()
+        brief = json.loads(self.path.read_text())['items'][0]['brief']
+        (self.root / 'refuse').touch()
+        result = self.send_report(brief)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no such agent', result.stderr)
+        (self.root / 'refuse').unlink()
+        (self.root / 'hcom-spawn/scripts/send.py').unlink()  # hcom-spawn not updated yet on this host
+        self.assertEqual(self.send_report(brief).returncode, 0)
+        self.assertEqual(self.sent()[1], '@boss')
+        old = json.loads(self.record.read_text())
+        self.record.write_text(json.dumps(dict(old, status='inactive', successor='heir', successor_session='sid2',
+                                               successor_client='claude')))
+        self.record.with_name('claude-sid2.json').write_text(json.dumps(
+            dict(old, client='claude', session_id='sid2', agent='heir')))
+        self.hcom_list(dict(name='boss', tool='codex', session_id='sid', status='listening'),
+                       dict(name='heir-now', tool='claude', session_id='sid2', status='listening'))
+        self.assertEqual(self.send_report(brief).returncode, 0)
+        self.assertEqual(self.sent()[1], '@heir-now')
 
     def test_spec_review_keeps_its_own_grades(self):
         self.dispatch('--vendor', 'claude', stage='spec-review')
@@ -200,6 +284,16 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
                            '--brief', self.root / 'issue')
         self.assert_round(out)
         self.assertIn('--hcom-prompt', (self.root / 'launch').read_text())
+
+    def test_direct_spawn_of_a_renamed_controller_reactivates_it(self):
+        self.run_cli('session', 'deactivate')
+        self.env['HCOM_INSTANCE_NAME'] = 'renamed'
+        self.cli = self.root / 'hcom-spawn/scripts/spawn.py'
+        args = ('spawn', 'review', '--name', 'renamed', '--tag', 'renamed-review', '--brief', self.root / 'issue')
+        self.run_cli(*args)  # another agent that only inherited this session's variables
+        self.assertEqual(json.loads(self.record.read_text())['status'], 'inactive')
+        self.hcom_list(dict(name='team-renamed', base_name='renamed', tool='codex', session_id='sid', status='active'))
+        self.assert_round(self.run_cli(*args))
 
     def test_vendor_calibration_isolation_and_runnable_launch(self):
         for vendor, tool in [('claude', 'CLAUDE_CONFIG_DIR'), ('codex', 'CODEX_HOME')]:

@@ -71,12 +71,21 @@ def locate(agents, client, sid, known=None):
     return found[0] if len(found) == 1 else None
 
 
-def address(client, sid, known):
+def address(client, sid, known, agents=None):
     """The HCOM name to reach a controller under; `known` is the one it was recorded with."""
-    agents = roster()
+    agents = roster() if agents is None else agents
     key = locate(agents, client, sid, known)
     if not key:
         raise ValueError(f'No active agent for @{known}: HCOM does not list its {client} session')
+    return key
+
+
+def reachable(client, sid, known, agents=None):
+    """`address`, for a message to someone else: refuse a session that stopped, whose next name is unknown."""
+    agents = roster() if agents is None else agents
+    key = address(client, sid, known, agents)
+    if agents[key].get('status') == 'inactive':
+        raise ValueError(f'No active agent for @{known}: its {client} session has stopped')
     return key
 
 

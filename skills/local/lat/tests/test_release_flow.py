@@ -6,7 +6,7 @@ import shlex
 import sys
 
 import test_preauth_routing as routing
-from test_preauth import WriteCase, git, SCRIPTS
+from test_preauth import OWN, WriteCase, git, SCRIPTS
 
 sys.path.insert(0, str(SCRIPTS))
 import lat_preauth  # noqa: E402
@@ -258,7 +258,8 @@ class ReleaseSource(ReleaseCase):
 
 
     def test_do_binds_the_command_to_the_approved_commit_and_wants_it_back(self):
-        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 0\necho \'[{"name":"orch"}]\'\n')
+        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 0\n'
+                   f"echo '{json.dumps([OWN])}'\n")
         (self.bin / 'hcom').chmod(0o755)
         tip = self.switch(True)
         self.release_main(tip)
