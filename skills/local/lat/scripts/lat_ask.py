@@ -1486,7 +1486,7 @@ def submit(args):
             if over:
                 choice = 'human'
             else:
-                extra += (restore := deletion.record())
+                restore = deletion.record()
         if routing == 'advisors' and declared and choice in options:
             # The winner is what is checked and booked, in one locked step: the vote took a while.
             shown_cost = costs[choice]
@@ -1518,7 +1518,7 @@ def submit(args):
                 history += '\n## 參謀意見\n\n' + ''.join(
                     f'- {who}，{model}：{reason}\n' for who, model, _, reason in opinions)
         if status != 'pending':
-            extra += f'- choice: {choice} {options.get(choice, "")}\n'
+            extra += f'- choice: {choice} {options.get(choice, "")}\n' + (restore or '')
         else:
             if args.as_requested:
                 history += '\n## Request\n\n    ' + json.dumps(supplied, ensure_ascii=False) + '\n'

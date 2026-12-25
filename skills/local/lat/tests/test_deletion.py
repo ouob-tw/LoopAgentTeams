@@ -273,6 +273,13 @@ class Deletions(unittest.TestCase):
         with slow(lambda: (self.copy / 'one.csv').unlink()):
             self.assertIn('DECIDE:', self.ask(restore='backup', backup=[self.copy]))
 
+    def test_a_rule_the_user_adds_during_the_vote_leaves_no_restore_on_record(self):
+        self.votes('A')
+        listed = test_ask.ask.subjects()
+        with patch.object(test_ask.ask, 'subjects', side_effect=[listed, [*listed, 'new rule']]):
+            self.assertIn('DECIDE:', self.ask())
+        self.assertNotIn('\n- restore: ', self.stored('D1'))
+
     def test_what_already_reached_the_user_stays_with_the_user(self):
         def again(path=self.data):
             calls = self.votes('A')
