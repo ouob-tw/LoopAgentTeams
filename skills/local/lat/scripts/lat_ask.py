@@ -691,7 +691,7 @@ def associated_row(data, number):
         return int(data['blocked-row'])
 
 
-def reopen(workspace, sid, key, number, asked=None):
+def reopen(workspace, sid, key, number, asked=None, *, client=None):
     path = decision(workspace, key)
     with locked(path):
         text = path.read_text()
@@ -707,11 +707,21 @@ def reopen(workspace, sid, key, number, asked=None):
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: publishing',
                          text, count=1, flags=re.M)
         # A yes given before this reopening no longer releases the question (lat_preauth.user_objection).
+        updated = re.sub(r'^- reopened-at: .*\n', '', updated, count=1, flags=re.M)
         updated = updated.replace('\n- question: ', f'\n- reopened-at: {grants.now().isoformat()}\n- question: ', 1)
         if asked and 'settled-by' in data:  # `ask --reopen`: the user overruled the settlement.
             updated = updated.replace('\n- question: ', f'\n- overturned-at: {asked.isoformat()}\n- question: ', 1)
         if asked:  # The user is asked only now. A failed delivery keeps the time of the reply that asked.
             updated = re.sub(r'^- asked-at: .*', f'- asked-at: {asked.isoformat()}', updated, count=1, flags=re.M)
+        if client:
+            from lat_session import announcement, session_path, write
+            session_file = session_path(client, sid)
+            record = json.loads(session_file.read_text())
+            announced = record.get('announced', {})
+            if announced.get(key) == data.get('version') and key in announced:
+                # Bind a legacy revision-only entry to the old opening before making a new one.
+                announced[key] = announcement(data)
+                write(session_file, record)
         replace(path, updated)
     # Answer writers lock the panel before the decision. Never invert that order.
     finish_pending(workspace, sid, key, title, body, row if block_row else None, share=share)
@@ -1281,7 +1291,7 @@ def submit(args):
         print(f'DECIDE: {args.publish} r1')
         return
     if args.reopen:
-        reopen(workspace, sid, args.reopen, number, grants.now())
+        reopen(workspace, sid, args.reopen, number, grants.now(), client=args.client)
         print(f'DECIDE: {args.reopen} r1')
         return
     rules = subjects()

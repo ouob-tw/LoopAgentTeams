@@ -16,6 +16,6 @@ description: Coordinate a LoopAgentTeams session when the user selects LAT or Lo
 9. Close the Spec when all children are closed with nothing FAIL or UNPROVEN in scope. ADRs for lasting decisions. Commits cite `#N`.
 10. Tell the user only questions, decisions and milestones. State as fact only what a report lists under Observed or you checked; mark the rest, and any unchecked cause in a goal, 未證實 with the check to settle it. At closeout, run `preauth report`, `close-agent.py scan` and `session deactivate` (`--force-unfinished --reason` only if the user cancels open work). Report all three, with the settlement count.
 
-The last line of every turn: `DONE: <result>`, `DECIDE: D1 r1, D2 r1` for pending [`L ask`](references/questions.md) cards (all you need from the user), or `NO REPLY: <status>` after `watch wait` or `watch alarm`.
+End with `DONE: <result>` when work is complete, `DECIDE: D1 r1` when first [asking](references/questions.md), or `NO REPLY: <status>` while waiting. Use `NO REPLY: 等待 D1` for an announced question.
 
 /lat-handover changes controllers. Setup: [hook setup](references/hook-setup.md).

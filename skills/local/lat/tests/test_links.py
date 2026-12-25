@@ -152,9 +152,9 @@ class Stop(unittest.TestCase):
                             '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
             wait = self.workspace / '.lat/v2/watch/waits' / f'{client}-s1.json'
             wait.parent.mkdir(parents=True, exist_ok=True)
-            wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
             for tag in ('DONE', 'NO REPLY'):
                 with self.subTest(client=client, tag=tag):
+                    wait.write_text(json.dumps(dict(active=tag == 'NO REPLY', kind='agent', target='qa')))
                     reports.unlink(missing_ok=True)
                     message = f'Checked #7.\n{tag}: #9 status'
                     self.held(self.stop(message, client))
@@ -165,6 +165,16 @@ class Stop(unittest.TestCase):
                     self.assertEqual(len(rows), 1)
                     self.assertEqual((rows[0]['round'], rows[0]['tag'], rows[0]['summary'], rows[0]['message']),
                                      (1, tag, '#9 status', message))
+
+    def test_decide_retried_after_ticket_link_check_is_only_announced_for_that_turn(self):
+        subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', 'codex', '--duty-text', 't',
+                        '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
+        decision = self.workspace / '.lat/decisions/D1.md'
+        decision.parent.mkdir(parents=True)
+        decision.write_text('- status: pending\n- session: s1\n- version: r1\n')
+        self.held(self.stop('已查 #7、#9。\nDECIDE: D1 r1', 'codex'))
+        self.assertEqual(self.stop(f'{LINE}\nDECIDE: D1 r1', 'codex', stop_hook_active=True), {})
+        self.assertIn('NO REPLY: 等待 D1', self.stop('DECIDE: D1 r1', 'codex')['reason'])
 
 
 if __name__ == '__main__':

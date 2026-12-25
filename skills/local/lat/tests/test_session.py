@@ -33,9 +33,9 @@ class Session(unittest.TestCase):
                               cwd=self.home, input=data, text=True, capture_output=True,
                               check=True).stdout
 
-    def stop(self, message, client='codex'):
+    def stop(self, message, client='codex', *, retry=False):
         data = json.dumps(dict(hook_event_name='Stop', session_id='session1',
-                               cwd=str(self.home), last_assistant_message=message))
+                               cwd=str(self.home), last_assistant_message=message, stop_hook_active=retry))
         return self.cli('hook', '--client', client, data=data)
 
     def test_the_next_decision_uses_the_host_settings(self):
@@ -273,7 +273,8 @@ session.decision_probability('two')
                 self.blocked('DECIDE: D1 r1, D2 r1')
                 self.blocked('DECIDE: D1 r1, D2')
                 decision.with_name('D2.md').write_text(decision.read_text())
-                self.assertEqual(self.stop('DECIDE: D1 r1, D2 r1'), '')
+                self.assertIn('DECIDE: D2 r1', self.stop('DECIDE: D1 r1, D2 r1'))
+                self.assertEqual(self.stop('DECIDE: D2 r1'), '')
             else:
                 self.blocked('DECIDE: D1 r1')
 
@@ -289,6 +290,78 @@ session.decision_probability('two')
                 self.assertEqual(self.stop('NO REPLY: waiting'), '')
             else:
                 self.blocked('NO REPLY: waiting')
+
+    def test_repeat_stop_can_reannounce_only_this_turns_questions(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        decisions = self.home / '.lat/decisions'
+        decisions.mkdir()
+        for key in ('D1', 'D2'):
+            (decisions / f'{key}.md').write_text('- status: pending\n- session: session1\n- version: r1\n')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        self.assertEqual(self.stop('補上另一個檢查要求的內容。\nDECIDE: D1 r1', retry=True), '')
+        reason = json.loads(self.stop('DECIDE: D1 r1'))['reason']
+        self.assertIn('NO REPLY:', reason)
+        self.assertIn('D1', reason)
+        self.assertIn('NO REPLY:', json.loads(self.stop('DECIDE: D1 r1', retry=True))['reason'])
+        reason = json.loads(self.stop('DECIDE: D1 r1, D2 r1', retry=True))['reason']
+        self.assertIn('DECIDE: D2 r1', reason)
+        self.assertEqual(self.stop('DECIDE: D2 r1', retry=True), '')
+        self.assertEqual(self.stop('NO REPLY: 等待 D1、D2'), '')
+        (decisions / 'D1.md').write_text('- status: pending\n- session: session1\n- version: r2\n')
+        self.assertEqual(self.stop('DECIDE: D1 r2'), '')
+        prompt = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='session1',
+                                 prompt='進度如何？'))
+        self.cli('hook', data=prompt)
+        self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r2', retry=True))
+
+    def test_reopen_keeps_r1_and_accepts_one_new_announcement_in_an_existing_session(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        session = self.home / 'lat2/sessions/codex-session1.json'
+        record = json.loads(session.read_text())
+        record['announced'] = {'D1': 'r1'}
+        session.write_text(json.dumps(record))
+        path = self.home / '.lat/decisions/D1.md'
+        path.parent.mkdir()
+        path.write_text(
+            '# D1 選擇\n\n- status: pending\n- advisor: needs-human\n- session: session1\n'
+            '- version: r1\n- reopened-at: 2026-01-01T00:00:00+00:00\n- question: 選擇\n'
+            '\n## Card\n\n    "## 選擇\\n\\n- A. 一\\n- B. 二"\n')
+        self.assertEqual(self.stop('NO REPLY: 等待 D1'), '')
+        self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r1'))
+        path.write_text(path.read_text().replace('- status: pending', '- status: advisor-resolved'))
+        result = subprocess.run([sys.executable, CLI, 'ask', '--reopen', 'D1'],
+                                env=self.env, cwd=self.home, text=True, capture_output=True, check=True)
+        self.assertEqual(result.stdout.strip(), 'DECIDE: D1 r1')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r1'))
+
+    def test_done_refuses_active_waits_and_allows_finished_or_expired_waits(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        wait = self.state / 'watch/waits/codex-session1.json'
+        wait.parent.mkdir(parents=True)
+        other = self.home / '.lat/decisions/D1.md'
+        other.parent.mkdir()
+        other.write_text('- status: pending\n- session: other\n- version: r1\n')
+        cases = (
+            (True, dict(kind='agent', target='qa', deadline=9e12)),
+            (True, dict(kind='decision', target='D1')),
+            (True, dict(kind='alarm', due_at=9e12)),
+            (False, dict(kind='agent', target='qa', active=False)),
+            (False, dict(kind='agent', target='qa', deadline=1)),
+            (False, dict(kind='alarm', due_at=1)),
+        )
+        for blocks, entry in cases:
+            with self.subTest(entry=entry):
+                wait.write_text(json.dumps({'active': True, **entry}))
+                result = self.stop('DONE: 已交付')
+                if blocks:
+                    self.assertIn('NO REPLY:', result)
+                    self.assertEqual(self.stop('NO REPLY: 等待處理'), '')
+                else:
+                    self.assertEqual(result, '')
+        other.write_text('- status: answered\n- session: other\n- version: r1\n')
+        wait.write_text(json.dumps(dict(active=True, kind='decision', target='D1')))
+        self.assertEqual(self.stop('DONE: 已交付'), '')
 
     def setup_decision_hook(self, root):
         config = root / '.config'
@@ -327,11 +400,14 @@ def fake_open(self, request, data=None, timeout=None):
     assert body['provider'] == {'data_collection': 'deny'}
     # SHA-256 of the question from the final #957 report, with sorted JSON keys.
     question = json.dumps(body['questions'], sort_keys=True).encode()
-    assert hashlib.sha256(question).hexdigest() == '47d3fc33cb0b61ab9af98186176a7a4ad32801bc4d6e99f11bb53e376852298a'
+    work = 'current assignment is still unfinished' in body['questions']['q']['instructions']
+    if not work:
+        assert hashlib.sha256(question).hexdigest() == '47d3fc33cb0b61ab9af98186176a7a4ad32801bc4d6e99f11bb53e376852298a'
     root = Path(os.environ['DECISION_FIXTURE'])
     with (root / 'requests.jsonl').open('a') as stream:
         stream.write(json.dumps(body) + '\\n')
-    reply = (root / 'reply').read_text()
+    response_file = root / 'work-reply' if work else root / 'reply'
+    reply = response_file.read_text() if response_file.exists() else '{"answers":{"q":{"noul":0.01}}}'
     if reply == 'stall':
         time.sleep(10)
     if reply == 'http_error':
@@ -459,14 +535,16 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.env.update(env)
         message = '請你確認\nDONE: 已更新'
         self.assertEqual(self.stop(message), '')
-        self.assertEqual(json.loads(log.read_text())['fallback'], 'missing_key')
+        self.assertEqual([json.loads(line)['fallback'] for line in log.read_text().splitlines()],
+                         ['missing_key', 'missing_key'])
         key.touch(mode=0o600)
         key.write_text('OPENROUTER_API_KEY=fixture-key\n')
         (fake / 'reply').write_text('{"answers":{"q":{"noul":0.7}}}')
         held = json.loads(self.stop(message))
         self.assertEqual(held['decision'], 'block')
         self.assertIn('Publish a question with L ask', held['reason'])
-        self.assertEqual(json.loads((fake / 'requests.jsonl').read_text())['state'], message)
+        requests = [json.loads(line) for line in (fake / 'requests.jsonl').read_text().splitlines()]
+        self.assertEqual([req['state'] for req in requests], [message, message])
         (fake / 'reply').write_text('{"answers":{"q":{"noul":0.6999}}}')
         self.assertEqual(self.stop(message), '')
         for response, fallback in [('http_error', 'http_error'), ('stall', 'timeout')]:
@@ -475,7 +553,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertEqual(self.stop(message), '')
                 self.assertEqual(json.loads(log.read_text().splitlines()[-1])['fallback'], fallback)
 
-    def test_done_with_own_pending_question_skips_model(self):
+    def test_done_with_own_pending_question_gives_an_accepted_ending_without_model(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         decision = self.state / 'decisions/D12.md'
         decision.parent.mkdir(parents=True, exist_ok=True)
@@ -485,9 +563,37 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         key.touch(mode=0o600)
         key.write_text('OPENROUTER_API_KEY=fixture-key\n')
         (fake / 'reply').write_text('{"answers":{"q":{"noul":1.0}}}')
-        self.assertEqual(self.stop('等你回覆 D12 r1\nDONE: 已更新'), '')
+        message = '等你回覆 D12 r1\nDONE: 已更新'
+        self.assertIn('DECIDE: D12 r1', self.stop(message))
+        self.assertEqual(self.stop('DECIDE: D12 r1'), '')
+        self.assertIn('NO REPLY: 等待 D12', self.stop(message))
+        self.assertIn('NO REPLY: 等待 D12', self.stop(message, retry=True))
+        self.assertEqual(self.stop('NO REPLY: 等待 D12'), '')
         self.assertFalse((fake / 'requests.jsonl').exists())
         self.assertFalse(log.exists())
+
+    def test_done_work_check_holds_on_retry_and_shares_timeout_with_user_action_check(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        env, key, fake, log = self.setup_decision_hook(self.home)
+        self.env.update(env)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        work = fake / 'work-reply'
+        message = '臨時密碼：fixture-only\nDONE: 評測仍在跑'
+        work.write_text('{"answers":{"q":{"noul":0.6}}}')
+        self.assertIn('NO REPLY:', self.stop(message))
+        self.assertIn('NO REPLY:', self.stop(message, retry=True))
+        requests = [json.loads(line) for line in (fake / 'requests.jsonl').read_text().splitlines()]
+        self.assertEqual(len(requests), 3)
+        self.assertTrue(all('fixture-only' not in req['state'] for req in requests))
+        work.write_text('{"answers":{"q":{"noul":0.5999}}}')
+        self.assertEqual(self.stop('DONE: 這批已完成，下一批另排'), '')
+        work.write_text('stall')
+        (fake / 'reply').write_text('stall')
+        self.assertEqual(self.stop(message), '')
+        outcomes = [json.loads(line) for line in log.read_text().splitlines()[-2:]]
+        self.assertEqual([row['fallback'] for row in outcomes], ['timeout', 'timeout'])
+        self.assertTrue(all(1900 <= row['latency_ms'] < 2500 for row in outcomes))
 
     def test_install_migrates_once_and_preserves_other_handlers(self):
         for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:
@@ -770,6 +876,7 @@ cat body
 
     def test_help_and_spec_from_ask_through_stop(self):
         self.cli('activate')
+        self.assertIn('session duty', self.stop('DONE: ok'))
         def ask(*args, card='## 請確認'):
             command = [sys.executable, CLI, 'ask', '--subject', 'spend', '--confirm-option', 'A', '--category', *args]
             if args and args[0] == 'help':
@@ -780,7 +887,7 @@ cat body
         self.assertIn('DECIDE: D1 r1', ask('help', '--tried', '已檢查').stdout)
         self.assertIn('- tried: 已檢查', (self.home / '.lat/decisions/D1.md').read_text())
         self.assertIn('session duty', self.stop('DECIDE: D1 r1'))
-        self.assertIn('session duty', self.stop('DONE: ok'))
+        self.assertIn('DECIDE: D1 r1', self.stop('DONE: ok'))
         self.cli('duty', '--text', '確認', '--expected', '回覆')
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
         spec = self.home / 'spec.md'
@@ -822,6 +929,10 @@ cat body
                 self.assertIn(f'DECIDE: D{number} r1', result.stdout)
                 decision = (self.home / f'.lat/decisions/D{number}.md').read_text()
                 self.assertIn(f'- options: {options}\n', decision)
+                subprocess.run([sys.executable, CLI, 'ask', '--withdraw', f'D{number}', '--reason', '測試結束',
+                                '--source', '測試'], env=self.env, cwd=self.home, check=True, capture_output=True)
+                if number == 1:
+                    wait.write_text('{"active": false}')
 
 class Skill(unittest.TestCase):
     def test_offline_character_budget(self):

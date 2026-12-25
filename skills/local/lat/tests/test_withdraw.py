@@ -333,7 +333,7 @@ class Withdraw(unittest.TestCase):
         before = self.files()
         # Below the threshold passes, and one block carries the other checks' messages too.
         reason = self.stop('已把乙題做完。token=abcdefgh\n\nNO REPLY: 處理中')
-        self.assertIn('NO REPLY', reason)
+        self.assertIn('DECIDE:', reason)
         self.assertEqual(re.findall(r'^- (\S+) r1 「', reason, re.M), keys[:2])
         sent = self.asked_model()
         self.assertEqual(len(sent), 3)
@@ -349,13 +349,24 @@ class Withdraw(unittest.TestCase):
         self.assertEqual({p: b for p, b in self.files().items() if 'decisions' in str(p) or 'questions' in str(p)},
                          {p: b for p, b in before.items() if 'decisions' in str(p) or 'questions' in str(p)})
 
+    def test_stale_question_warning_allows_resending_decide_in_the_same_turn_end(self):
+        key = self.ask('換個格式？')
+        self.model({'換個格式': 0.9})
+        self.assertIn('overtaken', self.stop(f'DECIDE: {key} r1'))
+        self.assertEqual(self.stop(f'仍需你選擇。\nDECIDE: {key} r1', stop_hook_active=True), '')
+        self.model({})
+        self.assertIn(f'NO REPLY: 等待 {key}', self.stop(f'DECIDE: {key} r1'))
+
     def test_voting_answered_or_no_questions_ask_no_model(self):
         self.stop()
         voting, sent = self.ask('投票中？'), self.ask('已送出？')
         path = self.lat / f'decisions/{voting}.md'
         path.write_text(path.read_text().replace('- advisor: needs-human', '- advisor: voting'))
         self.submit(sent)
-        self.stop()
+        reason = self.stop()
+        self.assertIn(f'NO REPLY: 等待 {voting}、{sent}', reason)
+        self.assertIn('NO REPLY:', self.stop(f'DECIDE: {sent} r1'))
+        self.assertEqual(self.stop(f'NO REPLY: 等待 {voting}、{sent} 處理'), '')
         self.assertEqual(self.asked_model(), [])
 
     def test_many_questions_share_one_time_limit_and_failures_end_the_turn(self):
@@ -435,6 +446,7 @@ class Withdraw(unittest.TestCase):
 
     def test_questions_follow_a_handover(self):
         key = self.ask('要換資料庫嗎？')
+        self.assertEqual(self.stop(f'DECIDE: {key} r1'), '')
         self.start('claude', 'two')
         self.retire('one', 'two')
         self.assertIn('- status: pending', self.record(key))

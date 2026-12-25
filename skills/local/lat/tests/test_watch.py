@@ -1046,6 +1046,13 @@ class Watch(unittest.TestCase):
 
     def test_controller_with_an_open_question_waits_for_the_user_without_a_declared_wait(self):
         decision = self.asks()
+        decision.write_text(decision.read_text() + '- version: r1\n')
+        self.cli('session', 'duty', '--client', 'codex', '--workspace', self.root,
+                 '--text', '測試', '--expected', '測試通過')
+        for message in ('DECIDE: D1 r1', 'NO REPLY: 等待 D1'):
+            stop = json.dumps(dict(hook_event_name='Stop', session_id='sid', last_assistant_message=message))
+            with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(stop.encode()))):
+                self.assertEqual(self.cli('session', 'hook', '--client', 'codex'), '')
         for _ in range(3):
             self.assertEqual(self.tick(600), [])
         decision.write_text('- status: answered\n- session: sid\n')
