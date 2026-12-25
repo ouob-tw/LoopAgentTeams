@@ -6245,8 +6245,9 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
     reused = gate.reused if gate else earlier
     ran = reused or record  # a reused pass keeps the mark of the record it reuses
     return {'kind': kind, 'dir': directory, 'command': command, 'tests': tests,
-        'exit_code': code, 'fingerprint': (gate.me['fingerprint'] if gate
-                        else earlier.get('fingerprint') if earlier else None),
+        # Affected and check groups skip run(), which sets gate.me's; a reuse record has none.
+        'exit_code': code, 'fingerprint': ((record or {}).get('fingerprint') or gate.me['fingerprint']
+                        if gate else earlier.get('fingerprint') if earlier else None),
         'record_id': (record or {}).get('record_id'),  # None when nothing ran (a reused pass)
         **({'failure_output': record['failure_output']}
            if code and record and record.get('failure_output') else {}),

@@ -958,6 +958,27 @@ class PostMergeTests(AffectedCase):
         kept.unlink()
         self.assertIn('EXPIRED', under_groups()[3])
 
+    def test_groups_that_ran_carry_the_fingerprint_of_their_record(self):
+        """Affected and check groups skip Gate.run(), and their fingerprint was always empty (#1084)."""
+        self.registry['affected']['checks'] = [
+            {'paths': ['web/src/**'], 'cwd': 'web', 'command': 'echo checked'}]
+        self.registry['affected']['commands']['web'] = 'sleep 30; true {tests}'
+        self.registry['time_limit_minutes'] = {'web': 0.05, '*': 5}
+        self.write_registry()
+        self.merge('src/app.py', 'web/src/page.ts')
+        result = self.post_merge()
+        self.assertNotEqual(result.returncode, 0)
+        groups = self.summary()['groups']
+        self.assertEqual([(g['kind'], g['dir'], g['timed_out']) for g in groups],
+                         [('check', 'web', False), ('affected', '.', False), ('affected', 'web', True)])
+        ran = {r['record_id']: r for r in self.records() if r.get('kind') == 'affected'}
+        for group in groups:
+            with self.subTest(kind=group['kind'], dir=group['dir']):
+                self.assertTrue(group['fingerprint'])
+                self.assertEqual(group['fingerprint'], ran[group['record_id']]['fingerprint'])
+        self.assertIn(f"affected in web TIMED OUT, fingerprint {ran[groups[2]['record_id']]['fingerprint']}",
+                      result.stderr)
+
     def test_passed_reused_and_not_run_groups_show_no_record_or_output(self):
         self.registry['affected']['commands']['web'] = 'no-such-program-980 {tests}'
         self.write_registry()
