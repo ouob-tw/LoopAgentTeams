@@ -6081,6 +6081,11 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
         if group.get('timed_out'):
             warn(f"{purpose} summary: {group['kind']} in {group['dir']} TIMED OUT, "
                  f"fingerprint {group['fingerprint']}")
+        if failed_group(group):
+            kept = group.get('failure_output')
+            warn(f"{purpose} summary: {group['kind']} in {group['dir']} FAILED exit "
+                 f"{group['exit_code']}, record {group['record_id'] or '-'}, full output: "
+                 f"{failure_text(kept) if kept else 'not kept'}")
     for group in record['rerun_only']:
         warn(f"{purpose} summary: {group['kind']} in {group['dir']} "
              f"{rerun_only_text(group['failed_first'])}, fingerprint {group['fingerprint']}; "
@@ -6278,6 +6283,9 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
     return {'kind': kind, 'dir': directory, 'command': command, 'tests': tests,
         'exit_code': code, 'fingerprint': (gate.me['fingerprint'] if gate
                         else earlier.get('fingerprint') if earlier else None),
+        'record_id': (record or {}).get('record_id'),  # None when nothing ran (a reused pass)
+        **({'failure_output': record['failure_output']}
+           if code and record and record.get('failure_output') else {}),
         'flaky': bool(ran and ran.get('flaky')),
         'skipped': (ran or {}).get('skipped') or 0,
         'rerun_only': ({'fingerprint': ran.get('fingerprint'), 'failed_first': failed_first(ran)}
@@ -6290,6 +6298,10 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
             'purpose': reused.get('purpose'), 'fingerprint': reused.get('fingerprint'),
             'run_id': reused.get('run_id')}, 'not_run': not_run, 'interrupted': interrupted,
         'rerun_blocked': env_error_text(error) if error and error.get('on_rerun') else None}
+
+def failed_group(group):
+    """Whether this group of a summary ran its tests and failed."""
+    return bool(group.get('exit_code')) and not group.get('not_run')
 
 def failed_first(record):
     if record.get('exit_code') != 0:
@@ -7111,6 +7123,11 @@ def print_affected_summary(r):
         if g.get('rerun_blocked'):
             outcome += f": {g['rerun_blocked']}"
         print(f"    {g.get('kind')} in {g.get('dir')}: {outcome}  {g.get('command')}")
+        if failed_group(g):  # summaries written before #980 have neither field
+            if g.get('record_id'):
+                print(f"      record: {g['record_id']}")
+            if g.get('failure_output'):
+                print(f"      full output: {failure_text(g['failure_output'])}")
 
 def reclaim_due(holder, config, now):
     left = config['reclaim_grace_seconds'] - (now - holder.get('leftover_since', now))
