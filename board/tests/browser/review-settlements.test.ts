@@ -61,7 +61,7 @@ test.skipIf(!CHROME)('a settlement outside unattended mode brings the tab, its c
 	expect(await tab.eval(`!!document.querySelector('${TAB}')`)).toBe(false);
 
 	settle('D-NAME', '欄位名稱要叫 name 還是 title？');
-	settle('D-DELETE', '要刪掉舊的匯出檔嗎？', ['- subject: delete-user-data', '- restore: trash', '- keep-days: 30', '- keep-until: 2027-01-24']);
+	settle('D-DELETE', '要刪掉舊的匯出檔嗎？', ['- subject: delete-user-data', '- restore: trash', '- keep-days: 30', '- keep-until: 2027-01-24', '- delete-paths: ["/srv/app/exports/my__init__ *old*", "/srv/app/b", "/srv/app/c", "/srv/app/d"]']);
 	await tab.until(`!!document.querySelector('${TAB}')`, 'the 回顧 tab appearing without a grant');
 	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧2'`, 'the tab counting both');
 	await tab.eval(`document.querySelector('${TAB}').click()`);
@@ -95,6 +95,12 @@ test.skipIf(!CHROME)('a settlement outside unattended mode brings the tab, its c
 	await tab.until(`document.querySelector('#tab-transcript').getAttribute('aria-selected') === 'true'`, 'the report opened in the conversation');
 	await tab.eval(`document.querySelector('${TAB}').click()`);
 	await tab.until(`!!document.querySelector('${PANEL} [data-group="settlements"]')`, 'back on the review');
+
+	await tab.eval(`document.querySelector('${PANEL} [data-delegated="D-DELETE"] .row').click()`);
+	await tab.until(`!!document.querySelector('${PANEL} [data-delegated="D-DELETE"] .detail')`, 'the deletion opened');
+	expect(await tab.eval<string>(text(`${PANEL} [data-delegated="D-DELETE"] .detail`))).toContain('/srv/app/exports/my__init__ *old*、/srv/app/b、/srv/app/c 等 4 個');
+	await shot(tab, 'deletion-1280', { box: `${PANEL} [data-delegated="D-DELETE"]` });
+	await shot(tab, 'deletion-390', { phone: true, box: `${PANEL} [data-delegated="D-DELETE"]`, back: WIDE });
 
 	expect(await tab.eval(NO_SIDEWAYS)).toBe(true);
 	// The report rows are the shared ItemRow, whose small labels predate this tab.

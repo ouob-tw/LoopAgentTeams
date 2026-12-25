@@ -10,7 +10,7 @@ import sys
 import bindings
 import lat_ask
 import lat_ask_grants as grants
-from lat_deletion import describe
+from lat_deletion import deleted, describe
 import lat_preauth as preauth
 from lat_preauth import Refused
 from lat_unattended_start import resolve_mode
@@ -158,7 +158,7 @@ def settled_item(key, data, text, title, since):
     return dict(id=key, title=title, question=data.get('question'), decision=decision, kind='advisor-resolved',
                 grant_version=0, opinions=opinions, checks=[], sample=None, revert_to=None,
                 state='overturned' if overturned else 'open', cost=data.get('cost-usd'),
-                restore=describe(data),
+                restore=describe(data), deletes=deleted(data),
                 state_label=data.get('settled-by', '照這樣做了'),
                 answered_at=data.get('overturned-at'),
                 answer=preauth.recorded(text.split('\n')) or None)

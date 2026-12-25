@@ -1,6 +1,7 @@
 """Deletions two advisors may approve because they can be undone (#1048). Every file is a fixture."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -84,9 +85,11 @@ class Deletions(unittest.TestCase):
         self.assertEqual(calls, [])
         key = out.split('DECIDE: ')[1].split()[0]
         text = self.stored(key)
-        self.assertRegex(json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0]), reason)
+        card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        self.assertRegex(re.sub(r'\\(.)', r'\1', card), reason)  # as Markdown shows it
         self.assertNotIn('\n- restore: ', text)
         (self.decisions / f'{key}.md').unlink()  # the next case asks about the same data
+        return card
 
     def tree(self, root):
         return lat_deletion.contents(root)
@@ -100,7 +103,7 @@ class Deletions(unittest.TestCase):
         self.assertIn(f'- approves: 只刪除 {self.data}；從垃圾桶還原；刪除後至少保留 30 天', text)
         self.assertRegex(text, r'- restore: trash\n- keep-days: 30\n- keep-until: 20\d\d-\d\d-\d\d\n')
         self.assertIn(json.dumps(str(self.data)), text)
-        for told in (f'只刪除 {self.data}；', 'sub/two.csv', '其他文字提到的動作都不算核准', '- B. 不刪除，資料全部保留'):
+        for told in (f'只刪除 `{self.data}`；', 'sub/two.csv', '其他文字提到的動作都不算核准', '- B. 不刪除，資料全部保留'):
             self.assertIn(told, calls[0][1])
         self.assertIn('irreversible-delete', calls[0][1])
         self.assertNotIn('Use delete-user-data for', calls[0][1])
@@ -108,6 +111,8 @@ class Deletions(unittest.TestCase):
         self.assertIn('還原方法：從垃圾桶還原，至少保留 30 天', archive)
         [card] = board_grants.review(self.root, 'sid', 1, [], self.root / 'x')['view']['settlements']
         self.assertRegex(card['restore'], r'^從垃圾桶還原，至少保留 30 天（到 20\d\d-\d\d-\d\d）$')
+        self.assertEqual(card['deletes'], str(self.data))
+        self.assertEqual(lat_deletion.deleted({'restore': 'trash', 'delete-paths': '["/a", "/b", "/c", "/d"]'}), '/a、/b、/c 等 4 個')
         self.assertTrue((self.data / 'one.csv').exists())  # the tool itself deletes nothing
 
     @unittest.skipUnless(all(REAL_TRASH), 'trash-cli is not installed')
@@ -530,6 +535,16 @@ class Deletions(unittest.TestCase):
         self.assertIn('會計下月還要用', calls[0][1])
         self.assertIn('not part of the approval', calls[0][1])
         self.assertNotIn('會計下月還要用', self.stored('D1').split('## Card')[0])
+
+    def test_a_path_on_the_card_keeps_its_characters(self):
+        odd = self.root / 'work/my__init__ *old* `x`'
+        odd.write_text('x')
+        self.votes('A')
+        self.ask(odd)
+        self.assertIn(f'只刪除 `` {odd} ``；', json.loads(self.stored('D1').split('\n## Card\n\n    ', 1)[1].splitlines()[0]))
+        (self.decisions / 'D1.md').unlink()
+        card = self.to_user('不存在', self.root / 'work/my__init__ *old*')
+        self.assertIn(r'my\_\_init\_\_ \*old\*', card)
 
     def test_a_trash_that_took_something_else_is_reported(self):
         self.settle()

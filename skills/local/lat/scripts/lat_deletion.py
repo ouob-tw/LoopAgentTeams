@@ -269,6 +269,18 @@ def card_problem(card, paths, backups, names):
             return f'卡片寫到沒有申報的檔案 {found}'
 
 
+def code(path):
+    """A path as Markdown code, so the card shows every character of it."""
+    fence = '`' * (max(map(len, re.findall('`+', str(path))), default=0) + 1)
+    pad = ' ' if '`' in str(path) else ''
+    return f'{fence}{pad}{path}{pad}{fence}'
+
+
+def literal(reason):
+    """A reason that may quote a path, with Markdown's marks escaped."""
+    return re.sub(r'([\\\\`*_\[\]<>~])', r'\\\1', reason)
+
+
 METHODS = {'trash': '從垃圾桶還原', 'backup': '從備份還原'}
 
 
@@ -364,10 +376,10 @@ class Deletion:
         except OverflowError:
             fail('保留期限讀不懂')
 
-    def statement(self):
-        """The whole of what an approval covers."""
-        back = f"（{'、'.join(map(str, self.backups))}）" if self.backups else ''
-        return (f"只刪除 {'、'.join(map(str, self.paths))}；{METHODS[self.method]}{back}；"
+    def statement(self, show=str):
+        """The whole of what an approval covers. `show`: how a path is written."""
+        back = f"（{'、'.join(map(show, self.backups))}）" if self.backups else ''
+        return (f"只刪除 {'、'.join(map(show, self.paths))}；{METHODS[self.method]}{back}；"
                 f'刪除後至少保留 {self.days} 天（到 {self.until()}）')
 
     def write_card(self, card, confirm, keep):
@@ -377,7 +389,7 @@ class Deletion:
         start = re.search(SINGLE, selectable, re.M).start()
         before, self.background = selectable[:start].rstrip('\n'), selectable[start:]
         labels = {confirm: '刪除上面列出的資料，之後可以還原', keep: '不刪除，資料全部保留'}
-        body = (f'{before}\n\n{MARK}核准範圍：{self.statement()}。其他文字提到的動作都不算核准。\n\n'
+        body = (f'{before}\n\n{MARK}核准範圍：{self.statement(code)}。其他文字提到的動作都不算核准。\n\n'
                 + '\n'.join(f'- {letter}. {labels[letter]}' for letter in sorted(labels)))
         return assemble(title, body, *rest)
 
@@ -538,6 +550,13 @@ def register(subparsers):
     parser.add_argument('id', metavar='ID', help='decision record of the settlement')
     parser.add_argument('--client', choices=('codex', 'claude', 'agy'), default='codex')
     parser.set_defaults(func=carry_out)
+
+
+def deleted(data):
+    """What a settled deletion deletes, for the board: the first paths and how many there are."""
+    paths = json.loads(data.get('delete-paths', '[]')) if 'restore' in data else []
+    more = f' 等 {len(paths)} 個' if len(paths) > 3 else ''
+    return '、'.join(paths[:3]) + more if paths else None
 
 
 def describe(data):

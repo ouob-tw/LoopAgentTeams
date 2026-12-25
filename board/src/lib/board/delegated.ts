@@ -38,6 +38,8 @@ export interface DelegatedCard {
 	cost?: string;
 	/** How a deletion comes back and for how long (#1048). */
 	restore?: string;
+	/** The paths it deletes, the first few and a count. */
+	deletes?: string;
 	/** `overturned` once the controller recorded the user's 推翻. */
 	state: 'open' | 'overturned';
 	stateLabel: string;
@@ -86,6 +88,7 @@ export function cardsFrom(value: unknown): DelegatedCard[] {
 				sample: textOrNull(given.sample),
 				...(textOrNull(given.cost) ? { cost: textOrNull(given.cost)! } : {}),
 				...(textOrNull(given.restore) ? { restore: textOrNull(given.restore)! } : {}),
+				...(textOrNull(given.deletes) ? { deletes: textOrNull(given.deletes)! } : {}),
 				state: given.state === 'overturned' ? 'overturned' : 'open',
 				stateLabel: typeof given.state_label === 'string' ? given.state_label : '',
 				seen: false,
@@ -158,6 +161,7 @@ export function detailRows(card: DelegatedCard): DetailRow[] {
 	if (card.question) rows.push({ label: '原本要問', text: card.question });
 	if (card.decision) rows.push({ label: '參謀決定', text: card.decision });
 	if (card.cost) rows.push({ label: '花費', text: `US$${card.cost}` });
+	if (card.deletes) rows.push({ label: '刪除的資料', text: card.deletes });
 	if (card.restore) rows.push({ label: '還原方法', text: card.restore });
 	if (card.opinions.length) rows.push({ label: card.kind === 'advisor-resolved' ? '各參謀理由' : '兩位參謀', lines: card.opinions.map(opinionLine) });
 	if (card.revertTo) rows.push({ label: '可以改成', text: card.revertTo });

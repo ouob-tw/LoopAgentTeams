@@ -1251,7 +1251,7 @@ def cost_note(card, reason):
 def submit(args):
     from lat_ask_votes import OPEN, SETTLEABLE, consult
     import lat_spend
-    from lat_deletion import KEPT, Deletion, command, describe
+    from lat_deletion import KEPT, Deletion, command, describe, literal
     workspace, sid, number = session(args)
     if args.withdraw:
         data = withdraw(workspace, sid, args.withdraw, args.reason or '', args.source or '')
@@ -1507,7 +1507,7 @@ def submit(args):
         if shown_cost:
             extra += f'- cost-usd: {shown_cost // 100}.{shown_cost % 100:02d}\n'
         if over:
-            card = cost_note(card, over)
+            card = cost_note(card, literal(over) if deletion else over)
         if routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)
