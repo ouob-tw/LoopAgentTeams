@@ -856,9 +856,9 @@
 		{ id: 'agents', label: 'Herdr' },
 		{ id: 'residents', label: '常駐 Agent' },
 		{ id: 'quota', label: '額度' },
+		{ id: 'resource', label: '資源' },
 		{ id: 'automation', label: '週期任務' },
 		{ id: 'events', label: '事件任務' },
-		{ id: 'resource', label: '資源' },
 		{ id: 'demos', label: '示意頁' }
 	] as const;
 	const currentTab = $derived(middleTabs.find((tab) => tab.id === middle) ?? middleTabs[0]);
