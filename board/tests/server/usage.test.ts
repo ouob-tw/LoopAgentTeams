@@ -98,11 +98,12 @@ describe('the line', () => {
 		expect(only({ cache: { warm: true, hit: 0.99, expires: NOW - 1 } })).toBe('快取已失效');
 		expect(only({ cache: { warm: true, hit: 0.7, expires: NOW - 1 } })).toBe('快取命中 70% 已失效');
 	});
-	test('context shows as thousands of tokens when they are known, still hidden and coloured by percent', () => {
+	test('context shows in units of 10,000 tokens when they are known, still hidden and coloured by percent', () => {
 		const usage = usageFrom({ context: 50, tokens: 100_000, limits: [], cache: null })!;
-		expect(texts(usage)).toBe('上下文已用 100K');
-		expect(usageDetails(usage, NOW)).toEqual(['上下文已用 100K']);
-		expect(usageDetails(usage, NOW, 'compact')).toEqual(['Ctx 100K']);
+		expect(texts(usage)).toBe('上下文已用 10W');
+		expect(usageDetails(usage, NOW)).toEqual(['上下文已用 10W']);
+		expect(usageDetails(usage, NOW, 'compact')).toEqual(['Ctx 10W']);
+		expect(texts({ ...usage, tokens: 73_328 })).toBe('上下文已用 7.3W');
 		expect(usageParts({ ...usage, context: 10 }, NOW)).toEqual([]);
 		expect(usageParts({ ...usage, context: 80 }, NOW)[0].level).toBe('warn');
 		expect(texts(usageFrom({ context: 50, tokens: 'x', limits: [], cache: null })!)).toBe('上下文已用 50%');

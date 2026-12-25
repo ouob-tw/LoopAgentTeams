@@ -443,16 +443,20 @@ def aside(path, key):
 def remove(pairs, key):
     """Delete the paths of {path: backup}. Everything is first moved aside, so what is compared is what
     goes; a difference, also one made while comparing, puts all of it back."""
-    folders, before = [], {}
+    folders = []
     try:
         for folder in {aside(path, key).parent for path in pairs}:
             folder.mkdir(mode=0o700)
             folders.append(folder)
+        for path in pairs:
+            inode = path.lstat().st_ino
+            os.rename(path, aside(path, key))
+            if aside(path, key).lstat().st_ino != inode:
+                fail(f'資料在刪除前有變動：{path}')
+        # Only once all are moved: moving one hard link changes the ctime of the others.
+        before = {path: signature(aside(path, key)) for path in pairs}
         for path, backup in pairs.items():
-            inode, moved = path.lstat().st_ino, aside(path, key)
-            os.rename(path, moved)
-            before[path] = signature(moved)
-            if moved.lstat().st_ino != inode or contents(moved) != contents(backup):
+            if contents(aside(path, key)) != contents(backup):
                 fail(f'資料在刪除前有變動：{path}')
         for path, state in before.items():
             if signature(aside(path, key)) != state or opened([aside(path, key)]):
