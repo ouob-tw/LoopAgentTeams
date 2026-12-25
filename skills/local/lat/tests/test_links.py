@@ -184,6 +184,17 @@ class Stop(unittest.TestCase):
                 self.assertEqual(json.loads(reports.read_text().splitlines()[-1])['message'], message)
                 self.assertIn('NO REPLY: 等待 D1', self.stop(f'DECIDE: D1 r{revision}', 'codex')['reason'])
 
+    def test_unreadable_link_marker_does_not_bypass_or_hold_stop(self):
+        subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', 'codex', '--duty-text', 't',
+                        '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
+        marker = self.home / 'lat2/links/codex-s1.json'
+        marker.parent.mkdir(exist_ok=True)
+        for invalid in (b'\xff', b'[]', b'{}', b'{broken'):
+            with self.subTest(invalid=invalid):
+                marker.write_bytes(invalid)
+                self.assertIn('labeled report', self.stop(LINE, 'codex', stop_hook_active=True)['reason'])
+                self.assertEqual(self.stop('DONE: 已完成', 'codex'), {})
+
 
 if __name__ == '__main__':
     unittest.main()

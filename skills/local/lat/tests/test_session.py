@@ -637,6 +637,45 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual([row['fallback'] for row in outcomes], ['timeout', 'timeout'])
         self.assertTrue(all(1900 <= row['latency_ms'] < 2500 for row in outcomes))
 
+    def test_other_stop_warning_does_not_release_unfinished_done(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        env, key, fake, log = self.setup_decision_hook(self.home)
+        self.env.update(env)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'work-reply').write_text('{"answers":{"q":{"noul":0.9}}}')
+
+        self.assertIn('Declare an active', self.stop('NO REPLY: 評測仍在跑', turn_id='first'))
+        self.assertIn('send DONE:', self.stop('DONE: 評測仍在跑', retry=True, turn_id='first'))
+        self.assertIn('send DONE:', self.stop('DONE: 評測仍在跑', retry=True, turn_id='second'))
+        self.assertEqual(self.stop('DONE: 全部完成', retry=True, turn_id='second'), '')
+        checks = [json.loads(line)['check'] for line in log.read_text().splitlines()]
+        self.assertEqual(checks, ['unfinished-work', 'unfinished-work'])
+
+    def test_stop_ignores_unreadable_retry_and_boundary_files(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        env, key, fake, log = self.setup_decision_hook(self.home)
+        self.env.update(env)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'work-reply').write_text('{"answers":{"q":{"noul":0.9}}}')
+        retry = self.home / 'lat2/work-retries/codex-session1.json'
+        retry.parent.mkdir()
+        retry.write_bytes(b'\xff')
+        self.assertIn('send DONE:', self.stop('DONE: 評測仍在跑', retry=True))
+        self.assertEqual(self.stop('DONE: 全部完成', retry=True), '')
+        self.assertEqual([json.loads(line)['check'] for line in log.read_text().splitlines()], ['unfinished-work'])
+
+        decision = self.home / '.lat/decisions/D1.md'
+        decision.parent.mkdir()
+        decision.write_text('- status: pending\n- session: session1\n- version: r1\n')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        boundary = self.home / 'lat2/stop-boundaries/codex-session1.json'
+        boundary.parent.mkdir(exist_ok=True)
+        boundary.write_text('"malformed boundary"')
+        self.assertEqual(self.stop('DECIDE: D1 r1', retry=True), '')
+        self.assertIn('NO REPLY: 等待 D1', self.stop('DECIDE: D1 r1'))
+
     def test_install_migrates_once_and_preserves_other_handlers(self):
         for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:
             path = self.home / config

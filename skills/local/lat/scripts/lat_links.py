@@ -130,8 +130,11 @@ def line(client, payload, workspace, state, controller=False):
 
 def added(marker, payload, expected=None):
     """Whether this Stop only adds the line asked for after a reply that passed every other check."""
-    asked = marker.exists()
-    marker.unlink(missing_ok=True)
+    try:
+        asked = marker.exists()
+        marker.unlink(missing_ok=True)
+    except OSError:
+        return False
     message = payload.get('last_assistant_message')
     if not asked or not isinstance(message, str):
         return False

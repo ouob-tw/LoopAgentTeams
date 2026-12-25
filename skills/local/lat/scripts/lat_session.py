@@ -1,5 +1,5 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import datetime, timezone
 import fcntl
 import http.client
@@ -781,20 +781,32 @@ def hook(client):
         return stop_hook(client, payload, path, marker)
 
 
+def read_stop_state(path, *, empty=None):
+    try:
+        saved = path.read_text(encoding='utf-8')
+        return json.loads(saved) if saved else empty
+    except (OSError, ValueError):
+        return None
+
+
+def discard_stop_state(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
 def stop_hook(client, payload, path, marker):
     import lat_links
-    try:
-        with marker.open(encoding='utf-8') as pending:
-            saved = pending.read()
-            deferred = json.loads(saved) if saved else None
-            if isinstance(deferred, str):  # Older installations saved only the reply text.
-                deferred = {'message': deferred}
-            if lat_links.added(marker, payload, deferred.get('link') if deferred else None):
-                if deferred:
-                    record_stop_report(path, deferred)
-                return  # The original reply already passed the other Stop checks.
-    except FileNotFoundError:
-        pass
+    deferred = read_stop_state(marker, empty='')
+    if isinstance(deferred, str):  # Older installations saved only the reply text.
+        deferred = {'message': deferred}
+    if not isinstance(deferred, dict) or not isinstance(deferred.get('message'), str):
+        discard_stop_state(marker)
+    elif lat_links.added(marker, payload, deferred.get('link')):
+        record_stop_report(path, deferred)
+        return  # The original reply already passed the other Stop checks.
     stop = {'message': payload.get('last_assistant_message'), 'turn_id': payload.get('turn_id')}
     with redirect_stdout(io.StringIO()) as answer:
         code = route(client, payload, stop)
@@ -946,7 +958,7 @@ def route(client, payload, stop=None):
         return recover(record, prompt_reminder(record, payload))
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         if not (payload.get('prompt') or '').startswith(WORK_RETRY_HINT):
-            work_retry_path(path).unlink(missing_ok=True)
+            discard_stop_state(work_retry_path(path))
             mark_prompt(path)
         if text := prompt_reminder(record, payload):
             print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='UserPromptSubmit', additionalContext=text)),
@@ -968,10 +980,11 @@ def route(client, payload, stop=None):
         repeat = payload.get('stop_hook_active')
         try:
             record['announced'], last = report_history(record)
-            if repeat and not stop['turn_id'] and prompt_path(path).is_file() and last.get('time'):
-                prompt = datetime.fromisoformat(json.loads(prompt_path(path).read_text()))
-                if prompt >= datetime.fromisoformat(last['time']):
-                    last = {}
+            if repeat and not stop['turn_id'] and last.get('time'):
+                prompt = read_stop_state(prompt_path(path))
+                with suppress(TypeError, ValueError):
+                    if datetime.fromisoformat(prompt) >= datetime.fromisoformat(last['time']):
+                        last = {}
             elif not repeat and not stop['turn_id'] and last.get('announcements'):
                 mark_prompt(path)
             reason = stop_reason(stop, record, repeat, last, work_retry_path(path))
@@ -1394,28 +1407,28 @@ def prompt_path(path):
 
 
 def mark_prompt(path):
-    write(prompt_path(path), datetime.now(timezone.utc).isoformat())
+    with suppress(OSError):
+        write(prompt_path(path), datetime.now(timezone.utc).isoformat())
 
 
 def done_decision_check(message, repeat, turn_id, retry_path):
-    try:
-        previous = json.loads(retry_path.read_text())
-    except FileNotFoundError:
-        previous = {}
-    retry_path.unlink(missing_ok=True)
-    if repeat or previous and previous.get('turn_id') == turn_id:
+    previous = read_stop_state(retry_path)
+    if discard_stop_state(retry_path) and previous == {'turn_id': turn_id}:
         return None
 
     def state(masked):
         return masked(message.strip())[-4000:]
 
-    work, user = decision_probabilities([(WORK_QUESTION, state, {'check': 'unfinished-work'}),
-                                         (DECISION_QUESTION, state, {})])
-    if user is not None and user >= 0.7:
+    jobs = [(WORK_QUESTION, state, {'check': 'unfinished-work'})]
+    if not repeat:
+        jobs.append((DECISION_QUESTION, state, {}))
+    work, *user = decision_probabilities(jobs)
+    if user and user[0] is not None and user[0] >= 0.7:
         return f'{HELP_ASK_HINT} and end this turn with DECIDE: <ID> r<N>.'
     if work is not None and work >= WORK_THRESHOLD:
-        write(retry_path, {'turn_id': turn_id})
-        return WORK_RETRY_HINT
+        with suppress(OSError):
+            write(retry_path, {'turn_id': turn_id})
+            return WORK_RETRY_HINT
 
 
 # The user reads every controller reply, whoever triggered the turn (retro #111: English narration in
@@ -1441,7 +1454,7 @@ def stop_reason(stop, record, repeat, last, retry_path):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
     if tag != 'DONE':
-        retry_path.unlink(missing_ok=True)
+        discard_stop_state(retry_path)
     if not separator or tag not in ('DONE', 'DECIDE', 'NO REPLY'):
         return 'End the last nonblank line with a labeled report (DONE:, DECIDE: <ID> r<N>, or NO REPLY:).'
     state = Path(record['workspace']) / '.lat/v2'
