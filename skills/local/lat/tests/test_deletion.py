@@ -252,7 +252,7 @@ class Deletions(unittest.TestCase):
         """Prose the tool cannot judge: only its own two options are on the card, and one mark sends it to the user."""
         for text in ('砍掉整個資料夾，不留備份', '直接砍掉', '覆蓋掉', '重置資料庫', '格式化磁碟', '把原始檔殺掉',
                      '不進垃圾桶直接處理掉', '先不刪備份，資料庫重置', 'drop orders', 'overwrite the originals',
-                     'reset the database', 'prune everything'):
+                     'reset the database', 'prune everything', '覆寫成空白檔', '格式化那顆磁碟', 'git clean -xfd'):
             with self.subTest(option=text):
                 self.to_user('別的選項', card=CARD.replace('先不刪', text), extra=())
                 self.to_user('別的選項', card=f'{CARD}\n- C. {text}')
