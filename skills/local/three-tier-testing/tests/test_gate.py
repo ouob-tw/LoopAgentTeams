@@ -2184,8 +2184,10 @@ exec /usr/bin/tail "$@"''')
                         '    calls.append(1)\n'
                         # Its second wait ends with the container running; "down" is not there yet.
                         f'    if len(calls) == 2 and {ending!r} != "passes":\n'
-                        "        wait(lambda: '/tail' in ''.join(test_gate.processes_with_tmpdir("
-                        f'{str(root)!r}).values()))\n'
+                        # Not this process: its own command line holds '/tail'.
+                        "        wait(lambda: any('/tail' in c for (pid, _), c in\\\n"
+                        f'            test_gate.processes_with_tmpdir({str(root)!r}).items()\\\n'
+                        '            if pid != test_gate.os.getpid()))\n'
                         f'        Path({str(stage)!r}).touch()\n'
                         f'        if {ending!r} != "fails": time.sleep(600)\n'
                         "        case.fail('on purpose')\n"
