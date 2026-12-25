@@ -24,6 +24,7 @@ export function readStatusLineUsage(config: BoardConfig, sessionId: string): Usa
 	const warm = field(cache, 'warm') === true;
 	return usageFrom({
 		context: field(field(snapshot, 'context_window'), 'used_percentage'),
+		tokens: field(field(snapshot, 'context_window'), 'total_input_tokens'),
 		limits: [
 			{ minutes: 300, used: field(field(limits, 'five_hour'), 'used_percentage') },
 			{ minutes: 10080, used: field(field(limits, 'seven_day'), 'used_percentage') }
@@ -48,5 +49,6 @@ export const readClaudeUsage = readStatusLineUsage;
  * quota or cache fields, which must stay out of the agy usage line. */
 export function readAgyUsage(config: BoardConfig, sessionId: string): Usage | null {
 	const usage = readStatusLineUsage(config, sessionId);
-	return usage ? { context: usage.context, limits: [], cache: null, permission: null } : null;
+	if (!usage) return null;
+	return { context: usage.context, ...(usage.tokens !== undefined && { tokens: usage.tokens }), limits: [], cache: null, permission: null };
 }

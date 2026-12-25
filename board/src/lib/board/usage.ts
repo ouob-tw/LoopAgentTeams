@@ -7,6 +7,8 @@ import { CODEX_MODE_LABEL, codexMode } from './permissions.ts';
 export interface Usage {
 	/** Percent of the context window used. */
 	context: number | null;
+	/** Tokens in the context window now; missing when the source gives only the percent. */
+	tokens?: number;
 	/** Each quota window, by its length in minutes, and the percent of it used. */
 	limits: { minutes: number; used: number }[];
 	/** The prompt cache; `hit` is a ratio from 0 to 1, `expires` a time in milliseconds. */
@@ -41,6 +43,7 @@ export function usageFrom(value: unknown): Usage | null {
 	const permission = given.permission as Record<string, unknown> | null | undefined;
 	const usage: Usage = {
 		context: number(given.context) ? given.context : null,
+		...(number(given.context) && number(given.tokens) && given.tokens > 0 && { tokens: given.tokens }),
 		limits,
 		cache:
 			typeof cache?.warm === 'boolean'
@@ -146,11 +149,15 @@ function permissionText(
 	};
 }
 
+/** Context used in thousands of tokens (`100K`), or as a percent when the tokens are not known. */
+const contextText = (usage: Usage): string =>
+	usage.tokens !== undefined ? `${Math.round(usage.tokens / 1000)}K` : `${rounded(usage.context ?? 0)}%`;
+
 /** The percent of a quota left above which a window of that length is left off the line. */
 const SAFE_LEFT: Record<number, number> = { 300: 45, 10080: 30 };
 
 /**
- * The line's parts at `now`, e.g. `上下文已用 62%`, `5 小時額度剩 40%`, `快取命中 70%`, `20 分鐘後失效`
+ * The line's parts at `now`, e.g. `上下文已用 124K`, `5 小時額度剩 40%`, `快取命中 70%`, `20 分鐘後失效`
  * (until it expires, joined to the cache). Yellow from 80% context used, under 20% of a quota left and
  * 5 minutes or less of cache left; an expired cache in the alarm colour. A cold cache shows as
  * `快取尚未建立`, without hit or expiry. A part in its safe range is left off: context at or under 10% used,
@@ -160,7 +167,7 @@ const SAFE_LEFT: Record<number, number> = { 300: 45, 10080: 30 };
  * permission comes last, e.g. `權限：自動模式`. With `all`, nothing is left off.
  *
  * The compact style leaves off and colours the same parts, short as the status line has them:
- * `Ctx 62%`, `5h 40%`, `Cache 70%`, `⏳ 20 min` (always joined to a `Cache` part, which a countdown
+ * `Ctx 124K`, `5h 40%`, `Cache 70%`, `⏳ 20 min` (always joined to a `Cache` part, which a countdown
  * shown without its hit keeps as its label), `⏳ expired`, `Cache cold`, and the permission by
  * itself, e.g. `Auto mode` or `approval on-request`.
  */
@@ -173,7 +180,7 @@ export function usageParts(
 	const parts: UsagePart[] = [];
 	if (usage.context !== null) {
 		const used = rounded(usage.context);
-		if (all || used > 10) parts.push({ text: compact ? `Ctx ${used}%` : `上下文已用 ${used}%`, level: used >= 80 ? 'warn' : 'normal' });
+		if (all || used > 10) parts.push({ text: compact ? `Ctx ${contextText(usage)}` : `上下文已用 ${contextText(usage)}`, level: used >= 80 ? 'warn' : 'normal' });
 	}
 	for (const limit of usage.limits.toSorted((a, b) => a.minutes - b.minutes)) {
 		const left = rounded(Math.max(0, 100 - limit.used));
@@ -212,9 +219,9 @@ export function usageParts(
 
 /**
  * The same at `now`, one line each, for the line's info tip: spelt out in the detailed style
- * (`上下文已用 42%`, `5 小時額度剩 63%`, `快取命中 97%`, `快取 38 分鐘後失效`, `權限：自動模式`; a cold cache as
+ * (`上下文已用 84K`, `5 小時額度剩 63%`, `快取命中 97%`, `快取 38 分鐘後失效`, `權限：自動模式`; a cold cache as
  * `快取尚未建立`, an expired one as `快取已失效`), short in the compact style, the line's own wording with
- * nothing left off (`Ctx 42%`, `5h 63%`, `Cache 97% ⏳ 38 min`, `Cache cold`, `Auto mode`).
+ * nothing left off (`Ctx 84K`, `5h 63%`, `Cache 97% ⏳ 38 min`, `Cache cold`, `Auto mode`).
  */
 export function usageDetails(usage: Usage, now: number, style: UsageStyle = 'detailed'): string[] {
 	if (style === 'compact') {
@@ -226,7 +233,7 @@ export function usageDetails(usage: Usage, now: number, style: UsageStyle = 'det
 		return lines;
 	}
 	const lines: string[] = [];
-	if (usage.context !== null) lines.push(`上下文已用 ${rounded(usage.context)}%`);
+	if (usage.context !== null) lines.push(`上下文已用 ${contextText(usage)}`);
 	for (const limit of usage.limits.toSorted((a, b) => a.minutes - b.minutes)) {
 		lines.push(`${windowLabel(limit.minutes)}額度剩 ${rounded(Math.max(0, 100 - limit.used))}%`);
 	}

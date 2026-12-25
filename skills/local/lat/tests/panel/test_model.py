@@ -229,6 +229,7 @@ class CodexUsageTests(ModelTestCase):
         ])
         self.assertEqual(usage, {
             "context": 50.0,
+            "tokens": 200_000,
             "limits": [{"minutes": 300, "used": 37.0}, {"minutes": 10080, "used": 20.0}],
             "cache": {"warm": True, "hit": 0.95, "expires": None},
         })
