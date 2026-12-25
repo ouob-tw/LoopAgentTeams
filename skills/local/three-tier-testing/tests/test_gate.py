@@ -1626,6 +1626,25 @@ else:
         return [json.loads(line) for line in self.docker_log.read_text().splitlines()] \
             if self.docker_log.exists() else []
 
+    def test_a_failure_under_the_container_checkout_is_rerun_in_the_container(self):
+        (self.repo / 'pytest').write_text(FAKE_RUNNER.replace('{python}', sys.executable)
+                                          .replace('{tmp!r}', repr(str(self.tmp))))
+        (self.repo / 'pytest').chmod(0o755)
+        (self.repo / 'test_once.py').write_text('FLAKY')
+        (self.repo / '.suite-gate.json').write_text(json.dumps({
+            'full_suites': [{'command': './pytest test_once.py'}],
+            'affected': {'commands': {'.': './pytest {tests}'},
+                         'map': [{'paths': ['app.py'], 'tests': ['test_once.py']}]}}))
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'flaky')
+        (self.tmp / 'as-container').touch()
+        result = self.gate('run', '--reason', 'retry', '--', './pytest test_once.py')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = self.records()[-1]
+        self.assertEqual((record['host'], record['mode'], record['rerun_only']),
+                         ('s3', 'container', True), result.stderr)
+        self.assertEqual(len([c for c in self.docker_calls() if c[0] == 'run']), 2)
+
     def fake_image_list(self):
         result = subprocess.run([str(self.host / 'bin/docker'), 'image', 'ls', '--format',
                                  '{{.Repository}}:{{.Tag}}'],
@@ -2700,6 +2719,184 @@ class Fails(unittest.TestCase):
 
     def test_fails_again(self):
         self.run_failure(True)
+
+
+# A stand-in test runner committed to the repo, so it is sent with it: the file name decides
+# which runner's output it prints. A test file containing FLAKY fails the first time only,
+# BROKEN every time. It prints the directory it runs in as pytest's rootdir.
+FAKE_RUNNER = '''#!{python}
+import os, sys, time
+from pathlib import Path
+tmp = Path({tmp!r})
+tool = Path(sys.argv[0]).name
+here = os.getcwd()
+with (tmp / 'calls').open('a') as out:
+    out.write(here + '\\n')
+files = [a for a in sys.argv[1:] if a.endswith(('.py', '.ts'))]
+failed = []
+for name in files:
+    text = Path(name).read_text()
+    marker = tmp / ('failed-once-' + name.replace('/', '-'))
+    if 'BROKEN' in text or 'FLAKY' in text and not marker.exists():
+        marker.touch()
+        failed.append(name)
+if (tmp / 'lose-the-rerun').exists() and len((tmp / 'calls').read_text().splitlines()) == 2:
+    (tmp / 'remotes/s3/down').touch()
+    time.sleep(60)
+root = here
+if (tmp / 'as-container').exists():
+    root = '/work' + here.split('/tree', 1)[1]
+if tool == 'bun':
+    for name in files:
+        print(name + ':')
+        print(('(fail)' if name in failed else '(pass)') + ' works [1.00ms]')
+    print(' %d pass' % (len(files) - len(failed)))
+    print(' %d fail' % len(failed))
+    print('Ran %d tests across %d files. [1.00ms]' % (len(files), len(files)))
+else:
+    print('rootdir: ' + root)
+    for name in failed:
+        print('FAILED ' + name + '::test_works - boom')
+    print('%d failed in 0.10s' % len(failed) if failed else '%d passed in 0.10s' % len(files))
+sys.exit(1 if failed else 0)
+'''
+
+
+class DispatchedRerunTests(RemoteMixin, AffectedCase):
+    """A failure in a run sent to another host is traced to its file and rerun there (#1082)."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_host('s3')
+        self.brake_here(remote_lost_seconds=3, remote_retry_seconds=0.2,
+                        remote_heartbeat_seconds=0.2)
+
+    def project(self, command, tests):
+        (self.repo / '.gitignore').write_text('ignored/\n__pycache__/\n')
+        self.registry['affected']['map'][0]['tests'] = list(tests)
+        (self.repo / 'tools').mkdir(exist_ok=True)
+        for tool in ('pytest', 'bun', 'vitest', 'playwright'):
+            path = self.repo / 'tools' / tool
+            path.write_text(FAKE_RUNNER.replace('{python}', sys.executable)
+                            .replace('{tmp!r}', repr(str(self.tmp))))
+            path.chmod(0o755)
+        for name, text in tests.items():
+            (self.repo / name).write_text(text)
+        self.registry['affected']['commands']['.'] = command
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'runner')
+        self.touch('src/app.py')
+
+    def group(self):
+        result = self.gate('affected', '--base', 'HEAD', '--purpose', 'pre-merge')
+        [record] = [r for r in self.records() if r.get('kind') == 'affected']
+        return result, record
+
+    def calls(self):
+        return (self.tmp / 'calls').read_text().splitlines()
+
+    def assert_rerun_there(self, result, record, file='tests/test_app.py'):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((record['host'], record['exit_code'], record['rerun_only']),
+                         ('s3', 0, True), result.stderr)
+        self.assertEqual([f['file'] for f in record['flaky']], [file])
+        first, again = self.calls()
+        self.assertEqual(first, again)
+        self.assertTrue(first.startswith(str(self.remotes / 's3')), first)
+        self.assertIn('PASSED ONLY ON RERUN', self.gate('status').stdout)
+
+    def test_a_dispatched_pytest_failure_is_rerun_once_on_that_host(self):
+        self.project('./tools/pytest {tests}', {'tests/test_app.py': 'FLAKY'})
+        self.assert_rerun_there(*self.group())
+
+    def test_a_dispatched_bun_failure_is_rerun_once_on_that_host(self):
+        self.project('./tools/bun test {tests}', {'tests/app.test.ts': 'FLAKY'})
+        self.assert_rerun_there(*self.group(), 'tests/app.test.ts')
+
+    def test_a_dispatched_unittest_failure_is_rerun_once_on_that_host(self):
+        self.project(f'{shlex.quote(sys.executable)} -m unittest {{tests}}', {
+            'tests/test_app.py': 'import unittest\nfrom pathlib import Path\n\n'
+            'class App(unittest.TestCase):\n    def test_works(self):\n'
+            f'        marker = Path({str(self.tmp / "once")!r})\n'
+            '        first = not marker.exists()\n'
+            "        with marker.open('a') as out:\n            out.write('run\\n')\n"
+            '        self.assertFalse(first)\n'})
+        result, record = self.group()
+        self.assertEqual((result.returncode, record['host'], record['rerun_only']),
+                         (0, 's3', True), result.stderr)
+        self.assertEqual((self.tmp / 'once').read_text().splitlines(), ['run', 'run'])
+
+    def assert_no_rerun_there(self, command, tool):
+        self.project(command + ' {tests}', {'tests/test_app.py': 'BROKEN'})
+        result, record = self.group()
+        self.assertEqual((record['host'], record['exit_code']), ('s3', 1), result.stderr)
+        self.assertEqual(record['rerun']['skipped'],
+                         f'the gate cannot read the output of {tool}')
+
+    def test_a_dispatched_vitest_failure_is_not_rerun_as_here(self):
+        self.assert_no_rerun_there('./tools/vitest run', 'vitest')
+
+    def test_a_dispatched_playwright_failure_is_not_rerun_as_here(self):
+        self.assert_no_rerun_there('./tools/playwright test', 'playwright')
+
+    def test_a_host_lost_during_the_rerun_leaves_the_failure_and_runs_nowhere_else(self):
+        (self.tmp / 'lose-the-rerun').touch()
+        self.project('./tools/pytest {tests}', {'tests/test_app.py': 'FLAKY'})
+        result, record = self.group()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((record['host'], record['exit_code'], record['rerun_only']),
+                         ('s3', 1, False), result.stderr)
+        self.assertEqual(len(self.calls()), 2, result.stderr)
+        self.assertIn('not run anywhere else', result.stderr)
+
+
+class DispatchedRootTests(unittest.TestCase):
+    """Which file a pytest failure of a run sent away names (#1082)."""
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix='suite-gate-test-')
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name).resolve()
+        for name in ('tests/test_a.py', 'one/tests/test_a.py', 'two/tests/test_a.py'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text('')
+
+    def plan(self, output, checkout):
+        scan = gate.TestScan()
+        scan.checkout = None if checkout is None else (checkout, str(self.root))
+        scan.add('out', output.encode())
+        plan = gate.rerun_plan(scan, [('pytest', [])], self.root, self.root, {'.': ''})
+        return plan if isinstance(plan, str) else sorted(plan[1])
+
+    def session(self, rootdir):
+        return f'rootdir: {rootdir}\nFAILED tests/test_a.py::test_x - boom\n1 failed in 1.0s\n'
+
+    def test_only_the_sent_checkout_maps_to_this_work_tree(self):
+        there = '/home/them/cache/tree'
+        for checkout, rootdir, expected in (
+                (there, there, ['tests/test_a.py']),
+                (there, there + '/two', ['two/tests/test_a.py']),
+                ('/work', '/work', ['tests/test_a.py']),
+                ('/work', '/work/one', ['one/tests/test_a.py'])):
+            with self.subTest(rootdir=rootdir):
+                self.assertEqual(self.plan(self.session(rootdir), checkout), expected)
+        for checkout, rootdir in (
+                (there, there + '-other'), (there, there + '/..'), (there, '/home/them/cache'),
+                (there, '/work'), ('/work', '/workspace'),
+                # The same path as this work tree is still another path on that host.
+                (there, str(self.root)), ('', str(self.root))):
+            with self.subTest(refused=rootdir, checkout=checkout):
+                self.assertIn('cannot be traced',
+                              self.plan(self.session(rootdir), checkout))
+
+    def test_each_of_several_roots_holds_its_own_failures(self):
+        output = self.session('/work/one') + self.session('/work/two')
+        self.assertEqual(self.plan(output, '/work'),
+                         ['one/tests/test_a.py', 'two/tests/test_a.py'])
+
+    def test_a_run_here_reads_its_roots_as_before(self):
+        self.assertEqual(self.plan(self.session(self.root / 'one'), None), ['one/tests/test_a.py'])
 
 
 class OldStateTests(AffectedCase):
