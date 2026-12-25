@@ -146,8 +146,8 @@ for (const width of [390, 1400]) {
 		async () => {
 			await visit(width);
 			const shots = `resource-${width}`;
-			// The tab sits last, after 事件任務 (#765); picked, it is wholly in view even where the row scrolls.
-			expect(await tab.eval(`[...document.querySelectorAll('.middle-tabs button')].map((button) => button.dataset.middle)`)).toEqual(['inbox', 'agents', 'residents', 'quota', 'automation', 'events', 'resource', 'demos']);
+			// The tab follows 額度; picked, it is wholly in view even where the row scrolls.
+			expect(await tab.eval(`[...document.querySelectorAll('.middle-tabs button')].map((button) => button.dataset.middle)`)).toEqual(['inbox', 'agents', 'residents', 'quota', 'resource', 'automation', 'events', 'demos']);
 			expect(await tab.eval(`(() => { const row = document.querySelector('.middle-tabs').getBoundingClientRect(); const picked = document.querySelector('[data-middle="resource"]').getBoundingClientRect(); return picked.left >= row.left - 0.5 && picked.right <= row.right + 0.5; })()`)).toBe(true);
 			expect(await tab.eval(`location.search`)).toBe('?tab=resource');
 

@@ -1,5 +1,5 @@
 // 週期任務 and 事件任務 (#765) in a real browser on the built board, at a phone's 390px and at
-// 1280px. The top tabs read 待辦 Herdr 常駐 Agent 額度 週期任務 事件任務 資源 示意頁; at 390px the row scrolls sideways
+// 1280px. The top tabs read 待辦 Herdr 常駐 Agent 額度 資源 週期任務 事件任務 示意頁; at 390px the row scrolls sideways
 // and the picked tab is moved fully into view. 事件任務 has its waiting count and lists only event
 // tasks, with no 新增任務; 週期任務 lists the rest with it. An event task's page keeps 詳細資料
 // folded on its title row; 立即觸發 shows only while it waits and is recorded as 手動觸發; after
@@ -72,7 +72,7 @@ test.skipIf(!CHROME)(
 		const { waiting, failing } = await tasks(s);
 		await visit(s, 390, '/?tab=events');
 		await tab.until(`document.querySelectorAll('.events [data-task]').length === 2`, 'the two event tasks');
-		expect(await tab.eval(TABS)).toEqual(['待辦', 'Herdr', '常駐 Agent', '額度', '週期任務', '事件任務', '資源', '示意頁']);
+		expect(await tab.eval(TABS)).toEqual(['待辦', 'Herdr', '常駐 Agent', '額度', '資源', '週期任務', '事件任務', '示意頁']);
 		// The row is wider than the phone: it scrolls, and the picked tab is wholly in view.
 		expect(await tab.eval(`document.querySelector('.middle-tabs').scrollWidth > document.querySelector('.middle-tabs').clientWidth`)).toBe(true);
 		expect(await tab.eval(PICKED_SHOWN)).toBe(true);
@@ -90,7 +90,7 @@ test.skipIf(!CHROME)(
 
 		// 週期任務: today's page, with 新增任務 and only the periodic task; picked, it shows whole too.
 		// Its middle is in view to be tapped, its end is not.
-		await tab.eval(`document.querySelector('.middle-tabs').scrollLeft = 30`);
+		await tab.eval(`(() => { const row = document.querySelector('.middle-tabs'); const box = document.querySelector('[data-middle="automation"]').getBoundingClientRect(); row.scrollLeft += box.left + box.width * 0.75 - row.getBoundingClientRect().right; })()`);
 		expect(await tab.eval(`document.querySelector('[data-middle="automation"]').getBoundingClientRect().right > document.querySelector('.middle-tabs').getBoundingClientRect().right`)).toBe(true);
 		await tab.pointerClick('[data-middle="automation"]');
 		await tab.until(`!!document.querySelector('.automation')`, 'the 週期任務 list');
