@@ -51,9 +51,11 @@ nohup uv run --no-project python "$lat" watch run --workspace "$workspace" --orc
 
 Repeat the lock query and `watch status` after startup. Confirm the new lock holder matches the status PID, `running` is `true`, and `failure` is absent. Check again after the next poll to confirm `checked` advances.
 
-## NO REPLY and DONE decision model
+## DECIDE, NO REPLY, and DONE
 
-With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` or `DONE:` message to OpenRouter. The request is skipped if the `NO REPLY:` summary names an already announced pending question or the `DONE:` message names one of the controller's pending questions. On the first Stop, the model check holds `DONE:` at probability 0.7 or above. A missing key, request failure or two-second timeout lets `DONE:` through this check. `NO REPLY:` keeps its summary wording fallback.
+Use `DECIDE: <ID> r<N>` once per question opening in the controller conversation. A new revision, reopening with `L ask --reopen`, or handover allows another announcement. The first passing reply records the announcement with its board report. Follow the ticket-link prompt to finish a deferred report. A continuation of the same reported DECIDE keeps its original report. On later turns, `NO REPLY: 等待 D1` names the announced question without a registered wait. An advisor vote, a submitted answer awaiting recording, or a registered active wait or alarm also allows `NO REPLY:`. `DONE:` requires those questions and waits to clear. An agent wait follows the watcher's reply and deadline rules.
+
+With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` or `DONE:` message to OpenRouter. Naming an announced pending question in the `NO REPLY:` summary skips the model. On the first Stop, both the uncaptured user action check (0.7) and unfinished work check (0.6) share a two-second limit. A `DONE:` sent after another Stop warning still gets the unfinished work check. After an unfinished work warning, continue the work, wait with `NO REPLY:`, or resend `DONE:` if the assignment is complete. Pending questions, active waits, and the delivery ledger are still checked on retry. A missing key, failed request, or timeout allows `DONE:` through the corresponding model check. `NO REPLY:` keeps its summary wording fallback.
 
 After the user approves access to the stored OpenRouter key, create `~/.config/lat/openrouter.env` (under `$XDG_CONFIG_HOME/lat` when set) outside the repository. The hook expects mode `600` and one `OPENROUTER_API_KEY=value` line. Replace the placeholder with the approved password-manager item name and match the hook's configuration directory.
 

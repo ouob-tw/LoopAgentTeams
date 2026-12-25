@@ -43,8 +43,11 @@ class ExistingCards(test_session.Session):
         self.assertEqual(self.lat('ask', '--publish', 'D1').stdout.strip(), 'DECIDE: D1 r1')
         self.assertIn('L ask', json.loads(self.stop('DECIDE:'))['reason'])
         self.assertIn('- advisor: voting', second.read_text())
-        self.assertEqual(self.stop('DECIDE: D1 r1, D2 r1'), '')
+        self.assertIn('DECIDE: D1 r1', self.stop('DECIDE: D1 r1, D2 r1'))
+        self.assertIn('NO REPLY:', self.stop('DECIDE: D2 r1'))
+        self.assertEqual(self.stop('NO REPLY: 等候參謀 D2'), '')
         self.assertIn('- advisor: needs-human', second.read_text())
+        self.assertEqual(self.stop('DECIDE: D1 r1, D2 r1'), '')
 
         panel, = (self.home / '.lat/questions').glob('*.md')
         for index, decision in enumerate((first, second)):

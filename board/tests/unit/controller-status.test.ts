@@ -138,6 +138,28 @@ const statusesWith = (agents: Agent[]) =>
 		buildSnapshot(sources(RUNNING_ALL, agents, [asking]), { read: {}, archived: {} }, NOW).controllers.map((controller) => [controller.id, controller.status])
 	);
 
+test('a NO REPLY naming an open question preserves the waiting count and original asking message', () => {
+	const id = 'asking';
+	const askedAt = '2026-10-20T10:00:00Z';
+	const binding = { ...bound(id), questions: [question({ id: 'D1', asked_at: askedAt })] };
+	const initial = file(id, 'DECIDE', askedAt);
+	initial.reports[0]!.message = '要用哪個做法？\nDECIDE: D1 r1';
+	const later = file(id, 'NO REPLY').reports[0]!;
+	later.round = 2;
+	later.message = 'NO REPLY: 等待 D1';
+	const view = (reports: Report[]) => {
+		const from = { ...sources(new Set([id]), [], [binding]), reportFiles: [{ ...initial, reports }] };
+		const { controllers, inbox } = buildSnapshot(from, { read: {}, archived: {} }, NOW);
+		return [controllers.find((controller) => controller.id === id), inbox.find((item) => item.kind === 'question')];
+	};
+	const [before, card] = view(initial.reports);
+	const [after, sameCard] = view([...initial.reports, later]);
+	expect(before).toMatchObject({ status: 'waiting', pendingCount: 1 });
+	expect(after).toMatchObject({ status: 'waiting', pendingCount: 1 });
+	expect(card).toMatchObject({ time: askedAt, askedIn: { message: initial.reports[0]!.message } });
+	expect(sameCard).toEqual(card);
+});
+
 test('an idle or delivered controller whose live agent works is 工作中; a waiting one stays waiting', () => {
 	expect(statusesWith([live('done-on', 'working'), live('bound-on', 'working'), live('asking', 'working')])).toEqual({
 		'bound-on': 'working',

@@ -128,13 +128,20 @@ def line(client, payload, workspace, state, controller=False):
     return PREFIX + '、'.join(links) if links else None
 
 
-def added(marker, payload):
+def added(marker, payload, expected=None):
     """Whether this Stop only adds the line asked for after a reply that passed every other check."""
-    asked = marker.exists()
-    marker.unlink(missing_ok=True)
+    try:
+        asked = marker.exists()
+        marker.unlink(missing_ok=True)
+    except OSError:
+        return False
     message = payload.get('last_assistant_message')
-    return bool(asked and payload.get('stop_hook_active') and isinstance(message, str)
-                and message.strip().startswith(PREFIX) and '\n' not in message.strip())
+    if not asked or not isinstance(message, str):
+        return False
+    if expected is not None:
+        return message.strip() == expected
+    return bool(payload.get('stop_hook_active') and message.strip().startswith(PREFIX)
+                and '\n' not in message.strip())
 
 
 def merge(output, needed, marker):

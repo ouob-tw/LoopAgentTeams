@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import type { AutomationRun } from '../../src/lib/board/automation.ts';
-import { watchAgent, type AgentHost, type Watched } from '../../src/lib/server/automation-agent.ts';
+import { controllerGoesOn, watchAgent, type AgentHost, type Watched } from '../../src/lib/server/automation-agent.ts';
 import { boardAgentHost } from '../../src/lib/server/automation-host.ts';
 import type { Board } from '../../src/lib/server/board.ts';
 import { backgroundGoesOn } from '../../src/lib/server/claude-background.ts';
@@ -158,8 +158,8 @@ function fakeHost(clock: { now: number }, opts: { replies: string[]; background:
 		async lastReply() {
 			return { ok: true, text: opts.replies.at(-1) ?? null, seq: opts.replies.length - 1 };
 		},
-		async repliesAfter() {
-			return { ok: true, replies: [] };
+		async repliesAfter(_client: string, _sessionId: string, seq: number) {
+			return { ok: true, replies: opts.replies.map((text, index) => ({ text, seq: index })).slice(seq + 1) };
 		},
 		async inputAfter() {
 			return null;
@@ -192,6 +192,29 @@ function watched(clock: { now: number }, client: 'claude' | 'codex' = 'claude'):
 }
 
 const WAITING = 'ZAP 和 ClamAV 都還在跑，我等它們跑完再繼續做後面的步驟（截圖、報告、PDF、寄信）。';
+
+test('an unattended controller still waits for a DECIDE followed by NO REPLY naming the same question', async () => {
+	const clock = { now: START };
+	const replies = ['DECIDE: D1 r1', 'NO REPLY: 等待 D1'];
+	const { host, closed } = fakeHost(clock, { replies, background: () => false });
+	const questions: Array<{ text: string; seq: number }> = [];
+	const run = watched(clock, 'codex');
+	const ended = await watchAgent(host, {
+		...run,
+		goesOn: controllerGoesOn,
+		asking: {
+			tags: ['DECIDE'],
+			waiting: () => questions.length > 0,
+			replying: () => false,
+			asked: (text, seq) => questions.push({ text, seq }),
+			resumed: () => { throw new Error('The user has not answered'); }
+		},
+		closing: () => clock.now >= START + 3 * 60_000
+	});
+	expect(ended).toBeNull();
+	expect(questions).toEqual([{ text: 'D1 r1', seq: 0 }]);
+	expect(closed).toEqual([]);
+});
 
 test('a turn ending on no verdict with background work going leaves the run on and the agent open; the next DONE or FAILED ends it', async () => {
 	for (const [last, status, reason] of [

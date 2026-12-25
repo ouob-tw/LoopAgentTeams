@@ -152,9 +152,9 @@ class Stop(unittest.TestCase):
                             '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
             wait = self.workspace / '.lat/v2/watch/waits' / f'{client}-s1.json'
             wait.parent.mkdir(parents=True, exist_ok=True)
-            wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
             for tag in ('DONE', 'NO REPLY'):
                 with self.subTest(client=client, tag=tag):
+                    wait.write_text(json.dumps(dict(active=tag == 'NO REPLY', kind='agent', target='qa')))
                     reports.unlink(missing_ok=True)
                     message = f'Checked #7.\n{tag}: #9 status'
                     self.held(self.stop(message, client))
@@ -165,6 +165,35 @@ class Stop(unittest.TestCase):
                     self.assertEqual(len(rows), 1)
                     self.assertEqual((rows[0]['round'], rows[0]['tag'], rows[0]['summary'], rows[0]['message']),
                                      (1, tag, '#9 status', message))
+
+    def test_decide_retried_after_ticket_link_check_is_only_announced_for_that_turn(self):
+        subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', 'codex', '--duty-text', 't',
+                        '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
+        decision = self.workspace / '.lat/decisions/D1.md'
+        decision.parent.mkdir(parents=True)
+        decision.write_text('- status: pending\n- session: s1\n- version: r1\n')
+        reports = self.home / 'lat/reports/s1.jsonl'
+        for revision, correction in ((1, {}), (2, {'stop_hook_active': True})):
+            with self.subTest(correction=correction):
+                decision.write_text(f'- status: pending\n- session: s1\n- version: r{revision}\n')
+                message = f'已查 #7、#9。\nDECIDE: D1 r{revision}'
+                self.held(self.stop(message, 'codex'))
+                rows = reports.read_text().splitlines() if reports.exists() else []
+                self.assertEqual(len(rows), revision - 1)
+                self.assertEqual(self.stop(LINE, 'codex', **correction), {})
+                self.assertEqual(json.loads(reports.read_text().splitlines()[-1])['message'], message)
+                self.assertIn('NO REPLY: 等待 D1', self.stop(f'DECIDE: D1 r{revision}', 'codex')['reason'])
+
+    def test_unreadable_link_marker_does_not_bypass_or_hold_stop(self):
+        subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', 'codex', '--duty-text', 't',
+                        '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
+        marker = self.home / 'lat2/links/codex-s1.json'
+        marker.parent.mkdir(exist_ok=True)
+        for invalid in (b'\xff', b'[]', b'{}', b'{broken'):
+            with self.subTest(invalid=invalid):
+                marker.write_bytes(invalid)
+                self.assertIn('labeled report', self.stop(LINE, 'codex', stop_hook_active=True)['reason'])
+                self.assertEqual(self.stop('DONE: 已完成', 'codex'), {})
 
 
 if __name__ == '__main__':
