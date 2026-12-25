@@ -2909,6 +2909,8 @@ class DispatchedRerunTests(RemoteMixin, AffectedCase):
                          ('s3', 1, False), result.stderr)
         self.assertEqual(len(self.calls()), 2, result.stderr)
         self.assertIn('not run anywhere else', result.stderr)
+        self.assertIn('FAILED tests/test_app.py',
+                      Path(record['failure_output']['path']).read_text())
 
 
 class DispatchedRootTests(unittest.TestCase):
@@ -2950,10 +2952,23 @@ class DispatchedRootTests(unittest.TestCase):
                 self.assertIn('cannot be traced',
                               self.plan(self.session(rootdir), checkout))
 
-    def test_each_of_several_roots_holds_its_own_failures(self):
-        output = self.session('/work/one') + self.session('/work/two')
-        self.assertEqual(self.plan(output, '/work'),
-                         ['one/tests/test_a.py', 'two/tests/test_a.py'])
+    def test_several_roots_map_when_one_file_answers_each_failure(self):
+        (self.root / 'two/tests/test_b.py').write_text('')
+        output = (self.session('/work/two').replace('test_a', 'test_b')
+                  + self.session('/work/two').replace('test_a', 'test_b'))
+        self.assertEqual(self.plan(output, '/work'), ['two/tests/test_b.py'])
+
+    def test_a_nested_header_that_offers_another_file_is_not_guessed_at(self):
+        """A test that runs pytest itself shows that run's header above its failure."""
+        def output(root):
+            return f'rootdir: {root}\nrootdir: {root}/one\n' + self.session(root).split('\n', 1)[1]
+        self.assertIn('could be either of', self.plan(output('/work'), '/work'))
+        # A run here takes the first root's file, as it did before.
+        self.assertEqual(self.plan(output(self.root), None), ['tests/test_a.py'])
+
+    def test_a_root_outside_the_sent_checkout_is_passed_over(self):
+        output = 'rootdir: /tmp/pytest-of-them/0\n' + self.session('/work/one')
+        self.assertEqual(self.plan(output, '/work'), ['one/tests/test_a.py'])
 
     def test_a_run_here_reads_its_roots_as_before(self):
         self.assertEqual(self.plan(self.session(self.root / 'one'), None), ['one/tests/test_a.py'])

@@ -4106,8 +4106,10 @@ class Gate:
             self.live = None
         try:
             return self._run_command_inner(argv, cwd, scan, command, keep)
-        except BaseException:
-            if self.live is not None:
+        except BaseException as exc:
+            # A rerun whose host is lost is caught, and the first run's output is kept.
+            lost = not keep and isinstance(exc, (RemoteLost, ContainerEnvironmentFault))
+            if self.live is not None and not lost:
                 drop_spool(self.live, self.live.spool_path)
             raise
 
@@ -4770,8 +4772,6 @@ class TestScan:
         self.counted = dict.fromkeys(('bun test', 'unittest', 'pytest'), 0)
         self.problems = []
         self.roots = []
-        self.root_now = {}  # by stream: the rootdir of the pytest session printing there
-        self.failure_roots = []  # the rootdir each failure was printed under, or None
         self.checkout = None  # a run sent away: (its checkout there, this work tree)
         self.bun_seconds = {}
         self.bun_results = self.bun_counted = 0  # result lines under a file, summaries pass + fail
@@ -4836,10 +4836,9 @@ class TestScan:
             seconds = float(value) / (1000 if unit == 'ms' else 1)
             self.bun_seconds[path] = self.bun_seconds.get(path, 0) + seconds
 
-    def _fail(self, tool, where, name, root=None):
+    def _fail(self, tool, where, name):
         if len(self.failures) < SCAN_MAX_FAILURES:
             self.failures.append((tool, where, name))
-            self.failure_roots.append(root)
         else:
             self.overflow = True
 
@@ -4912,19 +4911,18 @@ class TestScan:
             self.pt_durations[key] = True
         elif m := PT_ROOT.fullmatch(line):
             self.roots.append(m[1])
-            self.root_now[key] = m[1]
         elif PT_COLLECT.fullmatch(line):
             self._problem('pytest could not collect every test file')
         elif line.startswith('!!!'):  # pytest's banner when a run stops early
             self._problem('pytest stopped after the first failures' if 'stopping after' in line
                           else f"pytest was interrupted ({line.strip('! ')})")
         elif m := PT_FAILED.fullmatch(line):
-            self._fail('pytest', m[1], m[2], self.root_now.get(key))
+            self._fail('pytest', m[1], m[2])
         elif m := PT_ERROR.fullmatch(line):
             if m[2] is None:
                 self._problem(f'pytest could not collect {m[1]}')
             else:
-                self._fail('pytest', m[1], m[2], self.root_now.get(key))
+                self._fail('pytest', m[1], m[2])
         elif (m := PT_STATS.fullmatch(line)) and all(part.split()[1] in PT_WORDS for part in m[1].split(', ')):
             self.summaries['pytest'] += 1
             for part in m[1].split(', '):
@@ -5155,24 +5153,27 @@ def sent_root(root, checkout):
     rel = os.path.relpath(root, there)
     return None if rel == '..' or rel.startswith('../') else os.path.join(here, rel)
 
-def failure_file(tool, where, scan, runs, cwd, root=None):
-    """The test file a failure names, or None. root: the rootdir it was printed under."""
+def failure_file(tool, where, scan, runs, cwd):
+    """The test file a failure names, or None."""
+    return next(iter(failure_files(tool, where, scan, runs, cwd)), None)
+
+def failure_files(tool, where, scan, runs, cwd):
+    """The files that could be the one a failure names, the one taken first."""
     if where is None:
-        return None
+        return []
     if tool == 'unittest':
         parts = where.split('.')
         candidates = [Path(base, *parts[:k - 1], parts[k - 1] + '.py')
                       for base in unittest_bases(runs, cwd) for k in range(len(parts), 0, -1)]
     elif tool == 'pytest':  # node ids are relative to the rootdir pytest printed
         roots = scan.roots
-        if scan.checkout:  # its own session's root first tells same-named files apart
-            roots = [r for r in (sent_root(r, scan.checkout)
-                                 for r in ([root] if root else roots)) if r]
-        candidates = ([Path(cwd, r, where) for r in roots] if scan.roots
+        if scan.checkout:
+            roots = [r for r in (sent_root(r, scan.checkout) for r in roots) if r]
+        candidates = ([Path(cwd, root, where) for root in roots] if scan.roots
                       else [Path(cwd) / where])
     else:
         candidates = [Path(cwd) / where]
-    return next((p for p in candidates if p.is_file()), None)
+    return [p for p in candidates if p.is_file()]
 
 def rerun_plan(scan, tools, cwd, root, commands):
     if isinstance(tools, str):
@@ -5197,8 +5198,15 @@ def rerun_plan(scan, tools, cwd, root, commands):
     if not scan.failures:
         return 'no test failed, so a step other than the tests failed'
     real_root, names = os.path.realpath(root), {}
-    for (tool, where, name), ran_in in zip(scan.failures, scan.failure_roots):
-        path = failure_file(tool, where, scan, tools, cwd, ran_in)
+    for tool, where, name in scan.failures:
+        found = failure_files(tool, where, scan, tools, cwd)
+        # A run sent away prints roots that cannot be told apart (a test that runs pytest
+        # itself shows its header), so different files are not guessed between.
+        others = {os.path.realpath(p): p for p in found} if scan.checkout else {}
+        if len(others) > 1:
+            either = ' or '.join(os.path.relpath(p, real_root) for p in others)
+            return f'the failure of {name} could be either of {either}'
+        path = found[0] if found else None
         rel = path and os.path.relpath(os.path.realpath(path), real_root)
         if rel is None or rel.startswith('..'):
             return f'the failure of {name} cannot be traced to a test file in the repository'
