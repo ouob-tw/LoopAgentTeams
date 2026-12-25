@@ -43,6 +43,8 @@ export const isConsentClass = (value: unknown): value is ConsentClass => CONSENT
 /** Who sent an answer on the user's behalf, when not the user on the board (ADR 0017, ADR 0018). */
 export type ActingVia = 'morari' | 'line';
 export const ACTING_VIA_TEXT: Record<ActingVia, string> = { morari: 'Morari 助理', line: 'LINE agent' };
+/** Who said a message the LINE agent sent for the user, in a conversation in place of 你. */
+export const LINE_RELAY_NAME = 'LINE 助理';
 
 /** A request ID the assistant may give: letters, digits and `. _ : -`, as the helper takes it. */
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;

@@ -10,5 +10,5 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = async ({ params, url }) => {
 	const source = await residentConversation(params.id, url);
 	if (source instanceof Response) return source;
-	return json(await readMyMessages(getBoard().config, source.client, source.sessionId, Math.max(0, Number.parseInt(url.searchParams.get('newest') ?? '', 10) || 0), (page) => residentPage(page, source)));
+	return json(await readMyMessages(getBoard().config, source.client, source.sessionId, Math.max(0, Number.parseInt(url.searchParams.get('newest') ?? '', 10) || 0), { shape: (page) => residentPage(page, source) }));
 };

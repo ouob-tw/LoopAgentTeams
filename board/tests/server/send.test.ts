@@ -98,8 +98,8 @@ test('through the Morari pass a message is typed in as from a device, marked Mor
 
 	const theirs = await assistant.post('/api/messages', { controllerId: luna.session_id, text: '請先跑測試' });
 	expect({ calls: calls(), typed: typed() }).toEqual(typedByDevice);
-	const { id: _, time: __, ...entry } = own.body.entry;
-	expect(theirs).toEqual({ status: own.status, body: { ...own.body, entry: { ...entry, id: theirs.body.entry.id, time: theirs.body.entry.time } } });
+	const { id: _, time: __, typedAt: ___, ...entry } = own.body.entry;
+	expect(theirs).toEqual({ status: own.status, body: { ...own.body, entry: { ...entry, id: theirs.body.entry.id, time: theirs.body.entry.time, typedAt: expect.any(String) } } });
 	const [last, first] = await sentTo(luna.session_id);
 	expect([last.via, first.via]).toEqual(['morari', undefined]);
 	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([['傳話給主控', 'ok']]);

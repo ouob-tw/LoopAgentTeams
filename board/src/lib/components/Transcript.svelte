@@ -16,6 +16,7 @@
 	import { lastSegment } from '#lib/board/agents.ts';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
+	import Bot from '@lucide/svelte/icons/bot';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { EarlierReads, transcriptUrl, type TranscriptFeed } from '#lib/board/earlier.ts';
 	import { copyNote } from '#lib/board/copy-note.svelte.ts';
@@ -28,8 +29,9 @@
 	import { watchSeen } from '#lib/board/seen-reports.ts';
 	import { keepReadingPlace, type ReadingPlace } from '#lib/board/reading-place.ts';
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
+	import { LINE_RELAY_NAME } from '#lib/board/answers.ts';
 	import { sentMissText, sentPlace, type SentLook } from '#lib/board/sent-jump.ts';
-		import { toasts } from '#lib/board/toasts.svelte.ts';
+	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { askShownBeforeRead, askTakesAction, type BoardAsk } from '#lib/board/board-asks.ts';
 	import {
 		datedPlaces,
@@ -1064,7 +1066,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						<li class="said" class:flashed={flashed === segment.item.seq} data-seq={segment.item.seq} data-report-key={marked?.key} data-unread={marked ? marked.readAt === null && !marked.archived : undefined} class:reported={!!marked} class:done={marked?.tag === 'DONE'} class:unread={marked?.readAt === null} data-kind={segment.item.kind} data-translation={translation?.status}>
 							<p class="meta">
 								{#if marked}<span class="label">{itemLabel(marked)}</span>{/if}
-								<span class:speaker={!!speakers} title={speakers ? (segment.item.kind === 'user' ? (speakers.user ?? undefined) : speakers.agent) : segment.item.kind === 'user' ? undefined : `@${controller.hcomName}`}>{segment.item.kind === 'user' ? (speakers?.user ?? '你') : (speakers?.agent ?? `@${lastSegment(controller.hcomName)}`)}</span>
+								{#if segment.item.kind === 'user' && segment.item.via === 'line' && !speakers}<span class="relayed"><Bot size="1.1em" aria-hidden="true" />{LINE_RELAY_NAME}</span>{:else}<span class:speaker={!!speakers} title={speakers ? (segment.item.kind === 'user' ? (speakers.user ?? undefined) : speakers.agent) : segment.item.kind === 'user' ? undefined : `@${controller.hcomName}`}>{segment.item.kind === 'user' ? (speakers?.user ?? '你') : (speakers?.agent ?? `@${lastSegment(controller.hcomName)}`)}</span>{/if}
 								{#if segment.item.time}
 									<time datetime={segment.item.time}>{formatTime(segment.item.time)}</time>
 								{/if}
@@ -1250,6 +1252,12 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Sent for the user by the resident LINE agent: told from 你 by the icon too. */
+	.relayed {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
 	}
 	/* Said by the program, not in the client's record: a dashed frame and its label. */
 	.said.notice {

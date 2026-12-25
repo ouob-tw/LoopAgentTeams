@@ -112,7 +112,7 @@ test('through the Morari pass, text and an interrupt go as from a device, marked
 	};
 	expect({ herdr: herdrCalls(), inject: injectCalls() }).toEqual(calls);
 	for (const key of ['linked', 'plain', 'stop'] as const) {
-		const { id: _, time: __, ...entry } = own[key].body.entry;
+		const { id: _, time: __, typedAt: ___, ...entry } = own[key].body.entry;
 		expect(theirs[key]).toMatchObject({ status: own[key].status, body: { ok: true, reason: null, entry, logError: null } });
 		expect(own[key].body.entry.via).toBeUndefined();
 	}

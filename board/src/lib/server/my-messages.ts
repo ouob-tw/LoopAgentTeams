@@ -12,22 +12,28 @@ import { myMessages, type MyMessage, type MyMessagesUpdate } from '../board/my-m
 import type { TranscriptPage } from '../board/transcript.ts';
 import type { BoardConfig } from './config.ts';
 import { readTranscript } from './helper.ts';
+import { textKey, type ReadTo, type SaidKey } from './relayed.ts';
+
+/** A message with its whole text's digest, which the page is not sent. */
+type Held = MyMessage & SaidKey;
 
 /** What a finished read holds of one conversation: its user messages and the last `seq` seen. */
 interface Seen {
-	messages: Map<number, MyMessage>;
+	messages: Map<number, Held>;
 	last: number;
 	revision?: string;
 }
 
 /** A read going back through a conversation, newest page first. */
 interface Job {
-	messages: Map<number, MyMessage>;
+	messages: Map<number, Held>;
 	revision?: string;
 	/** What an earlier read holds; dropped when the record no longer matches it. */
 	before: Seen | undefined;
 	/** The first `seq` read so far: what lies below it is not read yet. */
 	lowest: number;
+	/** The time of the first item read so far that has one, in ms. */
+	from: number;
 	failure: string | null;
 	/** Settles after the newest page, or sooner when it failed. */
 	started: Promise<void>;
@@ -40,8 +46,8 @@ interface Job {
 /** The folder under the board's state folder with one file per conversation. */
 const MY_MESSAGES_DIR = 'my-messages';
 /** Raised when item positions change, so kept files are read again. 2: Claude's progress notes, recaps
- *  and API errors became items (#1018). */
-const CACHE_VERSION = 2;
+ *  and API errors became items (#1018). 3: with each message's digest (#1091). */
+const CACHE_VERSION = 3;
 
 const seen = new Map<string, Seen>();
 const jobs = new Map<string, Job>();
@@ -52,8 +58,9 @@ const writing = new Map<string, Promise<void>>();
 
 /** The messages the user said in this conversation, newest first. One read per conversation at a
  *  time; callers that arrive meanwhile share it. With `shape`, which makes the pages' user side
- *  what the user said, nothing is kept on disk (a resident agent's, #1034). */
-export async function readMyMessages(config: BoardConfig, client: string, sessionId: string, newest = 0, shape?: (page: TranscriptPage) => TranscriptPage): Promise<MyMessagesUpdate> {
+ *  what the user said, nothing is kept on disk (a resident agent's, #1034). `relayed` tells which of them the LINE agent sent (`relayed.ts`),
+ *  asked with every answer: it is never kept. */
+export async function readMyMessages(config: BoardConfig, client: string, sessionId: string, newest = 0, { shape, relayed }: { shape?: (page: TranscriptPage) => TranscriptPage; relayed?: (said: SaidKey[], readTo: ReadTo | null) => Promise<ReadonlySet<number>> } = {}): Promise<MyMessagesUpdate> {
 	const key = `${config.helperCommand.join('\0')}\0${client}\0${sessionId}${shape ? '\0shaped' : ''}`;
 	const failed = failures.get(key);
 	if (failed !== undefined) {
@@ -63,21 +70,25 @@ export async function readMyMessages(config: BoardConfig, client: string, sessio
 	let job = jobs.get(key);
 	if (!job) job = start(config, client, sessionId, key, newest, shape);
 	await job.started;
-	return snapshot(job);
+	const update = snapshot(job);
+	if (!update.ok) return update;
+	const { readTo, messages, ...rest } = update;
+	const marks = await relayed?.(messages, readTo);
+	return { ...rest, messages: messages.map(({ seq, time, line }) => ({ seq, time, line, ...(marks?.has(seq) && { via: 'line' as const }) })) };
 }
 
-function snapshot(job: Job): MyMessagesUpdate {
+function snapshot(job: Job): { ok: true; messages: Held[]; complete: boolean; readTo: ReadTo | null; revision?: string } | { ok: false; reason: string } {
 	if (job.failure !== null && job.messages.size === 0) return { ok: false, reason: job.failure };
 	const messages = new Map(job.messages);
 	// What an earlier read holds below where this one has got to stands in until it gets there.
 	if ((!job.finished || job.stopped) && job.before) for (const [seq, message] of job.before.messages) if (seq < job.lowest) messages.set(seq, message);
 	const complete = job.finished && job.failure === null && !job.stopped;
-	return { ok: true, messages: [...messages.values()].sort((a, b) => b.seq - a.seq), complete, ...(job.revision !== undefined && { revision: job.revision }) };
+	return { ok: true, messages: [...messages.values()].sort((a, b) => b.seq - a.seq), complete, readTo: complete ? null : { seq: job.lowest, time: job.from }, ...(job.revision !== undefined && { revision: job.revision }) };
 }
 
 /** Whether the page agrees with what the earlier read holds where both reach: the same user
  *  messages there, and a record at least as long as before. */
-function matches(before: Seen, page: Map<number, MyMessage>, first: number, last: number, newestPage: boolean): boolean {
+function matches(before: Seen, page: Map<number, Held>, first: number, last: number, newestPage: boolean): boolean {
 	if (newestPage && last < before.last) return false;
 	const top = Math.min(last, before.last);
 	for (const [seq, message] of page) if (seq <= top && (before.messages.get(seq)?.line !== message.line || before.messages.get(seq)?.time !== message.time)) return false;
@@ -87,7 +98,7 @@ function matches(before: Seen, page: Map<number, MyMessage>, first: number, last
 
 function start(config: BoardConfig, client: string, sessionId: string, key: string, newest: number, shape?: (page: TranscriptPage) => TranscriptPage): Job {
 	let began!: () => void;
-	const job: Job = { messages: new Map(), before: seen.get(key), lowest: Infinity, failure: null, started: new Promise<void>((resolve) => (began = resolve)), finished: false, newest, stopped: false };
+	const job: Job = { messages: new Map(), before: seen.get(key), lowest: Infinity, from: Infinity, failure: null, started: new Promise<void>((resolve) => (began = resolve)), finished: false, newest, stopped: false };
 	jobs.set(key, job);
 	const path = cachePath(config, key);
 	void (async () => {
@@ -114,15 +125,20 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 					job.messages.clear();
 					job.before = undefined;
 					job.lowest = Infinity;
+					job.from = Infinity;
 					last = -1;
 					cursor = null;
 					continue;
 				}
-				const page = new Map(myMessages((shape?.(read.page) ?? read.page).items).map((message) => [message.seq, message]));
+				const { items } = shape?.(read.page) ?? read.page;
+				const keys = new Map(items.flatMap((item) => (item.kind === 'user' ? [[item.seq, textKey(item.text)]] : [])));
+				const page = new Map(myMessages(items).map((message) => [message.seq, { ...message, key: keys.get(message.seq)! }]));
 				for (const [seq, message] of page) job.messages.set(seq, message);
 				for (const item of read.page.items) last = Math.max(last, item.seq);
 				const first = read.page.items[0]?.seq ?? read.page.before ?? 0;
 				job.lowest = first;
+				const start = read.page.items.find((item) => item.time)?.time;
+				if (start) job.from = Date.parse(start);
 				// The page reaches what an earlier read already holds: the rest is the same, unless the
 				// record no longer matches it, which is then read through like a new one.
 				if (job.before && first <= job.before.last) {
@@ -175,10 +191,10 @@ async function load(path: string): Promise<Seen | undefined> {
 	try {
 		const stored = JSON.parse(await readFile(path, 'utf8'));
 		if (stored?.version !== CACHE_VERSION || !Number.isInteger(stored.last) || !Array.isArray(stored.messages) || (stored.revision !== undefined && typeof stored.revision !== 'string')) return undefined;
-		const messages = new Map<number, MyMessage>();
+		const messages = new Map<number, Held>();
 		for (const message of stored.messages) {
-			if (!Number.isInteger(message?.seq) || message.seq < 0 || message.seq > stored.last || typeof message.line !== 'string' || (message.time !== null && typeof message.time !== 'string')) return undefined;
-			messages.set(message.seq, { seq: message.seq, time: message.time, line: message.line });
+			if (!Number.isInteger(message?.seq) || message.seq < 0 || message.seq > stored.last || typeof message.line !== 'string' || typeof message.key !== 'string' || (message.time !== null && typeof message.time !== 'string')) return undefined;
+			messages.set(message.seq, { seq: message.seq, time: message.time, line: message.line, key: message.key });
 		}
 		return { messages, last: stored.last, revision: stored.revision };
 	} catch {

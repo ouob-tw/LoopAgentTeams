@@ -11,6 +11,8 @@
 	import { createRequest } from '#lib/board/api.ts';
 	import type { MyMessage, MyMessagesUpdate } from '#lib/board/my-messages.ts';
 	import { transcriptUrl, type TranscriptFeed } from '#lib/board/earlier.ts';
+	import { LINE_RELAY_NAME } from '#lib/board/answers.ts';
+	import Bot from '@lucide/svelte/icons/bot';
 	import GripVertical from '@lucide/svelte/icons/grip-vertical';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { untrack } from 'svelte';
@@ -522,7 +524,7 @@
 							if (!unchosen || !event.detail) pick(message.seq);
 						}}
 					>
-						<span class="line">{message.line}</span>
+						<span class="line">{#if message.via === 'line'}<span class="relayed"><Bot size="1.1em" aria-hidden="true" />{LINE_RELAY_NAME}</span>{/if}{message.line}</span>
 					</button>
 				</li>
 			{/each}
@@ -750,6 +752,15 @@
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
+	}
+	/* Who sent it, when not the user: ahead of the text, so a long line does not cut it off. */
+	.relayed {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		margin-right: 0.5rem;
+		font-weight: 700;
+		vertical-align: bottom;
 	}
 	.spinning {
 		display: inline-flex;

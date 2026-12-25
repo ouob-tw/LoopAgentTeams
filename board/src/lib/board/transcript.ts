@@ -14,6 +14,8 @@ export interface TranscriptText {
 	text: string;
 	/** Claude narration, an away recap or an API error, shown without acting as a reply. */
 	displayOnly?: true;
+	/** A user message the resident LINE agent sent for the user; absent for the user's own words. */
+	via?: 'line';
 }
 
 /** One operation between two texts: a tool call, an HCOM delivery or a hook's prompt. Carries

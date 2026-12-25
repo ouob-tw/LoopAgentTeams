@@ -15,6 +15,7 @@ import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
 import { agentCommand } from './herdr.ts';
 import { isPaused, runsWithoutHooks } from './model.ts';
+import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
 
 /**
@@ -95,10 +96,11 @@ export function sendMessage(
 	controllerId: string,
 	rawText: string
 ): Promise<{ status: number; body: SendResponse }> {
-	return queued(controllerId, () => attempt(board, controllerId, rawText));
+	const id = randomUUID();
+	return queued(controllerId, () => attempt(board, controllerId, rawText, id).finally(() => typingOver(id)));
 }
 
-async function attempt(board: Board, controllerId: string, rawText: string) {
+async function attempt(board: Board, controllerId: string, rawText: string, id: string) {
 	// Read first, so the slow list adds no wait between the checks below and the typing.
 	const list = await listAgents(board.config);
 	// Ask the binding registry now: the target must still be bound at this moment, whatever the
@@ -134,6 +136,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		const listed = sources.agents.find((agent) => agent.id === controllerId);
 		const pane = listed?.herdr.pane || binding.herdr_pane;
 		typedAt = Date.now();
+		typing(id, { sessionId: controllerId, text, at: typedAt });
 		const act = await agentCommand(board.config, ['prompt', pane, text]);
 		reason = act.ok ? null : `${listed?.noHooks ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
 		status = reason ? 502 : 200;
@@ -157,18 +160,20 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		else {
 			hcomName = known || hcomName;
 			typedAt = Date.now();
+			typing(id, { sessionId: controllerId, text, at: typedAt });
 			reason = await inject(board.config, hcomName, text);
 			status = reason ? 502 : 200;
 		}
 	}
 
 	const entry: SentMessage = {
-		id: randomUUID(),
+		id,
 		kind: 'message',
 		time: new Date().toISOString(),
 		controllerId,
 		hcomName,
 		text,
+		...(typedAt && { typedAt: new Date(typedAt).toISOString() }),
 		ok: reason === null,
 		error: reason
 	};

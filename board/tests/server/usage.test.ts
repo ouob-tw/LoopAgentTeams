@@ -537,6 +537,7 @@ describe('the permission mode on the feed', () => {
 		const config = loadConfig({
 			HOME: join(dir, 'home'),
 			LAT_USAGE_DIR: join(dir, 'usage'),
+			LAT_BOARD_STATE_DIR: join(dir, 'state'),
 			LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), dir])
 		});
 		board = { config } as Board;

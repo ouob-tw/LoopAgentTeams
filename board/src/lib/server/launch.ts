@@ -53,6 +53,7 @@ import { clearFailedLaunch, launchWithRetry, startFailure } from './launch-retry
 import { launchDefaults } from './client-settings.ts';
 import { agyFamilyNames } from './agy-models.ts';
 import { modelOptionsNow } from './model-config.ts';
+import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendFollow, appendLaunch, appendMode, LAUNCH, readLaunches, type LaunchFollowed } from './launch-record.ts';
 import { actingTestDevice } from './acting.ts';
@@ -256,6 +257,7 @@ export async function startLaunch(board: Board, request: LaunchRequest, from: { 
 			return { value: { status: made.status, body: made.body }, follow: made.follow };
 		});
 	} finally {
+		typingOver(id);
 		if (controller) board.launchSettled(id);
 	}
 }
@@ -334,6 +336,7 @@ async function attempt(
 	else {
 		// Its project is known now.
 		if (!agent) board.launchBegun(entry);
+		const first = agent ? null : typing(id, { text: latCommand(entry.client, entry.text), at: Date.parse(entry.time) });
 		const workspace = entry.herdrWorkspace!;
 		const before = await tabsBefore(config, workspace);
 		let named: string | null = null;
@@ -360,6 +363,7 @@ async function attempt(
 				extraArgs: [...(skipApprovals ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
 				onName: (name) => {
 					named = name;
+					if (first) first.hcomName = name;
 					// Named before hcom is done; a session bound under the name before is not this one.
 					const earlierSessions = prepared.bound.filter((controller) => controller.hcom_name === name).map((controller) => controller.session_id);
 					if (!agent) board.launchBegun({ ...entry, hcomName: name, earlierSessions });

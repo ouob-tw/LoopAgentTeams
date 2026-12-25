@@ -30,7 +30,7 @@ export function sentLook(entry: SentEntry): SentLook | null {
 
 /** The text with its white space evened out: the client drops a trailing space, and line ends
  *  may differ. */
-const plain = (text: string) => text.trim().replace(/\s+/g, ' ');
+export const plain = (text: string) => text.trim().replace(/\s+/g, ' ');
 
 /**
  * Where the sent text is in the conversation, as the user message's `seq`: a message with the

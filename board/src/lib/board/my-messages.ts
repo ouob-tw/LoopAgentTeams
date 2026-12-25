@@ -8,6 +8,8 @@ export interface MyMessage {
 	seq: number;
 	time: string | null;
 	line: string;
+	/** The resident LINE agent sent it for the user. */
+	via?: 'line';
 }
 
 /** What the server answers for the list. `complete` is false while the older part of a long

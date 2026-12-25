@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
+import { loadConfig } from '../../src/lib/server/config.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const TASK = 'aaaaaaaaaa';
@@ -83,3 +84,10 @@ test('building the board under bun test without LAT_BOARD_STATE_DIR throws befor
 	expect(existsSync(marker)).toBe(false);
 	expect(filesInHome()).toEqual([relative(home, planted)]);
 }, 30_000);
+
+test('a configuration made in a test without naming its folders has none of the real board\'s', () => {
+	const config = loadConfig({});
+	for (const folder of [config.stateDir, config.reportsDir, config.usageDir, config.pausedDir, config.asksDir]) expect(folder).toStartWith(tmpdir());
+	// Nor does one that names only a home, which these folders do not follow.
+	expect(loadConfig({ HOME: home }).stateDir).toStartWith(tmpdir());
+});

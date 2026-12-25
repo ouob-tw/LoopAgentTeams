@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import type { TranscriptUpdate } from '#lib/board/transcript.ts';
 import { getBoard } from '#lib/server/board.ts';
 import { readTranscript } from '#lib/server/helper.ts';
+import { withRelayed } from '#lib/server/relayed.ts';
 import { agentTranscriptSource } from '#lib/server/transcript.ts';
 import type { RequestHandler } from './$types';
 
@@ -16,5 +17,5 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	const source = await agentTranscriptSource(board, sessionId);
 	if (!source) return json({ error: 'unknown_agent' }, { status: 404 });
 	const result = await readTranscript(board.config, source.client, source.sessionId, before === null ? null : Number(before), request.signal);
-	return json((result.ok ? { ok: true, page: result.page } : result) satisfies TranscriptUpdate);
+	return json((result.ok ? { ok: true, page: await withRelayed(board, source, result.page, request.signal) } : result) satisfies TranscriptUpdate);
 };

@@ -31,6 +31,7 @@ import { closeController as closeLatController } from './helper.ts';
 import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, queued, typedText } from './send.ts';
+import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
 import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
 
@@ -89,7 +90,7 @@ function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<Agen
 /** One action on an agent listed in Herdr's list as read now, logged in the sent log either way.
  *  Refused while the agent has a model switch open. Every source is read again first (`listedNow`),
  *  but for `keys`, which reads only Herdr's agent list (`inHerdrNow`): presses come fast, one after another. */
-type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true };
+type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true; /** When typing `text` began. */ typedAt?: number };
 
 export async function attempt(
 	board: Board,
@@ -106,6 +107,7 @@ export async function attempt(
 	let permission: PermissionSwitch | undefined;
 	let keys: KeyCounts | undefined;
 	let controllerClosed: true | undefined;
+	let typedAt: number | undefined;
 	let pane = listed.agent?.herdr.pane ?? null;
 	if ('reason' in listed) {
 		reason = listed.reason;
@@ -120,7 +122,7 @@ export async function attempt(
 	else if (listed.agent.switch) reason = AGENT_SWITCH_UNFINISHED_REASON;
 	else {
 		const done = await act(listed.agent);
-		({ route, reason, permission, keys, controllerClosed } = done);
+		({ route, reason, permission, keys, controllerClosed, typedAt } = done);
 		// What was typed, when the action itself decided it.
 		text = done.text ?? text;
 		if (route) status = reason ? 502 : 200;
@@ -135,6 +137,7 @@ export async function attempt(
 		route,
 		pane,
 		text,
+		...(typedAt && { typedAt: new Date(typedAt).toISOString() }),
 		ok: reason === null,
 		error: reason,
 		...(controllerClosed && { controllerClosed }),
@@ -170,6 +173,7 @@ export type RelayOutcome = 'sent' | 'gone' | 'failed';
  */
 export function relayToAgent(board: Board, agentId: string, action: AgentActionKind, rawText: string) {
 	const text = typedText(rawText);
+	const id = randomUUID();
 	return queued(agentId, async () => {
 		let typedAt = 0;
 		const done = await attempt(board, agentId, action, text, async (agent) => {
@@ -178,11 +182,12 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 			const paused = agent.hcom === 'paused' || (agent.hcom === 'unknown' && readPauses(board.config.pausedDir).has(agent.id!));
 			if (agent.hcom === 'unknown' && !paused) return { route: null, reason: AGENT_HCOM_UNKNOWN_REASON };
 			typedAt = Date.now();
-			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board.config, agent.hcomName!, text) };
+			typing(id, { sessionId: agentId, text, at: typedAt });
+			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board.config, agent.hcomName!, text), typedAt };
 			// Herdr takes the argument after the pane as the text, whatever it looks like.
 			const act = await agentCommand(board.config, ['prompt', agent.herdr.pane, text]);
-			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send') };
-		});
+			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send'), typedAt };
+		}).finally(() => typingOver(id));
 		const outcome: RelayOutcome = done.body.ok ? 'sent' : done.gone ? 'gone' : 'failed';
 		return { status: done.status, body: done.body, outcome, typedAt };
 	});

@@ -1,7 +1,7 @@
 {
   "map": [
     {
-      "paths": ["board/tests/epipe-source.ts"],
+      "paths": ["board/tests/epipe-source.ts", "board/tests/state-home.ts"],
       "tests": ["board/tests/unit/*.test.ts", "board/tests/server/*.test.ts", "board/tests/browser/*.test.ts"]
     },
     {
