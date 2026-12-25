@@ -1,0 +1,32 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/relayed.ts",
+        "board/src/lib/server/transcript.ts",
+        "board/src/lib/server/my-messages.ts",
+        "board/src/lib/server/send.ts",
+        "board/src/lib/server/wake.ts",
+        "board/src/lib/server/launch.ts",
+        "board/src/lib/server/agent-control.ts",
+        "board/src/lib/board/sent-jump.ts",
+        "board/src/routes/api/transcript/**",
+        "board/src/routes/api/agents/transcript/**"
+      ],
+      "tests": [
+        "board/tests/unit/relayed.test.ts",
+        "board/tests/server/relayed.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/relayed.ts",
+        "board/src/lib/components/MyMessages.svelte",
+        "board/src/lib/components/Transcript.svelte"
+      ],
+      "tests": [
+        "board/tests/browser/relayed-page.test.ts"
+      ]
+    }
+  ]
+}

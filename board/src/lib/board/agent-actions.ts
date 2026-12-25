@@ -39,6 +39,8 @@ export interface AgentAction {
 	/** The text sent, or what a tab move, a rename, a resume or a pause's resume typed, or a board
 	 *  ask's questions with their answers; null for an interrupt, a close or a pause. */
 	text: string | null;
+	/** On a send: when typing it began; `time` is when it was over. Missing in lines from before #1091. */
+	typedAt?: string;
 	ok: boolean;
 	/** The user removed this LAT controller's binding after its pane was gone. */
 	controllerClosed?: true;

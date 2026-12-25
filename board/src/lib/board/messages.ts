@@ -13,6 +13,9 @@ export interface SentMessage {
 	controllerId: string;
 	hcomName: string;
 	text: string;
+	/** When typing it began, just before the client could record it; `time` is when it was over.
+	 *  Missing when nothing was typed, and in lines from before #1091. */
+	typedAt?: string;
 	ok: boolean;
 	/** Why it was not delivered; null when it was. */
 	error: string | null;

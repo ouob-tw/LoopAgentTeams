@@ -44,6 +44,7 @@ import { agentCommand, chooseWorkspace, listHerdrAgents, paneExists, paneTab, re
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
+import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
 import { appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
@@ -120,6 +121,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (busy) return refuse(busy);
 	const client = controller.client;
 	entry.text = forClient(client, entry.text);
+	if (entry.text.trim()) typing(entry.id, { sessionId: entry.controllerId, text: entry.text, at: Date.parse(entry.time) });
 	const choice = { model: request.model, effort: request.effort };
 	if (chose(choice)) {
 		if (!isSwitchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
@@ -221,7 +223,10 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		choice: { model: request.model, effort: request.effort }
 	};
 
-	const { abandon, logged, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry);
+	const { abandon, logged, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry).catch((error) => {
+		typingOver(entry.id);
+		throw error;
+	});
 	if (entry.outcome === 'sent') board.sentTo(entry.controllerId, typedAt);
 	let logError = delivery.logError;
 	if (!logged && !logError) {
@@ -232,6 +237,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 			logError = (error as Error).message;
 		}
 	}
+	typingOver(entry.id);
 	const ok = entry.outcome === 'sent' || entry.outcome === 'started' || entry.outcome === 'pending';
 	const view: WakeView = {
 		...entry,

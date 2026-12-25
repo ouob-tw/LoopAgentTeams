@@ -7,6 +7,7 @@ import { usageFrom, type Usage } from '../board/usage.ts';
 import type { Board } from './board.ts';
 import { readTranscript } from './helper.ts';
 import { exceptionFields, log } from './log.ts';
+import { withRelayed } from './relayed.ts';
 import { readAgyUsage, readStatusLineUsage, usagePath } from './usage.ts';
 import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 
@@ -165,6 +166,8 @@ function startFollower(
 		running = true;
 		clearTimeout(timer);
 		const result = await readTranscript(config, source.client, source.sessionId, null, abort.signal);
+		// Marked before it is pushed, so a message never shows as the user's first.
+		if (result.ok && !closed) result.page = await withRelayed(board, source, result.page, abort.signal);
 		running = false;
 		if (closed) return;
 		// A session just started has no record yet: an empty conversation, not a failure.

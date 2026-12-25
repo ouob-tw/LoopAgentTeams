@@ -230,8 +230,8 @@ test('a broken, unreadable or deleted file is read through again and written ane
 	record(luna.session_id, alternating(240));
 	const file = await readAndKeep(luna.session_id);
 	const spoils = [
-		() => writeFileSync(file, '{"version":2,"last":'),
-		() => writeFileSync(file, JSON.stringify({ version: 2, last: 10, messages: [{ seq: 99, time: null, line: 'x' }] })),
+		() => writeFileSync(file, '{"version":3,"last":'),
+		() => writeFileSync(file, JSON.stringify({ version: 3, last: 10, messages: [{ seq: 99, time: null, line: 'x', key: 'x' }] })),
 		() => rmSync(file)
 	];
 	for (const spoil of spoils) {
@@ -284,5 +284,5 @@ test('a version 1 file whose positions shifted is not used', async () => {
 	const messages = messagesOf(await mine(luna.session_id));
 
 	expect(messages.map((message) => message.seq)).toEqual(Array.from({ length: 60 }, (_, index) => 59 - index));
-	expect(await eventually(() => kept(file).version, (version) => version === 2)).toBe(2);
+	expect(await eventually(() => kept(file).version, (version) => version === 3)).toBe(3);
 });
