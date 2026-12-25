@@ -2938,9 +2938,7 @@ class DispatchedRootTests(unittest.TestCase):
         there = '/home/them/cache/tree'
         for checkout, rootdir, expected in (
                 (there, there, ['tests/test_a.py']),
-                (there, there + '/two', ['two/tests/test_a.py']),
-                ('/work', '/work', ['tests/test_a.py']),
-                ('/work', '/work/one', ['one/tests/test_a.py'])):
+                ('/work', '/work', ['tests/test_a.py'])):
             with self.subTest(rootdir=rootdir):
                 self.assertEqual(self.plan(self.session(rootdir), checkout), expected)
         for checkout, rootdir in (
@@ -2952,10 +2950,9 @@ class DispatchedRootTests(unittest.TestCase):
                 self.assertIn('cannot be traced',
                               self.plan(self.session(rootdir), checkout))
 
-    def test_several_roots_map_when_one_file_answers_each_failure(self):
+    def test_a_root_below_the_command_directory_maps_when_one_file_answers(self):
         (self.root / 'two/tests/test_b.py').write_text('')
-        output = (self.session('/work/two').replace('test_a', 'test_b')
-                  + self.session('/work/two').replace('test_a', 'test_b'))
+        output = self.session('/work/two').replace('test_a', 'test_b') * 2
         self.assertEqual(self.plan(output, '/work'), ['two/tests/test_b.py'])
 
     def test_a_nested_header_that_offers_another_file_is_not_guessed_at(self):
@@ -2966,9 +2963,17 @@ class DispatchedRootTests(unittest.TestCase):
         # A run here takes the first root's file, as it did before.
         self.assertEqual(self.plan(output(self.root), None), ['tests/test_a.py'])
 
+    def test_a_quiet_outer_run_is_not_taken_over_by_a_nested_header(self):
+        """pytest -q prints no rootdir of its own, so only the nested run's header shows."""
+        output = self.session('/work/one')
+        self.assertIn('could be either of', self.plan(output, '/work'))
+        self.assertEqual(self.plan(output.replace('/work', str(self.root)), None),
+                         ['one/tests/test_a.py'])
+
     def test_a_root_outside_the_sent_checkout_is_passed_over(self):
-        output = 'rootdir: /tmp/pytest-of-them/0\n' + self.session('/work/one')
-        self.assertEqual(self.plan(output, '/work'), ['one/tests/test_a.py'])
+        (self.root / 'one/tests/test_b.py').write_text('')
+        output = 'rootdir: /tmp/pytest-of-them/0\n' + self.session('/work/one').replace('test_a', 'test_b')
+        self.assertEqual(self.plan(output, '/work'), ['one/tests/test_b.py'])
 
     def test_a_run_here_reads_its_roots_as_before(self):
         self.assertEqual(self.plan(self.session(self.root / 'one'), None), ['one/tests/test_a.py'])

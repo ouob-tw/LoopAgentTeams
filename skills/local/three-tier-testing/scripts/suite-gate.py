@@ -5173,7 +5173,12 @@ def failure_files(tool, where, scan, runs, cwd):
                       else [Path(cwd) / where])
     else:
         candidates = [Path(cwd) / where]
-    return [p for p in candidates if p.is_file()]
+    found = [p for p in candidates if p.is_file()]
+    own = Path(cwd) / where
+    if tool == 'pytest' and scan.checkout and found and own.is_file():
+        # An outer `pytest -q` prints no rootdir, so every printed one may be a nested run's.
+        found.append(own)
+    return found
 
 def rerun_plan(scan, tools, cwd, root, commands):
     if isinstance(tools, str):
