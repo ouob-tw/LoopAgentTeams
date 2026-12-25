@@ -737,6 +737,7 @@ def _codex_usage(records):
         window = _amount(info.get("model_context_window"))
         if given is not None and window:
             usage["context"] = given / window * 100
+            usage["tokens"] = given
         if given and cached is not None:
             # Codex does not tell when its cache expires.
             usage["cache"] = {"warm": True, "hit": cached / given, "expires": None}
@@ -762,7 +763,13 @@ def _agy_usage(session_id, env=None):
         return None
     context = snapshot.get("context_window") if isinstance(snapshot, dict) else None
     used = context.get("used_percentage") if isinstance(context, dict) else None
-    return {"context": used, "limits": [], "cache": None} if _amount(used) is not None else None
+    if _amount(used) is None:
+        return None
+    usage = {"context": used, "limits": [], "cache": None}
+    tokens = _amount(context.get("total_input_tokens"))
+    if tokens is not None:
+        usage["tokens"] = tokens
+    return usage
 
 
 def _claude_permission(records):

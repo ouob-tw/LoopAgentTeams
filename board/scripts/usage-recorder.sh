@@ -20,7 +20,7 @@ record() {
 		{
 			session_id,
 			observed_at: (now | floor),
-			context_window: (.context_window | obj({used_percentage, context_window_size})),
+			context_window: (.context_window | obj({used_percentage, total_input_tokens, context_window_size})),
 			rate_limits: (.rate_limits | obj({
 				five_hour: (.five_hour | obj({used_percentage, resets_at})),
 				seven_day: (.seven_day | obj({used_percentage, resets_at}))

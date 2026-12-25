@@ -98,6 +98,16 @@ describe('the line', () => {
 		expect(only({ cache: { warm: true, hit: 0.99, expires: NOW - 1 } })).toBe('快取已失效');
 		expect(only({ cache: { warm: true, hit: 0.7, expires: NOW - 1 } })).toBe('快取命中 70% 已失效');
 	});
+	test('context shows as thousands of tokens when they are known, still hidden and coloured by percent', () => {
+		const usage = usageFrom({ context: 50, tokens: 100_000, limits: [], cache: null })!;
+		expect(texts(usage)).toBe('上下文已用 100K');
+		expect(usageDetails(usage, NOW)).toEqual(['上下文已用 100K']);
+		expect(usageDetails(usage, NOW, 'compact')).toEqual(['Ctx 100K']);
+		expect(usageParts({ ...usage, context: 10 }, NOW)).toEqual([]);
+		expect(usageParts({ ...usage, context: 80 }, NOW)[0].level).toBe('warn');
+		expect(texts(usageFrom({ context: 50, tokens: 'x', limits: [], cache: null })!)).toBe('上下文已用 50%');
+	});
+
 
 	test('yellow from 80% context, under 20% of a quota and 5 minutes of cache left', () => {
 		const usage: Usage = {
@@ -334,7 +344,7 @@ describe('the recorder', () => {
 		expect(run.stdout).toBe(`${input}|arg`);
 		const kept = JSON.parse(readFileSync(join(dir, 'usage/claude-session-1.json'), 'utf8'));
 		expect(Object.keys(kept).sort()).toEqual(['context_window', 'observed_at', 'prompt_cache', 'rate_limits', 'session_id']);
-		expect(kept.context_window).toEqual({ used_percentage: 42, context_window_size: 200000 });
+		expect(kept.context_window).toEqual({ used_percentage: 42, total_input_tokens: 84000, context_window_size: 200000 });
 		expect(kept.rate_limits.five_hour).toEqual({ used_percentage: 37, resets_at: 1792250000 });
 		expect(JSON.stringify(kept)).not.toContain('/home/someone');
 		expect(Math.abs(kept.observed_at * 1000 - Date.now())).toBeLessThan(60_000);
@@ -370,9 +380,9 @@ describe('the recorder', () => {
 	test('what the board reads from it: the status line’s numbers, the cache only once observed', () => {
 		const config = { ...loadConfig({}), usageDir: join(dir, 'usage') };
 		record(JSON.stringify(statusInput()));
-		expect(readClaudeUsage(config, 'claude-session-1')).toEqual({ ...full, limits: [...full.limits].reverse() });
+		expect(readClaudeUsage(config, 'claude-session-1')).toEqual({ ...full, tokens: 84000, limits: [...full.limits].reverse() });
 		record(JSON.stringify(statusInput({ prompt_cache: { caching_observed: false }, rate_limits: undefined })));
-		expect(readClaudeUsage(config, 'claude-session-1')).toEqual({ context: 42, limits: [], cache: null, permission: null });
+		expect(readClaudeUsage(config, 'claude-session-1')).toEqual({ context: 42, tokens: 84000, limits: [], cache: null, permission: null });
 		record(JSON.stringify(statusInput({ prompt_cache: { caching_observed: true, warm: false } })));
 		expect(readClaudeUsage(config, 'claude-session-1')?.cache).toEqual({ warm: false, hit: null, expires: null });
 		// Warm without a ratio: 0%, as the status line shows it.
@@ -390,6 +400,7 @@ describe('the recorder', () => {
 		expect(run.stdout).toBe(input);
 		expect(JSON.parse(readFileSync(join(dir, 'usage/agy-session-1.json'), 'utf8')).context_window).toEqual({
 			used_percentage: 42,
+			total_input_tokens: 84000,
 			context_window_size: 200000
 		});
 	});
@@ -551,7 +562,7 @@ describe('the permission mode on the feed', () => {
 			input: JSON.stringify(statusInput({ session_id: 'claude-1' })),
 			env: { PATH: process.env.PATH ?? '', LAT_USAGE_DIR: join(dir, 'usage') }
 		});
-		expect(await firstUsage('claude', 'claude-1')).toEqual({ ...full, limits: [...full.limits].reverse(), permission: { mode: 'auto' } });
+		expect(await firstUsage('claude', 'claude-1')).toEqual({ ...full, tokens: 84000, limits: [...full.limits].reverse(), permission: { mode: 'auto' } });
 		// Without a status line file, the mode alone.
 		write('claude-2', 'jsonl', '');
 		write('claude-2', 'permission.json', { mode: 'plan' });
