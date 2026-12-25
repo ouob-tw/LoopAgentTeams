@@ -100,7 +100,8 @@ class Questions(unittest.TestCase):
         previous = subprocess.run
 
         def run(command, **kwargs):
-            if command[0] == 'git':  # spending limits find the project folder
+            # Spending limits find the project folder; a deletion's restore check runs its test's stand-ins.
+            if command[0] in ('git', 'crontab', 'trash-put', 'trash-restore'):
                 return previous(command, **kwargs)
             if Path(command[1]).name == 'lat_ask_voter.py':
                 self.assertEqual(command[2], '120')

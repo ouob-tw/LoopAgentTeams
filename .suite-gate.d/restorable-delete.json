@@ -1,0 +1,8 @@
+{"map": [
+  {"paths": ["skills/local/lat/scripts/lat_deletion.py", "skills/local/lat/scripts/lat_ask*.py",
+             "skills/local/lat/herdr-panel/grants.py", "skills/local/host-guard/scripts/host-guard.py",
+             "skills/local/lat/tests/test_deletion.py"],
+   "tests": ["skills/local/lat/tests/test_deletion.py"]},
+  {"paths": ["skills/local/lat/scripts/lat_deletion.py"],
+   "tests": ["skills/local/lat/tests/test_ask.py", "skills/local/lat/tests/test_board.py"]}
+]}

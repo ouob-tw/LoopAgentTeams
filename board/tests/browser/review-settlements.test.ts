@@ -44,8 +44,8 @@ afterAll(async () => {
 });
 
 /** An advisor-resolved record the way the ask tool writes it: no grant, each advisor's reason. */
-function settle(id: string, title: string) {
-	const lines = [`# ${id} ${title}`, '', '- status: advisor-resolved', '- advisor: resolved', `- session: ${luna.session_id}`, '- version: r1', `- asked-at: ${new Date().toISOString()}`, `- question: ${title}`, '- options: A name / B title', '- choice: A name', '- settled-by: 參謀 2:1 定案', '', '## 參謀意見', '', '- codex（投 A），gpt-6：沿用既有欄位名，改動最小', '- claude（投 A），opus：和匯出檔一致', '- agy（投 B），gemini：title 比較直覺', ''];
+function settle(id: string, title: string, extra: string[] = []) {
+	const lines = [`# ${id} ${title}`, '', '- status: advisor-resolved', '- advisor: resolved', `- session: ${luna.session_id}`, '- version: r1', `- asked-at: ${new Date().toISOString()}`, `- question: ${title}`, '- options: A name / B title', '- choice: A name', '- settled-by: 參謀 2:1 定案', ...extra, '', '## 參謀意見', '', '- codex（投 A），gpt-6：沿用既有欄位名，改動最小', '- claude（投 A），opus：和匯出檔一致', '- agy（投 B），gemini：title 比較直覺', ''];
 	mkdirSync(join(luna.workspace, '.lat/decisions'), { recursive: true });
 	writeFileSync(join(luna.workspace, '.lat/decisions', `${id}.md`), lines.join('\n'));
 }
@@ -61,13 +61,16 @@ test.skipIf(!CHROME)('a settlement outside unattended mode brings the tab, its c
 	expect(await tab.eval(`!!document.querySelector('${TAB}')`)).toBe(false);
 
 	settle('D-NAME', '欄位名稱要叫 name 還是 title？');
-	settle('D-SORT', '清單預設照時間排序？');
+	settle('D-DELETE', '要刪掉舊的匯出檔嗎？', ['- subject: delete-user-data', '- restore: trash', '- keep-days: 30', '- keep-until: 2027-01-24', '- delete-paths: ["/srv/app/exports/my__init__ *old*", "/srv/app/b", "/srv/app/c", "/srv/app/d"]']);
 	await tab.until(`!!document.querySelector('${TAB}')`, 'the 回顧 tab appearing without a grant');
 	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧2'`, 'the tab counting both');
 	await tab.eval(`document.querySelector('${TAB}').click()`);
 	await tab.until(`!!document.querySelector('${PANEL} [data-group="settlements"] [data-delegated]')`, 'the settlements listed');
 	expect(await tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} [data-group]')].map((entry) => entry.dataset.group)`)).toEqual(['settlements']);
 	expect(await tab.eval<string>(text(`${PANEL} [data-delegated="D-NAME"] .row`))).toMatch(/^◇ 參謀定案：欄位名稱要叫 name 還是 title？\s*看看 ›\s*參謀 2:1 定案$/);
+
+	// A deletion says how it comes back and for how long (#1048).
+	expect(await tab.eval<string>(text(`${PANEL} [data-delegated="D-DELETE"] .row`))).toContain('參謀 2:1 定案 · 從垃圾桶還原，至少保留 30 天（到 2027-01-24）');
 
 	await tab.eval(`document.querySelector('${PANEL} [data-delegated="D-NAME"] .row').click()`);
 	await tab.until(`!!document.querySelector('${PANEL} [data-delegated="D-NAME"] .detail')`, 'the row opened');
@@ -92,6 +95,12 @@ test.skipIf(!CHROME)('a settlement outside unattended mode brings the tab, its c
 	await tab.until(`document.querySelector('#tab-transcript').getAttribute('aria-selected') === 'true'`, 'the report opened in the conversation');
 	await tab.eval(`document.querySelector('${TAB}').click()`);
 	await tab.until(`!!document.querySelector('${PANEL} [data-group="settlements"]')`, 'back on the review');
+
+	await tab.eval(`document.querySelector('${PANEL} [data-delegated="D-DELETE"] .row').click()`);
+	await tab.until(`!!document.querySelector('${PANEL} [data-delegated="D-DELETE"] .detail')`, 'the deletion opened');
+	expect(await tab.eval<string>(text(`${PANEL} [data-delegated="D-DELETE"] .detail`))).toContain('/srv/app/exports/my__init__ *old*、/srv/app/b、/srv/app/c 等 4 個');
+	await shot(tab, 'deletion-1280', { box: `${PANEL} [data-delegated="D-DELETE"]` });
+	await shot(tab, 'deletion-390', { phone: true, box: `${PANEL} [data-delegated="D-DELETE"]`, back: WIDE });
 
 	expect(await tab.eval(NO_SIDEWAYS)).toBe(true);
 	// The report rows are the shared ItemRow, whose small labels predate this tab.

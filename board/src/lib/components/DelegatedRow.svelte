@@ -50,7 +50,7 @@
 	<button type="button" class="row" aria-expanded={shown} aria-controls={detailId} onclick={ontoggle}>
 		<span class="title"><span aria-hidden="true">◇</span> <b>{KIND_WORD[card.kind]}</b>：{card.title}</span>
 		<span class="go">{go} ›</span>
-		{#if verdict || card.cost}<span class="meta" data-meta>{[verdict, card.cost && `花費 US$${card.cost}`].filter(Boolean).join(' · ')}</span>{/if}
+		{#if verdict || card.cost || card.restore}<span class="meta" data-meta>{[verdict, card.cost && `花費 US$${card.cost}`, card.restore].filter(Boolean).join(' · ')}</span>{/if}
 		{#if settled !== null}<span class="settled-label" data-settled>{settled}</span>{/if}
 	</button>
 	{#if unsaved}

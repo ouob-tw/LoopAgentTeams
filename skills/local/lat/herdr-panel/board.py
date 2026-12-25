@@ -356,7 +356,7 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
 
 DELEGATED_KINDS = ("proxy-confirmed", "assumed", "prototype-decided")
 CARD_FIELDS = ("id", "kind", "title", "question", "decision", "opinions", "revert_to", "checks",
-               "sample", "state", "state_label", "grant_version", "cost")
+               "sample", "state", "state_label", "grant_version", "cost", "restore", "deletes")
 
 
 def round_delegated_cards(view):
