@@ -172,9 +172,17 @@ class Stop(unittest.TestCase):
         decision = self.workspace / '.lat/decisions/D1.md'
         decision.parent.mkdir(parents=True)
         decision.write_text('- status: pending\n- session: s1\n- version: r1\n')
-        self.held(self.stop('已查 #7、#9。\nDECIDE: D1 r1', 'codex'))
-        self.assertEqual(self.stop(f'{LINE}\nDECIDE: D1 r1', 'codex', stop_hook_active=True), {})
-        self.assertIn('NO REPLY: 等待 D1', self.stop('DECIDE: D1 r1', 'codex')['reason'])
+        reports = self.home / 'lat/reports/s1.jsonl'
+        for revision, correction in ((1, {}), (2, {'stop_hook_active': True})):
+            with self.subTest(correction=correction):
+                decision.write_text(f'- status: pending\n- session: s1\n- version: r{revision}\n')
+                message = f'已查 #7、#9。\nDECIDE: D1 r{revision}'
+                self.held(self.stop(message, 'codex'))
+                rows = reports.read_text().splitlines() if reports.exists() else []
+                self.assertEqual(len(rows), revision - 1)
+                self.assertEqual(self.stop(LINE, 'codex', **correction), {})
+                self.assertEqual(json.loads(reports.read_text().splitlines()[-1])['message'], message)
+                self.assertIn('NO REPLY: 等待 D1', self.stop(f'DECIDE: D1 r{revision}', 'codex')['reason'])
 
 
 if __name__ == '__main__':

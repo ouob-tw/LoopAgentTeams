@@ -33,9 +33,11 @@ class Session(unittest.TestCase):
                               cwd=self.home, input=data, text=True, capture_output=True,
                               check=True).stdout
 
-    def stop(self, message, client='codex', *, retry=False):
+    def stop(self, message, client='codex', *, retry=None, **payload):
+        if retry is not None:
+            payload['stop_hook_active'] = retry
         data = json.dumps(dict(hook_event_name='Stop', session_id='session1',
-                               cwd=str(self.home), last_assistant_message=message, stop_hook_active=retry))
+                               cwd=str(self.home), last_assistant_message=message, **payload))
         return self.cli('hook', '--client', client, data=data)
 
     def test_the_next_decision_uses_the_host_settings(self):
@@ -299,6 +301,8 @@ session.decision_probability('two')
             (decisions / f'{key}.md').write_text('- status: pending\n- session: session1\n- version: r1\n')
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
         self.assertEqual(self.stop('補上另一個檢查要求的內容。\nDECIDE: D1 r1', retry=True), '')
+        reports = self.home / 'lat/reports/session1.jsonl'
+        self.assertEqual(len(reports.read_text().splitlines()), 1)
         reason = json.loads(self.stop('DECIDE: D1 r1'))['reason']
         self.assertIn('NO REPLY:', reason)
         self.assertIn('D1', reason)
@@ -314,6 +318,26 @@ session.decision_probability('two')
         self.cli('hook', data=prompt)
         self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r2', retry=True))
 
+    def test_a_codex_continuation_for_a_different_turn_cannot_reannounce(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        decisions = self.home / '.lat/decisions'
+        decisions.mkdir()
+        (decisions / 'D1.md').write_text('- status: pending\n- session: session1\n- version: r1\n')
+        self.assertEqual(self.stop('DECIDE: D1 r1', retry=False, turn_id='first'), '')
+        self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r1', retry=True, turn_id='different'))
+        self.assertEqual(self.stop('DECIDE: D1 r1', retry=True, turn_id='first'), '')
+        self.assertEqual(len((self.home / 'lat/reports/session1.jsonl').read_text().splitlines()), 1)
+
+    def test_question_announcement_outlives_board_report_retention(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        decisions = self.home / '.lat/decisions'
+        decisions.mkdir()
+        (decisions / 'D1.md').write_text('- status: pending\n- session: session1\n- version: r1\n')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        (self.home / 'lat/reports/session1.jsonl').unlink()
+        self.assertIn('NO REPLY: 等待 D1', self.stop('DECIDE: D1 r1'))
+        self.assertEqual(self.stop('NO REPLY: 等待 D1'), '')
+
     def test_reopen_keeps_r1_and_accepts_one_new_announcement_in_an_existing_session(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         session = self.home / 'lat2/sessions/codex-session1.json'
@@ -324,7 +348,7 @@ session.decision_probability('two')
         path.parent.mkdir()
         path.write_text(
             '# D1 選擇\n\n- status: pending\n- advisor: needs-human\n- session: session1\n'
-            '- version: r1\n- reopened-at: 2026-01-01T00:00:00+00:00\n- question: 選擇\n'
+            '- version: r1\n- question: 選擇\n'
             '\n## Card\n\n    "## 選擇\\n\\n- A. 一\\n- B. 二"\n')
         self.assertEqual(self.stop('NO REPLY: 等待 D1'), '')
         self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r1'))
@@ -334,6 +358,21 @@ session.decision_probability('two')
         self.assertEqual(result.stdout.strip(), 'DECIDE: D1 r1')
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
         self.assertIn('NO REPLY:', self.stop('DECIDE: D1 r1'))
+
+    def test_done_suggests_the_exact_consensus_and_stages_incompatible_specs(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        decisions = self.home / '.lat/decisions'
+        decisions.mkdir()
+        for revision in (1, 2):
+            (decisions / f'D{revision}.md').write_text(
+                f'- status: pending\n- session: session1\n- version: r1\n- category: spec-confirmation\n'
+                f'- consensus: v{revision} {"a" * 64}\n- asked-at: 2026-01-0{revision}T00:00:00Z\n')
+        for revision, retry in ((1, True), (2, None)):
+            reason = json.loads(self.stop('DONE: 已完成'))['reason']
+            corrected = '\n'.join(reason.splitlines()[-2:])
+            self.assertEqual(corrected, f'共識 v{revision}\nDECIDE: D{revision} r1')
+            self.assertEqual(self.stop(corrected, retry=retry), '')
+        self.assertIn('NO REPLY:', self.stop('DONE: 已完成', retry=True))
 
     def test_done_refuses_active_waits_and_allows_finished_or_expired_waits(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
@@ -572,7 +611,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertFalse((fake / 'requests.jsonl').exists())
         self.assertFalse(log.exists())
 
-    def test_done_work_check_holds_on_retry_and_shares_timeout_with_user_action_check(self):
+    def test_done_work_check_allows_retry_and_shares_timeout_with_user_action_check(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         env, key, fake, log = self.setup_decision_hook(self.home)
         self.env.update(env)
@@ -581,10 +620,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         work = fake / 'work-reply'
         message = '臨時密碼：fixture-only\nDONE: 評測仍在跑'
         work.write_text('{"answers":{"q":{"noul":0.6}}}')
-        self.assertIn('NO REPLY:', self.stop(message))
-        self.assertIn('NO REPLY:', self.stop(message, retry=True))
+        for retry in (True, None):
+            reason = json.loads(self.stop(message))['reason']
+            self.assertIn('NO REPLY:', reason)
+            self.assertIn('send DONE:', reason)
+            self.assertEqual(self.stop('DONE: 全部完成', retry=retry), '')
         requests = [json.loads(line) for line in (fake / 'requests.jsonl').read_text().splitlines()]
-        self.assertEqual(len(requests), 3)
+        self.assertEqual(len(requests), 4)
         self.assertTrue(all('fixture-only' not in req['state'] for req in requests))
         work.write_text('{"answers":{"q":{"noul":0.5999}}}')
         self.assertEqual(self.stop('DONE: 這批已完成，下一批另排'), '')

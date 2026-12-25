@@ -29,16 +29,16 @@ def name(value):
     return value
 
 
-def command(*args):
+def command(*args, timeout=30):
     try:
-        return subprocess.run(list(args), text=True, capture_output=True, timeout=30, check=True).stdout
+        return subprocess.run(list(args), text=True, capture_output=True, timeout=timeout, check=True).stdout
     except subprocess.SubprocessError as error:
         raise ValueError(f'{args[0]} {args[1]} failed') from error
 
 
-def roster():
+def roster(*, timeout=30):
     # Not asked under anyone's name: HCOM refuses one it no longer lists.
-    return entries(command('hcom', 'list', '--json'))
+    return entries(command('hcom', 'list', '--json', timeout=timeout))
 
 
 def entries(text):
@@ -225,8 +225,8 @@ def inject(root, me, agent, info, now, kind, text):
         print(json.dumps(dict(at=now, nudges=[kind])), file=stream)
 
 
-def events(me, *filters):
-    output = command('hcom', 'events', *filters, '--full', '--name', me)
+def events(me, *filters, timeout=30):
+    output = command('hcom', 'events', *filters, '--full', '--name', me, timeout=timeout)
     return [json.loads(line) for line in output.splitlines() if line.strip()]
 
 
@@ -725,8 +725,8 @@ def still_working(root, agents, target, waiter, message_id):
     return not any(e['kind'] == 'agent' and e['target'] in names for e in targets)
 
 
-def release(wait, agents, owner, root, now):
-    messages = events(caller(agents, owner), '--type', 'message', '--sql', f"id > {wait['cursor']}")
+def release(wait, agents, owner, root, now, *, timeout=30):
+    messages = events(caller(agents, owner), '--type', 'message', '--sql', f"id > {wait['cursor']}", timeout=timeout)
     names = aliases(agents, wait['agent'])
     for event in messages:
         data = event.get('data', event)
@@ -780,6 +780,15 @@ def release(wait, agents, owner, root, now):
     return False
 
 
+def extend_wait(root, owner, wait, now):
+    watched = read(root / owner / 'state.json').get('agents', {})
+    target = watched.get(wait['target'], {})
+    other = read(root / 'waits' / target['wait_file']) if target.get('wait_file') else {}
+    recent = target.get('stall', {}).get('since', 0)
+    return (now < wait['deadline'] + 1800 and not other.get('active')
+            and (target.get('busy') or now - recent < 1200))
+
+
 def check_wait(root, owner, agent, agents, state, now, usable):
     path = root / 'waits' / state['wait_file']
     with locked(path):
@@ -806,12 +815,7 @@ def check_wait(root, owner, agent, agents, state, now, usable):
             wait['expiries'] = 0
             state['stall'] = dict(since=now)
         elif now >= wait.get('deadline', float('inf')):
-            watched = read(root / owner / 'state.json').get('agents', {})
-            target = watched.get(wait['target'], {})
-            other = read(root / 'waits' / target['wait_file']) if target.get('wait_file') else {}
-            recent = target.get('stall', {}).get('since', 0)
-            if (now < wait['deadline'] + 1800 and not other.get('active')
-                    and (target.get('busy') or now - recent < 1200)):
+            if extend_wait(root, owner, wait, now):
                 return True
             if not usable:
                 return True
