@@ -374,7 +374,8 @@ class Deletion:
         """The asker's card with the tool's statement and the tool's own words for both options."""
         from lat_ask import MARK, SINGLE, assemble, regions
         title, selectable, *rest = regions(card)
-        before = selectable[:re.search(SINGLE, selectable, re.M).start()].rstrip('\n')
+        start = re.search(SINGLE, selectable, re.M).start()
+        before, self.background = selectable[:start].rstrip('\n'), selectable[start:]
         labels = {confirm: '刪除上面列出的資料，之後可以還原', keep: '不刪除，資料全部保留'}
         body = (f'{before}\n\n{MARK}核准範圍：{self.statement()}。其他文字提到的動作都不算核准。\n\n'
                 + '\n'.join(f'- {letter}. {labels[letter]}' for letter in sorted(labels)))
@@ -382,7 +383,7 @@ class Deletion:
 
     def context(self):
         """What the advisors are told."""
-        return dict(approval=self.statement(), files=self.names[:SHOWN_NAMES],
+        return dict(approval=self.statement(), background=self.background, files=self.names[:SHOWN_NAMES],
                     files_not_shown=max(0, len(self.names) - SHOWN_NAMES))
 
     def declared(self):
@@ -408,8 +409,8 @@ def noted(text, lines):
 
 
 def opened(paths):
-    """A file at or below `paths` that a program of this user holds open, or None."""
-    for link in Path('/proc').glob('[0-9]*/fd/*'):
+    """A file at or below `paths` that a program of this user holds open or works in, or None."""
+    for link in (*Path('/proc').glob('[0-9]*/fd/*'), *Path('/proc').glob('[0-9]*/cwd')):
         try:
             target = Path(os.readlink(link))
         except OSError:
@@ -420,8 +421,8 @@ def opened(paths):
 
 def remove(paths, backups, key):
     """Delete backed-up data. Everything is first moved aside, so what is compared is what goes; a
-    difference puts all of it back."""
-    aside = []
+    difference, also one made while comparing, puts all of it back."""
+    aside, compared = [], []
     try:
         for number, (path, backup) in enumerate(zip(paths, backups)):
             inode = path.lstat().st_ino
@@ -429,7 +430,12 @@ def remove(paths, backups, key):
             folder.mkdir(mode=0o700)
             aside.append((path, folder))
             os.rename(path, folder / path.name)
-            if (folder / path.name).lstat().st_ino != inode or contents(folder / path.name) != contents(backup):
+            moved = folder / path.name
+            compared.append((path, moved, signature(moved)))
+            if moved.lstat().st_ino != inode or contents(moved) != contents(backup):
+                fail(f'資料在刪除前有變動：{path}')
+        for path, moved, before in compared:
+            if signature(moved) != before or opened([moved]):
                 fail(f'資料在刪除前有變動：{path}')
     except BaseException:
         for path, folder in aside:
@@ -443,13 +449,21 @@ def remove(paths, backups, key):
 
 
 def trash(paths):
-    """Move the paths to the trash and see that these very files arrived."""
+    """Move the paths to the trash and see that these very files arrived; where each one is now."""
     inodes = {path.lstat().st_ino: path for path in paths}
     subprocess.run(['trash-put', '--', *map(str, paths)], check=True, capture_output=True, timeout=600)
     with os.scandir(home_trash() / 'files') as found:
-        arrived = {entry.inode() for entry in found}
+        arrived = {entry.inode(): Path(entry.path) for entry in found}
     if missing := [str(path) for inode, path in inodes.items() if inode not in arrived]:
         fail(f"進垃圾桶的不是核對過的檔案：{'、'.join(missing)}")
+    return [arrived[inode] for inode in inodes]
+
+
+def undo(paths, places, tool):
+    """One shell line that brings every path back and overwrites nothing. It names the exact trash entry:
+    trash-restore takes one path, asks, and also lists older entries of the same path."""
+    return ' && '.join(f'test ! -e {shlex.quote(str(path))} && {tool} -- {shlex.join([str(place), str(path)])}'
+                       for path, place in zip(paths, places))
 
 
 def whereabouts(paths, key):
@@ -457,9 +471,12 @@ def whereabouts(paths, key):
     lines = []
     for number, path in enumerate(paths):
         aside = path.parent / f'.lat-delete-{key}-{number}'
-        lines.append(f'{path}: ' + ('still there' if os.path.lexists(path) else
-                                    f'moved aside, maybe partly deleted: {aside}' if os.path.lexists(aside) else
-                                    'gone; bring it back as the record says'))
+        there = os.path.lexists(path)
+        lines.append(f'{path}: ' + (f'moved aside, maybe partly deleted: {aside}'
+                                    + ('; what is at the path now is something else' if there else '')
+                                    if os.path.lexists(aside) else
+                                    'something is at the path; the trash or backup may hold the approved data' if there
+                                    else 'gone; bring it back as the record says'))
     return '\n'.join(lines)
 
 
@@ -494,17 +511,20 @@ def carry_out(args):
         text = noted(text, f'- delete-started: {datetime.now(timezone.utc).isoformat()}\n')
         replace(path, text)
         try:
-            trash(paths) if found.method == 'trash' else remove(paths, found.backups, args.id)
+            if found.method == 'trash':
+                back = undo(paths, trash(paths), 'mv')
+            else:
+                remove(paths, found.backups, args.id)
+                back = undo(paths, found.backups, 'cp -a')
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             state = whereabouts(paths, args.id)
             replace(path, text.rstrip('\n') + f'\n\n## 刪除結果\n\n沒有完成：{error}\n{state}\n')
             raise ValueError(f'The deletion did not finish: {error}\n{state}') from None
         text = re.sub(r'(?m)^- keep-until: .*$', f'- keep-until: {found.until()}', text, count=1)
         text = noted(text, f'- deleted-at: {datetime.now(timezone.utc).isoformat()}\n')
-        replace(path, text.rstrip('\n') + f"\n\n## 刪除結果\n\n已刪除：{'、'.join(map(str, paths))}\n")
+        replace(path, text.rstrip('\n') + f"\n\n## 刪除結果\n\n已刪除：{'、'.join(map(str, paths))}\n還原指令：{back}\n")
     print(f'Deleted what {args.id} approved. Keep it restorable until {found.until()}.')
-    print(f'Undo with: trash-restore {shlex.join(map(str, paths))}' if found.method == 'trash' else
-          f'Undo by copying back from: {shlex.join(map(str, found.backups))}')
+    print(f'Undo with: {back}')
 
 
 def command(key, client):

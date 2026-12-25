@@ -118,7 +118,7 @@ class Deletions(unittest.TestCase):
         self.votes('A')
         self.ask()
         before = self.tree(self.data)
-        self.assertIn(f'trash-restore {self.data}', self.cli('delete', 'D1'))
+        self.cli('delete', 'D1')
         self.assertFalse(self.data.exists())
         self.assertTrue((self.root / 'Trash/files/exports/one.csv').exists())
         subprocess.run(['trash-restore', str(self.data)], input='0\n', text=True, check=True, capture_output=True)
@@ -258,7 +258,7 @@ class Deletions(unittest.TestCase):
                 self.to_user('別的選項', card=f'{CARD}\n- C. {text}')
                 calls = self.votes('B')
                 out = self.ask(card=CARD.replace('先不刪', text))
-                self.assertFalse(any(text in prompt for _, prompt in calls))
+                self.assertFalse(any(f'- B. {text}' in json.loads(prompt[prompt.index('{"card"'):])['card'] for _, prompt in calls))
                 if calls:
                     self.assertIn('advisor-resolved B', out)
                     self.assertIn('- approves: 不刪除任何資料\n', self.stored('D1'))
@@ -472,7 +472,64 @@ class Deletions(unittest.TestCase):
         self.settle()
         with patch('lat_deletion.trash', side_effect=Killed), self.assertRaises(Killed):
             self.cli('delete', 'D1')
-        self.refused('still there')
+        self.refused('something is at the path')
+
+    def test_the_printed_undo_brings_every_path_back(self):
+        paths = [self.data / 'one.csv', self.data / 'sub', self.root / "work/it's old"]
+        paths[2].write_text('5,6\n')
+        copies = [self.copy / 'one.csv', self.copy / 'sub', self.root / 'copies/old']
+        shutil.copy2(paths[2], copies[2])
+        if all(REAL_TRASH):
+            for tool in REAL_TRASH:
+                (self.bin / Path(tool).name).unlink()
+                (self.bin / Path(tool).name).symlink_to(tool)
+            # An older entry of the same path is in the trash already.
+            old = paths[0].read_text()
+            paths[0].write_text('older')
+            subprocess.run(['trash-put', '--', str(paths[0])], check=True)
+            paths[0].write_text(old)
+        before = self.tree(self.root / 'work')
+        for method, backup in (('trash', []), ('backup', copies)):
+            with self.subTest(method=method):
+                self.votes('A')
+                self.ask(*paths, restore=method, backup=backup)
+                line = self.cli('delete', 'D1').split('Undo with: ')[1].strip()
+                self.assertFalse(any(path.exists() for path in paths))
+                self.assertIn(line, self.stored('D1'))
+                subprocess.check_call(line, shell=True)
+                self.assertEqual(self.tree(self.root / 'work'), before)
+                (self.decisions / 'D1.md').unlink()
+
+    def test_a_write_while_the_moved_data_is_compared_puts_it_back(self):
+        self.settle('backup')
+        real, aside = lat_deletion.contents, self.root / 'work/.lat-delete-D1-0/exports'
+
+        def late(root, *args):
+            found = real(root, *args)
+            if root == aside:
+                (aside / 'one.csv').write_text('late row\n')
+                self.data.mkdir()  # and the program makes its folder again
+            return found
+
+        with patch('lat_deletion.contents', side_effect=late), self.assertRaisesRegex(
+                ValueError, f'moved aside, maybe partly deleted: {aside.parent}; what is at the path now is something else'):
+            self.cli('delete', 'D1')
+        self.assertEqual((aside / 'one.csv').read_text(), 'late row\n')
+
+    def test_a_program_working_in_the_folder_stops_a_backup_deletion(self):
+        self.settle('backup')
+        with subprocess.Popen(['sleep', '60'], cwd=self.data) as program:
+            try:
+                self.refused('還有程式開著')
+            finally:
+                program.kill()
+
+    def test_the_advisors_read_the_reasons_beside_the_options(self):
+        calls = self.votes('B')
+        self.ask(card=CARD + '，會計下月還要用')
+        self.assertIn('會計下月還要用', calls[0][1])
+        self.assertIn('not part of the approval', calls[0][1])
+        self.assertNotIn('會計下月還要用', self.stored('D1').split('## Card')[0])
 
     def test_a_trash_that_took_something_else_is_reported(self):
         self.settle()

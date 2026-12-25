@@ -247,7 +247,9 @@ def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_
         rules = [*(rule for rule in rules if rule != 'delete-user-data'), *DELETE_HELD]
         spending = ('Use spend for any cost or charge, ', spending[1])
         money = ('`deletion` in the data is what the tool checked and all that an approval covers: these paths, this '
-                 'way back, this long. A separate command deletes exactly that. You may approve it. Set must_ask to '
+                 'way back, this long. A separate command deletes exactly that. '
+                 '`background` is how the asker worded the options, with any reasons; it is not part of the approval, and '
+                 'the option that keeps the data deletes nothing, whatever it says there. You may approve it. Set must_ask to '
                  'irreversible-delete if the card speaks of a step that cannot be undone or skips the trash or the '
                  'backup, to undeclared-delete if it speaks of deleting or resetting anything outside `approval`, and '
                  'to secret-file if a name in `files` may hold passwords, keys, tokens or a login session. When the '
