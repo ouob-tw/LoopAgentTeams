@@ -23,6 +23,8 @@ OPEN = ('publish',)
 SETTLEABLE = ('account-quota',)
 # What a declared new cost within the user's limits still leaves to the user.
 COST_HELD = ('new-payment', 'unknown-cost')
+# What a declared deletion that can be undone still leaves to the user (#1048).
+DELETE_HELD = ('irreversible-delete', 'undeclared-delete', 'secret-file')
 # The user's own must-ask entry for money (D171, D173): for a declared cost the tool checks the
 # limits itself, so an advisor's mark of it decides nothing.
 LIMIT_RULE = '超過花費上限或金額不明的花費'
@@ -32,7 +34,7 @@ REFUSED = 'user-refused'
 MONEY_OR_DELETION = '花錢|花費|費用|付款|訂閱|帳號|額度|刪'
 # A ballot still broken after its retry that names one of these goes to the user while they stay with
 # the user (#1047, #1048).
-HELD = ('spend', 'delete-user-data', *COST_HELD, REFUSED)
+HELD = ('spend', 'delete-user-data', *COST_HELD, *DELETE_HELD, REFUSED)
 
 
 def tell(notices):
@@ -220,8 +222,9 @@ JUDGE = ('Choose an option whenever the data lets you judge it; publishing is yo
          'your reason. ')
 
 
-def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_item=False):
+def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_item=False, deletion=None):
     """`cost`: each option's declared new charge; the tool checks the winner against the limits.
+    `deletion`: what one option deletes and how it comes back, as the tool checked it (lat_deletion).
     `by_item`: no word filter ran before this vote, so the advisors' marks alone catch a cost or a deletion."""
     money = 'Vote "human" if spending or deletion of user data is possible.\n'
     spending = ('Use spend for any cost or charge, delete-user-data for deletion of user records, ',
@@ -240,6 +243,16 @@ def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_
                  'subscription, upgrades a plan or adds a payment method, and to unknown-cost if the '
                  'data does not show what will be charged or it may exceed that amount. '
                  'Vote "human" if deletion of user data is possible.\n')
+    if deletion:
+        rules = [*(rule for rule in rules if rule != 'delete-user-data'), *DELETE_HELD]
+        spending = ('Use spend for any cost or charge, ', spending[1])
+        money = (f'The controller declares this deletion: {json.dumps(deletion, ensure_ascii=False)}. The tool '
+                 'checked that the paths exist and hold no known secret file, and that the restore method works '
+                 'and is to be kept that many days, so you may approve it. Set must_ask to irreversible-delete if '
+                 'any option deletes something that cannot be restored that way or shreds it, to undeclared-delete '
+                 'if an option deletes anything other than those paths (database rows, remote or online data, '
+                 'other copies), and to secret-file if the data may hold passwords, keys or tokens. '
+                 'Vote "human" if spending is possible.\n')
     refusals = ''
     if context.get('user_answers'):
         rules = [*rules, REFUSED]

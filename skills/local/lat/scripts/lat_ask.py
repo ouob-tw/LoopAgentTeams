@@ -600,7 +600,7 @@ def title_of(card):
     return parse(card)[0]
 
 
-def show_settlement(workspace, sid, key, card, choice, votes, cost=None):
+def show_settlement(workspace, sid, key, card, choice, votes, cost=None, restore=None):
     """List the settlement among the controller's answered questions on the board.
 
     It goes to the panel's archive, which holds only settled sections. A reopened question is
@@ -612,7 +612,7 @@ def show_settlement(workspace, sid, key, card, choice, votes, cost=None):
     label = options[choice].removesuffix('（建議）').rstrip()
     panel = shared(workspace) / 'questions' / f'{panel_name(sid)}.md'
     archive = panel.with_name(f'{panel.stem}-archive.md')
-    spent = f'花費 {cost}。' if cost else ''
+    spent = (f'花費 {cost}。' if cost else '') + (f'還原方法：{restore}。' if restore else '')
     section = (f'## {title}\n{key} · r1 · 已記錄 · {grants.now().isoformat(timespec="seconds")}\n\n'
                f'**{verdict}**，{spent}不是你的答覆。要推翻就告訴主控 {key} 改成什麼。\n\n{reasons}\n\n{body}\n\n'
                f'答覆：\n\n{verdict}：{choice}. {label}\n\n- [x] 送出\n')
@@ -743,9 +743,10 @@ NEW_PAYMENT = (r'訂閱|信用卡|綁卡|付款方式|綁定付款|升級[^。�
                r'\bsubscri|\bpayment method|\bupgrade\b|\brecurring\b')
 
 
-def keyword_backstop(category, card, rules, money=True, paid=False):
+def keyword_backstop(category, card, rules, money=True, paid=False, deletion=True):
     """`money`: False for a declared new cost, which the limits and the advisors judge. `paid`: the
-    card declares account quota, so quota already paid for is no new charge."""
+    card declares account quota, so quota already paid for is no new charge. `deletion`: False for a
+    declared deletion, which lat_deletion checked."""
     text = unicodedata.normalize('NFKC', f'{category}\n{card}').casefold()
     if any(unicodedata.normalize('NFKC', rule).casefold() in text for rule in [*rules, 'must-ask']):
         return True
@@ -764,6 +765,8 @@ def keyword_backstop(category, card, rules, money=True, paid=False):
                  r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|fees?|charged|recurring charges?)\b',
                  spending, re.ASCII):
         return True
+    if not deletion:
+        return False
     # Ignore only complete UI-only objects. A following data target must still trigger review.
     # Only fixed modifiers: a free one could name stored data, as in 移除用戶上傳的圖示.
     widget = r'(?:確認框|對話框|彈窗|提示框|按鈕|確認文字|提示文字)'
@@ -1142,9 +1145,10 @@ def judged(args):
     return args.category in ON_BEHALF and args.subject[0] == 'none' and not args.action
 
 
-def route(args, card, order, consensus, rules, advisable, cost=False):
+def route(args, card, order, consensus, rules, advisable, cost=False, deletion=False):
     """`advisable` is false for an action question only the user may answer; `cost`: every option's
-    new charge is declared and the yes option's is known and within the limits."""
+    new charge is declared and the yes option's is known and within the limits; `deletion`: the
+    declared deletion can be undone, as lat_deletion checked."""
     from lat_ask_votes import OPEN, SETTLEABLE
     evidence = card
     if args.category == 'ticket-confirmation':
@@ -1153,15 +1157,18 @@ def route(args, card, order, consensus, rules, advisable, cost=False):
         evidence = card + '\n' + consensus
     subject = args.subject[0]
     from lat_ask_votes import LIMIT_RULE, MONEY_OR_DELETION
-    settleable = ('none', *OPEN, *SETTLEABLE, *(['spend'] if cost else []))
-    rules = [rule for rule in rules if rule != LIMIT_RULE and not (cost and rule == 'spend')]
+    settleable = ('none', *OPEN, *SETTLEABLE, *(['spend'] if cost else []),
+                  *(['delete-user-data'] if deletion else []))
+    rules = [rule for rule in rules if rule != LIMIT_RULE and not (cost and rule == 'spend')
+             and not (deletion and rule == 'delete-user-data')]
     if judged(args):  # An advisor's mark decides these; the user's other rules still match by their words.
         named = [rule for rule in rules if rule not in ('spend', 'delete-user-data')
                  and not re.search(MONEY_OR_DELETION, rule)]
         text = unicodedata.normalize('NFKC', evidence).casefold()
         worded = any(unicodedata.normalize('NFKC', rule).casefold() in text for rule in [*named, 'must-ask'])
     else:
-        worded = keyword_backstop(args.category, evidence, rules, money=not cost, paid=subject == 'account-quota')
+        worded = keyword_backstop(args.category, evidence, rules, money=not cost, paid=subject == 'account-quota',
+                                 deletion=not deletion)
     if (subject not in settleable or worded
             or mislabelled(args.category, card, args.action, subject)):
         return 'must-ask-user'
@@ -1244,6 +1251,7 @@ def cost_note(card, reason):
 def submit(args):
     from lat_ask_votes import OPEN, SETTLEABLE, consult
     import lat_spend
+    from lat_deletion import Deletion, describe
     workspace, sid, number = session(args)
     if args.withdraw:
         data = withdraw(workspace, sid, args.withdraw, args.reason or '', args.source or '')
@@ -1284,6 +1292,10 @@ def submit(args):
     costs = option_costs(args.option_cost)
     if costs and subject != 'spend':
         raise ValueError('--option-cost goes with --subject spend')
+    declares = any(value is not None for value in (args.delete_path, args.restore, args.backup, args.keep_days))
+    if declares and (subject != 'delete-user-data' or args.category != 'other' or args.action):
+        raise ValueError('--delete-path, --restore, --backup and --keep-days go with --subject delete-user-data '
+                         '--category other, without --action')
     if args.row is not None and args.row < 1:
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
@@ -1325,6 +1337,8 @@ def submit(args):
     if costs and set(costs) != set(options):
         raise ValueError(f'State the cost of every option with --option-cost, {", ".join(options)}; 0 for '
                          'one that spends nothing')
+    if declares and args.confirm_option not in options:
+        raise ValueError('A declared deletion needs --confirm-option LETTER, the card option that deletes')
     cost = costs.get(args.confirm_option)  # of the yes option; None when unknown or not stated
     if args.action:
         if args.action.split()[0] == 'install-host':
@@ -1380,7 +1394,10 @@ def submit(args):
     evidence = raw + '\n' + supplied if args.as_requested else order
     over = (card_exceeds(card, costs) if costs else None) or (lat_spend.refusal(workspace, cost) if cost else None)
     declared = cost is not None and not over
-    routing = route(args, card, evidence, consensus, restricted, advisable, declared)
+    deletion = Deletion(workspace, shared(workspace) / 'decisions', card, args, rules) if declares else None
+    over = over or (deletion and deletion.problem)
+    undoable = deletion is not None and not over
+    routing = route(args, card, evidence, consensus, restricted, advisable, declared, undoable)
     if over or broken_settings():
         routing = 'must-ask-user'
     if args.replaces and routing == 'advisors':
@@ -1398,7 +1415,9 @@ def submit(args):
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
-    if args.action:
+    if undoable:
+        context['deletion'] = deletion.context()
+    if args.action or undoable:
         answers, left_out, lost_refusal = recent_user_answers(workspace)
         if answers or left_out:
             context['user_answers'] = answers
@@ -1420,9 +1439,9 @@ def submit(args):
         context['as_requested'] = True
     # No vote could settle an action only the user may approve, and nobody can try a build for them.
     if routing != 'must-ask-user' and advisable and category != 'help' and hands_on is None:
-        behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or declared
+        behalf = category in ON_BEHALF or bool(args.action) or subject in (*OPEN, *SETTLEABLE) or declared or undoable
         choice, votes, history = consult(context, options, bool(grant), restricted, behalf, cost=charges,
-                                         by_item=judged(args))
+                                         by_item=judged(args), deletion=context.get('deletion'))
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     always_scope, scope_lines = None, ''
     if hands_on is not None:
@@ -1459,7 +1478,15 @@ def submit(args):
             stated = {letter: 'unknown' if value is None else f'{value // 100}.{value % 100:02d}'
                       for letter, value in costs.items()}
             extra += f'- option-costs: {json.dumps(stated)}\n'
-        booking, shown_cost = None, cost
+        if deletion:
+            extra += deletion.names()
+        booking, shown_cost, restore = None, cost, None
+        if routing == 'advisors' and undoable and choice == args.confirm_option:
+            over = deletion.recheck()  # The vote took a while.
+            if over:
+                choice = 'human'
+            else:
+                extra += (restore := deletion.record())
         if routing == 'advisors' and declared and choice in options:
             # The winner is what is checked and booked, in one locked step: the vote took a while.
             shown_cost = costs[choice]
@@ -1476,7 +1503,7 @@ def submit(args):
         if routing == 'advisors' and choice != 'human' and rules == subjects():
             # A grant's proxy confirmation needs the affirmative option and its evidence.
             confirmed = not ticket or (choice == args.confirm_option and args.match)
-            if (category in ON_BEHALF or args.action or subject in SETTLEABLE or declared) and choice not in options:
+            if (category in ON_BEHALF or args.action or subject in SETTLEABLE or declared or undoable) and choice not in options:
                 choice = 'human'
             elif (grant and not args.action and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]
                     and confirmed):
@@ -1529,11 +1556,14 @@ def submit(args):
         print(f'{key} {status} {choice}')
         if args.action and choice == args.confirm_option:
             print('The advisors said yes; run: ' + approved(key))
+        if restore:
+            print(deletion.next_step())
         if (status == 'advisor-resolved' and choice in options
-                and (category in ON_BEHALF or args.action or subject in (*OPEN, *SETTLEABLE) or declared)):
+                and (category in ON_BEHALF or args.action or subject in (*OPEN, *SETTLEABLE) or declared or undoable)):
             try:
                 show_settlement(workspace, sid, key, card, choice, votes,
-                                shown_cost and lat_spend.dollars(shown_cost))
+                                shown_cost and lat_spend.dollars(shown_cost),
+                                restore and describe(fields(restore)))
             except (OSError, ValueError) as error:
                 print(f'{key} is settled but not listed on the board; tell the user: {error}', file=sys.stderr)
 
@@ -1570,6 +1600,12 @@ def register(subparsers):
                      'delete-user-data, account-quota, publish, launch-experience or one global must_ask item')
     ask.add_argument('--option-cost', action='append', metavar='LETTER=USD', help='With --subject spend, '
                      'once per option: its new charge in US dollars, 0 for none, or unknown')
+    ask.add_argument('--delete-path', action='append', metavar='PATH', help='With --subject delete-user-data, once '
+                     'per file or folder the --confirm-option deletes: its full path')
+    ask.add_argument('--restore', choices=('trash', 'backup'), help='with --delete-path: how it comes back')
+    ask.add_argument('--backup', action='append', metavar='PATH', help='with --restore backup: a plain copy of each '
+                     '--delete-path, in the same order')
+    ask.add_argument('--keep-days', type=int, help='with --delete-path: days it stays restorable, at least 30')
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket; a grant needs it')

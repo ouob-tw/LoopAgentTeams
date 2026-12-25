@@ -90,6 +90,8 @@ test('the review shows every advisor ballot, a failed one as missing, and never 
 	];
 	const read = reviewFrom(payload([item('P1', 'prototype-decided', { ballots, opinions: [ballots[0]] })]))!;
 	expect(detailRows(read.delegated[0]).find((row) => row.label === '兩位參謀')!.lines).toEqual(['codex（codex gpt-6）：同意；深色', 'claude（claude opus）：不同意（投 light blue）；淺色', 'agy（agy gemini）：沒有有效票']);
+	const deleted = reviewFrom(payload([item('P1', 'assumed', { restore: '從垃圾桶還原，至少保留 30 天' })]))!.delegated[0];
+	expect(detailRows(deleted).find((row) => row.label === '還原方法')!.text).toBe('從垃圾桶還原，至少保留 30 天');
 	// Without ballots the page's own two supporting opinions are used, as before.
 	expect(reviewFrom(payload([item('P1', 'prototype-decided', { opinions: [ballots[0]] })]))!.delegated[0].opinions).toHaveLength(1);
 	expect(settledLabel({ id: 'D1', title: 't', kind: 'advisor-resolved', state: 'open', answer: null, answeredAt: null })).toBe('已看過');

@@ -26,6 +26,7 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 - On a help card, give at least two options that name the outcomes. For example, write `- A. 測試過沒問題` and `- B. 測試過有問題（請寫哪裡）`. For a plain action that only needs a completion signal, leave the options out and pass `--action-only` to get `- A. 已完成`. For a value the user must type, leave the options out and pass `--free-text`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
 - A card with subject `spend` states what one complete attempt costs, counting every call it makes (tool follow-ups, titles, retries, scoring), and keeps one attempt for the final candidate. Pass `--confirm-option LETTER`, the option that spends, and each option's own total once as `--option-cost LETTER=USD` (`0` when it spends nothing, `unknown` when you cannot tell).
+- A card with subject `delete-user-data` that can be undone declares it as [Restorable deletions](#restorable-deletions) describes.
 - With `L ask`, pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 
 ## Categories
@@ -45,12 +46,12 @@ Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When th
 
 A question only the user's own trying, seeing or hearing can answer is `help`. In the other categories a Decision Model reads each card bound for the advisors, without its details block; a score of 0.5 or more sends it to the user without a vote, recorded as `- hands-on: <score>`. A missing key, timeout or unreadable reply leaves the vote as usual. It does not read action questions, or `sample` cards under an unattended grant that covers samples.
 
-A subject other than `none`, `publish`, `account-quota` or a `spend` within the limits below, a card (or Spec consensus) that mentions deleting user data or an undeclared new cost, or a card without `--action` that asks to release to production, always goes to the user. Those words alone do not count for `ticket-confirmation`, `spec-confirmation` and `requirement` with `--subject none` and no `--action`: the advisors judge every item, and one mark of `spend` or `delete-user-data` sends the card to the user. An action only the user may approve goes to the user at once, without a vote. Otherwise Codex, Claude and Antigravity vote independently in parallel:
+A subject other than `none`, `publish`, `account-quota`, a `spend` within the limits below or a verified [restorable deletion](#restorable-deletions), a card (or Spec consensus) that mentions deleting user data or an undeclared new cost, or a card without `--action` that asks to release to production, always goes to the user. Those words alone do not count for `ticket-confirmation`, `spec-confirmation` and `requirement` with `--subject none` and no `--action`: the advisors judge every item, and one mark of `spend` or `delete-user-data` sends the card to the user. An action only the user may approve goes to the user at once, without a vote. Otherwise Codex, Claude and Antigravity vote independently in parallel:
 
 - Two matching votes decide, also when the third advisor marks the question as one to ask.
 - Two advisors voting `human` (or marking it `publish`) send it to the user. So does any advisor marking one of the other subjects above.
 - With three different votes, all three see the previous round's reasons and vote again, for up to three debate rounds; no majority then goes to the user with the reasons.
-- A failed, unreadable or malformed ballot gets one retry and then counts as no vote, neither for nor against. If it still names `spend` or `delete-user-data` as `must_ask`, the user decides. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
+- A failed, unreadable or malformed ballot gets one retry and then counts as no vote, neither for nor against. If it still names `spend`, `delete-user-data` or one of the marks below as `must_ask`, the user decides. With one voter unavailable, both remaining votes must agree; with one voter left, the user decides.
 - When Codex cannot vote (the board's advisor switch is off, `lat-quota` shows no quota left, or a call timed out once), the Claude advisor model the Claude seat does not use votes in its place, logged as `補位` with the reason; it counts like any vote. An unread or stale quota still calls Codex. A Codex ballot that names `spend` or `delete-user-data` gets no stand-in: the user decides.
 
 Advisors are told to choose whenever the data lets them judge, and to name what only the user knows when they vote `human`. For the three kinds settled in the user's place, and for publish and action questions, carry out the winning option, also when it asks for changes: revise, then ask again. Advisors see only the card, `--authority` and the whole Spec, so quote there what the user said about the matter. The board lists these settlements among the answered questions as `參謀 2:1 定案` with every reason.
@@ -72,6 +73,20 @@ A charge the user approves is booked when the answer is recorded and starts with
 Booking a charge and writing a standing grant or a limit need a plain choice: a remark after the option, or a 備註, that is more than agreement or a small chore books and writes nothing, so ask again. A card that stores no yes option can never write a standing grant or a limit: `grant` prints the `ask --confirm-option` command that asks again. Two ticked options are no choice.
 
 An action question also shows the advisors every reply the user gave in the last 7 days to questions without an action; a refusal of the same matter sends it to the user.
+
+## Restorable deletions
+
+Two votes approve deleting user data only when the tool has verified how it comes back. Use `--category other --subject delete-user-data --confirm-option LETTER` (the option that deletes) with:
+
+- `--delete-path PATH`, once per file or folder: the full path, no links or patterns.
+- `--restore trash`, or `--restore backup` with one `--backup PATH` per `--delete-path` in the same order. A backup is a plain copy (`cp -a`) outside the deleted paths and temporary folders; archives and database dumps cannot be verified.
+- `--keep-days N`, at least 30.
+
+Before the vote and again after it the tool checks the paths, looks for secret files, moves a test file through the trash and back or reads the backup and compares it, and checks that the user's cron and systemd jobs do not empty the trash sooner. The user decides when any check fails or cannot run, when the card mentions shred, an unrecoverable step, a path not declared or a deletion in another option, when the same data was already put to the user, or when any advisor marks `irreversible-delete`, `undeclared-delete` or `secret-file`. Database rows and remote data have no path, so ask without these flags: the user decides.
+
+After the settlement, delete at once and only with the command or paths it prints. If anything changed since, ask again. Keep the trash entry or backup until the record's `keep-until`. When the user overrules it, restore the data first.
+
+The global `advisor.must_ask` entry for deletion is `不能還原的刪除與機密檔的 shred`; any other entry about deletion keeps every deletion with the user.
 
 ## Answers and settlements
 
