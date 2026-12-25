@@ -1,8 +1,8 @@
 """Deletions of user data that two advisors may approve because they can be undone (#1048).
 
 The asker declares the exact paths, how to bring them back and for how long. This module checks all
-of it on this host, before the vote and again after it. Whatever cannot be checked goes to the user.
-Nothing here deletes the declared data."""
+of it on this host, before the vote and after it, and writes itself what the approval covers. Whatever
+cannot be checked goes to the user. `L delete ID` checks once more and deletes exactly that."""
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -22,25 +22,31 @@ import lat_preauth as preauth
 
 MIN_DAYS = 30
 MAX_ENTRIES = 200_000
-# The user's own must-ask entry once D171 and D173 apply. Any other entry about deletion still
-# sends every deletion to the user.
+MAX_BYTES = 10 << 30
+MAX_PATHS = 20
+SHOWN_NAMES = 200  # file names the advisors read
+# Only this exact global must-ask entry opens the advisors' vote (D171, D173), and only when no other
+# entry can be about deleting data.
 DELETE_RULE = '不能還原的刪除與機密檔的 shred'
-# Emptied by the system, or not on a disk: a backup there does not last.
+OTHER_RULE = re.compile(r'刪|移除|清|抹|銷毀|丟|資料|檔案|shred|delet|remov|eras|purg|wip|data|file', re.I)
+# Emptied by the system, or not on a disk: nothing kept there lasts.
 TEMPORARY = ('/tmp', '/var/tmp', '/dev', '/run', '/proc', '/sys')
 SECRET_NAME = re.compile(
-    r'(?:^|[._ -])(?:secrets?|credentials?|passwords?|passwd|tokens?|api[_-]?keys?|private[_-]?keys?|'
-    r'keystore|wallet|vault|htpasswd|netrc|pgpass|npmrc|pypirc|ssh|gnupg|aws|kube|password-store|keys)(?:[._ -]|$)|'
+    r'secret|credential|password|private[_-]?key|api[_-]?key|(?:^|[._ -])(?:passwd|tokens?|keystore|wallet|vault|'
+    r'htpasswd|netrc|pgpass|npmrc|pypirc|ssh|gnupg|aws|kube|keys)(?:[._ -]|$)|'
     r'(?:^|[._-])id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|key|p12|pfx|jks|kdbx?|gpg|pgp|ppk|ovpn|keychain)(?:\.|$)|'
     r'密碼|金鑰|機密|憑證', re.I)
-# Words on the card for what cannot be undone or is secret, and for a target that is no path.
+# An archive can hold a secret file nobody sees: (offset, first bytes).
+ARCHIVES = ((0, b'PK\x03\x04'), (0, b'PK\x05\x06'), (0, b'\x1f\x8b'), (0, b'BZh'), (0, b'\xfd7zXZ'), (0, b'7z\xbc\xaf'),
+            (0, b'Rar!'), (0, b'\x28\xb5\x2f\xfd'), (257, b'ustar'))
+ARCHIVE_NAME = re.compile(r'\.(?:tar|cpio|iso|img|dmg|zip|7z|rar|t?gz|t?bz2|t?xz|zst|lz4|br)$', re.I)
+# What the card's prose may not name: a store no path stands for, a secret, or a step that cannot be
+# undone. Prose this misses changes nothing: the approval is the tool's own statement.
 BEYOND = re.compile(
-    r'shred|trash-(?:empty|rm)|清空垃圾桶|永久|(?:無法|不能|不可|沒辦法)(?:再)?(?:還原|復原|恢復|逆)|救不回|抹除|銷毀|'
-    r'機密|金鑰|密碼|憑證|\.env\b|\brm\s+-|\bmkfs|\bdd\s+if=|\bdrop\s+(?:table|database|schema)|\btruncate\b|'
-    r'\bdelete\s+from\b|\bdocker\s+volume|\birreversib|\bpermanent|\bunrecoverable|\bcannot be (?:undone|restored)|'
-    r'\bsecrets?\b|\bcredentials?\b|\bpasswords?\b|\bprivate keys?\b|\bwip(?:e|es|ed|ing)\b|\bdestroy', re.I)
-DELETES = re.compile(r'刪|清除|清空|清掉|清理|移除|移到|丟|\b(?:delet|remov|eras|purg|trash|clear|rm\b)', re.I)
-KEEPS = re.compile(r'(?:先|暫時|暫|都)?(?:不|別|勿)(?:要|能|用)?(?:先)?(?:刪除?|清除|清空|清掉|清理|移除|丟掉?|移到)|'
-                   r"\b(?:do not|don't|not) (?:delete|remove|erase|clear)", re.I)
+    r'資料庫|資料表|磁碟區|雲端|遠端|容器|伺服器|\b(?:database|table|sql\w*|db|redis|postgres\w*|mysql|mongo\w*|volumes?|'
+    r'docker|containers?|bucket|s3|cloud|remote|server|ssh|rclone)\b|'
+    r'shred|trash-(?:empty|rm)|永久|(?:無法|不能|不可)(?:再)?(?:還原|復原|恢復|逆)|\birreversib|\bpermanent|'
+    r'機密|金鑰|密碼|憑證|\bsecrets?\b|\bcredentials?\b|\bpasswords?\b', re.I | re.A)
 
 
 class Unverified(ValueError):
@@ -109,22 +115,32 @@ def signature(root):
                   for path, info in entries(root))
 
 
+def lasts(place):
+    return not any(within(place, Path(folder)) for folder in TEMPORARY) and '.cache' not in place.parts
+
+
 def contents(root, secret=None):
-    """{relative path: what it holds}, reading every file. `secret`: refuse secret files on the way."""
-    found = {}
+    """{relative path: what it holds}, reading every file. `secret`: refuse what is or may hold a secret."""
+    found, read = {}, 0
     for path, info in entries(root):
         mode = info.st_mode
         if secret and (SECRET_NAME.search(path.name) or secret(str(path), '/', exact=True)):
             fail(f'包含機密檔：{path}')
         if stat.S_ISREG(mode):
-            digest = hashlib.sha256()
+            read += info.st_size
+            if read > MAX_BYTES:
+                fail(f'檔案太大，無法逐一讀過：{root}')
+            digest, tail = hashlib.sha256(), b''
             with path.open('rb') as stream:
                 block = stream.read(1 << 20)
-                if secret and b'PRIVATE KEY-----' in block:
-                    fail(f'包含機密檔：{path}')
+                if secret and (ARCHIVE_NAME.search(path.name)
+                               or any(block[at:at + len(magic)] == magic for at, magic in ARCHIVES)):
+                    fail(f'壓縮檔裡可能有機密檔：{path}')
                 while block:
+                    if secret and b'PRIVATE KEY-----' in tail + block:
+                        fail(f'包含機密檔：{path}')
                     digest.update(block)
-                    block = stream.read(1 << 20)
+                    tail, block = block[-16:], stream.read(1 << 20)
             value = ('file', bool(mode & 0o100), digest.hexdigest())
         elif stat.S_ISDIR(mode):
             value = ('folder',)
@@ -162,6 +178,8 @@ def check_trash(paths, days):
     if not all(shutil.which(tool) for tool in ('trash-put', 'trash-restore')):
         fail('這台主機沒有可用的垃圾桶工具')
     trash = home_trash()
+    if not lasts(trash.resolve()):
+        fail(f'垃圾桶放在會被清掉的位置：{trash}')
     trash.parent.mkdir(parents=True, exist_ok=True)
     disk = os.stat(trash if trash.exists() else trash.parent).st_dev
     for path in paths:
@@ -194,8 +212,7 @@ def check_backup(paths, backups, secret):
     for path, backup in zip(paths, backups):
         if any(overlap(backup, other) for other in paths) or sum(overlap(backup, b) for b in backups) != 1:
             fail(f'備份和要刪除的資料放在一起：{backup}')
-        if (any(within(backup, Path(folder)) for folder in TEMPORARY) or '.cache' in backup.parts
-                or re.search(r'/\.?Trash(?:-\d+)?(?:/|$)', str(backup))):
+        if (not lasts(backup) or re.search(r'/\.?Trash(?:-\d+)?(?:/|$)', str(backup))):
             fail(f'備份放在會被清掉的位置：{backup}')
         originals = {(info.st_dev, info.st_ino) for _, info in entries(path)}
         if any((info.st_dev, info.st_ino) in originals for _, info in entries(backup)):
@@ -204,13 +221,13 @@ def check_backup(paths, backups, secret):
             fail(f'備份讀回後和原檔不同：{backup}')
 
 
-def earlier(decisions, paths):
+def earlier(decisions, paths, own=None):
     """A question about the same data that already reached the user, or a backup still promised."""
     from lat_ask import SETTLED, fields
     for record in decisions.glob('*.md'):
         text = record.read_text()
         data = fields(text)
-        if data.get('subject') != 'delete-user-data':
+        if data.get('subject') != 'delete-user-data' or record.stem == own:
             continue
         kept = [Path(p) for p in json.loads(data.get('restore-backups', '[]'))]
         if any(overlap(path, backup) for path in paths for backup in kept):
@@ -225,40 +242,43 @@ def earlier(decisions, paths):
             fail(f'{record.stem} 已經問過你同一批資料')
 
 
-def card_problem(card, confirm, paths, backups):
-    """Why the card asks for more than was declared, or None."""
-    from lat_ask import SINGLE, regions
+def card_problem(card, paths, backups, names):
+    """What the asker's own words name beyond the declaration, or None. A path has to stand alone:
+    only a declared one, or something that exists below it, is known."""
     text = unicodedata.normalize('NFKC', card)
     if found := BEYOND.search(text):
         return f'卡片寫到「{found[0]}」'
-    # Declared paths, and what is below them, are what the card may name.
-    rest = card
     home = str(Path.home())
     for path in sorted({*paths, *backups}, key=lambda p: -len(str(p))):
-        names = [str(path)] + ([f'{prefix}{str(path)[len(home):]}' for prefix in ('~', '$HOME', '${HOME}')]
-                               if within(path, Path(home)) else [])
-        for name in names:
-            rest = re.sub(re.escape(name) + r'(?![\w.~+@%-])(?:/[^\s`」）)，。、,;；]*)?',
-                          lambda found: found[0] if '..' in found[0].split('/') else ' ', rest)
-    if found := re.search(r'(?<![A-Za-z0-9_.:/])(?:~|\$HOME|\$\{HOME\})?/[^\s/`」）)，。、,;；][^\s`」）)，。、,;；]*', rest):
-        return f'卡片寫到沒有申報的路徑 {found[0]}'
-    selectable = unicodedata.normalize('NFKC', regions(card)[1])
-    starts = list(re.finditer(SINGLE, selectable, re.M))
-    for number, option in enumerate(starts):
-        end = starts[number + 1].start() if number + 1 < len(starts) else len(selectable)
-        if option[1] != confirm and DELETES.search(KEEPS.sub(' ', selectable[option.start():end])):
-            return f'選項 {option[1]} 也提到刪除，但沒有申報'
+        spelled = [str(path)] + ([prefix + str(path)[len(home):] for prefix in ('~', '$HOME', '${HOME}')]
+                                 if within(path, Path(home)) else [])
+
+        def known(found):
+            below = found[1].strip('/')
+            fine = '..' not in below.split('/') and os.path.lexists(path / below)
+            return ' ' if fine else found[0]
+        for name in spelled:
+            text = re.sub(r'(?<![\w/.~$@-])(?<![A-Za-z0-9_]:)' + re.escape(unicodedata.normalize('NFKC', name))
+                          + r'((?:/[\w.@+-]*[\w@+-])*/?)(?![\w/\\*?{\[$~@%+-]|\.\w)', known, text)
+    if found := (re.search(r'\S*(?:[/\\*{}\[\]$~]|\.\.)\S*', text)
+                 or re.search(r'\S*\?[\w.-]\S*', card)  # as typed: a full-width ？ ends a sentence
+                 or re.search(r'[A-Za-z][\w.-]+:[\w.~-]\S*', text, re.A)):
+        return f'卡片寫到沒有申報的位置 {found[0]}'
+    for found in re.findall(r'[\w-]+(?:\.[\w-]+)*\.[A-Za-z]\w*', text):
+        if found not in names:
+            return f'卡片寫到沒有申報的檔案 {found}'
+
+
+METHODS = {'trash': '從垃圾桶還原', 'backup': '從備份還原'}
 
 
 class Deletion:
-    """One declared deletion. `problem` says why the user decides; None lets the advisors vote."""
+    """One declared deletion. `problem` says why it may not go on; None lets it."""
 
-    def __init__(self, workspace, decisions, card, args, rules):
-        self.workspace, self.decisions = workspace, decisions
-        self.card, self.confirm, self.rules = card, args.confirm_option, rules
-        self.given, self.method = args.delete_path or [], args.restore
-        self.given_backups, self.days = args.backup or [], args.keep_days
-        self.paths, self.backups, self.before = [], [], None
+    def __init__(self, workspace, decisions, rules, paths, method, backups, days, own=None):
+        self.workspace, self.decisions, self.rules, self.own = workspace, decisions, rules, own
+        self.given, self.method, self.given_backups, self.days = paths or [], method, backups or [], days
+        self.paths, self.backups, self.names, self.state = [], [], [], None
         self.problem = self.reason(self.check)
 
     def reason(self, step):
@@ -270,14 +290,18 @@ class Deletion:
             return f'無法核對這次刪除（{type(error).__name__}）'
 
     def check(self):
+        if DELETE_RULE not in self.rules:
+            fail(f'全域 must_ask 沒有「{DELETE_RULE}」這一項')
         if kept := [rule for rule in self.rules if rule not in ('delete-user-data', DELETE_RULE)
-                    and re.search(r'刪|shred|delet', rule, re.I)]:
-            fail(f'全域 must_ask 仍寫著「{kept[0]}」')
-        if not self.given or self.method not in ('trash', 'backup'):
+                    and OTHER_RULE.search(rule)]:
+            fail(f'全域 must_ask 還寫著「{kept[0]}」')
+        if not self.given or self.method not in METHODS:
             fail('沒有申報要刪除的路徑和還原方法')
+        if len(self.given) > MAX_PATHS:
+            fail(f'一次申報超過 {MAX_PATHS} 個路徑')
         if self.days is None or self.days < MIN_DAYS:
             fail(f'保留期限不到 {MIN_DAYS} 天')
-        self.days_end()
+        self.until()
         if (self.method == 'backup') != bool(self.given_backups):
             fail('還原方法和備份位置對不起來')
         paths = [real(text, '要刪除的路徑') for text in self.given]
@@ -286,14 +310,14 @@ class Deletion:
         if any(overlap(a, b) for n, a in enumerate(paths) for b in paths[n + 1:]):
             fail('要刪除的路徑互相重疊')
         self.guard_places()
-        if problem := card_problem(self.card, self.confirm, paths, backups):
-            fail(problem)
-        earlier(self.decisions, paths)
+        earlier(self.decisions, paths, self.own)
         secret = host_guard()
         for path in paths:
             if part := next((part for part in path.parts if SECRET_NAME.search(part)), None):
                 fail(f'路徑像是機密資料：{part}')
-        self.before = self.state()
+        found = [signature(path) for path in (*paths, *backups)]
+        self.state = hashlib.sha256(json.dumps(found).encode('utf-8', 'surrogateescape')).hexdigest()
+        self.names = [entry[0] for tree in found[:len(paths)] for entry in tree]
         if self.method == 'trash':
             for path in paths:
                 contents(path, secret)
@@ -312,55 +336,193 @@ class Deletion:
                     or any(overlap(place.resolve(), path) for place in lat)):
                 fail(f'這個位置不能由參謀決定刪除：{path}')
 
-    def state(self):
-        return [signature(path) for path in (*self.paths, *self.backups)]
+    def read_card(self, card, options, confirm, keep):
+        """Two options only, the declared deletion and keeping the data, and no other target in the prose."""
+        if self.problem:
+            return
+        if set(options) != {confirm, keep} or confirm == keep:
+            self.problem = '卡片除了申報的刪除和保留資料，還有別的選項'
+            return
+        known = {part for name in (*self.names, *map(str, self.backups)) for part in Path(name).parts}
+        self.problem = self.reason(lambda: (found := card_problem(card, self.paths, self.backups, known)) and fail(found))
 
     def recheck(self):
         """The same check when the vote ends: the data, the backup and the records may have changed."""
-        before = self.before
+        before = self.state
 
         def again():
             self.check()
-            if self.before != before:
-                fail('投票期間資料或備份有變動')
+            if self.state != before:
+                fail('資料或備份有變動')
         self.problem = self.problem or self.reason(again)
         return self.problem
 
-    def days_end(self):
+    def until(self):
         try:
             end = datetime.now(timezone.utc) + timedelta(days=self.days)
             return end.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
         except OverflowError:
             fail('保留期限讀不懂')
 
+    def statement(self):
+        """The whole of what an approval covers."""
+        back = f"（{'、'.join(map(str, self.backups))}）" if self.backups else ''
+        return (f"只刪除 {'、'.join(map(str, self.paths))}；{METHODS[self.method]}{back}；"
+                f'刪除後至少保留 {self.days} 天（到 {self.until()}）')
+
+    def write_card(self, card, confirm, keep):
+        """The asker's card with the tool's statement and the tool's own words for both options."""
+        from lat_ask import MARK, SINGLE, assemble, regions
+        title, selectable, *rest = regions(card)
+        before = selectable[:re.search(SINGLE, selectable, re.M).start()].rstrip('\n')
+        labels = {confirm: '刪除上面列出的資料，之後可以還原', keep: '不刪除，資料全部保留'}
+        body = (f'{before}\n\n{MARK}核准範圍：{self.statement()}。其他文字提到的動作都不算核准。\n\n'
+                + '\n'.join(f'- {letter}. {labels[letter]}' for letter in sorted(labels)))
+        return assemble(title, body, *rest)
+
     def context(self):
         """What the advisors are told."""
-        return dict(option=self.confirm, paths=[str(p) for p in self.paths], restore=self.method,
-                    backups=[str(p) for p in self.backups], keep_days=self.days)
+        return dict(approval=self.statement(), files=self.names[:SHOWN_NAMES],
+                    files_not_shown=max(0, len(self.names) - SHOWN_NAMES))
 
-    def names(self):
+    def declared(self):
         """The record line that ties later questions to the same data."""
         shown = [str(p) for p in self.paths] or [os.path.normpath(p) for p in self.given if os.path.isabs(p)]
         return f'- delete-paths: {json.dumps(shown, ensure_ascii=False)}\n' if shown else ''
 
     def record(self):
         """The record lines of an approved deletion."""
-        return (f'- restore: {self.method}\n- keep-days: {self.days}\n- keep-until: {self.days_end()}\n'
+        return (f'- approves: {self.statement()}\n- restore: {self.method}\n- keep-days: {self.days}\n'
+                f'- keep-until: {self.until()}\n- delete-state: {self.state}\n'
                 + (f'- restore-backups: {json.dumps([str(p) for p in self.backups], ensure_ascii=False)}\n'
                    if self.backups else ''))
 
-    def next_step(self):
-        listed = shlex.join(map(str, self.paths))
-        if self.method == 'trash':
-            return (f'Delete only with: trash-put -- {listed}\nUndo with: trash-restore <path>. '
-                    f'Leave it in the trash until {self.days_end()}.')
-        return (f'Delete exactly: {listed}\nUndo by copying back from: {shlex.join(map(str, self.backups))}. '
-                f'Keep these copies until {self.days_end()}.')
+
+KEPT = '- approves: 不刪除任何資料\n'
+
+
+def noted(text, lines):
+    """The record with more header lines."""
+    head, mark, rest = text.partition('\n## ')
+    return head.rstrip('\n') + '\n' + lines + mark + rest
+
+
+def opened(paths):
+    """A file at or below `paths` that a program of this user holds open, or None."""
+    for link in Path('/proc').glob('[0-9]*/fd/*'):
+        try:
+            target = Path(os.readlink(link))
+        except OSError:
+            continue
+        if any(within(target, path) for path in paths):
+            return target
+
+
+def remove(paths, backups, key):
+    """Delete backed-up data. Everything is first moved aside, so what is compared is what goes; a
+    difference puts all of it back."""
+    aside = []
+    try:
+        for number, (path, backup) in enumerate(zip(paths, backups)):
+            inode = path.lstat().st_ino
+            folder = path.parent / f'.lat-delete-{key}-{number}'
+            folder.mkdir(mode=0o700)
+            aside.append((path, folder))
+            os.rename(path, folder / path.name)
+            if (folder / path.name).lstat().st_ino != inode or contents(folder / path.name) != contents(backup):
+                fail(f'資料在刪除前有變動：{path}')
+    except BaseException:
+        for path, folder in aside:
+            if os.path.lexists(folder / path.name) and not os.path.lexists(path):
+                os.rename(folder / path.name, path)
+            if not os.listdir(folder):
+                folder.rmdir()
+        raise
+    for _, folder in aside:
+        shutil.rmtree(folder)
+
+
+def trash(paths):
+    """Move the paths to the trash and see that these very files arrived."""
+    inodes = {path.lstat().st_ino: path for path in paths}
+    subprocess.run(['trash-put', '--', *map(str, paths)], check=True, capture_output=True, timeout=600)
+    with os.scandir(home_trash() / 'files') as found:
+        arrived = {entry.inode() for entry in found}
+    if missing := [str(path) for inode, path in inodes.items() if inode not in arrived]:
+        fail(f"進垃圾桶的不是核對過的檔案：{'、'.join(missing)}")
+
+
+def whereabouts(paths, key):
+    """Where each declared path is after a run that did not finish."""
+    lines = []
+    for number, path in enumerate(paths):
+        aside = path.parent / f'.lat-delete-{key}-{number}'
+        lines.append(f'{path}: ' + ('still there' if os.path.lexists(path) else
+                                    f'moved aside, maybe partly deleted: {aside}' if os.path.lexists(aside) else
+                                    'gone; bring it back as the record says'))
+    return '\n'.join(lines)
+
+
+def carry_out(args):
+    """Check the settlement and the data once more, then delete exactly the declared paths, once."""
+    from lat_ask import decision, fields, locked, owns, replace, session, shared, subjects
+    workspace, sid, _ = session(args)
+    path = decision(workspace, args.id)
+    if not path.exists():
+        raise ValueError(f'{args.id} is not a decision record')
+    # The lock keeps a reopening, an answer and a second run out until the outcome is written.
+    with locked(path):
+        text = path.read_text()
+        data = fields(text)
+        if not owns(sid, data):
+            raise ValueError(f'{args.id} is not a question of this session')
+        if data.get('status') != 'advisor-resolved' or not {'restore', 'delete-state', 'delete-paths'} <= set(data):
+            raise ValueError(f'{args.id} is no settled deletion. Nothing was deleted')
+        paths = [Path(p) for p in json.loads(data['delete-paths'])]
+        if 'deleted-at' in data:
+            raise ValueError(f"{args.id} was carried out at {data['deleted-at']}. Nothing more was deleted")
+        if 'delete-started' in data:
+            raise ValueError(f'An earlier run of {args.id} did not finish. Nothing more was deleted; see where the '
+                             f'data is, then ask again for what is left:\n{whereabouts(paths, args.id)}')
+        found = Deletion(workspace, shared(workspace) / 'decisions', subjects(), list(map(str, paths)), data['restore'],
+                         json.loads(data.get('restore-backups', '[]')), int(data['keep-days']), own=args.id)
+        problem = found.problem or (None if found.state == data['delete-state'] else '定案後資料或備份有變動')
+        if not problem and found.method == 'backup' and (busy := opened(paths)):
+            problem = f'還有程式開著這個檔案：{busy}'
+        if problem:
+            raise ValueError(f'Nothing was deleted: {problem}. Ask again with a new card')
+        text = noted(text, f'- delete-started: {datetime.now(timezone.utc).isoformat()}\n')
+        replace(path, text)
+        try:
+            trash(paths) if found.method == 'trash' else remove(paths, found.backups, args.id)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            state = whereabouts(paths, args.id)
+            replace(path, text.rstrip('\n') + f'\n\n## 刪除結果\n\n沒有完成：{error}\n{state}\n')
+            raise ValueError(f'The deletion did not finish: {error}\n{state}') from None
+        text = re.sub(r'(?m)^- keep-until: .*$', f'- keep-until: {found.until()}', text, count=1)
+        text = noted(text, f'- deleted-at: {datetime.now(timezone.utc).isoformat()}\n')
+        replace(path, text.rstrip('\n') + f"\n\n## 刪除結果\n\n已刪除：{'、'.join(map(str, paths))}\n")
+    print(f'Deleted what {args.id} approved. Keep it restorable until {found.until()}.')
+    print(f'Undo with: trash-restore {shlex.join(map(str, paths))}' if found.method == 'trash' else
+          f'Undo by copying back from: {shlex.join(map(str, found.backups))}')
+
+
+def command(key, client):
+    return shlex.join(['uv', 'run', '--no-project', 'python', str(Path(__file__).with_name('lat.py')),
+                       'delete', key, '--client', client])
+
+
+def register(subparsers):
+    parser = subparsers.add_parser('delete', help='Carry out one settled deletion: check it again, then delete exactly '
+                                   'the paths its record declares')
+    parser.add_argument('id', metavar='ID', help='decision record of the settlement')
+    parser.add_argument('--client', choices=('codex', 'claude', 'agy'), default='codex')
+    parser.set_defaults(func=carry_out)
 
 
 def describe(data):
     """How a settled deletion comes back and for how long, for the board; None for other records."""
-    method = {'trash': '從垃圾桶還原', 'backup': '從備份還原'}.get(data.get('restore'))
+    method = METHODS.get(data.get('restore'))
     if method and 'keep-days' in data:
         until = f"（到 {data['keep-until']}）" if 'keep-until' in data else ''
         return f"{method}，至少保留 {data['keep-days']} 天{until}"

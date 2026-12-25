@@ -76,17 +76,18 @@ An action question also shows the advisors every reply the user gave in the last
 
 ## Restorable deletions
 
-Two votes approve deleting user data only when the tool has verified how it comes back. Use `--category other --subject delete-user-data --confirm-option LETTER` (the option that deletes) with:
+Two votes approve deleting user data only when the tool has verified how it comes back. Use `--category other --subject delete-user-data` with a card of exactly two options:
 
+- `--confirm-option LETTER`, the option that deletes, and `--keep-option LETTER`, the one that keeps the data. The tool rewrites both and adds the statement of what is deleted, how it comes back and until when. The approval covers that statement only.
 - `--delete-path PATH`, once per file or folder: the full path, no links or patterns.
-- `--restore trash`, or `--restore backup` with one `--backup PATH` per `--delete-path` in the same order. A backup is a plain copy (`cp -a`) outside the deleted paths and temporary folders; archives and database dumps cannot be verified.
+- `--restore trash`, or `--restore backup` with one `--backup PATH` per `--delete-path` in the same order. A backup is a plain copy (`cp -a`) outside the deleted paths and temporary folders.
 - `--keep-days N`, at least 30.
 
-Before the vote and again after it the tool checks the paths, looks for secret files, moves a test file through the trash and back or reads the backup and compares it, and checks that the user's cron and systemd jobs do not empty the trash sooner. The user decides when any check fails or cannot run, when the card mentions shred, an unrecoverable step, a path not declared or a deletion in another option, when the same data was already put to the user, or when any advisor marks `irreversible-delete`, `undeclared-delete` or `secret-file`. Database rows and remote data have no path, so ask without these flags: the user decides.
+In the card's own text name only declared paths, each followed by a space or punctuation, and leave out markup and links. The user decides when any check fails or cannot run: another path, address, pattern, database, volume or remote store on the card, a secret file, an archive or a file too large to read inside the data, the same data already put to the user, or one advisor's mark of `irreversible-delete`, `undeclared-delete` or `secret-file`. Data without a path (database rows, remote data) is always the user's: ask without these flags.
 
-After the settlement, delete at once and only with the command or paths it prints. If anything changed since, ask again. Keep the trash entry or backup until the record's `keep-until`. When the user overrules it, restore the data first.
+After the settlement run the printed `L delete ID` and nothing else. It checks again, deletes exactly the declared paths once and records the outcome. When it refuses, nothing was deleted: ask again with a new card. After an interrupted run it says where each path is; bring the data back or ask again. Keep the trash entry or backup until the record's `keep-until`. When the user overrules a deletion, restore the data first.
 
-The global `advisor.must_ask` entry for deletion is `不能還原的刪除與機密檔的 shred`; any other entry about deletion keeps every deletion with the user.
+The vote opens only when the global `advisor.must_ask` has the exact entry `不能還原的刪除與機密檔的 shred` and no other entry about deleting data. Not checked: trash cleaning by scripts, systemd drop-ins or system cron, and a backup's owner, permissions and extended attributes.
 
 ## Answers and settlements
 

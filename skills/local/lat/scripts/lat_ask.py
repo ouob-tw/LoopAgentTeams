@@ -1251,7 +1251,7 @@ def cost_note(card, reason):
 def submit(args):
     from lat_ask_votes import OPEN, SETTLEABLE, consult
     import lat_spend
-    from lat_deletion import Deletion, describe
+    from lat_deletion import KEPT, Deletion, command, describe
     workspace, sid, number = session(args)
     if args.withdraw:
         data = withdraw(workspace, sid, args.withdraw, args.reason or '', args.source or '')
@@ -1292,9 +1292,10 @@ def submit(args):
     costs = option_costs(args.option_cost)
     if costs and subject != 'spend':
         raise ValueError('--option-cost goes with --subject spend')
-    declares = any(value is not None for value in (args.delete_path, args.restore, args.backup, args.keep_days))
+    declares = any(value is not None for value in (args.delete_path, args.restore, args.backup, args.keep_days,
+                                                     args.keep_option))
     if declares and (subject != 'delete-user-data' or args.category != 'other' or args.action):
-        raise ValueError('--delete-path, --restore, --backup and --keep-days go with --subject delete-user-data '
+        raise ValueError('--delete-path, --keep-option, --restore, --backup and --keep-days go with --subject delete-user-data '
                          '--category other, without --action')
     if args.row is not None and args.row < 1:
         raise ValueError('Supply a positive ledger row number')
@@ -1394,10 +1395,16 @@ def submit(args):
     evidence = raw + '\n' + supplied if args.as_requested else order
     over = (card_exceeds(card, costs) if costs else None) or (lat_spend.refusal(workspace, cost) if cost else None)
     declared = cost is not None and not over
-    deletion = Deletion(workspace, shared(workspace) / 'decisions', card, args, rules) if declares else None
+    deletion = Deletion(workspace, shared(workspace) / 'decisions', rules, args.delete_path, args.restore,
+                        args.backup, args.keep_days) if declares else None
+    if deletion:
+        deletion.read_card(card, options, args.confirm_option, args.keep_option)
     over = over or (deletion and deletion.problem)
     undoable = deletion is not None and not over
     routing = route(args, card, evidence, consensus, restricted, advisable, declared, undoable)
+    if undoable:  # From here on the card says what the tool checked, and its options only that.
+        card = deletion.write_card(card, args.confirm_option, args.keep_option)
+        options = parse(card)[2]
     if over or broken_settings():
         routing = 'must-ask-user'
     if args.replaces and routing == 'advisors':
@@ -1479,7 +1486,7 @@ def submit(args):
                       for letter, value in costs.items()}
             extra += f'- option-costs: {json.dumps(stated)}\n'
         if deletion:
-            extra += deletion.names()
+            extra += deletion.declared()
         booking, shown_cost, restore = None, cost, None
         if routing == 'advisors' and undoable and choice == args.confirm_option:
             over = deletion.recheck()  # The vote took a while.
@@ -1487,6 +1494,7 @@ def submit(args):
                 choice = 'human'
             else:
                 restore = deletion.record()
+        approves = restore or (KEPT if undoable and choice == args.keep_option else '')
         if routing == 'advisors' and declared and choice in options:
             # The winner is what is checked and booked, in one locked step: the vote took a while.
             shown_cost = costs[choice]
@@ -1518,7 +1526,7 @@ def submit(args):
                 history += '\n## 參謀意見\n\n' + ''.join(
                     f'- {who}，{model}：{reason}\n' for who, model, _, reason in opinions)
         if status != 'pending':
-            extra += f'- choice: {choice} {options.get(choice, "")}\n' + (restore or '')
+            extra += f'- choice: {choice} {options.get(choice, "")}\n' + approves
         else:
             if args.as_requested:
                 history += '\n## Request\n\n    ' + json.dumps(supplied, ensure_ascii=False) + '\n'
@@ -1557,7 +1565,7 @@ def submit(args):
         if args.action and choice == args.confirm_option:
             print('The advisors said yes; run: ' + approved(key))
         if restore:
-            print(deletion.next_step())
+            print('Carry it out with this command only; it checks again first: ' + command(key, args.client))
         if (status == 'advisor-resolved' and choice in options
                 and (category in ON_BEHALF or args.action or subject in (*OPEN, *SETTLEABLE) or declared or undoable)):
             try:
@@ -1602,6 +1610,7 @@ def register(subparsers):
                      'once per option: its new charge in US dollars, 0 for none, or unknown')
     ask.add_argument('--delete-path', action='append', metavar='PATH', help='With --subject delete-user-data, once '
                      'per file or folder the --confirm-option deletes: its full path')
+    ask.add_argument('--keep-option', metavar='LETTER', help='with --delete-path: the other option, which keeps the data')
     ask.add_argument('--restore', choices=('trash', 'backup'), help='with --delete-path: how it comes back')
     ask.add_argument('--backup', action='append', metavar='PATH', help='with --restore backup: a plain copy of each '
                      '--delete-path, in the same order')

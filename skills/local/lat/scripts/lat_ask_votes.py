@@ -246,13 +246,12 @@ def consult(context, options, unattended, rules, on_behalf=False, cost=None, by_
     if deletion:
         rules = [*(rule for rule in rules if rule != 'delete-user-data'), *DELETE_HELD]
         spending = ('Use spend for any cost or charge, ', spending[1])
-        money = (f'The controller declares this deletion: {json.dumps(deletion, ensure_ascii=False)}. The tool '
-                 'checked that the paths exist and hold no known secret file, and that the restore method works '
-                 'and is to be kept that many days, so you may approve it. Set must_ask to irreversible-delete if '
-                 'any option deletes something that cannot be restored that way or shreds it, to undeclared-delete '
-                 'if an option deletes anything other than those paths (database rows, remote or online data, '
-                 'other copies), and to secret-file if the data may hold passwords, keys or tokens. '
-                 'Vote "human" if spending is possible.\n')
+        money = ('`deletion` in the data is what the tool checked and all that an approval covers: these paths, this '
+                 'way back, this long. A separate command deletes exactly that. You may approve it. Set must_ask to '
+                 'irreversible-delete if the card speaks of a step that cannot be undone or skips the trash or the '
+                 'backup, to undeclared-delete if it speaks of deleting or resetting anything outside `approval`, and '
+                 'to secret-file if a name in `files` may hold passwords, keys, tokens or a login session. When the '
+                 'card is ambiguous on any of these, set the mark. Vote "human" if spending is possible.\n')
     refusals = ''
     if context.get('user_answers'):
         rules = [*rules, REFUSED]

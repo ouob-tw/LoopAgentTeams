@@ -2,10 +2,11 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
+import tarfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import test_ask  # also puts the skill's scripts on the path
@@ -42,6 +43,8 @@ class Deletions(unittest.TestCase):
                         patch.object(lat_deletion, 'TEMPORARY', (str(self.root / 'scratch'),))):
             changed.start()
             self.addCleanup(changed.stop)
+        self.settings([lat_deletion.DELETE_RULE])
+        lat_deletion.register(self.parser._subparsers._group_actions[0])
         self.data = self.root / 'work/exports'
         (self.data / 'sub').mkdir(parents=True)
         (self.data / 'one.csv').write_text('1,2\n')
@@ -50,6 +53,11 @@ class Deletions(unittest.TestCase):
         self.copy = self.root / 'copies/exports'
         shutil.copytree(self.data, self.copy, symlinks=True)
 
+    def settings(self, rules):
+        config = self.root / 'lat/preauth.toml'
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(f'[advisor]\nmust_ask = {json.dumps(rules, ensure_ascii=False)}\n')
+
     def script(self, name, text):
         (self.bin / name).write_text(text)
         (self.bin / name).chmod(0o755)
@@ -57,7 +65,7 @@ class Deletions(unittest.TestCase):
     def cron(self, line):
         self.script('crontab', f"#!/bin/sh\ncat <<'END'\n{line}\nEND\n")
 
-    def ask(self, *paths, restore='trash', days='30', backup=(), card=CARD, extra=()):
+    def ask(self, *paths, restore='trash', days='30', backup=(), card=CARD, extra=('--keep-option', 'B')):
         flags = [part for path in paths or [self.data] for part in ('--delete-path', str(path))]
         flags += [part for path in backup for part in ('--backup', str(path))]
         flags += ['--restore', restore] if restore else []
@@ -87,11 +95,13 @@ class Deletions(unittest.TestCase):
         calls = self.votes(codex='A', claude='A', agy='B')
         out = self.ask()
         self.assertIn('D1 advisor-resolved A\n', out)
-        self.assertIn(f'trash-put -- {self.data}\n', out)
+        self.assertRegex(out, r'lat\.py delete D1 --client codex\n')
         text = self.stored('D1')
+        self.assertIn(f'- approves: 只刪除 {self.data}；從垃圾桶還原；刪除後至少保留 30 天', text)
         self.assertRegex(text, r'- restore: trash\n- keep-days: 30\n- keep-until: 20\d\d-\d\d-\d\d\n')
         self.assertIn(json.dumps(str(self.data)), text)
-        self.assertIn(str(self.data), calls[0][1])
+        for told in (f'只刪除 {self.data}；', 'sub/two.csv', '其他文字提到的動作都不算核准', '- B. 不刪除，資料全部保留'):
+            self.assertIn(told, calls[0][1])
         self.assertIn('irreversible-delete', calls[0][1])
         self.assertNotIn('Use delete-user-data for', calls[0][1])
         archive = next((self.lat / 'questions').glob('*-archive.md')).read_text()
@@ -106,10 +116,9 @@ class Deletions(unittest.TestCase):
             (self.bin / Path(tool).name).unlink()
             (self.bin / Path(tool).name).symlink_to(tool)
         self.votes('A')
-        out = self.ask()
+        self.ask()
         before = self.tree(self.data)
-        command = out.split('Delete only with: ')[1].splitlines()[0]
-        subprocess.run(shlex.split(command), check=True, cwd=self.root)
+        self.assertIn(f'trash-restore {self.data}', self.cli('delete', 'D1'))
         self.assertFalse(self.data.exists())
         self.assertTrue((self.root / 'Trash/files/exports/one.csv').exists())
         subprocess.run(['trash-restore', str(self.data)], input='0\n', text=True, check=True, capture_output=True)
@@ -121,7 +130,8 @@ class Deletions(unittest.TestCase):
         self.assertIn('advisor-resolved A', self.ask(restore='backup', backup=[self.copy], days='45'))
         self.assertIn('- keep-days: 45\n', self.stored('D1'))
         before = self.tree(self.data)
-        shutil.rmtree(self.data)
+        self.cli('delete', 'D1')
+        self.assertEqual(list(self.data.parent.iterdir()), [])
         shutil.copytree(self.copy, self.data, symlinks=True)
         self.assertEqual(self.tree(self.data), before)
         # The promised copy is not the advisors' to delete.
@@ -129,6 +139,7 @@ class Deletions(unittest.TestCase):
 
     def test_a_missing_method_or_retention_goes_to_the_user(self):
         self.to_user('還原方法', restore=None)
+        self.to_user('別的選項', extra=())
         self.to_user('不到 30 天', days=None)
         self.to_user('不到 30 天', days='29')
         self.to_user('對不起來', restore='backup')
@@ -155,6 +166,8 @@ class Deletions(unittest.TestCase):
         unit.write_text('[Service]\nExecStart=trash-empty 7\n')
         self.to_user('定期清理')
         unit.unlink()
+        with patch.object(lat_deletion, 'TEMPORARY', (str(self.root / 'Trash'),)):
+            self.to_user('垃圾桶放在會被清掉')
         self.script('trash-restore', '#!/bin/sh\nexit 0\n')
         self.to_user('還原試做失敗')
         self.script('trash-put', '#!/bin/sh\nexit 1\n')
@@ -192,10 +205,19 @@ class Deletions(unittest.TestCase):
             self.to_user('機密', self.data)
             self.to_user('機密', path)
             shutil.rmtree(self.data / 'deep')
-        (self.data / 'notes.txt').write_text('-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\n')
+        with zipfile.ZipFile(self.data / 'a.bin', 'w') as archive:
+            archive.writestr('one.csv', 'x')
+        self.to_user('壓縮檔')
+        with tarfile.open(self.data / 'a.bin', 'w') as archive:
+            archive.add(self.data / 'one.csv')
+        self.to_user('壓縮檔')
+        (self.data / 'a.bin').unlink()
+        (self.data / 'notes.txt').write_text('x' * (2 << 20) + '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\n')
         self.to_user('機密檔')
         self.to_user('機密檔', restore='backup', backup=[self.copy])
         (self.data / 'notes.txt').unlink()
+        with patch.object(lat_deletion, 'MAX_BYTES', 3):
+            self.to_user('檔案太大')
         with patch.object(lat_deletion, '__file__', str(self.root / 'a/b/c.py')):
             self.to_user('機密檔名單')
 
@@ -212,29 +234,66 @@ class Deletions(unittest.TestCase):
         os.mkfifo(self.data / 'pipe')
         self.to_user('不是一般檔案')
 
-    def test_a_card_that_says_more_than_was_declared_goes_to_the_user(self):
-        for text in ('用 shred 處理。', '之後無法還原。', '刪完清空垃圾桶。', '也 DROP TABLE orders。', '資料會永久消失。',
-                     '一起刪 /srv/other/data。', '一起刪 ~/photos。', f'也刪 {self.data}-old。', f'也刪 {self.data}/../x。'):
+    def test_a_card_that_names_more_than_was_declared_goes_to_the_user(self):
+        d = self.data
+        for text in ('用 shred 處理。', '之後無法還原。', '也 DROP TABLE orders。', '資料會永久消失。',
+                     '執行 docker compose down -v', '也刪資料庫 orders 資料表的舊資料', '也移除 Docker 的 pgdata volume',
+                     '也刪掉雲端硬碟上的同一批', 'lab:/srv/data', 'lab:data', '也刪:/srv/other', '也刪：/srv/other', 's3://bucket/old',
+                     'file:///srv/x', '../other', 'work/other', f'{d}*', f'{d}{{,-old}}', f'{d}/sub與/srv/other/data',
+                     f'{d}-old', f'{d}的備份', f'{d}/../x', f'{d}/sub/none', f'lab:{d}', '~/photos', '$DATA', 'old?.csv',
+                     'three.csv 也刪', '一起刪 orders.db'):
             with self.subTest(text=text):
                 self.to_user('卡片寫到', card=CARD.replace('已經沒有程式在用。', text))
-        self.to_user('選項 B 也提到刪除', card=CARD.replace('先不刪', '連原始檔一起刪'))
-        self.to_user('選項 B 也提到刪除', card=CARD + '\n  原始檔直接清掉。')
         self.votes('A')
-        named = CARD.replace('已經沒有程式在用。', f'位置：{self.data}/sub 和 ~/work/exports。')
+        named = CARD.replace('已經沒有程式在用。', f'位置：{d}/sub，和 ~/work/exports。連 one.csv 也不用了。')
         self.assertIn('advisor-resolved', self.ask(card=named))
+
+    def test_only_the_declared_deletion_or_keeping_the_data_can_be_settled(self):
+        """Prose the tool cannot judge: only its own two options are on the card, and one mark sends it to the user."""
+        for text in ('砍掉整個資料夾，不留備份', '直接砍掉', '覆蓋掉', '重置資料庫', '格式化磁碟', '把原始檔殺掉',
+                     '不進垃圾桶直接處理掉', '先不刪備份，資料庫重置', 'drop orders', 'overwrite the originals',
+                     'reset the database', 'prune everything'):
+            with self.subTest(option=text):
+                self.to_user('別的選項', card=CARD.replace('先不刪', text), extra=())
+                self.to_user('別的選項', card=f'{CARD}\n- C. {text}')
+                calls = self.votes('B')
+                out = self.ask(card=CARD.replace('先不刪', text))
+                self.assertFalse(any(text in prompt for _, prompt in calls))
+                if calls:
+                    self.assertIn('advisor-resolved B', out)
+                    self.assertIn('- approves: 不刪除任何資料\n', self.stored('D1'))
+                    with self.assertRaisesRegex(ValueError, 'Nothing was deleted'):
+                        self.cli('delete', 'D1')
+                (self.decisions / 'D1.md').unlink()
+        for text in ('不留備份，刪完拿不回來', '刪了就沒了', '不進垃圾桶，直接刪', '清空回收桶'):
+            with self.subTest(text=text):
+                card = CARD.replace('已經沒有程式在用。', text)
+                calls = self.votes('A', agy=[dict(vote='A', reason='x', must_ask='irreversible-delete')])
+                self.assertIn('DECIDE:', self.ask(card=card))
+                self.assertIn('card is ambiguous on any of these, set the mark', calls[0][1])
+                (self.decisions / 'D1.md').unlink()
+                self.votes('A')
+                self.ask(card=card)
+                approves = next(x for x in self.stored('D1').splitlines() if x.startswith('- approves: '))
+                self.assertNotIn(text, approves)
+                (self.decisions / 'D1.md').unlink()
 
     def test_spending_on_the_card_still_goes_to_the_user(self):
         calls = self.votes('A')
         self.assertIn('DECIDE:', self.ask(card=CARD.replace('已經沒有程式在用。', '需要加購空間。')))
         self.assertEqual(calls, [])
 
-    def test_the_users_own_rule_about_deletion_keeps_every_deletion(self):
-        config = self.root / 'lat/preauth.toml'
-        config.parent.mkdir(exist_ok=True)
-        config.write_text('[advisor]\nmust_ask = ["刪除使用者資料"]\n')
-        self.to_user('must_ask 仍寫著')
-        config.write_text(f'[advisor]\nmust_ask = ["{lat_deletion.DELETE_RULE}"]\n')
-        self.votes('A', agy=[dict(vote='A', reason='x', must_ask=lat_deletion.DELETE_RULE)])
+    def test_only_the_exact_rule_opens_the_vote(self):
+        opened = lat_deletion.DELETE_RULE
+        for rules in ([], ['刪除使用者資料'], [opened + '。'], *([opened, other] for other in (
+                '刪除使用者資料', '移除使用者資料', '清除資料', '抹除使用者資料', 'remove user data', 'Wipe anything'))):
+            with self.subTest(rules=rules):
+                self.settings(rules)
+                self.to_user('must_ask')
+        (self.root / 'lat/preauth.toml').unlink()
+        self.to_user('must_ask')
+        self.settings([opened, '新訂閱、升級方案、綁定付款方式'])
+        self.votes('A', agy=[dict(vote='A', reason='x', must_ask=opened)])
         self.assertIn('DECIDE:', self.ask())
         (self.decisions / 'D1.md').unlink()
         self.votes('A')
@@ -252,7 +311,7 @@ class Deletions(unittest.TestCase):
         self.votes('B')
         out = self.ask()
         self.assertIn('advisor-resolved B', out)
-        self.assertNotIn('trash-put', out)
+        self.assertNotIn('lat.py delete', out)
         self.assertNotIn('\n- restore: ', self.stored('D1'))
 
     def test_data_that_changes_during_the_vote_goes_to_the_user(self):
@@ -267,7 +326,7 @@ class Deletions(unittest.TestCase):
 
         with slow(lambda: (self.data / 'new.csv').write_text('x')):
             self.assertIn('DECIDE:', self.ask())
-        self.assertIn('投票期間', self.stored('D1'))
+        self.assertIn('有變動', self.stored('D1'))
         (self.decisions / 'D1.md').unlink()
         (self.data / 'new.csv').unlink()
         with slow(lambda: (self.copy / 'one.csv').unlink()):
@@ -306,6 +365,121 @@ class Deletions(unittest.TestCase):
         calls = self.votes('A')
         self.assertIn('DECIDE:', self.ask())
         self.assertEqual(calls, [])
+
+    def settle(self, method='trash'):
+        self.votes('A')
+        self.assertIn('advisor-resolved A', self.ask(restore=method, backup=[self.copy] if method == 'backup' else []))
+
+    def refused(self, reason):
+        """The command deletes nothing: the work folder, the backup and the record are as before."""
+        def state():
+            return [lat_deletion.signature(self.root / part) for part in ('work', 'copies')], self.stored('D1')
+
+        before = state()
+        with self.assertRaisesRegex(ValueError, reason):
+            self.cli('delete', 'D1')
+        self.assertEqual(state(), before)
+
+    def test_the_command_refuses_whatever_changed_after_the_settlement(self):
+        def swapped_for(make):
+            def change():
+                self.data.rename(self.root / 'work/moved')
+                make()
+            return change
+
+        def linked_parent():
+            (self.root / 'work').rename(self.root / 'real')
+            (self.root / 'work').symlink_to(self.root / 'real')
+
+        cases = dict(
+            changed=lambda: (self.data / 'one.csv').write_text('9,9\n'),
+            added=lambda: (self.data / 'new.csv').write_text('x'),
+            gone=lambda: self.data.rename(self.root / 'work/moved'),
+            link=swapped_for(lambda: self.data.symlink_to(self.root / 'work/moved')),
+            copy=swapped_for(lambda: shutil.copytree(self.root / 'work/moved', self.data, symlinks=True)),
+            parent=linked_parent,
+            inner=lambda: ((self.data / 'sub/two.csv').unlink(), (self.data / 'sub/two.csv').symlink_to('/etc/hostname')),
+            backup=lambda: (self.copy / 'one.csv').write_text('9,9\n'),
+            settings=lambda: self.settings(['刪除使用者資料']))
+        for method in ('trash', 'backup'):
+            for name, change in cases.items():
+                if (method, name) == ('trash', 'backup'):
+                    continue
+                with self.subTest(method=method, name=name):
+                    self.settle(method)
+                    change()
+                    self.refused('Nothing was deleted')
+                (self.decisions / 'D1.md').unlink()
+                self.settings([lat_deletion.DELETE_RULE])
+                if (self.root / 'work').is_symlink():
+                    (self.root / 'work').unlink()
+                for part in ('work', 'copies', 'real'):
+                    shutil.rmtree(self.root / part, ignore_errors=True)
+                (self.data / 'sub').mkdir(parents=True)
+                (self.data / 'one.csv').write_text('1,2\n')
+                (self.data / 'sub/two.csv').write_text('3,4\n')
+                shutil.copytree(self.data, self.copy)
+
+    def test_a_deletion_runs_once_and_only_while_it_is_settled(self):
+        self.settle()
+        self.cli('delete', 'D1')
+        self.assertFalse(self.data.exists())
+        self.assertRegex(self.stored('D1'), r'- deleted-at: 20')
+        self.data.mkdir()  # new data at the same place
+        self.refused('was carried out')
+        (self.decisions / 'D1.md').unlink()
+        self.settle()
+        self.cli('ask', '--reopen', 'D1')
+        self.refused('no settled deletion')
+
+    def test_a_file_a_program_holds_open_is_not_deleted_from_a_backup(self):
+        self.settle('backup')
+        with (self.data / 'one.csv').open():
+            self.refused('還有程式開著')
+        self.cli('delete', 'D1')
+
+    def test_a_swap_during_the_run_puts_everything_back(self):
+        self.settle('backup')
+        rename = os.rename
+
+        def swap(source, target):
+            if Path(source) == self.data:
+                rename(self.data, self.root / 'work/moved')
+                self.data.symlink_to(self.root / 'copies')
+            rename(source, target)
+
+        with patch('os.rename', side_effect=swap), self.assertRaisesRegex(ValueError, 'did not finish'):
+            self.cli('delete', 'D1')
+        self.assertTrue(self.data.is_symlink())
+        self.assertEqual(sorted(p.name for p in self.data.parent.iterdir()), ['exports', 'moved'])
+        self.assertTrue((self.root / 'work/moved/one.csv').exists() and (self.copy / 'one.csv').exists())
+        self.assertIn('沒有完成', self.stored('D1'))
+        self.refused('did not finish')
+
+    def test_an_interrupted_run_deletes_nothing_more(self):
+        class Killed(BaseException):
+            pass
+
+        self.settle('backup')
+        with patch('shutil.rmtree', side_effect=Killed), self.assertRaises(Killed):
+            self.cli('delete', 'D1')
+        aside = self.root / 'work/.lat-delete-D1-0'
+        self.assertTrue((aside / 'exports/one.csv').exists())
+        self.refused(f'moved aside, maybe partly deleted: {aside}')
+        (self.decisions / 'D1.md').unlink()
+        (aside / 'exports').rename(self.data)
+        aside.rmdir()
+        self.settle()
+        with patch('lat_deletion.trash', side_effect=Killed), self.assertRaises(Killed):
+            self.cli('delete', 'D1')
+        self.refused('still there')
+
+    def test_a_trash_that_took_something_else_is_reported(self):
+        self.settle()
+        self.script('trash-put', PUT.replace('mv "$f"', 'case $f in */exports) mv "$f" "$f.x"; mkdir "$f";; esac; mv "$f"'))
+        with self.assertRaisesRegex(ValueError, '不是核對過的檔案'):
+            self.cli('delete', 'D1')
+        self.assertNotIn('- deleted-at: ', self.stored('D1'))
 
 
 if __name__ == '__main__':
