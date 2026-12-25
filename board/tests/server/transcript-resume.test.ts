@@ -138,6 +138,7 @@ test('an already-open conversation replaces rewound history within five seconds,
 	const nested = join(newFolder, `rollout-2026-10-15T11-00-00-${sessionId}_01a13a75-0000-7000-8000-00000000c0de.jsonl`);
 	segment(original, ['retained user', 'retained reply', ...Array.from({ length: 58 }, (_, i) => `withdrawn ${i}`)]);
 	const config = loadConfig({
+		LAT_BOARD_STATE_DIR: join(dir, 'state'),
 		LAT_BOARD_HELPER_COMMAND: JSON.stringify([
 			'env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python',
 			resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')

@@ -267,9 +267,14 @@ const MIN_FALLBACK_MS = 5_000;
 /** Allowed for reading the report files and pushing the snapshot once the helper has answered. */
 export const READ_SLACK_MS = 1_000;
 
+declare global {
+	/** Under `bun test`, the home the default state folders are in (`tests/state-home.ts`). */
+	var latBoardTestHome: string | undefined;
+}
+
 function stateHome(env: Env): string {
 	const value = env.XDG_STATE_HOME;
-	return value && isAbsolute(value) ? value : join(homedir(), '.local/state');
+	return value && isAbsolute(value) ? value : join(globalThis.latBoardTestHome ?? homedir(), '.local/state');
 }
 
 function configHome(env: Env): string {

@@ -178,6 +178,7 @@ describe('pages sharing a follower, from the source', () => {
 		writeFileSync(join(dir, 'helper.json'), '{}');
 		const config = loadConfig({
 			HOME: join(dir, 'home'),
+			LAT_BOARD_STATE_DIR: join(dir, 'state'),
 			LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), dir])
 		});
 		board = { config } as Board;
