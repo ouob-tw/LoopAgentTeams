@@ -21,11 +21,14 @@ CARD = '## 要刪掉舊的匯出檔嗎？\n已經沒有程式在用。\n\n- A. �
 # Stand-ins that move files the way trash-cli does, for hosts without it.
 PUT = '''#!/bin/sh
 [ "$1" = -- ] && shift
-mkdir -p "$XDG_DATA_HOME/Trash/files" "$XDG_DATA_HOME/Trash/info"
-for f; do n=$(basename "$f"); mv "$f" "$XDG_DATA_HOME/Trash/files/$n"; echo "$f" > "$XDG_DATA_HOME/Trash/info/$n"; done
+T="$XDG_DATA_HOME/Trash"; mkdir -p "$T/files" "$T/info"
+for f; do
+  n=$(basename "$f"); while [ -e "$T/info/$n.trashinfo" ]; do n="${n}_1"; done
+  printf '[Trash Info]\\nPath=%s\\n' "$f" > "$T/info/$n.trashinfo"; mv "$f" "$T/files/$n"
+done
 '''
 RESTORE = '''#!/bin/sh
-n=$(basename "$1"); mv "$XDG_DATA_HOME/Trash/files/$n" "$1" && rm "$XDG_DATA_HOME/Trash/info/$n"
+n=$(basename "$1"); mv "$XDG_DATA_HOME/Trash/files/$n" "$1" && rm "$XDG_DATA_HOME/Trash/info/$n.trashinfo"
 '''
 
 
@@ -468,9 +471,9 @@ class Deletions(unittest.TestCase):
         self.settle('backup')
         with patch('shutil.rmtree', side_effect=Killed), self.assertRaises(Killed):
             self.cli('delete', 'D1')
-        aside = self.root / 'work/.lat-delete-D1-0'
+        aside = self.root / 'work/.lat-delete-D1'
         self.assertTrue((aside / 'exports/one.csv').exists())
-        self.refused(f'moved aside, maybe partly deleted: {aside}')
+        self.refused(f'moved aside, maybe partly deleted: {aside}/exports')
         (self.decisions / 'D1.md').unlink()
         (aside / 'exports').rename(self.data)
         aside.rmdir()
@@ -479,35 +482,78 @@ class Deletions(unittest.TestCase):
             self.cli('delete', 'D1')
         self.refused('something is at the path')
 
-    def test_the_printed_undo_brings_every_path_back(self):
-        paths = [self.data / 'one.csv', self.data / 'sub', self.root / "work/it's old"]
-        paths[2].write_text('5,6\n')
-        copies = [self.copy / 'one.csv', self.copy / 'sub', self.root / 'copies/old']
-        shutil.copy2(paths[2], copies[2])
+    def real_trash(self):
         if all(REAL_TRASH):
             for tool in REAL_TRASH:
                 (self.bin / Path(tool).name).unlink()
                 (self.bin / Path(tool).name).symlink_to(tool)
-            # An older entry of the same path is in the trash already.
-            old = paths[0].read_text()
-            paths[0].write_text('older')
-            subprocess.run(['trash-put', '--', str(paths[0])], check=True)
-            paths[0].write_text(old)
-        before = self.tree(self.root / 'work')
-        for method, backup in (('trash', []), ('backup', copies)):
+
+    def undo_lines(self, *paths, **options):
+        self.votes('A')
+        self.ask(*paths, **options)
+        lines = self.cli('delete', 'D1').split('Undo, one line per path:\n')[1].splitlines()
+        self.assertEqual(len(lines), len(paths))
+        self.assertFalse(any(os.path.lexists(path) for path in paths))
+        for line in lines:
+            self.assertIn(f'    {line}\n', self.stored('D1'))
+        (self.decisions / 'D1.md').unlink()
+        return lines
+
+    def test_the_printed_undo_brings_every_path_back(self):
+        self.real_trash()
+        work, copies = self.root / 'work', self.root / 'copies'
+        for name, text in (("it's old", '5,6'), ('a', 'linked'), ('c', 'third'), ('x/same', 'x'), ('y/same', 'y'), ('é %41', 'odd')):
+            (work / name).parent.mkdir(exist_ok=True)
+            (work / name).write_text(text)
+        (work / 'b').hardlink_to(work / 'a')
+        names = ['exports/one.csv', 'exports/sub', "it's old", 'a', 'b', 'c', 'x/same', 'y/same', 'é %41']
+        # An older entry of the same path is in the trash already.
+        old = (self.data / 'one.csv').read_text()
+        (self.data / 'one.csv').write_text('older')
+        subprocess.check_call(['trash-put', '--', str(self.data / 'one.csv')])
+        (self.data / 'one.csv').write_text(old)
+        shutil.rmtree(copies)
+        shutil.copytree(work, copies, symlinks=True)
+        before = self.tree(work)
+        for order in (names, names[::-1]):
+            for method in ('trash', 'backup'):
+                with self.subTest(method=method, first=order[0]):
+                    lines = self.undo_lines(*(work / name for name in order), restore=method,
+                                            backup=[copies / name for name in order] if method == 'backup' else [])
+                    for line in lines:
+                        subprocess.check_call(line, shell=True)
+                    self.assertEqual(self.tree(work), before)
+                    # Only the older entry is left in the trash.
+                    self.assertEqual([len(list((self.root / 'Trash' / part).iterdir())) for part in ('files', 'info')], [1, 1])
+
+    def test_an_undo_leaves_what_is_there_and_restores_the_rest(self):
+        self.real_trash()
+        work = self.root / 'work'
+        for method in ('trash', 'backup'):
             with self.subTest(method=method):
-                self.votes('A')
-                self.ask(*paths, restore=method, backup=backup)
-                line = self.cli('delete', 'D1').split('Undo with: ')[1].strip()
-                self.assertFalse(any(path.exists() for path in paths))
-                self.assertIn(line, self.stored('D1'))
-                subprocess.check_call(line, shell=True)
-                self.assertEqual(self.tree(self.root / 'work'), before)
-                (self.decisions / 'D1.md').unlink()
+                paths = [work / f'{method}-{name}' for name in ('back', 'link', 'free')]
+                for path in paths:
+                    path.write_text(path.name)
+                    shutil.copy2(path, self.root / 'copies' / path.name)
+                lines = self.undo_lines(*paths, restore=method, backup=[self.root / 'copies' / p.name for p in paths]
+                                        if method == 'backup' else [])
+                paths[0].write_text('new')
+                paths[1].symlink_to('nowhere')
+                self.assertNotEqual(subprocess.call('\n'.join(lines[:2]), shell=True, stderr=subprocess.DEVNULL), 0)
+                subprocess.check_call('\n'.join(lines), shell=True, stderr=subprocess.DEVNULL)
+                self.assertEqual((paths[0].read_text(), os.readlink(paths[1]), paths[2].read_text()),
+                                 ('new', 'nowhere', paths[2].name))
+
+    def test_a_path_without_a_single_trash_entry_gets_no_undo_line(self):
+        self.script('trash-put', PUT.replace('Path=%s', 'Path=%s.other'))
+        other = self.root / 'work/other'
+        other.write_text('x')
+        for line in self.undo_lines(self.data, other):
+            self.assertRegex(line, '^# No single trash entry for ')
 
     def test_a_write_while_the_moved_data_is_compared_puts_it_back(self):
         self.settle('backup')
-        real, aside = lat_deletion.contents, self.root / 'work/.lat-delete-D1-0/exports'
+        real, aside = lat_deletion.contents, self.root / 'work/.lat-delete-D1/exports'
 
         def late(root, *args):
             found = real(root, *args)
@@ -517,9 +563,24 @@ class Deletions(unittest.TestCase):
             return found
 
         with patch('lat_deletion.contents', side_effect=late), self.assertRaisesRegex(
-                ValueError, f'moved aside, maybe partly deleted: {aside.parent}; what is at the path now is something else'):
+                ValueError, f'moved aside, maybe partly deleted: {aside}; what is at the path now is something else'):
             self.cli('delete', 'D1')
         self.assertEqual((aside / 'one.csv').read_text(), 'late row\n')
+
+    def test_a_deletion_that_was_put_back_says_the_data_is_still_there(self):
+        self.settle('backup')
+        real, moved = lat_deletion.contents, self.root / 'work/.lat-delete-D1/exports'
+
+        def late(root, *args):
+            found = real(root, *args)
+            if root == moved:
+                (moved / 'late.csv').write_text('late row')
+            return found
+
+        with patch('lat_deletion.contents', side_effect=late), self.assertRaisesRegex(
+                ValueError, f'{self.data}: still there, not deleted'):
+            self.cli('delete', 'D1')
+        self.assertTrue((self.data / 'late.csv').exists())
 
     def test_a_program_working_in_the_folder_stops_a_backup_deletion(self):
         self.settle('backup')

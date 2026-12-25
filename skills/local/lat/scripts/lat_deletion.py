@@ -16,6 +16,7 @@ import stat
 import subprocess
 import tempfile
 import unicodedata
+from urllib.parse import unquote_to_bytes
 from zoneinfo import ZoneInfo
 
 import lat_preauth as preauth
@@ -206,10 +207,12 @@ def check_trash(paths, days):
 
 
 def check_backup(paths, backups, secret):
-    """Each backup is a plain copy elsewhere that lasts, read back and equal to its original."""
+    """Each backup is a plain copy elsewhere that lasts, read back and equal to its original.
+    Returns {path: its backup}, the only pairing used from here on."""
     if len(backups) != len(paths):
         fail('每個要刪除的路徑都要有一份對應的備份')
-    for path, backup in zip(paths, backups):
+    pairs = dict(zip(paths, backups, strict=True))
+    for path, backup in pairs.items():
         if any(overlap(backup, other) for other in paths) or sum(overlap(backup, b) for b in backups) != 1:
             fail(f'備份和要刪除的資料放在一起：{backup}')
         if (not lasts(backup) or re.search(r'/\.?Trash(?:-\d+)?(?:/|$)', str(backup))):
@@ -219,6 +222,7 @@ def check_backup(paths, backups, secret):
             fail(f'備份和原檔是同一個檔案：{backup}')
         if contents(path, secret) != contents(backup):
             fail(f'備份讀回後和原檔不同：{backup}')
+    return pairs
 
 
 def earlier(decisions, paths, own=None):
@@ -290,7 +294,7 @@ class Deletion:
     def __init__(self, workspace, decisions, rules, paths, method, backups, days, own=None):
         self.workspace, self.decisions, self.rules, self.own = workspace, decisions, rules, own
         self.given, self.method, self.given_backups, self.days = paths or [], method, backups or [], days
-        self.paths, self.backups, self.names, self.state = [], [], [], None
+        self.paths, self.backups, self.names, self.pairs, self.state = [], [], [], {}, None
         self.problem = self.reason(self.check)
 
     def reason(self, step):
@@ -327,15 +331,15 @@ class Deletion:
         for path in paths:
             if part := next((part for part in path.parts if SECRET_NAME.search(part)), None):
                 fail(f'路徑像是機密資料：{part}')
-        found = [signature(path) for path in (*paths, *backups)]
+        found = {str(path): signature(path) for path in (*paths, *backups)}
         self.state = hashlib.sha256(json.dumps(found).encode('utf-8', 'surrogateescape')).hexdigest()
-        self.names = [entry[0] for tree in found[:len(paths)] for entry in tree]
+        self.names = [entry[0] for path in paths for entry in found[str(path)]]
         if self.method == 'trash':
             for path in paths:
                 contents(path, secret)
             check_trash(paths, self.days)
         else:
-            check_backup(paths, backups, secret)
+            self.pairs = check_backup(paths, backups, secret)
 
     def guard_places(self):
         """Never a system folder, the home or project folder, LAT's own records or the trash."""
@@ -431,62 +435,100 @@ def opened(paths):
             return target
 
 
-def remove(paths, backups, key):
-    """Delete backed-up data. Everything is first moved aside, so what is compared is what goes; a
-    difference, also one made while comparing, puts all of it back."""
-    aside, compared = [], []
+def aside(path, key):
+    """Where a path waits while it is compared: under its own name, in one folder beside it."""
+    return path.parent / f'.lat-delete-{key}' / path.name
+
+
+def remove(pairs, key):
+    """Delete the paths of {path: backup}. Everything is first moved aside, so what is compared is what
+    goes; a difference, also one made while comparing, puts all of it back."""
+    folders, before = [], {}
     try:
-        for number, (path, backup) in enumerate(zip(paths, backups)):
-            inode = path.lstat().st_ino
-            folder = path.parent / f'.lat-delete-{key}-{number}'
+        for folder in {aside(path, key).parent for path in pairs}:
             folder.mkdir(mode=0o700)
-            aside.append((path, folder))
-            os.rename(path, folder / path.name)
-            moved = folder / path.name
-            compared.append((path, moved, signature(moved)))
+            folders.append(folder)
+        for path, backup in pairs.items():
+            inode, moved = path.lstat().st_ino, aside(path, key)
+            os.rename(path, moved)
+            before[path] = signature(moved)
             if moved.lstat().st_ino != inode or contents(moved) != contents(backup):
                 fail(f'資料在刪除前有變動：{path}')
-        for path, moved, before in compared:
-            if signature(moved) != before or opened([moved]):
+        for path, state in before.items():
+            if signature(aside(path, key)) != state or opened([aside(path, key)]):
                 fail(f'資料在刪除前有變動：{path}')
     except BaseException:
-        for path, folder in aside:
-            if os.path.lexists(folder / path.name) and not os.path.lexists(path):
-                os.rename(folder / path.name, path)
+        for path in pairs:
+            if aside(path, key).parent in folders and os.path.lexists(aside(path, key)) and not os.path.lexists(path):
+                os.rename(aside(path, key), path)
+        for folder in folders:
             if not os.listdir(folder):
                 folder.rmdir()
         raise
-    for _, folder in aside:
+    for folder in folders:
         shutil.rmtree(folder)
 
 
 def trash(paths):
-    """Move the paths to the trash and see that these very files arrived; where each one is now."""
-    inodes = {path.lstat().st_ino: path for path in paths}
+    """Move the paths to the trash and see that these very files arrived. Returns {path: its entry}, or None
+    for a path without exactly one: hard links share an inode, so the entry's own original path counts too."""
+    inodes = {path: path.lstat().st_ino for path in paths}
     subprocess.run(['trash-put', '--', *map(str, paths)], check=True, capture_output=True, timeout=600)
+    arrived = {}
     with os.scandir(home_trash() / 'files') as found:
-        arrived = {entry.inode(): Path(entry.path) for entry in found}
-    if missing := [str(path) for inode, path in inodes.items() if inode not in arrived]:
+        for entry in found:
+            if entry.inode() in inodes.values():
+                arrived.setdefault(entry.inode(), []).append(Path(entry.path))
+    if missing := [str(path) for path, inode in inodes.items() if inode not in arrived]:
         fail(f"進垃圾桶的不是核對過的檔案：{'、'.join(missing)}")
-    return [arrived[inode] for inode in inodes]
+
+    def original(entry):
+        try:
+            info = info_of(entry).read_bytes()
+        except OSError:
+            return None
+        line = re.search(rb'(?m)^Path=(.*)$', info)
+        return line and Path(os.fsdecode(unquote_to_bytes(line[1])))
+    places = {}
+    for path, inode in inodes.items():
+        own = [entry for entry in arrived[inode] if original(entry) == path]
+        places[path] = own[0] if len(own) == 1 else None
+    return places
 
 
-def undo(paths, places, tool):
-    """One shell line that brings every path back and overwrites nothing. It names the exact trash entry:
-    trash-restore takes one path, asks, and also lists older entries of the same path."""
-    return ' && '.join(f'test ! -e {shlex.quote(str(path))} && {tool} -- {shlex.join([str(place), str(path)])}'
-                       for path, place in zip(paths, places))
+def info_of(entry):
+    return entry.parent.parent / 'info' / f'{entry.name}.trashinfo'
 
 
-def whereabouts(paths, key):
-    """Where each declared path is after a run that did not finish."""
+def undo(places, trashed):
+    """One shell line per path of {path: its trash entry or its backup}. Each stands alone,
+    overwrites nothing, not even a dangling link, and names the exact place: trash-restore asks, and also
+    lists older entries of the path."""
     lines = []
-    for number, path in enumerate(paths):
-        aside = path.parent / f'.lat-delete-{key}-{number}'
+    for path, place in places.items():
+        to = shlex.quote(str(path))
+        if not place:
+            lines.append(f'# No single trash entry for {to}: find it with trash-restore {to}')
+            continue
+        source = shlex.quote(str(place))
+        bring = f'mv -- {source} {to} && rm -- {shlex.quote(str(info_of(place)))}' if trashed else f'cp -a -- {source} {to}'
+        lines.append(f'if [ -e {to} ] || [ -L {to} ]; then echo not restored, something is there: {to} >&2; false; '
+                     f'else {bring}; fi')
+    return '\n'.join(lines)
+
+
+def whereabouts(paths, key, inodes=None):
+    """Where each declared path is after a run that did not finish. `inodes`: what the paths were, known
+    only in that run; a later one cannot tell the data from something new in its place."""
+    lines = []
+    for path in paths:
         there = os.path.lexists(path)
-        lines.append(f'{path}: ' + (f'moved aside, maybe partly deleted: {aside}'
+        if there and inodes and path.lstat().st_ino == inodes[path]:
+            lines.append(f'{path}: still there, not deleted')
+            continue
+        lines.append(f'{path}: ' + (f'moved aside, maybe partly deleted: {aside(path, key)}'
                                     + ('; what is at the path now is something else' if there else '')
-                                    if os.path.lexists(aside) else
+                                    if os.path.lexists(aside(path, key)) else
                                     'something is at the path; the trash or backup may hold the approved data' if there
                                     else 'gone; bring it back as the record says'))
     return '\n'.join(lines)
@@ -520,23 +562,25 @@ def carry_out(args):
             problem = f'還有程式開著這個檔案：{busy}'
         if problem:
             raise ValueError(f'Nothing was deleted: {problem}. Ask again with a new card')
+        inodes = {p: p.lstat().st_ino for p in paths}
         text = noted(text, f'- delete-started: {datetime.now(timezone.utc).isoformat()}\n')
         replace(path, text)
         try:
             if found.method == 'trash':
-                back = undo(paths, trash(paths), 'mv')
+                back = undo(trash(paths), True)
             else:
-                remove(paths, found.backups, args.id)
-                back = undo(paths, found.backups, 'cp -a')
+                remove(found.pairs, args.id)
+                back = undo(found.pairs, False)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            state = whereabouts(paths, args.id)
+            state = whereabouts(paths, args.id, inodes)
             replace(path, text.rstrip('\n') + f'\n\n## 刪除結果\n\n沒有完成：{error}\n{state}\n')
             raise ValueError(f'The deletion did not finish: {error}\n{state}') from None
+        indented = '\n'.join('    ' + line for line in back.splitlines())
         text = re.sub(r'(?m)^- keep-until: .*$', f'- keep-until: {found.until()}', text, count=1)
         text = noted(text, f'- deleted-at: {datetime.now(timezone.utc).isoformat()}\n')
-        replace(path, text.rstrip('\n') + f"\n\n## 刪除結果\n\n已刪除：{'、'.join(map(str, paths))}\n還原指令：{back}\n")
+        replace(path, text.rstrip('\n') + f"\n\n## 刪除結果\n\n已刪除：{'、'.join(map(str, paths))}\n還原指令，每個路徑一行：\n\n{indented}\n")
     print(f'Deleted what {args.id} approved. Keep it restorable until {found.until()}.')
-    print(f'Undo with: {back}')
+    print(f'Undo, one line per path:\n{back}')
 
 
 def command(key, client):
