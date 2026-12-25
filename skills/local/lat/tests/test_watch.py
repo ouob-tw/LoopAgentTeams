@@ -92,6 +92,8 @@ class Watch(unittest.TestCase):
                 self.term['input_text'] = 'draft'
                 return subprocess.CompletedProcess(args, 0, out)
             out = json.dumps(self.term)
+        elif args == ['git', '-C', str(self.root), 'rev-parse', '--show-toplevel']:
+            return subprocess.CompletedProcess(args, 128, '', 'not a git repository')
         else:
             if args[:3] == ['hcom', 'term', 'inject']:
                 self.assertIn(args[3], names)
@@ -679,6 +681,33 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(60), [])
         self.assertTrue(any(a[2] == 'owner' and 'expired' in a[3] for a in self.tick(1800)))
 
+    def test_stop_agrees_with_watcher_when_work_runs_past_deadline_or_has_replied(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.cli('session', 'duty', '--workspace', self.root, '--text', '測試', '--expected', '已完成')
+        self.tick()
+        self.declare('wait', '--for', 'worker', '--minutes', '1')
+        self.agents[1]['status'] = 'active'
+        self.events = [dict(id=4, data=dict(session='worker-id'))]
+        self.assertEqual(self.tick(60), [])
+
+        def stop(message, **fields):
+            payload = dict(hook_event_name='Stop', session_id='sid', last_assistant_message=message, **fields)
+            with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))):
+                return self.cli('session', 'hook', '--client', 'codex')
+
+        for fields in ({}, {'stop_hook_active': True}):
+            self.assertEqual(stop('NO REPLY: 等待實作者', **fields), '')
+            self.assertIn('An active wait', stop('DONE: 已完成', **fields))
+        self.cli('ledger', 'cancel', '1', '--reason', '已完成本次驗證')
+        self.msg(5, 'tag-worker', 'inform')
+        self.agents[1]['status'] = 'listening'
+        for fields in ({}, {'stop_hook_active': True}):
+            self.assertEqual(stop('DONE: 已完成', **fields), '')
+        self.assertEqual(self.mine()[0]['target'], 'tag-worker')
+        self.tick(1)
+        self.assertEqual(self.mine(), [])
+
     def test_missing_worker_notifies_after_two_cycles_and_recovers(self):
         self.worker('--agent', 'tag-worker')
         worker = self.agents.pop()
@@ -1046,6 +1075,13 @@ class Watch(unittest.TestCase):
 
     def test_controller_with_an_open_question_waits_for_the_user_without_a_declared_wait(self):
         decision = self.asks()
+        decision.write_text(decision.read_text() + '- version: r1\n')
+        self.cli('session', 'duty', '--client', 'codex', '--workspace', self.root,
+                 '--text', '測試', '--expected', '測試通過')
+        for message in ('DECIDE: D1 r1', 'NO REPLY: 等待 D1'):
+            stop = json.dumps(dict(hook_event_name='Stop', session_id='sid', last_assistant_message=message))
+            with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(stop.encode()))):
+                self.assertEqual(self.cli('session', 'hook', '--client', 'codex'), '')
         for _ in range(3):
             self.assertEqual(self.tick(600), [])
         decision.write_text('- status: answered\n- session: sid\n')

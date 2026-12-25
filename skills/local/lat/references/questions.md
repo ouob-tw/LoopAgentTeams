@@ -4,7 +4,9 @@ Before asking, check the facts and existing authority yourself. For help questio
 
 ## Writing a card
 
-Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. When the tool returns a pending question, end your reply with its ID and revision, for example `DECIDE: D1 r1`.
+Pipe the card to `L ask --category CATEGORY --subject SUBJECT` on stdin. End the reply that asks the user with the new IDs and revisions, for example `DECIDE: D1 r1`. A new revision, `L ask --reopen`, and a handover to a new controller each allow a fresh announcement. A Spec confirmation includes its `共識 vN` line before the ending. If pending Specs need different consensus versions, announce one question per reply as prompted.
+
+On later turns, `NO REPLY: 等待 D1` names a previously announced question without another wait registration. During voting or after the user submits an answer you still need to record, use `NO REPLY:` with the question ID and its current status. Use `DONE:` once the work is complete and the questions and waits have cleared.
 
 ```markdown
 ## 正式版要怎麼併入？

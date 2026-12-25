@@ -1,5 +1,5 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import datetime, timezone
 import fcntl
 import http.client
@@ -772,20 +772,44 @@ def hook(client):
     payload = json.loads(sys.stdin.buffer.read())
     if payload.get('hook_event_name') != 'Stop':
         return route(client, payload)
-    import lat_links
+    from lat_ask import locked
     path = session_path(client, payload.get('session_id'))
     marker = path.parents[1] / 'links' / path.name
+    if active_workspace(path) is None:
+        return stop_hook(client, payload, path, marker)
+    with locked(marker):
+        return stop_hook(client, payload, path, marker)
+
+
+def read_stop_state(path, *, empty=None):
     try:
-        with marker.open(encoding='utf-8') as pending:
-            fcntl.flock(pending, fcntl.LOCK_EX)
-            if lat_links.added(marker, payload):
-                if saved := pending.read():
-                    record_stop_report(path, json.loads(saved))
-                return  # The original reply already passed the other Stop checks.
-    except FileNotFoundError:
-        pass
+        saved = path.read_text(encoding='utf-8')
+        return json.loads(saved) if saved else empty
+    except (OSError, ValueError):
+        return None
+
+
+def discard_stop_state(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def stop_hook(client, payload, path, marker):
+    import lat_links
+    deferred = read_stop_state(marker, empty='')
+    if isinstance(deferred, str):  # Older installations saved only the reply text.
+        deferred = {'message': deferred}
+    if not isinstance(deferred, dict) or not isinstance(deferred.get('message'), str):
+        discard_stop_state(marker)
+    elif lat_links.added(marker, payload, deferred.get('link')):
+        record_stop_report(path, deferred)
+        return  # The original reply already passed the other Stop checks.
+    stop = {'message': payload.get('last_assistant_message'), 'turn_id': payload.get('turn_id')}
     with redirect_stdout(io.StringIO()) as answer:
-        code = route(client, payload)
+        code = route(client, payload, stop)
     output = answer.getvalue()
     report = not output or json.loads(output).get('decision') != 'block'
     defer_report = False
@@ -795,41 +819,81 @@ def hook(client):
                                     controller=active_workspace(path) is not None)
             output = lat_links.merge(output, needed, marker) if needed else output
             defer_report = bool(needed)
+            if needed:
+                stop['link'] = needed
         except Exception as error:  # noqa: BLE001 - a broken link check never holds the reply
             print(f'LAT ticket link check skipped: {error}', file=sys.stderr)
-    if report:
-        record_stop_report(path, payload.get('last_assistant_message'), marker if defer_report else None)
+    if report and not stop.get('already_reported'):
+        record_stop_report(path, stop, marker if defer_report else None)
     print(output, end='')
     return code
 
 
-def record_stop_report(path, message, pending=None):
+def record_stop_report(path, stop, pending=None):
     try:
         record = json.loads(path.read_text())
         if record.get('status') == 'active':
             if pending is not None:
-                write(pending, message)
+                write(pending, stop)
             else:
-                append_report(record, message)
+                append_report(record, stop)
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         print(f'LAT report warning: {error}', file=sys.stderr)
 
 
-def append_report(record, message):
-    """Append a passing Stop hook reply in the format consumed by the board inbox."""
-    if not isinstance(message, str):
-        return
-    lines = [line for line in message.splitlines() if line.strip()]
-    match = re.fullmatch(r'(DONE|DECIDE|NO REPLY):[ \t]*(.*)', lines[-1]) if lines else None
-    if not match:
-        return
+def report_path(sid):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     directory = Path(os.environ.get('LAT_REPORTS_DIR') or state / 'lat/reports')
     if not directory.is_absolute():
         raise ValueError('LAT_REPORTS_DIR must be absolute')
-    path = directory / f'{record["session_id"]}.jsonl'
+    return directory / f'{sid}.jsonl'
+
+
+def announcement_archive(record):
+    session = session_path(record['client'], record['session_id'])
+    return session.parents[1] / 'announcements' / session.name
+
+
+def archived_announcements(record):
+    try:
+        saved = json.loads(announcement_archive(record).read_text())
+    except (OSError, ValueError):
+        saved = {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def report_history(record):
+    """Announcements and the last reply come from the same durable record."""
+    announced = dict(record.get('announced', {})) | archived_announcements(record)
+    last = {}
+    try:
+        with report_path(record['session_id']).open(encoding='utf-8') as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                last = row
+                if isinstance(last.get('announcements'), dict):
+                    announced.update(last['announcements'])
+    except FileNotFoundError:
+        pass
+    return announced, last
+
+
+def append_report(record, stop):
+    """Publish the report and any new announcement in a single append."""
+    message = stop['message']
+    lines = message.rstrip().splitlines() if isinstance(message, str) else []
+    match = re.fullmatch(r'(DONE|DECIDE|NO REPLY):[ \t]*(.*)', lines[-1]) if lines else None
+    if not match:
+        return
+    path = report_path(record['session_id'])
+    directory = path.parent
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (directory / f'{record["session_id"]}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -841,10 +905,16 @@ def append_report(record, message):
                       session_id=record['session_id'], hcom_name=record.get('agent', record['session_id']),
                       client=record['client'], workspace=record['workspace'], round=round_number,
                       tag=match[1], summary=match[2], message=message, final=False)
+        if stop.get('announcements'):
+            report['announcements'] = stop['announcements']
+            report['turn_id'] = stop.get('turn_id')
         with path.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(report, ensure_ascii=False) + '\n')
             stream.flush()
             os.fsync(stream.fileno())
+        if stop.get('announcements'):
+            # Keep only the stamps when the board discards the report text under its retention policy.
+            write(announcement_archive(record), archived_announcements(record) | stop['announcements'])
 
 
 def active_workspace(path):
@@ -861,7 +931,7 @@ def stop_workspace(client, payload, path):
     return active_workspace(path) or root(client == 'claude' and os.environ.get('CLAUDE_PROJECT_DIR') or payload.get('cwd'))
 
 
-def route(client, payload):
+def route(client, payload, stop=None):
     sid = payload.get('session_id')
     path = session_path(client, sid)
     try:
@@ -887,6 +957,9 @@ def route(client, payload):
                    same_launch=payload.get('source') == 'compact')
         return recover(record, prompt_reminder(record, payload))
     if payload.get('hook_event_name') == 'UserPromptSubmit':
+        if not (payload.get('prompt') or '').startswith(WORK_RETRY_HINT):
+            discard_stop_state(work_retry_path(path))
+            mark_prompt(path)
         if text := prompt_reminder(record, payload):
             print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='UserPromptSubmit', additionalContext=text)),
                              ensure_ascii=False))
@@ -904,14 +977,20 @@ def route(client, payload):
             refused = 0
         return refused or close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
+        repeat = payload.get('stop_hook_active')
         try:
-            reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
-        except (OSError, ValueError) as error:
-            reason = str(error)
-        # Only on the first Stop of a turn end, joined with the other checks: it never adds a second block.
-        if not payload.get('stop_hook_active'):
-            reason = '\n\n'.join(filter(None, [reason, stale_questions(record, payload.get('last_assistant_message'))]))
-        try:
+            record['announced'], last = report_history(record)
+            if repeat and not stop['turn_id'] and last.get('time'):
+                prompt = read_stop_state(prompt_path(path))
+                with suppress(TypeError, ValueError):
+                    if datetime.fromisoformat(prompt) >= datetime.fromisoformat(last['time']):
+                        last = {}
+            elif not repeat and not stop['turn_id'] and last.get('announcements'):
+                mark_prompt(path)
+            reason = stop_reason(stop, record, repeat, last, work_retry_path(path))
+            # A stale-question warning can only add to the first Stop block.
+            if not repeat:
+                reason = '\n\n'.join(filter(None, [reason, stale_questions(record, payload.get('last_assistant_message'))]))
             if not reason:
                 from lat_stop_card import recover_cards
                 recover_cards(Path(record['workspace']), sid)
@@ -955,6 +1034,28 @@ DECISION_QUESTION = {
         ),
     },
 }
+WORK_QUESTION = {
+    'type': 'noul',
+    'instructions': (
+        'This is a Traditional Chinese or English status report from an AI agent. '
+        'Does the report say work in the agent’s current assignment is still unfinished right now?'
+    ),
+    'criteria': {
+        'true': (
+            'At least one part of the current assignment is still running, awaiting a result, '
+            'or still needs to be done. Include delegated workers, reviews, tests, builds and '
+            'background jobs still running, even if another part is complete or the final line says DONE.'
+        ),
+        'false': (
+            'The current assignment is complete, there is nothing pending, or running work is only '
+            'mentioned as completed history. A separately scheduled future batch, optional follow-up, '
+            'or unrelated activity does not count. Judge what the report explicitly says, without '
+            'assuming unfinished work from a ticket number or a possible next step.'
+        ),
+    },
+}
+# Measured against actual DONE reports in #1090.
+WORK_THRESHOLD = 0.6
 DECISION_PASSWORD_FIELD = r'(?:password|passwd|pwd|密碼|口令|驗證碼|PIN)'
 DECISION_TOKEN_FIELD = r'(?:secret|token|api[_ -]?key|金鑰)'
 DECISION_FIELD_SEPARATOR = r'["`\']?[ \t]*(?:[:=：＝]|是|為)\s*'
@@ -1197,13 +1298,13 @@ def stale_questions(record, message):
                 'the user still has to answer it.')
 
 
-def current_questions(record):
-    from lat_ask import fields, open_questions, records
+def pending_questions(record):
+    from lat_ask import fields, open_questions
     workspace = Path(record['workspace'])
-    current = {**open_questions(workspace, record['session_id']), **dict(records(workspace, record['session_id']))}
+    current = open_questions(workspace, record['session_id'])
     for path in (workspace / '.lat/v2/decisions').glob('*.md'):
         data = fields(path.read_text())
-        if data.get('session') == record['session_id']:
+        if data.get('status') == 'pending' and data.get('session') == record['session_id']:
             current.setdefault(path.stem, data)
     return current
 
@@ -1212,39 +1313,122 @@ HELP_ASK_HINT = ('Publish a question with L ask (--category help --tried TEXT wi
                  '--action-only for a plain action, or --free-text for a typed value)')
 
 
-def unannounced(summary, record, message):
-    announced = record.get('announced', {})
-    named = set(re.findall(r'(?<![\w.-])(D[0-9]+)(?![\w-])', summary, re.ASCII))
-    current = current_questions(record)
-    for key in current:
-        if re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', summary, re.ASCII):
-            named.add(key)
-    for key in named:
-        matches = re.findall(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)(?:[ \t]+(r\d+))?', summary, re.ASCII)
-        data = current.get(key, {})
-        if (not announced.get(key)
-                or any((rev or data.get('version')) != announced[key] for rev in matches)
-                or data.get('version') != announced[key]):
-            return f'Announce the pending question first with DECIDE: {key} r<N>.'
-    if any(current[key].get('status') == 'pending' for key in named):
+def announcement(data):
+    return {'version': data.get('version'), 'reopened_at': data.get('reopened-at')}
+
+
+def was_announced(record, key, data):
+    saved = record.get('announced', {}).get(key)
+    return bool(saved) and (saved == announcement(data)
+                            or 'reopened-at' not in data and saved == data.get('version'))
+
+
+def consensus_version(data):
+    from lat_consensus import is_spec
+    receipt = re.fullmatch(r'(v[1-9][0-9]*) [0-9a-f]{64}', data.get('consensus', ''))
+    return receipt[1] if is_spec(data) and receipt else None
+
+
+def decide_hint(questions):
+    from lat_consensus import is_spec
+    versions = {key: consensus_version(data) for key, data in questions.items()}
+    if missing := next((key for key, data in questions.items() if is_spec(data) and not versions[key]), None):
+        return f'Run consensus --spec FILE --decisions DIR --decision-id {missing} before announcing it.'
+    version = next((version for version in versions.values() if version), None)
+    if len(set(versions.values()) - {None}) > 1:
+        first = next(key for key, value in versions.items() if value == version)
+        questions = {first: questions[first]}
+    ending = 'DECIDE: ' + ', '.join(f"{key} {data['version']}" for key, data in questions.items()
+                                  if versions[key] in (None, version))
+    if version:
+        return ('Use the lines below to announce the questions, then announce any remaining questions '
+                f'in a later reply. Keep only the consensus version shown here.\n共識 {version}\n{ending}')
+    return f'Use the following last line to announce the questions waiting for the user.\n{ending}'
+
+
+def waiting_hint(questions):
+    return 'NO REPLY: 等待 ' + '、'.join(questions)
+
+
+def question_blocks(record, waiting, internal):
+    if fresh := {key: data for key, data in waiting.items() if not was_announced(record, key, data)}:
+        return decide_hint(fresh)
+    if waiting:
+        return f'Use {waiting_hint(waiting)} while the user still has to answer.'
+    if internal:
+        return f'Use {waiting_hint(internal)} while advisor votes or submitted answers are still being processed.'
+
+
+def named_revisions(summary, key):
+    return re.findall(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)(?:[ \t]+(r\d+))?', summary, re.ASCII)
+
+
+def internal_question(data):
+    from lat_ask import voting
+    return voting(data) or 'submitted' in data
+
+
+def unannounced(summary, record, message, waiting, internal):
+    named = []
+    for key, data in waiting.items():
+        matches = named_revisions(summary, key)
+        if not matches:
+            continue
+        if not was_announced(record, key, data):
+            return question_blocks(record, waiting, {})
+        if any(rev and rev != data.get('version') for rev in matches):
+            return f'Use the current question ID in {waiting_hint([key])}.'
+        named.append(key)
+    if named:
+        return None
+    if not USER_REQUEST.search(summary) and any(named_revisions(summary, key) for key in internal):
         return None
     probability = decision_probability(message)
     asks_user = USER_REQUEST.search(summary) if probability is None else probability >= 0.5
     if asks_user:
+        if announced := [key for key, data in waiting.items() if was_announced(record, key, data)]:
+            return f'Name the pending question ID on the last line. Use {waiting_hint(announced)}.'
+        if waiting:
+            return question_blocks(record, waiting, {})
         return (f'{HELP_ASK_HINT}, then use '
-                'DECIDE: <ID> r<N>, or name the previously announced pending question.')
+                'DECIDE: <ID> r<N>.')
 
 
-def done_decision_check(record, message):
-    """Why a DONE Stop should be held for an unannounced user action, or None."""
-    if any(data.get('status') == 'pending'
-           and re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', message, re.ASCII)
-           for key, data in current_questions(record).items()):
+WORK_RETRY_HINT = ('If work remains, register a wait or alarm and end with NO REPLY: <status>. '
+                   'If all work is finished, send DONE: <result> again.')
+
+
+def work_retry_path(path):
+    return path.parents[1] / 'work-retries' / path.name
+
+
+def prompt_path(path):
+    return path.parents[1] / 'stop-boundaries' / path.name
+
+
+def mark_prompt(path):
+    with suppress(OSError):
+        write(prompt_path(path), datetime.now(timezone.utc).isoformat())
+
+
+def done_decision_check(message, repeat, turn_id, retry_path):
+    previous = read_stop_state(retry_path)
+    if discard_stop_state(retry_path) and previous == {'turn_id': turn_id}:
         return None
-    probability = decision_probability(message)
-    if probability is None or probability < 0.7:
-        return None
-    return f'{HELP_ASK_HINT} and end this turn with DECIDE: <ID> r<N>.'
+
+    def state(masked):
+        return masked(message.strip())[-4000:]
+
+    jobs = [(WORK_QUESTION, state, {'check': 'unfinished-work'})]
+    if not repeat:
+        jobs.append((DECISION_QUESTION, state, {}))
+    work, *user = decision_probabilities(jobs)
+    if user and user[0] is not None and user[0] >= 0.7:
+        return f'{HELP_ASK_HINT} and end this turn with DECIDE: <ID> r<N>.'
+    if work is not None and work >= WORK_THRESHOLD:
+        with suppress(OSError):
+            write(retry_path, {'turn_id': turn_id})
+            return WORK_RETRY_HINT
 
 
 # The user reads every controller reply, whoever triggered the turn (retro #111: English narration in
@@ -1265,22 +1449,36 @@ def english_reply(message):
                 'triggered the turn. Keep code, paths, IDs and the label word (DONE, DECIDE, NO REPLY) as they are.')
 
 
-def stop_reason(message, record, repeat):
+def stop_reason(stop, record, repeat, last, retry_path):
+    message = stop['message']
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
+    if tag != 'DONE':
+        discard_stop_state(retry_path)
     if not separator or tag not in ('DONE', 'DECIDE', 'NO REPLY'):
         return 'End the last nonblank line with a labeled report (DONE:, DECIDE: <ID> r<N>, or NO REPLY:).'
     state = Path(record['workspace']) / '.lat/v2'
     if tag == 'DECIDE':
-        reason = check_questions(state, record, summary, repeat, message)
-    elif tag == 'NO REPLY':
-        reason = check_wait(state, record) or unannounced(summary, record, message)
+        reason = check_questions(state, record, summary, repeat, message, stop, last)
     else:
-        with delivery(record) as reason:
-            if reason:
+        pending = pending_questions(record)
+        internal = {key: data for key, data in pending.items() if internal_question(data)}
+        waiting = {key: data for key, data in pending.items() if key not in internal}
+        active = active_wait(state, record, pending)
+        if tag == 'NO REPLY':
+            if not (active or internal or any(was_announced(record, key, data) for key, data in waiting.items())):
+                return (question_blocks(record, waiting, internal)
+                        or 'Declare an active agent or decision wait or a future alarm before NO REPLY:.')
+            reason = unannounced(summary, record, message, waiting, internal)
+        else:
+            if reason := question_blocks(record, waiting, internal):
                 return reason
-        if not repeat:
-            reason = done_decision_check(record, message)
+            if active:
+                return 'An active wait is registered. End with NO REPLY: <status>.'
+            with delivery(record) as reason:
+                if reason:
+                    return reason
+            reason = done_decision_check(message, repeat, stop['turn_id'], retry_path)
     if reason:
         return reason
     if tag in ('DECIDE', 'DONE') and not repeat:
@@ -1290,20 +1488,19 @@ def stop_reason(message, record, repeat):
                     f"--workspace {shlex.quote(record['workspace'])} --text TEXT --expected RESULT")
     if not repeat and (reason := english_reply(message)):
         return reason
-    if tag == 'DECIDE':
-        write(session_path(record['client'], record['session_id']), record)
 
 
-def check_questions(state, record, summary, repeat, message):
+def check_questions(state, record, summary, repeat, message, stop, last):
     from lat_ask import fields, owns
     from lat_consensus import is_spec
-    announced = record.setdefault('announced', {})
     sid, workspace = record['session_id'], Path(record['workspace'])
-    seen = set(record.get('sent', []))
+    seen = set(record.get('sent', [])) | record.get('announced', {}).keys()
+    candidates, duplicates, internal = {}, {}, {}
+    open_cards = pending_questions(record)
     for item in re.split(r'[,，、]', summary):
         pair = re.fullmatch(r'([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)', item.strip())
         if not pair:
-            return ('Publish a question with L ask, then list every pending ID with its revision, '
+            return ('Publish a question with L ask, then list only the newly asked IDs with their revisions, '
                     'e.g. DECIDE: D1 r1, D2 r2.')
         identifier, revision = pair.groups()
         ask = sys.modules.get('lat_ask')
@@ -1317,15 +1514,30 @@ def check_questions(state, record, summary, repeat, message):
         data = fields(header)
         if data.get('status') != 'pending' or data.get('version') != revision or not owns(sid, data):
             return f'Check {identifier} {revision} against this session’s pending records in {path.parent}.'
+        if internal_question(open_cards.get(identifier, {}) | data):
+            internal[identifier] = data
+        elif was_announced(record, identifier, data):
+            duplicates[identifier] = data
+        else:
+            candidates[identifier] = (data, path, header)
+    if duplicates or internal:
+        if candidates:
+            return decide_hint({key: data for key, (data, _, _) in candidates.items()})
+        if (repeat and not internal and duplicates and stop['turn_id'] == last.get('turn_id')
+                and last.get('announcements') == {key: announcement(data) for key, data in duplicates.items()}):
+            stop['already_reported'] = True
+            return None
+        return question_blocks(record, duplicates, internal)
+    for identifier, (data, path, header) in candidates.items():
         if data.get('kind') == 'help' and not data.get('tried', '').strip():
             return f'Add - tried: <steps and result> to {identifier} before asking for help.'
         if is_spec(data):
             receipts = re.findall(r'^- consensus:.*$', header, re.M | re.I)
-            receipt = len(receipts) == 1 and re.fullmatch(r'- consensus: (v[1-9][0-9]*) [0-9a-f]{64}', receipts[0])
-            if not receipt:
+            version = consensus_version(data)
+            if len(receipts) != 1 or not version:
                 return f'Run consensus --spec FILE --decisions {path.parent} --decision-id {identifier}.'
-            if set(re.findall(r'共識 (v[1-9][0-9]*)(?![0-9A-Za-z_])', message)) != {receipt[1]}:
-                return f'Include only 共識 {receipt[1]} in the message for {identifier}.'
+            if set(re.findall(r'共識 (v[1-9][0-9]*)(?![0-9A-Za-z_])', message)) != {version}:
+                return decide_hint({key: value for key, (value, _, _) in candidates.items()})
         if preauth := sys.modules.get('lat_preauth'):
             sent = identifier in seen or bool(ask and ask.sent(workspace, sid, identifier))
             block, warning = preauth.recheck(path, workspace, sid, sent)
@@ -1335,24 +1547,54 @@ def check_questions(state, record, summary, repeat, message):
                 print(block, file=sys.stderr)
             if warning:
                 print(warning, file=sys.stderr)
-        seen.add(identifier)
-        announced[identifier] = revision
-    record['sent'] = sorted(seen)
+    stop['announcements'] = {key: announcement(data) for key, (data, _, _) in candidates.items()}
 
 
-def check_wait(state, record):
+def active_wait(state, record, questions):
     path = state / 'watch/waits' / f"{record['client']}-{record['session_id']}.json"
     try:
         wait = json.loads(path.read_text())
     except (FileNotFoundError, ValueError):
         wait = None
-    if isinstance(wait, dict) and wait.get('active') is True:
-        kind, due = wait.get('kind'), wait.get('due_at')
-        if kind == 'alarm' and isinstance(due, (int, float)) and due > time.time():
-            return
-        if kind in ('agent', 'decision') and isinstance(wait.get('target'), str) and wait['target'].strip():
-            return
-    return 'Declare an active agent or decision wait or a future alarm before NO REPLY:.'
+    if (not isinstance(wait, dict) or wait.get('active') is not True
+            or wait.get('ledger', record['ledger']) != record['ledger']):
+        return False
+    now = time.time()
+    if wait.get('kind') == 'alarm':
+        from lat_watch import process_start
+        due = wait.get('due_at')
+        return (isinstance(due, (int, float)) and due > now
+                and not (wait.get('file') and Path(wait['file']).exists())
+                and not ('pid' in wait and (wait.get('start') is None or process_start(wait['pid']) != wait['start'])))
+    from lat_watch import bind_owner, decisions, extend_wait, release, roster
+    root = state / 'watch'
+    owner = record['agent']
+    if 'cursor' in wait and any(entry.get('kind') == 'agent' for entry in wait.get('targets', [])):
+        try:
+            agents = roster(timeout=1)
+            bind_owner(agents, record)
+            if owner in agents and release(wait, agents, owner, root, now, timeout=1):
+                return False
+        except (OSError, ValueError) as error:
+            print(f'LAT wait status refresh skipped: {error}', file=sys.stderr)
+        if now >= wait.get('deadline', float('inf')) and not extend_wait(root, owner, wait, now):
+            return False
+    for entry in wait.get('targets') or [wait]:
+        kind, target = entry.get('kind'), entry.get('target')
+        if not isinstance(target, str) or not target.strip():
+            continue
+        if kind == 'agent':
+            deadline = wait.get('deadline') if target == wait.get('target') else None
+            if (not isinstance(deadline, (int, float)) or now < deadline
+                    or extend_wait(root, owner, wait, now)):
+                return True
+        if kind == 'decision':
+            data = questions.get(target)
+            if data is None:
+                data = decisions(root).get(target, {})
+            if data.get('status') == 'pending' and 'submitted' not in data:
+                return True
+    return False
 
 
 def lat_handler(handler):

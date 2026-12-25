@@ -707,6 +707,7 @@ def reopen(workspace, sid, key, number, asked=None):
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: publishing',
                          text, count=1, flags=re.M)
         # A yes given before this reopening no longer releases the question (lat_preauth.user_objection).
+        updated = re.sub(r'^- reopened-at: .*\n', '', updated, count=1, flags=re.M)
         updated = updated.replace('\n- question: ', f'\n- reopened-at: {grants.now().isoformat()}\n- question: ', 1)
         if asked and 'settled-by' in data:  # `ask --reopen`: the user overruled the settlement.
             updated = updated.replace('\n- question: ', f'\n- overturned-at: {asked.isoformat()}\n- question: ', 1)
