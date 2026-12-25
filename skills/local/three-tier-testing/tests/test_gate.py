@@ -911,6 +911,66 @@ class PostMergeTests(AffectedCase):
                          [('.', 0), ('web', 3)])
         self.assertEqual(self.checkouts_left(), ([], []))
 
+    def test_a_failed_group_points_at_its_record_and_kept_output(self):
+        """The summary named only an exit code, so finding the failed test took a ledger search (#980)."""
+        self.registry['affected']['commands']['web'] = 'echo "original failure text"; true {tests}; exit 3'
+        self.write_registry()
+        self.merge('src/app.py', 'web/src/page.ts')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 3)
+        summary = self.summary()
+        passed, failed = summary['groups']
+        ran, = [r for r in self.records() if r.get('kind') == 'affected' and r['exit_code'] == 3]
+        self.assertEqual(ran['run_id'], summary['run_id'])
+        self.assertTrue(ran['record_id'])
+        self.assertEqual(failed['record_id'], ran['record_id'])
+        self.assertEqual(failed['failure_output'], ran['failure_output'])
+        kept = Path(failed['failure_output']['path'])
+        data = kept.read_bytes()
+        self.assertIn(b'original failure text', data)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), failed['failure_output']['sha256'])
+        self.assertNotIn('failure_output', passed)
+        pointers = [line for line in result.stderr.splitlines()
+                    if 'post-merge summary: affected in ' in line and 'full output' in line]
+        self.assertEqual(len(pointers), 1, result.stderr)
+        for text in ('affected in web', ran['record_id'], str(kept)):
+            self.assertIn(text, pointers[0])
+
+        # The record ID is enough when the group has no fingerprint.
+        ledger = self.state / 'ledger.jsonl'
+        records = self.records()
+        records[-1]['groups'][1]['fingerprint'] = None
+        ledger.write_text(''.join(json.dumps(r) + '\n' for r in records))
+        shown = [r for r in self.status()['records'] if r.get('kind') == 'affected-summary'][0]
+        self.assertEqual((shown['groups'][1]['record_id'], shown['groups'][1]['failure_output']),
+                         (ran['record_id'], ran['failure_output']))
+
+        def under_groups():
+            lines = self.gate('status').stdout.splitlines()
+            at = next(i for i, line in enumerate(lines) if line.startswith('    affected in .:'))
+            return lines[at:at + 4]
+        first, second, record, output = under_groups()
+        self.assertIn('PASS', first)
+        self.assertIn('affected in web: FAIL exit 3', second)
+        self.assertEqual(record, f"      record: {ran['record_id']}")
+        self.assertTrue(output.startswith(f'      full output: {kept} ('), output)
+        self.assertNotIn('EXPIRED', output)
+        kept.unlink()
+        self.assertIn('EXPIRED', under_groups()[3])
+
+    def test_passed_reused_and_not_run_groups_show_no_record_or_output(self):
+        self.registry['affected']['commands']['web'] = 'no-such-program-980 {tests}'
+        self.write_registry()
+        self.merge('src/app.py', 'web/src/page.ts')
+        for outcome in ('PASS', 'REUSED pass'):
+            result = self.post_merge()
+            self.assertNotIn('summary: affected in web FAILED', result.stderr)
+            lines = self.gate('status').stdout.splitlines()
+            at = max(i for i, line in enumerate(lines) if line.startswith('    affected in .:'))
+            self.assertIn(f'affected in .: {outcome}', lines[at])
+            self.assertIn('affected in web: not run (', lines[at + 1])
+            self.assertFalse(lines[at + 2].startswith('      '), lines[at + 2])
+
 
 class NoMapTests(AffectedCase):
 
