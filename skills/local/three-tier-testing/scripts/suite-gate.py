@@ -2535,6 +2535,7 @@ class RemoteHost:
         self.guard = None  # the local process that ends the jobs there if this gate dies
         self.environment = self.container_account = None
         self.container_cpus = None
+        self.tree_path = None  # where the sent checkout lies there, as its own processes see it
 
     def ssh_argv(self, command='sh -s'):
         return ['ssh', '-T', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={self.connect}',
@@ -2610,14 +2611,16 @@ class RemoteHost:
         return found
 
     def sync(self, root, files):
-        code, _, err = self.script('mkdir -p "$C/tree" "$J" || exit 1\n'
+        code, out, err = self.script('mkdir -p "$C/tree" "$J" || exit 1\n'
             '[ -f "$C/git/HEAD" ] || GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$C/git" '
             '|| exit 1\n'
             'date -u +%Y-%m-%dT%H:%M:%SZ > "$C/used"\n'
             # Who made it, so `clean-remote` removes only this host's caches.
-            f'printf "%s\\n" {shlex.quote(os.uname().nodename)} > "$C/owner"\n', timeout=self.connect + 60)
+            f'printf "%s\\n" {shlex.quote(os.uname().nodename)} > "$C/owner"\n'
+            'cd "$C/tree" && pwd -P\n', timeout=self.connect + 60)
         if code:
             return f'could not create its cache {self.cache}: {err.strip() or f"exit {code}"}'
+        self.tree_path = (out.strip().splitlines() or [None])[-1]
         rsh = shlex.join(self.ssh_argv()[:-2])
         with tempfile.NamedTemporaryFile('w', prefix='suite-gate-files-') as listing:
             listing.write(''.join(f'{name}\0' for name in files))
@@ -4103,8 +4106,10 @@ class Gate:
             self.live = None
         try:
             return self._run_command_inner(argv, cwd, scan, command, keep)
-        except BaseException:
-            if self.live is not None:
+        except BaseException as exc:
+            # A rerun whose host is lost is caught, and the first run's output is kept.
+            lost = not keep and isinstance(exc, (RemoteLost, ContainerEnvironmentFault))
+            if self.live is not None and not lost:
                 drop_spool(self.live, self.live.spool_path)
             raise
 
@@ -4222,10 +4227,16 @@ class Gate:
             except OSError as exc:
                 warn(f'could not start the rerun: {exc}')
                 code, tail, seconds = first_code, None, 0.0
+            except (RemoteLost, ContainerEnvironmentFault) as exc:
+                # Left to run(), these would run the whole suite again somewhere else.
+                self.rerun_lost = str(exc)
+                code, tail, seconds = first_code, None, 0.0
             runs.append({'dir': directory, 'command': text, 'tests': tests, 'exit_code': code,
                          'duration_s': round(seconds, 1), 'output_tail': tail.text() if tail else ''})
             if self.timed_out:
                 runs[-1]['timed_out'] = self.timed_out_report(scan, [dir_relative(t, directory) for t in tests])
+            if self.rerun_lost:
+                break
         return {'exit_code': next((r['exit_code'] for r in runs if r['exit_code']), 0),
                 'first_exit_code': first_code, 'duration_s': round(time.monotonic() - started, 1), 'runs': runs}
 
@@ -4245,6 +4256,7 @@ class Gate:
         # A run here that failed with environment signs did not run the tests to a result.
         signs = self.here_env_signs(code, scan)
         self.rerun_signs = []  # those of the failed-test rerun (rerun_failed())
+        self.rerun_lost = None  # why the rerun of a run sent away did not finish there
         first_code = code
         named = self.extra.get('selected_tests') if info and self.template else None
         timed_out = self.timed_out and self.timed_out_report(
@@ -4257,6 +4269,9 @@ class Gate:
         after = fingerprint(self.cwd, self.argv) if info else None
         changed = info is not None and (after['fingerprint'] != info['fingerprint']
                                         or self.remote_changed())
+        if self.remote:  # its output names paths there
+            there = '/work' if environment else self.remote.tree_path
+            scan.checkout = (there, str(self.remote_root))
         rerun = flaky = None
         if code and info is not None:
             plan = ('the run timed out' if timed_out
@@ -4271,12 +4286,15 @@ class Gate:
                 rerun = self.rerun_failed(root, commands, groups, code)
                 code = rerun['exit_code']
                 changed = (fingerprint(self.cwd, self.argv)['fingerprint'] != info['fingerprint']
-                           or self.remote_changed())
+                           or not self.rerun_lost and self.remote_changed())
                 if code == 0:
                     flaky = [{'file': path, 'tests': tests} for path, tests in names.items()]
                     warn('PASSED ONLY ON RERUN: the rerun passed, so the run counts as passed '
                          'but is marked rerun-only for a reviewer to look at; these tests '
                          'failed first: ' + '; '.join(f"{f['file']} ({', '.join(f['tests'])})" for f in flaky))
+                elif self.rerun_lost:
+                    warn(f'the rerun could not finish on {host} ({self.rerun_lost}); it is not '
+                         'run anywhere else, so the first run\'s test failures stand')
                 elif self.rerun_signs:
                     warn(f'the rerun hit an {ENV_ERROR} (exit {code}; '
                          + ' | '.join(dict.fromkeys(self.rerun_signs))
@@ -4754,6 +4772,7 @@ class TestScan:
         self.counted = dict.fromkeys(('bun test', 'unittest', 'pytest'), 0)
         self.problems = []
         self.roots = []
+        self.checkout = None  # a run sent away: (its checkout there, this work tree)
         self.bun_seconds = {}
         self.bun_results = self.bun_counted = 0  # result lines under a file, summaries pass + fail
         self.pt_durations = {}
@@ -5125,18 +5144,41 @@ def unittest_bases(runs, cwd):
             bases.append(Path(cwd) / (top or start))
     return bases
 
-def failure_file(tool, where, scan, runs, cwd):
-    if where is None:
+def sent_root(root, checkout):
+    """The directory here that a rootdir printed by a run sent away stands for, or None: only
+    the checkout that run was sent to maps to this work tree, and no other path there does."""
+    there, here = checkout
+    if not there or not os.path.isabs(root):
         return None
+    rel = os.path.relpath(root, there)
+    return None if rel == '..' or rel.startswith('../') else os.path.join(here, rel)
+
+def failure_file(tool, where, scan, runs, cwd):
+    """The test file a failure names, or None."""
+    return next(iter(failure_files(tool, where, scan, runs, cwd)), None)
+
+def failure_files(tool, where, scan, runs, cwd):
+    """The files that could be the one a failure names, the one taken first."""
+    if where is None:
+        return []
     if tool == 'unittest':
         parts = where.split('.')
         candidates = [Path(base, *parts[:k - 1], parts[k - 1] + '.py')
                       for base in unittest_bases(runs, cwd) for k in range(len(parts), 0, -1)]
     elif tool == 'pytest':  # node ids are relative to the rootdir pytest printed
-        candidates = [Path(cwd, root, where) for root in scan.roots] or [Path(cwd) / where]
+        roots = scan.roots
+        if scan.checkout:
+            roots = [r for r in (sent_root(r, scan.checkout) for r in roots) if r]
+        candidates = ([Path(cwd, root, where) for root in roots] if scan.roots
+                      else [Path(cwd) / where])
     else:
         candidates = [Path(cwd) / where]
-    return next((p for p in candidates if p.is_file()), None)
+    found = [p for p in candidates if p.is_file()]
+    own = Path(cwd) / where
+    if tool == 'pytest' and scan.checkout and found and own.is_file():
+        # An outer `pytest -q` prints no rootdir, so every printed one may be a nested run's.
+        found.append(own)
+    return found
 
 def rerun_plan(scan, tools, cwd, root, commands):
     if isinstance(tools, str):
@@ -5162,7 +5204,14 @@ def rerun_plan(scan, tools, cwd, root, commands):
         return 'no test failed, so a step other than the tests failed'
     real_root, names = os.path.realpath(root), {}
     for tool, where, name in scan.failures:
-        path = failure_file(tool, where, scan, tools, cwd)
+        found = failure_files(tool, where, scan, tools, cwd)
+        # A run sent away prints roots that cannot be told apart (a test that runs pytest
+        # itself shows its header), so different files are not guessed between.
+        others = {os.path.realpath(p): p for p in found} if scan.checkout else {}
+        if len(others) > 1:
+            either = ' or '.join(os.path.relpath(p, real_root) for p in others)
+            return f'the failure of {name} could be either of {either}'
+        path = found[0] if found else None
         rel = path and os.path.relpath(os.path.realpath(path), real_root)
         if rel is None or rel.startswith('..'):
             return f'the failure of {name} cannot be traced to a test file in the repository'
