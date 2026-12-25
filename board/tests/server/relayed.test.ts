@@ -133,6 +133,16 @@ test('pages agree where the same words are said again: a send from before the pa
 	const latest = await page(orin.session_id);
 	expect(latest.items[0].seq).toBe(30);
 	expect(marked(latest)).toEqual([]);
+	// 「我說過的話」 read as far as the latest page only: 60 is held, 0 is not yet.
+	const partial: MyMessagesUpdate = await (await fixture.fetch(`/api/transcript/mine?controller=${orin.session_id}&newest=1`, { cookie })).json();
+	expect(partial).toMatchObject({ ok: true, complete: false, messages: [{ seq: 60 }] });
+	expect(partial.ok && partial.messages[0].via).toBeUndefined();
 	expect(marked(await page(orin.session_id, latest.before!))).toEqual([0]);
 	expect(await mine(orin.session_id)).toEqual([0]);
+	// A send within the part read is marked at once.
+	const pia = await running('pia');
+	logged({ id: 'near-pia', kind: 'message', time: iso(t + 700_000), typedAt: iso(t + 700_000), controllerId: pia.session_id, hcomName: 'pia', text: '收尾', ok: true, error: null, via: 'line' });
+	writeFileSync(recordPath(pia.session_id), Array.from({ length: 80 }, (_, index) => row(index === 70 ? 'user' : 'assistant', index === 70 ? '收尾' : `回覆 ${index}`, t + index * 10_000)).join(''));
+	const near: MyMessagesUpdate = await (await fixture.fetch(`/api/transcript/mine?controller=${pia.session_id}&newest=1`, { cookie })).json();
+	expect(near).toMatchObject({ ok: true, complete: false, messages: [{ seq: 70, via: 'line' }] });
 });

@@ -12,7 +12,7 @@ import { myMessages, type MyMessage, type MyMessagesUpdate } from '../board/my-m
 import type { TranscriptPage } from '../board/transcript.ts';
 import type { BoardConfig } from './config.ts';
 import { readTranscript } from './helper.ts';
-import { textKey, type SaidKey } from './relayed.ts';
+import { textKey, type ReadTo, type SaidKey } from './relayed.ts';
 
 /** A message with its whole text's digest, which the page is not sent. */
 type Held = MyMessage & SaidKey;
@@ -32,6 +32,8 @@ interface Job {
 	before: Seen | undefined;
 	/** The first `seq` read so far: what lies below it is not read yet. */
 	lowest: number;
+	/** The time of the first item read so far that has one, in ms. */
+	from: number;
 	failure: string | null;
 	/** Settles after the newest page, or sooner when it failed. */
 	started: Promise<void>;
@@ -58,7 +60,7 @@ const writing = new Map<string, Promise<void>>();
  *  time; callers that arrive meanwhile share it. With `shape`, which makes the pages' user side
  *  what the user said, nothing is kept on disk (a resident agent's, #1034). `relayed` tells which of them the LINE agent sent (`relayed.ts`),
  *  asked with every answer: it is never kept. */
-export async function readMyMessages(config: BoardConfig, client: string, sessionId: string, newest = 0, { shape, relayed }: { shape?: (page: TranscriptPage) => TranscriptPage; relayed?: (said: SaidKey[]) => Promise<ReadonlySet<number>> } = {}): Promise<MyMessagesUpdate> {
+export async function readMyMessages(config: BoardConfig, client: string, sessionId: string, newest = 0, { shape, relayed }: { shape?: (page: TranscriptPage) => TranscriptPage; relayed?: (said: SaidKey[], readTo: ReadTo | null) => Promise<ReadonlySet<number>> } = {}): Promise<MyMessagesUpdate> {
 	const key = `${config.helperCommand.join('\0')}\0${client}\0${sessionId}${shape ? '\0shaped' : ''}`;
 	const failed = failures.get(key);
 	if (failed !== undefined) {
@@ -70,17 +72,18 @@ export async function readMyMessages(config: BoardConfig, client: string, sessio
 	await job.started;
 	const update = snapshot(job);
 	if (!update.ok) return update;
-	const marks = await relayed?.(update.messages);
-	return { ...update, messages: update.messages.map(({ seq, time, line }) => ({ seq, time, line, ...(marks?.has(seq) && { via: 'line' as const }) })) };
+	const { readTo, messages, ...rest } = update;
+	const marks = await relayed?.(messages, readTo);
+	return { ...rest, messages: messages.map(({ seq, time, line }) => ({ seq, time, line, ...(marks?.has(seq) && { via: 'line' as const }) })) };
 }
 
-function snapshot(job: Job): { ok: true; messages: Held[]; complete: boolean; revision?: string } | { ok: false; reason: string } {
+function snapshot(job: Job): { ok: true; messages: Held[]; complete: boolean; readTo: ReadTo | null; revision?: string } | { ok: false; reason: string } {
 	if (job.failure !== null && job.messages.size === 0) return { ok: false, reason: job.failure };
 	const messages = new Map(job.messages);
 	// What an earlier read holds below where this one has got to stands in until it gets there.
 	if ((!job.finished || job.stopped) && job.before) for (const [seq, message] of job.before.messages) if (seq < job.lowest) messages.set(seq, message);
 	const complete = job.finished && job.failure === null && !job.stopped;
-	return { ok: true, messages: [...messages.values()].sort((a, b) => b.seq - a.seq), complete, ...(job.revision !== undefined && { revision: job.revision }) };
+	return { ok: true, messages: [...messages.values()].sort((a, b) => b.seq - a.seq), complete, readTo: complete ? null : { seq: job.lowest, time: job.from }, ...(job.revision !== undefined && { revision: job.revision }) };
 }
 
 /** Whether the page agrees with what the earlier read holds where both reach: the same user
@@ -95,7 +98,7 @@ function matches(before: Seen, page: Map<number, Held>, first: number, last: num
 
 function start(config: BoardConfig, client: string, sessionId: string, key: string, newest: number, shape?: (page: TranscriptPage) => TranscriptPage): Job {
 	let began!: () => void;
-	const job: Job = { messages: new Map(), before: seen.get(key), lowest: Infinity, failure: null, started: new Promise<void>((resolve) => (began = resolve)), finished: false, newest, stopped: false };
+	const job: Job = { messages: new Map(), before: seen.get(key), lowest: Infinity, from: Infinity, failure: null, started: new Promise<void>((resolve) => (began = resolve)), finished: false, newest, stopped: false };
 	jobs.set(key, job);
 	const path = cachePath(config, key);
 	void (async () => {
@@ -122,6 +125,7 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 					job.messages.clear();
 					job.before = undefined;
 					job.lowest = Infinity;
+					job.from = Infinity;
 					last = -1;
 					cursor = null;
 					continue;
@@ -133,6 +137,8 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 				for (const item of read.page.items) last = Math.max(last, item.seq);
 				const first = read.page.items[0]?.seq ?? read.page.before ?? 0;
 				job.lowest = first;
+				const start = read.page.items.find((item) => item.time)?.time;
+				if (start) job.from = Date.parse(start);
 				// The page reaches what an earlier read already holds: the rest is the same, unless the
 				// record no longer matches it, which is then read through like a new one.
 				if (job.before && first <= job.before.last) {

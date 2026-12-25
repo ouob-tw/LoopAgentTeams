@@ -181,10 +181,21 @@ export async function withRelayed(board: Board, source: { client: string; sessio
 	}
 }
 
-/** The same marks for 「我說過的話」, which holds the messages from the newest back as far as read. */
-export async function relayedAmong(board: Board, sessionId: string, said: readonly SaidKey[]): Promise<ReadonlySet<MyMessage['seq']>> {
+/** Where a read going back through a conversation has got to: the `seq` and time of the first item read. */
+export interface ReadTo {
+	seq: number;
+	time: number;
+}
+
+/** The same marks for 「我說過的話」, which holds the messages from the newest back as far as read.
+ *  Until it is read through (`readTo`), a message that a send from before that may own is unmarked. */
+export async function relayedAmong(board: Board, sessionId: string, said: readonly SaidKey[], readTo: ReadTo | null): Promise<ReadonlySet<MyMessage['seq']>> {
 	try {
-		return relayedSeqs(said, await typedInto(board, sessionId));
+		const sent = await typedInto(board, sessionId);
+		const relayed = relayedSeqs(said, sent);
+		// Below `readTo` stands what an earlier read holds, which went back to the start.
+		if (readTo) for (const message of said) if (relayed.has(message.seq) && message.seq >= readTo.seq && readTo.time >= reachOf([message], sent)) relayed.delete(message.seq);
+		return relayed;
 	} catch (error) {
 		log('ERROR', 'board.transcript', 'relayed_mark_failed', { session_id: sessionId, ...exceptionFields(error) });
 		return new Set();
