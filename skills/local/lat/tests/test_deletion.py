@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import time
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -18,13 +19,13 @@ import questions
 
 REAL_TRASH = [shutil.which(tool) for tool in ('trash-put', 'trash-restore')]
 CARD = '## 要刪掉舊的匯出檔嗎？\n已經沒有程式在用。\n\n- A. 刪除舊匯出檔（建議）\n- B. 先不刪'
-# Stand-ins that move files the way trash-cli does, for hosts without it.
+# Stand-ins that move files the way trash-cli does, for hosts without it. Like it, they percent-encode the path.
 PUT = '''#!/bin/sh
 [ "$1" = -- ] && shift
 T="$XDG_DATA_HOME/Trash"; mkdir -p "$T/files" "$T/info"
 for f; do
   n=$(basename "$f"); while [ -e "$T/info/$n.trashinfo" ]; do n="${n}_1"; done
-  printf '[Trash Info]\\nPath=%s\\n' "$f" > "$T/info/$n.trashinfo"; mv "$f" "$T/files/$n"
+  printf '[Trash Info]\\nPath=%s\\n' "$(printf %s "$f" | sed 's/%/%25/g')" > "$T/info/$n.trashinfo"; mv "$f" "$T/files/$n"
 done
 '''
 RESTORE = '''#!/bin/sh
@@ -491,22 +492,24 @@ class Deletions(unittest.TestCase):
     def undo_lines(self, *paths, **options):
         self.votes('A')
         self.ask(*paths, **options)
-        lines = self.cli('delete', 'D1').split('Undo, one line per path:\n')[1].splitlines()
-        self.assertEqual(len(lines), len(paths))
-        self.assertFalse(any(os.path.lexists(path) for path in paths))
-        for line in lines:
-            self.assertIn(f'    {line}\n', self.stored('D1'))
-        (self.decisions / 'D1.md').unlink()
+        try:
+            lines = self.cli('delete', 'D1').split('Undo, one line per path:\n')[1].splitlines()
+            self.assertEqual(len(lines), len(paths))
+            self.assertFalse(any(os.path.lexists(path) for path in paths))
+            for line in lines:
+                self.assertIn(f'    {line}\n', self.stored('D1'))
+        finally:
+            (self.decisions / 'D1.md').unlink()
         return lines
 
-    def test_the_printed_undo_brings_every_path_back(self):
-        self.real_trash()
+    def undo_brings_every_path_back(self, method, *, backwards=False):
         work, copies = self.root / 'work', self.root / 'copies'
         for name, text in (("it's old", '5,6'), ('a', 'linked'), ('c', 'third'), ('x/same', 'x'), ('y/same', 'y'), ('é %41', 'odd')):
             (work / name).parent.mkdir(exist_ok=True)
             (work / name).write_text(text)
         (work / 'b').hardlink_to(work / 'a')
         names = ['exports/one.csv', 'exports/sub', "it's old", 'a', 'b', 'c', 'x/same', 'y/same', 'é %41']
+        names = names[::-1] if backwards else names
         # An older entry of the same path is in the trash already.
         old = (self.data / 'one.csv').read_text()
         (self.data / 'one.csv').write_text('older')
@@ -515,16 +518,49 @@ class Deletions(unittest.TestCase):
         shutil.rmtree(copies)
         shutil.copytree(work, copies, symlinks=True)
         before = self.tree(work)
-        for order in (names, names[::-1]):
-            for method in ('trash', 'backup'):
-                with self.subTest(method=method, first=order[0]):
-                    lines = self.undo_lines(*(work / name for name in order), restore=method,
-                                            backup=[copies / name for name in order] if method == 'backup' else [])
-                    for line in lines:
-                        subprocess.check_call(line, shell=True)
-                    self.assertEqual(self.tree(work), before)
-                    # Only the older entry is left in the trash.
-                    self.assertEqual([len(list((self.root / 'Trash' / part).iterdir())) for part in ('files', 'info')], [1, 1])
+        lines = self.undo_lines(*(work / name for name in names), restore=method,
+                                backup=[copies / name for name in names] if method == 'backup' else [])
+        self.assertEqual([line for line in lines if line.startswith('#')], [])
+        for line in lines:
+            subprocess.check_call(line, shell=True)
+        after = self.tree(work)
+        self.assertEqual({name: (before.get(name), after.get(name)) for name in {*before, *after}
+                          if before.get(name) != after.get(name)}, {})
+        # Only the older entry is left in the trash.
+        self.assertEqual([len(list((self.root / 'Trash' / part).iterdir())) for part in ('files', 'info')], [1, 1])
+
+    def test_the_printed_undo_brings_every_path_back_from_the_trash(self):
+        self.undo_brings_every_path_back('trash')
+
+    def test_the_printed_undo_brings_every_path_back_from_the_trash_in_reverse(self):
+        self.undo_brings_every_path_back('trash', backwards=True)
+
+    @unittest.skipUnless(all(REAL_TRASH), 'trash-cli is not installed')
+    def test_the_printed_undo_brings_every_path_back_from_the_real_trash(self):
+        self.real_trash()
+        self.undo_brings_every_path_back('trash')
+
+    @unittest.skipUnless(all(REAL_TRASH), 'trash-cli is not installed')
+    def test_the_printed_undo_brings_every_path_back_from_the_real_trash_in_reverse(self):
+        self.real_trash()
+        self.undo_brings_every_path_back('trash', backwards=True)
+
+    def undo_from_a_backup(self, **options):
+        # Moving one hard link changes the other's ctime. The pause makes the clock tick between them every time.
+        rename = os.rename
+
+        def later(*args):
+            time.sleep(0.02)
+            rename(*args)
+
+        with patch('os.rename', side_effect=later):
+            self.undo_brings_every_path_back('backup', **options)
+
+    def test_the_printed_undo_brings_every_path_back_from_a_backup(self):
+        self.undo_from_a_backup()
+
+    def test_the_printed_undo_brings_every_path_back_from_a_backup_in_reverse(self):
+        self.undo_from_a_backup(backwards=True)
 
     def test_an_undo_leaves_what_is_there_and_restores_the_rest(self):
         self.real_trash()
