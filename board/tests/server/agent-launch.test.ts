@@ -9,6 +9,7 @@ import { basename, join } from 'node:path';
 import type { LaunchList, LaunchResponse, LaunchView } from '../../src/lib/board/launch.ts';
 import { gitRoot } from '../../src/lib/server/git.ts';
 import { checkRunHere, NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-agent-launch-'));
 const socketPath = join(commandDir, 'herdr.sock');
@@ -34,6 +35,7 @@ beforeAll(async () => {
 	// Herdr's socket: each `tab.move` is logged with the CLI's calls, so their order can be told,
 	// and moves the tab in the fake Herdr's tab list the way Herdr would.
 	socket = createServer((connection) => {
+		allowHangUp(connection);
 		connection.on('data', async (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			const listing = await answerHerdrList(commandDir, request);

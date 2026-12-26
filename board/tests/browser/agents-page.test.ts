@@ -11,6 +11,7 @@ import { AGENT_HCOM_UNKNOWN_REASON } from '../../src/lib/board/agent-actions.ts'
 import { AGENT_FIXED_MODEL_REASON, AGENT_HCOM_UNKNOWN_SWITCH_REASON, AGENT_NOT_LINKED_SWITCH_REASON, LOCK_UNKNOWN_TEXT } from '../../src/lib/board/models.ts';
 import { BYPASS_RESTART_NOTE, PERMISSION_NOT_LINKED_REASON } from '../../src/lib/board/permissions.ts';
 import { moveFakeWorkspace, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 
 
@@ -94,6 +95,7 @@ function record(session: string, texts: string[]) {
 
 beforeAll(async () => {
 	socket = createServer((connection) => {
+		allowHangUp(connection);
 		connection.on('data', async (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			if (!fixture) return connection.write(JSON.stringify({ id: request.id, result: { agents: [], workspaces: [], tabs: [] } }) + '\n');

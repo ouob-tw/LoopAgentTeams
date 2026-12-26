@@ -1,0 +1,21 @@
+{
+  "map": [
+    {
+      "paths": ["board/tests/hang-up.ts"],
+      "tests": [
+        "board/tests/browser/agents-page.test.ts",
+        "board/tests/browser/closed-agents-page.test.ts",
+        "board/tests/server/agent-launch.test.ts",
+        "board/tests/server/closed-agents.test.ts",
+        "board/tests/server/folder-trust-confirm.test.ts",
+        "board/tests/server/launch-queue.test.ts",
+        "board/tests/server/tab-control.test.ts",
+        "board/tests/server/test-login.test.ts",
+        "board/tests/unit/appear.test.ts",
+        "board/tests/unit/board-log-read.test.ts",
+        "board/tests/unit/board-peer-records.test.ts",
+        "board/tests/unit/herdr-move.test.ts"
+      ]
+    }
+  ]
+}

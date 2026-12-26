@@ -483,6 +483,8 @@ for (const width of [1280, 390]) {
 		// Off screen (another tab) and back: counted again.
 		await tab.eval(click('.detail [role="tablist"]', '回顧'));
 		await tab.until(`!!document.querySelector('#panel-review:not([hidden]) .row')`, 'the report list');
+		// A frame has to be drawn with the card hidden: the page only then sees it left the screen (#808).
+		await tab.eval(`new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))`);
 		await tab.eval(click('.detail [role="tablist"]', '對話紀錄'));
 		await tab.until(`!document.querySelector('#panel-transcript').hidden && !!${done2}`, 'the conversation again');
 		await tab.eval(`${done2}.scrollIntoView({ block: 'center' })`);

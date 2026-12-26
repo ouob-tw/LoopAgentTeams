@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { AgentAction, AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { answerHerdrList, moveFakeWorkspace, startFixture, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const socketDir = mkdtempSync(join(tmpdir(), 'lat-board-tab-control-'));
 const socketPath = join(socketDir, 'herdr.sock');
@@ -22,6 +23,7 @@ const readJson = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 
 beforeAll(async () => {
 	socket = createServer((connection) => {
+		allowHangUp(connection);
 		connection.on('data', async (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			if (!fixture) return connection.write(JSON.stringify({ id: request.id, result: { agents: [], workspaces: [], tabs: [] } }) + '\n');

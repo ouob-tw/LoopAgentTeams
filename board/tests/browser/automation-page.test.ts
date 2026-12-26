@@ -87,10 +87,10 @@ async function visit(width: number, path = '/?tab=automation') {
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: width < 761 ? 844 : 800, deviceScaleFactor: width < 761 ? 2 : 1, mobile: width < 761 });
-	await tab.send('Page.navigate', { url: `${fixture.url}/login` });
+	await tab.navigate(`${fixture.url}/login`);
 	await tab.until(`document.readyState === 'complete'`, 'a page of the board');
 	await tab.eval(`localStorage.setItem('lat-board-inbox-width', '400')`);
-	await tab.send('Page.navigate', { url: `${fixture.url}${path}` });
+	await tab.navigate(`${fixture.url}${path}`);
 	await tab.boardStarted();
 }
 const click = (selector: string) => tab.eval(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) throw new Error('no ${selector.replace(/'/g, '')}'); node.click(); })()`);
@@ -225,7 +225,7 @@ for (const width of [1280, 390]) {
 		expect(await folded()).toEqual(CLOSED);
 
 		// An agent task: its fields and checklist, and 立即執行 open to it like any task.
-		await tab.send('Page.navigate', { url: `${fixture.url}/?automation=${ids.agent}` });
+		await tab.navigate(`${fixture.url}/?automation=${ids.agent}`);
 		// 詳細資料 only answers once the reloaded page has started.
 		await tab.boardStarted();
 		await tab.until(`document.querySelector('.detail .task')?.dataset.task === '${ids.agent}'`, 'the agent task');
@@ -388,7 +388,7 @@ test.skipIf(!CHROME)('立即執行 pressed on a page that has not heard the task
 	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 	// The event stream never connects: the page knows only what it loaded with.
 	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/events*' }] });
-	await tab.send('Page.navigate', { url: `${fixture.url}/?automation=${task.id}` });
+	await tab.navigate(`${fixture.url}/?automation=${task.id}`);
 	await tab.boardStarted();
 	await tab.until(`document.querySelector('.detail .task')?.dataset.task === '${task.id}'`, 'the task page');
 	expect((await send(`/api/automation/${task.id}/run`, 'POST')).status).toBe(202);

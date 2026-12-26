@@ -47,6 +47,8 @@
 // to <dir>/external-calls.jsonl.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
+// `thenFail: { <command>: { <command>: { exit, stderr } } }` adds those to `fail` once the first command
+// has run, so a failure starts only after it.
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -86,6 +88,12 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	const series = plan.failSeries?.[command];
 	const failure = series?.length ? series.shift() : plan.fail?.[command];
 	if (series) write(planFile, JSON.stringify(plan));
+	const later = plan.thenFail?.[command];
+	if (later) {
+		plan.fail = { ...plan.fail, ...later };
+		delete plan.thenFail[command];
+		write(planFile, JSON.stringify(plan));
+	}
 	if (plan.slowMs?.[command]) await new Promise((resolve) => setTimeout(resolve, plan.slowMs[command]));
 	if (plan.raw?.[command] !== undefined) {
 		stdout += plan.raw[command];

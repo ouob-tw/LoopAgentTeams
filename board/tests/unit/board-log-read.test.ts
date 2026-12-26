@@ -15,6 +15,7 @@ import type { Board } from '../../src/lib/server/board.ts';
 import { settleAnswers } from '../../src/lib/server/answer.ts';
 import * as sentLog from '../../src/lib/server/sent-log.ts';
 import { PROPOSAL_ACCEPTOR, uvPython } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const NODE = Bun.which('node') ?? process.execPath;
@@ -24,6 +25,7 @@ const time = new Date(Date.now() - 5_000).toISOString();
 const env = { ...process.env };
 // Herdr is out of reach: its socket answers every request with an error.
 const herdr = createServer((connection) => {
+	allowHangUp(connection);
 	let buffer = '';
 	connection.on('data', (chunk) => {
 		buffer += chunk.toString();
