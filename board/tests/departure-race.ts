@@ -45,7 +45,7 @@ let holdPoll = false;
 spyOn(paused, 'settlePauses').mockImplementation(async (_config, _hcom, _herdr, _at, askHerdr) => {
 	// Only the full read asks Herdr about panes.
 	if (askHerdr === false && holdPoll) await new Promise<void>((resolve) => (releasePoll = resolve));
-	return new Map();
+	return () => new Map();
 });
 spyOn(hcom, 'listAgents').mockResolvedValue({ ok: true, agents: [] });
 spyOn(herdr, 'listHerdrAgents').mockImplementation(async () => ({ ok: true, agents, workspaces: [], places: {} }));

@@ -126,7 +126,8 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 				// start` registers, then fails) is still paused. Whether it is cannot be told without a
 				// list read now: the last one may be from before the stop.
 				const record = agent.sessionId ? paused.get(agent.sessionId) : undefined;
-				const pausedNow = record !== undefined && (!hcom.ok || !(paired && isConnected(paired)));
+			// A confirmed stop still on disk has survived the list's freshness check.
+			const pausedNow = record !== undefined && (typeof record.stop_check === 'string' || !hcom.ok || !(paired && isConnected(paired)));
 				const linked = pausedNow ? undefined : (paired ?? undefined);
 				const hcomState = pausedNow ? (hcom.ok ? 'paused' : 'unknown') : linked ? 'linked' : paired === null ? 'none' : 'unknown';
 				const hcomName = pausedNow ? record.hcom_name : (linked?.name ?? null);

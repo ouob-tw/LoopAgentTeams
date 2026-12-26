@@ -16,6 +16,7 @@ import type { HerdrAgentList } from './agents.ts';
 import type { BoardConfig } from './config.ts';
 import type { AgentList, HcomAgent } from './hcom.ts';
 import { paneExists } from './herdr.ts';
+import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
 export interface PauseRecord {
 	session_id: string;
@@ -23,6 +24,9 @@ export interface PauseRecord {
 	client: string;
 	pane: string | null;
 	paused_at: string;
+	/** The board checking the stop, then the UTC time when it finished checking. Older records
+	 *  have neither and use paused_at. */
+	stop_check?: ProcessRun | string;
 	/** Set on a 事件等待 record only. */
 	reason?: typeof EVENT_TASK_REASON;
 	task_id?: string;
@@ -52,8 +56,26 @@ function isRecord(value: unknown): value is PauseRecord {
 		(record.pane === null || typeof record.pane === 'string') &&
 		typeof record.paused_at === 'string' &&
 		!Number.isNaN(Date.parse(record.paused_at)) &&
+		(record.stop_check === undefined ||
+			(typeof record.stop_check === 'string' ? Number.isFinite(Date.parse(record.stop_check)) : isProcessRun(record.stop_check))) &&
 		(record.reason === undefined || (record.reason === EVENT_TASK_REASON && typeof record.task_id === 'string'))
 	);
+}
+
+function isProcessRun(value: unknown): value is ProcessRun {
+	const run = value as Partial<ProcessRun> | null;
+	return typeof run?.pid === 'number' && Number.isSafeInteger(run.pid) && run.pid > 0 &&
+		typeof run.ticks === 'number' && Number.isSafeInteger(run.ticks) && run.ticks >= 0;
+}
+
+function readPause(dir: string, sessionId: string): PauseRecord | undefined {
+	if (!safeId(sessionId)) return;
+	try {
+		const record: unknown = JSON.parse(readFileSync(join(dir, `${sessionId}.json`), 'utf8'));
+		if (isRecord(record) && record.session_id === sessionId) return record;
+	} catch {
+		// A missing or unreadable record is left out.
+	}
 }
 
 /** Every readable record by session ID. One that cannot be read or lacks a field is left out, as the
@@ -68,12 +90,8 @@ export function readPauses(dir: string): Map<string, PauseRecord> {
 	}
 	for (const name of names) {
 		if (!name.endsWith('.json')) continue;
-		try {
-			const record: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'));
-			if (isRecord(record) && `${record.session_id}.json` === name) records.set(record.session_id, record);
-		} catch {
-			// Half written by no one (records are renamed into place), or not a record: left out.
-		}
+		const record = readPause(dir, name.slice(0, -5));
+		if (record) records.set(record.session_id, record);
 	}
 	return records;
 }
@@ -87,6 +105,18 @@ export function writePause(dir: string, record: PauseRecord): void {
 
 export function clearPause(dir: string, sessionId: string): void {
 	if (safeId(sessionId)) rmSync(join(dir, `${sessionId}.json`), { force: true });
+}
+
+/** After an asynchronous check, do not change a pause that another request has replaced or ended. */
+function samePause(current: PauseRecord | undefined, record: PauseRecord): boolean {
+	return current?.paused_at === record.paused_at && current.reason === record.reason &&
+		JSON.stringify(current.stop_check) === JSON.stringify(record.stop_check);
+}
+
+export function finishPauseCheck(dir: string, record: PauseRecord): void {
+	if (samePause(readPause(dir, record.session_id), record)) {
+		writePause(dir, { ...record, stop_check: new Date().toISOString() });
+	}
 }
 
 /** Remove an ordinary pause record; a 事件等待 one stays. */
@@ -106,25 +136,46 @@ export function linkedAgain(agents: HcomAgent[], sessionId: string): HcomAgent |
 	return agents.find((agent) => agent.sessionId === sessionId && isConnected(agent));
 }
 
+/** A checked pause that survived settlement outranks an older list that still shows a link. */
+export function pausedSessions(records: Map<string, PauseRecord>, hcom: AgentList): Set<string> {
+	return new Set([...records].flatMap(([id, record]) =>
+		typeof record.stop_check === 'string' || !(hcom.ok && linkedAgain(hcom.agents, id)) ? [id] : []));
+}
+
 /** Sessions with a pause under way: the board's reads leave their records alone meanwhile, since a
  *  record is written before `hcom stop`, while hcom still lists the agent on its link. */
 export const pausing = new Set<string>();
 
 /**
- * The records left once this read's lists have had their say: one whose session hcom lists on its
+ * Settle the records against this read's lists, then return a view that can pick up later writes
+ * without bringing back a record dismissed locally by preview. A session hcom lists on its
  * link again (resumed, from the board or by hand; not by `hcom start` in a process with no hooks,
  * `hookless` panes, which only listens by hand) is over, and so is one whose Herdr pane is gone
  * (asked of Herdr's pane list only when its agent list no longer has it). A list that cannot be read
- * ends nothing, nor does one asked for before the record was written (`listedAt`, real clock
- * milliseconds) or while its pause is under way. A record that cannot be removed stays, to be tried
+ * ends nothing, nor does one asked for before the stop was checked (`listedAt`, real clock
+ * milliseconds). A record that cannot be removed stays, to be tried
  * again at the next read. A 事件等待 record is never ended here: its controller is closed on purpose,
  * and is resumed by its event task, which removes it.
  */
-export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<Map<string, PauseRecord>> {
-	const records = readPauses(config.pausedDir);
-	for (const record of [...records.values()]) {
+export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<() => Map<string, PauseRecord>> {
+	const dismissed = new Map<string, PauseRecord>();
+	for (const record of readPauses(config.pausedDir).values()) {
 		const id = record.session_id;
-		if (isEventWait(record) || pausing.has(id) || !(Date.parse(record.paused_at) < listedAt)) continue;
+		if (isEventWait(record) || pausing.has(id)) continue;
+		const check = record.stop_check;
+		if (check && typeof check !== 'string') {
+			// If the writer died (or the local write failed), start over with a fresh list. The list
+			// in hand could have seen the agent before the interrupted stop took effect.
+			if (!config.preview && (check.pid === process.pid || !stillRuns(check))) {
+				try {
+					finishPauseCheck(config.pausedDir, record);
+				} catch {
+					// Leave the pending check for the next read.
+				}
+			}
+			continue;
+		}
+		if (!(Date.parse(check ?? record.paused_at) < listedAt)) continue;
 		let over = hcom.ok && linkedAgain(hcom.agents, id) !== undefined && !(record.pane && hookless.has(record.pane));
 		if (!over && askHerdr && herdr.ok && record.pane && !herdr.agents.some((agent) => agent.sessionId === id || agent.pane === record.pane)) {
 			const pane = await paneExists(config, record.pane);
@@ -133,15 +184,20 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 		if (!over) continue;
 		// The preview board (#1041) only stops showing it: the live board removes the record.
 		if (config.preview) {
-			records.delete(id);
+			dismissed.set(id, record);
 			continue;
 		}
 		try {
-			clearPause(config.pausedDir, id);
-			records.delete(id);
+			if (samePause(readPause(config.pausedDir, id), record)) clearPause(config.pausedDir, id);
 		} catch {
 			// Still paused as far as anyone reading the folder knows; the next read tries again.
 		}
 	}
-	return records;
+	return () => {
+		const current = readPauses(config.pausedDir);
+		for (const [id, record] of dismissed) {
+			if (samePause(current.get(id), record)) current.delete(id);
+		}
+		return current;
+	};
 }

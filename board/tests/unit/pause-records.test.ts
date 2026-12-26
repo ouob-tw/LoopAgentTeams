@@ -51,16 +51,53 @@ test('a 事件等待 record (#764) reads back with its reason and task; the read
 	expect(readPauses(dir).has('s-w')).toBe(true);
 	// Both sessions back on their link, the event wait's pane gone from Herdr's list: only the ordinary one ends.
 	const listed = (sessionId: string) => ({ name: sessionId, sessionId, pane: null, status: 'listening' });
-	const left = await settlePauses({ pausedDir: dir } as never, { ok: true, agents: [listed('s-1'), listed('s-w')] }, { ok: true, agents: [] } as never, Date.now());
-	expect([...left.keys()]).toEqual(['s-w']);
+	const pausesNow = await settlePauses({ pausedDir: dir } as never, { ok: true, agents: [listed('s-1'), listed('s-w')] }, { ok: true, agents: [] } as never, Date.now());
+	expect([...pausesNow().keys()]).toEqual(['s-w']);
 	expect(readPauses(dir).has('s-1')).toBe(false);
 	expect(readPauses(dir).has('s-w')).toBe(true);
+});
+
+test('refreshing the preview view keeps a local dismissal until that pause is replaced', async () => {
+	const dir = folder();
+	const config = loadConfig({ LAT_HCOM_PAUSED_DIR: dir, LAT_BOARD_PREVIEW: '1' });
+	const hcom = { ok: true as const, agents: [{ name: 'lino', sessionId: 's-1', pane: null, status: 'listening' }] };
+	const herdr = { ok: false as const, reason: 'down' };
+	writePause(dir, record);
+	const pausesNow = await settlePauses(config, hcom, herdr, Date.now(), false);
+	expect(readPauses(dir).get('s-1')).toEqual(record);
+	expect(pausesNow().has('s-1')).toBe(false);
+
+	const replacement = { ...record, paused_at: '2026-10-23T12:00:01.000Z' };
+	writePause(dir, replacement);
+	expect(pausesNow().get('s-1')).toEqual(replacement);
 });
 
 test('a session ID that would leave the folder is never a file name', () => {
 	const dir = folder();
 	expect(() => writePause(dir, { ...record, session_id: '../x' })).toThrow();
 	clearPause(dir, '../x');
+});
+
+test('after the board doing the stop exits, only a list started after recovery can clear the record', async () => {
+	const dir = folder();
+	const pending = { ...record, stop_check: { pid: 2_147_483_647, ticks: 0 } };
+	const config = loadConfig({ LAT_HCOM_PAUSED_DIR: dir });
+	const hcom = { ok: true as const, agents: [{ name: 'lino', sessionId: 's-1', pane: null, status: 'listening' }] };
+	const herdr = { ok: false as const, reason: 'down' };
+	writePause(dir, pending);
+
+	const began = Date.now();
+	const recoveredView = await settlePauses(config, hcom, herdr, began, false);
+	expect(recoveredView().has('s-1')).toBe(true);
+	const check = readPauses(dir).get('s-1')?.stop_check;
+	expect(typeof check).toBe('string');
+	const recovered = Date.parse(check as string);
+	expect(recovered).toBeGreaterThanOrEqual(began);
+	const sameTimeView = await settlePauses(config, hcom, herdr, recovered, false);
+	expect(sameTimeView().has('s-1')).toBe(true);
+	const laterView = await settlePauses(config, hcom, herdr, recovered + 1, false);
+	expect(laterView().has('s-1')).toBe(false);
+	expect(readPauses(dir).has('s-1')).toBe(false);
 });
 
 test('only a session back on its link ends a pause: listed while starting or failed is not', () => {
