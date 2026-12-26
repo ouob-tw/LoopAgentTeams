@@ -106,7 +106,9 @@ test('every wrong field is answered by name and nothing is written', async () =>
 	expect(await errorsOf(commandTask({ schedule: { type: 'monthly', fromDay: 6, toDay: 5 } }))).toEqual(['days']);
 	expect(await errorsOf(commandTask({ schedule: { type: 'weekly', fromWeekday: 5, toWeekday: 2 } }))).toEqual(['weekdays']);
 	expect(await errorsOf(commandTask({ schedule: { type: 'weekly', fromWeekday: 1, toWeekday: 8 } }))).toEqual(['weekdays']);
-	expect(await errorsOf(commandTask({ schedule: { type: 'hourly' } }))).toEqual(['schedule']);
+	expect(await errorsOf(commandTask({ schedule: { type: 'yearly' } }))).toEqual(['schedule']);
+	expect(await errorsOf(commandTask({ schedule: { type: 'hourly' }, time: undefined }))).toEqual(['minute']);
+	expect(await errorsOf(commandTask({ schedule: { type: 'hourly', minute: 5 }, time: '03:00' }))).toEqual(['time']);
 	expect(await errorsOf(commandTask({ time: '24:00' }))).toEqual(['time']);
 	expect(await errorsOf(commandTask({ time: 'noon' }))).toEqual(['time']);
 	expect(await errorsOf(commandTask({ limitMinutes: 0 }))).toEqual(['limitMinutes']);

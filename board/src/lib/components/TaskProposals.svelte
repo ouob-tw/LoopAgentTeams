@@ -16,7 +16,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { startAuthentication } from '@simplewebauthn/browser';
 	import { request } from '#lib/board/api.ts';
-	import { clientName, EFFORT_TEXT, grantHours, scheduleText, timeFormat, TIME_ZONE } from '#lib/board/automation.ts';
+	import { clientName, EFFORT_TEXT, grantHours, HOURLY_AGENT_NOTICE, scheduleText, timeFormat, TIME_ZONE } from '#lib/board/automation.ts';
 	import { eventRows, repeatText } from '#lib/board/event-tasks.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { CLOSE_MS } from '#lib/board/countdown.ts';
@@ -362,7 +362,8 @@
 									{@render field('接手方式', task.event.handoff === 'resume' ? '接回原主控' : '開新 Agent')}
 								{:else}
 									{@render field('種類', task.kind === 'agent' ? 'Agent 任務' : '指令任務')}
-									{@render field('排程', `${scheduleText(task.schedule, task.time)}（Asia/Taipei）`)}
+									<dt>排程</dt>
+									<dd>{scheduleText(task.schedule, task.time)}（Asia/Taipei）{#if task.schedule.type === 'hourly' && task.kind === 'agent'}<br />{HOURLY_AGENT_NOTICE}{/if}</dd>
 									{#if task.maxRuns !== undefined}{@render field('最大次數', `${task.maxRuns} 次`)}{/if}
 									{#if task.schedule.type === 'daily' && task.schedule.startDate}
 										{@render field('起算日', task.schedule.startDate)}

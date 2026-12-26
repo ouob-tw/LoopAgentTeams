@@ -309,7 +309,11 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 
 	let schedule: AutomationSchedule = { type: 'daily' };
 	const given = body.schedule ?? {};
-	if (given.type === 'monthly') {
+	if (given.type === 'hourly') {
+		const minute = integer(given.minute);
+		if (!(minute >= 0 && minute <= 59)) errors.minute = '分鐘請填 0 到 59 的整數';
+		schedule = { type: 'hourly', minute };
+	} else if (given.type === 'monthly') {
 		const fromDay = integer(given.fromDay);
 		const toDay = integer(given.toDay);
 		if (!(fromDay >= 1 && fromDay <= 31) || !(toDay >= 1 && toDay <= 31)) errors.days = '日期要填 1 到 31';
@@ -332,11 +336,16 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 			else if (parseDate(startDate) === null) errors.startDate = `沒有這一天：${startDate}`;
 			schedule = { type: 'daily', everyDays, startDate };
 		}
-	} else errors.schedule = '請選每月、每週或每 N 天';
+	} else errors.schedule = '請選每月、每週、每 N 天或每小時';
 
-	const time = /^(\d{1,2}):(\d{2})$/.exec(text(body.time));
-	const timeText = time ? `${time[1].padStart(2, '0')}:${time[2]}` : '';
-	if (!time || Number(time[1]) > 23 || Number(time[2]) > 59) errors.time = '時間請寫成 00:00 到 23:59，例如 09:30';
+	let timeText: string | undefined;
+	if (schedule.type === 'hourly') {
+		if (Object.hasOwn(body, 'time')) errors.time = '每小時排程只填第幾分鐘';
+	} else {
+		const time = /^(\d{1,2}):(\d{2})$/.exec(text(body.time));
+		if (!time || Number(time[1]) > 23 || Number(time[2]) > 59) errors.time = '時間請寫成 00:00 到 23:59，例如 09:30';
+		else timeText = `${time[1].padStart(2, '0')}:${time[2]}`;
+	}
 
 	const maxRuns = body.maxRuns as number | undefined;
 	if (maxRuns !== undefined && (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > MAX_RUN_LIMIT)) {
@@ -414,7 +423,7 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 
 	if (Object.keys(errors).length) return { errors };
 	return {
-		task: { name, schedule, time: timeText, ...(maxRuns === undefined ? {} : { maxRuns }), limitMinutes, kind: body.kind, ...(command ? { command } : { agent }), review }
+		task: { name, schedule, ...(timeText === undefined ? {} : { time: timeText }), ...(maxRuns === undefined ? {} : { maxRuns }), limitMinutes, kind: body.kind, ...(command ? { command } : { agent }), review }
 	};
 }
 
@@ -1195,8 +1204,7 @@ export function createAutomation(options: {
 
 	/** Start a run now and record it; a folder or brief gone since saving is a settings error, not a crash.
 	 *  An event task's handoff attempt is written with the run's first line, before anything is launched. */
-	function start(task: AutomationTask, trigger: RunTrigger, handoff?: RunHandoff, id?: string): AutomationRun {
-		const at = now();
+	function start(task: AutomationTask, trigger: RunTrigger, at = now(), handoff?: RunHandoff, id?: string): AutomationRun {
 		const base: AutomationRun = { ...newRun(task, trigger, at), ...(id ? { id } : {}), ...(handoff ? { handoff } : {}) };
 		const configError = (reason: string) => {
 			const run = record(base, { ...base, endedAt: at, status: 'config-error', reason });
@@ -1700,7 +1708,7 @@ export function createAutomation(options: {
 			children.set(task.id, deliver(task, run).finally(() => children.delete(task.id)));
 			return latest(run);
 		}
-		return start(task, 'event', handoff, id);
+		return start(task, 'event', at, handoff, id);
 	}
 
 	/**
@@ -1893,7 +1901,7 @@ export function createAutomation(options: {
 	}
 
 	/** One check: stop runs past their limit, record missed periods, start the tries that are due. A
-	 *  try whose set time today has passed starts, on the first check after a restart too (catch-up);
+	 *  try whose set time this hour or day has passed starts on the first check after a restart too;
 	 *  one whose time has not come waits for it (#701). */
 	function check(): void {
 		if (closed) return;
@@ -1933,7 +1941,7 @@ export function createAutomation(options: {
 				record({ ...newRun(task, 'auto', at), endedAt: at, status: 'skipped', reason: own.some((run) => openAsk(run)) ? '上一次還在等你回覆' : '上一次還在跑' });
 			} else {
 				const failed = precheckDue(task, own, at);
-				if (!failed || !precheck(task, failed)) start(task, 'auto');
+				if (!failed || !precheck(task, failed)) start(task, 'auto', at);
 			}
 		}
 		publish(changed);
@@ -1975,7 +1983,11 @@ export function createAutomation(options: {
 			const at = new Date(time).toISOString();
 			let id = newId();
 			while (tasks.has(id)) id = newId();
-			const task: AutomationTask = { id, ...checked.task, paused: false, createdAt: at, updatedAt: at, ...(checked.task.maxRuns === undefined ? {} : { runLimit: freshRunLimit(time) }) };
+			const task: AutomationTask = {
+				id, ...checked.task, paused: false, createdAt: at, updatedAt: at,
+				...(checked.task.maxRuns === undefined ? {} : { runLimit: freshRunLimit(time) }),
+				...(checked.task.schedule.type === 'hourly' ? { eligibleAt: time } : {})
+			};
 			const unlogged = logSave(task, by);
 			if (unlogged) return unlogged;
 			save(task);
@@ -1991,10 +2003,17 @@ export function createAutomation(options: {
 			const { source, dropped } = keptSource(before.source, checked.task);
 			const at = now();
 			const runLimit = checked.task.maxRuns === undefined ? undefined : before.runLimit ?? freshRunLimit(at);
+			const schedule = checked.task.schedule;
+			let eligibleAt = before.eligibleAt;
+			if (schedule.type === 'hourly') {
+				if (before.schedule.type !== 'hourly' || before.schedule.minute !== schedule.minute) eligibleAt = at;
+			} else if (before.schedule.type === 'hourly') {
+				eligibleAt = undefined;
+			}
 			let task: AutomationTask = {
 				id, ...checked.task, paused: before.paused, createdAt: before.createdAt, updatedAt: new Date(at).toISOString(),
 				...(source ? { source } : {}), ...(runLimit ? { runLimit } : {}),
-				...(before.eligibleAt === undefined ? {} : { eligibleAt: before.eligibleAt }),
+				...(eligibleAt === undefined ? {} : { eligibleAt }),
 				...(before.completedAt === undefined ? {} : { completedAt: before.completedAt })
 			};
 			if (exhausted(before) && !exhausted(task)) task.eligibleAt = at;
@@ -2036,7 +2055,8 @@ export function createAutomation(options: {
 			const task: AutomationTask = {
 				id, ...checked.task, paused: false, createdAt: at, updatedAt: at,
 				source: { ...approval.source, ...(brief ? { brief } : {}) },
-				...(checked.task.maxRuns === undefined ? {} : { runLimit: freshRunLimit(time) })
+				...(checked.task.maxRuns === undefined ? {} : { runLimit: freshRunLimit(time) }),
+				...(checked.task.schedule.type === 'hourly' ? { eligibleAt: time } : {})
 			};
 			const unlogged = logSave(task, { deviceId: approval.source.deviceId, proposalId: approval.source.proposalId });
 			if (unlogged && !unlogged.ok) {
@@ -2060,7 +2080,9 @@ export function createAutomation(options: {
 		setPaused(id, paused) {
 			const before = tasks.get(id);
 			if (!before) return null;
-			const task = { ...before, paused, updatedAt: new Date(now()).toISOString() };
+			const at = now();
+			const task = { ...before, paused, updatedAt: new Date(at).toISOString() };
+			if (task.schedule.type === 'hourly' && before.paused && !paused) task.eligibleAt = at;
 			save(task);
 			const wait = waits.get(id);
 			// Resumed: the event counts from now; what happened while paused does not.

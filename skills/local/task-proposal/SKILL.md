@@ -43,10 +43,11 @@ uv run --no-project python <本技能資料夾>/scripts/task-proposal.py
 
 - `name`：最多 80 字。`limitMinutes`：1–1440。
 - `maxRuns`：選填 1–9999 的整數，省略表示不限。上限只計排程自動執行的次數，核准畫面會列出上限。
-- `schedule` 三選一；每期成功一次後不再跑：
+- `schedule` 選下列一種。每期成功後不再自動執行。
   - `{"type":"daily"}`；每 N 天加 `"everyDays": N`（1–365），N ≥ 2 時要 `"startDate": "YYYY-MM-DD"`。
   - `{"type":"weekly","fromWeekday":1,"toWeekday":7}`（1 是星期一，不能跨過星期日）。
   - `{"type":"monthly","fromDay":1,"toDay":5}`。
+  - `{"type":"hourly","minute":5}`（每小時第 5 分，填 0–59 的整數）。每小時提案省略 `time`，其他週期提案填台灣時間 `HH:MM`。每小時的 Agent 任務一整天最多跑 24 次，每次都會用額度。
 - `kind: "command"`：`"command": {"command": "…", "folder": "…", "checks": [{"type":"file","path":"…"}, {"type":"output","text":"…"}]}`。指令以 `bash -c` 執行，結束碼 0 且檢查全過才算成功。
 - `kind: "agent"`：`client` 是 `claude` 或 `codex`；`model` 填完整名稱，使用者沒指定時從 `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/model_config.py show` 印出的 `models` 挑同一家的；`effort` 是 `low`、`medium`、`high`；`brief` 是說明檔（相對於 `folder`、完整路徑或 `~` 開頭）；`report` 可填 `oral`（預設）或 `demo`（發布成網頁）。
 - `agent.unattended`：只有使用者明確要求無人模式時才加。`{"goal":"…","done":["…"],"scope":{"ticket_confirmation":false,"assume_defaults":false,"prototype_decide":false}}`；每一項開啟都是放寬授權，照使用者的話填。

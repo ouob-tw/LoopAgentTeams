@@ -12,6 +12,7 @@ export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export type AutomationSchedule =
 	| { type: 'monthly'; fromDay: number; toDay: number }
 	| { type: 'weekly'; fromWeekday: Weekday; toWeekday: Weekday }
+	| { type: 'hourly'; minute: number }
 	| DailySchedule;
 
 /** Every N days (#692): the days cut into blocks of `everyDays` from `startDate`, each block one
@@ -27,6 +28,7 @@ export interface DailySchedule {
 
 export const MAX_EVERY_DAYS = 365;
 export const MAX_RUN_LIMIT = 9999;
+export const HOURLY_AGENT_NOTICE = '一整天最多跑 24 次，每次都會使用額度。';
 /** A daily schedule's N: 1 when not set. */
 export const everyDaysOf = (schedule: DailySchedule) => schedule.everyDays ?? 1;
 
@@ -107,8 +109,8 @@ export const clientName = (client: AgentClient) => (client === 'codex' ? 'Codex'
 export interface AutomationTaskInput {
 	name: string;
 	schedule: AutomationSchedule;
-	/** HH:MM in Asia/Taipei. */
-	time: string;
+	/** HH:MM in Asia/Taipei, present for schedules other than hourly. */
+	time?: string;
 	maxRuns?: number;
 	limitMinutes: number;
 	kind: 'command' | 'agent';
@@ -148,7 +150,7 @@ export interface AutomationTask extends AutomationTaskInput {
 	updatedAt: string;
 	source?: TaskSource;
 	runLimit?: { cycle: string; since: number; used: number };
-	/** No scheduled time before this instant is eligible after reactivation. */
+	/** The earliest eligible set time, recorded when an hourly schedule starts or a task is reactivated. */
 	eligibleAt?: number;
 	completedAt?: number;
 }
@@ -394,7 +396,8 @@ const WEEKDAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
 export const weekdayName = (day: number) => WEEKDAY_NAMES[day - 1] ?? '?';
 
 /** The run window as the list shows it: 每月 1–5 日 10:00, 每週一至三 09:00, 每天 03:00, 每 2 天 07:00. */
-export function scheduleText(schedule: AutomationSchedule, time: string): string {
+export function scheduleText(schedule: AutomationSchedule, time?: string): string {
+	if (schedule.type === 'hourly') return `每小時第 ${schedule.minute} 分`;
 	if (schedule.type === 'daily') return everyDaysOf(schedule) > 1 ? `每 ${schedule.everyDays} 天 ${time}` : `每天 ${time}`;
 	if (schedule.type === 'weekly') {
 		const { fromWeekday: from, toWeekday: to } = schedule;
@@ -428,6 +431,8 @@ const dayStart = (year: number, month: number, day: number) => Date.UTC(year, mo
 const startOf = (day: Day) => dayStart(day.year, day.month, day.day);
 const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
 const dayId = (day: Day) => `${day.year}-${pad(day.month)}-${pad(day.day)}`;
+const HOUR_MS = 3_600_000;
+const hourStart = (time: number) => Math.floor((time + OFFSET_MS) / HOUR_MS) * HOUR_MS - OFFSET_MS;
 
 /** A YYYY-MM-DD that names a real day: its first moment in Asia/Taipei, else null. */
 export function parseDate(text: string): number | null {
@@ -469,6 +474,7 @@ function blockOf(schedule: DailySchedule, time: number): { first: number; starte
  *  every-N-days block by its first day (2026-11-13; with N = 1 the day itself). */
 export function periodOf(schedule: AutomationSchedule, time: number): string {
 	const day = dayOf(time);
+	if (schedule.type === 'hourly') return `${dayId(day)}T${pad(Math.floor((time - startOf(day)) / HOUR_MS))}`;
 	if (schedule.type === 'monthly') return `${day.year}-${pad(day.month)}`;
 	if (schedule.type === 'daily') return dayId(dayOf(blockOf(schedule, time).first));
 	const monday = dayOf(dayStart(day.year, day.month, day.day - (day.weekday - 1)));
@@ -481,6 +487,10 @@ export function periodOf(schedule: AutomationSchedule, time: number): string {
 export function windowOf(schedule: AutomationSchedule, time: number): RunWindow {
 	const day = dayOf(time);
 	const period = periodOf(schedule, time);
+	if (schedule.type === 'hourly') {
+		const from = hourStart(time);
+		return { period, from, to: from + HOUR_MS };
+	}
 	if (schedule.type === 'daily') {
 		// Only the block's first day is its window; a block before the start date has none (from = to).
 		const { first, started } = blockOf(schedule, time);
@@ -506,6 +516,7 @@ const LOOK_BACK_DAYS = 3_660;
 
 /** The windows that ended after `after` and by `upTo`, oldest first, from the last LOOK_BACK_DAYS days. */
 export function endedWindows(schedule: AutomationSchedule, after: number, upTo: number): RunWindow[] {
+	if (schedule.type === 'hourly') return [];
 	const found = new Map<string, RunWindow>();
 	const first = Math.max(after, upTo - LOOK_BACK_DAYS * DAY_MS);
 	for (let time = startOf(dayOf(first)); time <= upTo; time += DAY_MS) {
@@ -616,6 +627,7 @@ export const triedOn = (runs: readonly AutomationRun[], time: number) => runs.so
 /** The failed run of the period at `now` whose results are to be checked before a rerun (#751): the
  *  period's latest run, when it failed and no check of it was made since. Null on a first try. */
 export function precheckDue(task: AutomationTask, runs: readonly AutomationRun[], now: number): AutomationRun | null {
+	if (task.schedule.type === 'hourly') return null;
 	const period = periodOf(task.schedule, now);
 	const own = runs.filter((run) => run.period === period && run.trigger !== 'preview' && run.trigger !== 'carried');
 	const latest = own.filter((run) => !run.precheck && run.status !== 'skipped').reduce<AutomationRun | undefined>((last, run) => (!last || run.startedAt > last.startedAt ? run : last), undefined);
@@ -626,25 +638,47 @@ export function precheckDue(task: AutomationTask, runs: readonly AutomationRun[]
 	return own.some((run) => run.precheck?.of === latest.id && run.status !== 'stopped') ? null : latest;
 }
 
-/** When today's automatic try is due: at the set time (a time already passed is due now, so a
- *  restart catches up). Null when no try is due today: paused, outside the window, tried already, the period
- *  done. Whether the task is running now is the caller's to see. */
+/** The set time of the current hour or day's try. A time already passed is due now, so a restart
+ *  catches up. The caller checks whether a previous run is still open. */
 export function dueToday(task: AutomationTask, runs: readonly AutomationRun[], now: number): number | null {
-	if (task.paused || exhausted(task) || !inWindow(task.schedule, now) || triedOn(runs, now)) return null;
+	if (task.paused || exhausted(task)) return null;
+	if (task.schedule.type === 'hourly') return hourlyDueAt(task, runs, now);
+	if (!inWindow(task.schedule, now) || triedOn(runs, now)) return null;
 	const period = periodOf(task.schedule, now);
 	if (runs.some((run) => run.period === period && succeeded(run))) return null;
-	const due = atTime(now, task.time);
+	const due = setTime(task, now);
 	return eligibleForSchedule(task, due) ? due : null;
 }
 
 const eligibleForSchedule = (task: AutomationTask, due: number) => task.eligibleAt === undefined || due >= task.eligibleAt;
 
-export const hasEligibleTime = (task: AutomationTask, window: RunWindow) => eligibleForSchedule(task, atTime(window.to - 1, task.time));
+const setTime = (task: AutomationTask, time: number) => task.schedule.type === 'hourly'
+	? hourStart(time) + task.schedule.minute * 60_000
+	: atTime(time, task.time!);
+
+export const hasEligibleTime = (task: AutomationTask, window: RunWindow) => eligibleForSchedule(task, setTime(task, window.to - 1));
+
+/** The hour's only automatic try, including a current-hour catch-up after restart. */
+function hourlyDueAt(task: AutomationTask, runs: readonly AutomationRun[], hour: number): number | null {
+	const due = setTime(task, hour);
+	if (!eligibleForSchedule(task, due)) return null;
+	const period = periodOf(task.schedule, hour);
+	return runs.some((run) => run.period === period && (run.trigger === 'auto' || succeeded(run))) ? null : due;
+}
 
 /** The next automatic try: the first day from today inside the window whose period has not
  *  succeeded, at the set time; today only while no automatic try was made today. */
 export function nextAutoAt(task: AutomationTask, runs: readonly AutomationRun[], now: number): number | null {
 	if (task.paused || exhausted(task)) return null;
+	if (task.schedule.type === 'hourly') {
+		const first = hourStart(Math.max(now, task.eligibleAt ?? now));
+		// At most one hour precedes the eligibility boundary, plus one hour per run already tried.
+		for (let offset = 0; offset <= runs.length + 1; offset++) {
+			const due = hourlyDueAt(task, runs, first + offset * HOUR_MS);
+			if (due !== null) return due;
+		}
+		return null;
+	}
 	const done = new Set(runs.filter(succeeded).map((run) => run.period));
 	const triedToday = triedOn(runs, now);
 	const today = startOf(dayOf(now));
@@ -657,7 +691,7 @@ export function nextAutoAt(task: AutomationTask, runs: readonly AutomationRun[],
 		const noon = from + offset * DAY_MS + DAY_MS / 2;
 		if (!inWindow(task.schedule, noon) || done.has(periodOf(task.schedule, noon))) continue;
 		if (from === today && offset === 0 && triedToday) continue;
-		const due = atTime(noon, task.time);
+		const due = setTime(task, noon);
 		if (eligibleForSchedule(task, due)) return due;
 	}
 	return null;

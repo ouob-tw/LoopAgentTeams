@@ -66,6 +66,10 @@ def task_grant(lat, name, evidence):
     task_path = path.parent / 'automation' / f'{run.get("taskId")}.json'
     try:
         task = json.loads(task_path.read_text(encoding='utf-8'))
+        if isinstance(task, dict) and 'version' in task:
+            if task['version'] != 2:
+                raise ValueError('unsupported task file version')
+            task = task['task']
         current = dict(task['agent']['unattended'], maxHours=-(-task['limitMinutes'] // 60))
     except (OSError, ValueError, KeyError, TypeError):
         raise ValueError(f'task file {task_path} has no readable unattended grant') from None

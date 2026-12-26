@@ -1,10 +1,12 @@
 // Which runs make a red card and what its one sentence says; why a page cannot take pushes; the
 // service worker showing a push and opening its card on a click; the address of a card.
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createAlerts } from '../../src/lib/server/alerts.ts';
 import { expect, test } from 'bun:test';
 import { alertSummary, pushOf, runAlertKind, type AutomationAlert } from '../../src/lib/board/alerts.ts';
-import type { RunStatus } from '../../src/lib/board/automation.ts';
+import type { AutomationRun, AutomationTask, RunStatus } from '../../src/lib/board/automation.ts';
 import { BLOCKED, NO_PUSH, NOT_HTTPS, pushSupport } from '../../src/lib/board/push-setup.ts';
 import { placeIn, searchOf, tabIn } from '../../src/lib/board/navigation.ts';
 
@@ -116,4 +118,41 @@ test('a yellow card\'s push carries the task name with 等你回覆 and the star
 	expect(pushOf({ ...card('x'), question: undefined, summary: '開幾張？' }).body).toBe('開幾張？');
 	// Only the first line, however much follows.
 	expect(pushOf(card('抬頭用哪個？\n舊抬頭：/home/someone/secret.txt'))).toEqual({ title: '客發展覽維護報告 等你回覆', body: '抬頭用哪個？…', alert: 'y1' });
+});
+
+test('hourly failures update one persisted card without requesting another push', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-hourly-alerts-'));
+	let clock = 100;
+	const file = join(dir, 'alerts.json');
+	const open = () => createAlerts({ file, now: () => clock++, publish: () => {} });
+	let alerts = open();
+	const task = {
+		id: 'hourly', name: '每小時檢查', schedule: { type: 'hourly', minute: 5 },
+		limitMinutes: 10, kind: 'command', command: { command: 'true', folder: dir, checks: [] },
+		review: { enabled: false, checklist: [], client: 'codex', model: '', effort: 'medium' },
+		paused: false, createdAt: '', updatedAt: ''
+	} satisfies AutomationTask;
+	const end = (id: string, status: RunStatus, more: Partial<AutomationRun> = {}) =>
+		alerts.record({ type: 'run-ended', task, run: { id, taskId: task.id, startedAt: clock, period: '2026-11-30T23', trigger: 'auto', status, ...more } });
+	try {
+		const first = end('r1', 'failed')!;
+		expect(first.kind).toBe('failed');
+		alerts.pushed(first.id, 1);
+		expect(end('r2', 'timeout')).toBeNull();
+		expect(alerts.snapshot().alerts[0]).toMatchObject({ id: first.id, runId: 'r2', kind: 'timeout', summary: '超過上限 10 分鐘，已停止' });
+		expect(end('r3', 'success')).toBeNull();
+		alerts = open();
+		expect(end('r4', 'failed', { trigger: 'manual' })).toBeNull();
+		expect(end('r5', 'config-error')).toBeNull();
+		expect(end('r6', 'quota')).toBeNull();
+		expect(end('r7', 'success', { review: { status: 'fail', startedAt: clock, client: 'codex', model: '', effort: 'medium' } })).toBeNull();
+		expect(alerts.snapshot().alerts).toHaveLength(1);
+		expect(alerts.snapshot().alerts[0]).toMatchObject({ id: first.id, runId: 'r7', kind: 'check-failed', pushed: { devices: 1 } });
+		alerts.dismiss(first.id);
+		const after = end('r8', 'config-error')!;
+		expect(after.kind).toBe('config-error');
+		expect(after.id).not.toBe(first.id);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

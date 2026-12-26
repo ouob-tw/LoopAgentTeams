@@ -13,6 +13,7 @@
 		dateOf,
 		everyDaysOf,
 		grantHours,
+		HOURLY_AGENT_NOTICE,
 		defaultReviewClient,
 		EFFORT_TEXT,
 		weekdayName,
@@ -34,6 +35,7 @@
 	const from = task;
 	let name = $state(from?.name ?? '');
 	let type = $state<ScheduleType>(from?.schedule.type ?? 'monthly');
+	let minute = $state(String(from?.schedule.type === 'hourly' ? from.schedule.minute : 0));
 	let fromDay = $state(String(from?.schedule.type === 'monthly' ? from.schedule.fromDay : 1));
 	let toDay = $state(String(from?.schedule.type === 'monthly' ? from.schedule.toDay : 5));
 	let fromWeekday = $state(from?.schedule.type === 'weekly' ? from.schedule.fromWeekday : 1);
@@ -106,7 +108,8 @@
 	const TYPES: { type: ScheduleType; text: string }[] = [
 		{ type: 'monthly', text: '每月' },
 		{ type: 'weekly', text: '每週' },
-		{ type: 'daily', text: '每 N 天' }
+		{ type: 'daily', text: '每 N 天' },
+		{ type: 'hourly', text: '每小時' }
 	];
 	const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
@@ -125,12 +128,13 @@
 		event.preventDefault();
 		saving = true;
 		failure = null;
-		const schedule = type === 'monthly' ? { type, fromDay, toDay } : type === 'weekly' ? { type, fromWeekday, toWeekday } : { type, everyDays, ...(showStartDate ? { startDate } : {}) };
+		const schedule = type === 'hourly' ? { type, minute } : type === 'monthly' ? { type, fromDay, toDay }
+			: type === 'weekly' ? { type, fromWeekday, toWeekday } : { type, everyDays, ...(showStartDate ? { startDate } : {}) };
 		const limit = maxRuns.trim();
 		const body = {
 			name,
 			schedule,
-			time,
+			...(type === 'hourly' ? {} : { time }),
 			...(limit ? { maxRuns: /^\d+$/.test(limit) ? Number(limit) : limit } : {}),
 			limitMinutes,
 			kind,
@@ -183,47 +187,54 @@
 			<button type="button" data-schedule={option.type} aria-pressed={type === option.type} onclick={() => (type = option.type)}>{option.text}</button>
 		{/each}
 	</div>
-	<div class="when">
-		<div class="row" class:fields={type === 'daily'}>
-			{#if type === 'monthly'}
-				<span>每月</span>
-				<input class="num" name="fromDay" type="text" inputmode="numeric" aria-label="從幾號" bind:value={fromDay} aria-invalid={!!errors.days} />
-				<span>到</span>
-				<input class="num" name="toDay" type="text" inputmode="numeric" aria-label="到幾號" bind:value={toDay} aria-invalid={!!errors.days} />
-				<span>日</span>
-			{:else if type === 'weekly'}
-				<span>每週</span>
-				<select name="fromWeekday" aria-label="從星期幾" bind:value={fromWeekday} aria-invalid={!!errors.weekdays}>
-					{#each WEEKDAYS as day (day)}<option value={day}>星期{weekdayName(day)}</option>{/each}
-				</select>
-				<span>到</span>
-				<select name="toWeekday" aria-label="到星期幾" bind:value={toWeekday} aria-invalid={!!errors.weekdays}>
-					{#each WEEKDAYS as day (day)}<option value={day}>星期{weekdayName(day)}</option>{/each}
-				</select>
-			{:else}
-				<!-- A grid, so each box's answer starts right under that box whatever the width. -->
-				<span class="l-every">每</span>
-				<input class="num b-every" name="everyDays" type="text" inputmode="numeric" aria-label="每幾天" bind:value={everyDays} aria-invalid={!!errors.everyDays} />
-				<span class="u-every">天</span>
-				{@render error('everyDays')}
-				{#if showStartDate}
-					<span class="l-start">起算日</span>
-					<input class="date b-start" name="startDate" type="text" inputmode="numeric" aria-label="從哪天起算" placeholder="2026-11-22" bind:value={startDate} aria-invalid={!!errors.startDate} />
-					{@render error('startDate')}
+	{#if type === 'hourly'}
+		<label for="automation-minute">第幾分鐘</label>
+		<input id="automation-minute" class="minute" name="minute" type="text" inputmode="numeric" bind:value={minute} aria-invalid={!!errors.minute} aria-describedby={errors.minute ? 'automation-minute-error' : undefined} />
+		{#if errors.minute}<p class="error" id="automation-minute-error" data-error="minute">{errors.minute}</p>{/if}
+		{#if kind === 'agent'}<p class="fixed">{HOURLY_AGENT_NOTICE}</p>{/if}
+	{:else}
+		<div class="when">
+			<div class="row" class:fields={type === 'daily'}>
+				{#if type === 'monthly'}
+					<span>每月</span>
+					<input class="num" name="fromDay" type="text" inputmode="numeric" aria-label="從幾號" bind:value={fromDay} aria-invalid={!!errors.days} />
+					<span>到</span>
+					<input class="num" name="toDay" type="text" inputmode="numeric" aria-label="到幾號" bind:value={toDay} aria-invalid={!!errors.days} />
+					<span>日</span>
+				{:else if type === 'weekly'}
+					<span>每週</span>
+					<select name="fromWeekday" aria-label="從星期幾" bind:value={fromWeekday} aria-invalid={!!errors.weekdays}>
+						{#each WEEKDAYS as day (day)}<option value={day}>星期{weekdayName(day)}</option>{/each}
+					</select>
+					<span>到</span>
+					<select name="toWeekday" aria-label="到星期幾" bind:value={toWeekday} aria-invalid={!!errors.weekdays}>
+						{#each WEEKDAYS as day (day)}<option value={day}>星期{weekdayName(day)}</option>{/each}
+					</select>
+				{:else}
+					<!-- A grid, so each box's answer starts right under that box whatever the width. -->
+					<span class="l-every">每</span>
+					<input class="num b-every" name="everyDays" type="text" inputmode="numeric" aria-label="每幾天" bind:value={everyDays} aria-invalid={!!errors.everyDays} />
+					<span class="u-every">天</span>
+					{@render error('everyDays')}
+					{#if showStartDate}
+						<span class="l-start">起算日</span>
+						<input class="date b-start" name="startDate" type="text" inputmode="numeric" aria-label="從哪天起算" placeholder="2026-11-22" bind:value={startDate} aria-invalid={!!errors.startDate} />
+						{@render error('startDate')}
+					{/if}
 				{/if}
-			{/if}
-			<!-- The label and its box wrap together. -->
-			<span class="at">
-				<span class="l-time">時間</span>
-				<input class="clock b-time" name="time" type="text" inputmode="numeric" aria-label="時間" placeholder="09:30" bind:value={time} aria-invalid={!!errors.time} />
-			</span>
+				<!-- The label and its box wrap together. -->
+				<span class="at">
+					<span class="l-time">時間</span>
+					<input class="clock b-time" name="time" type="text" inputmode="numeric" aria-label="時間" placeholder="09:30" bind:value={time} aria-invalid={!!errors.time} />
+				</span>
+			</div>
 		</div>
-	</div>
-	{@render error('days')}
-	{@render error('weekdays')}
-	{@render error('schedule')}
-	{@render error('time')}
-	<p class="fixed">這期成功後就不再跑。</p>
+		{@render error('days')}
+		{@render error('weekdays')}
+		{@render error('schedule')}
+		{@render error('time')}
+		<p class="fixed">這期成功後就不再跑。</p>
+	{/if}
 
 	<label for="automation-max-runs">最大次數</label>
 	<input id="automation-max-runs" name="maxRuns" type="text" inputmode="numeric" autocomplete="off" placeholder="不限次數" bind:value={maxRuns} aria-invalid={!!errors.maxRuns} aria-describedby={errors.maxRuns ? 'automation-max-runs-error' : undefined} />
@@ -419,7 +430,8 @@
 	.row {
 		margin-top: 0.4rem;
 	}
-	.row input.num {
+	.row input.num,
+	input.minute {
 		width: 4.5rem;
 	}
 	.row input.clock,

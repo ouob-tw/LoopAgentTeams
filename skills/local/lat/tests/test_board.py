@@ -286,6 +286,57 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.cli(tool, *cmd, code=1)
         self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
 
+    def test_board_task_grant_reads_flat_and_versioned_schedules(self):
+        board = self.root / 'board'
+        (board / 'automation').mkdir(parents=True)
+        self.env['LAT_BOARD_STATE_DIR'] = str(board)
+        tool = LAT / 'scripts/lat-unattended.py'
+        cases = (
+            ('daily-capped', dict(type='daily'), 2),
+            ('hourly', dict(type='hourly', minute=5), None),
+            ('hourly-capped', dict(type='hourly', minute=5), 2),
+            ('unknown-version', dict(type='daily'), 3),
+        )
+        for task_id, schedule, version in cases:
+            with self.subTest(task=task_id):
+                self.env['CODEX_THREAD_ID'] = task_id
+                tag = f'auto-{task_id}-run'
+                (self.root / 'hcom-list.json').write_text(json.dumps([
+                    dict(name=f'{tag}-orch', base_name='orch', session_id=task_id)
+                ]))
+                self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
+                grant = dict(goal='Check', done=['Done'], scope=dict(ticket_confirmation=True))
+                fields = dict(grant, maxHours=2)
+                save = dict(kind='automation-task-save', id='saved', taskId=task_id, unattended=fields)
+                run = dict(fields, kind='unattended-task-run', id=task_id, taskId=task_id, tag=tag,
+                           save='saved', time=datetime.now(timezone.utc).isoformat())
+                (board / 'sent-log.jsonl').write_text(json.dumps(save) + '\n' + json.dumps(run) + '\n')
+                file = board / f'automation/{task_id}.json'
+                cmd = ('create', '--source', 'board-task', '--evidence', f'board-task:{task_id}')
+                task = dict(id=task_id, schedule=schedule, limitMinutes=90, agent=dict(unattended=grant))
+                if schedule['type'] == 'daily':
+                    task['time'] = '10:05'
+                if version is not None:
+                    task.update(maxRuns=3, runLimit=dict(cycle='one', since=0, used=1))
+                if version == 3:
+                    # The outer fields match too, so ignoring the version would grant authorization.
+                    file.write_text(json.dumps(dict(task, version=version, task=task)))
+                    self.assertIn('has no readable unattended grant', self.run_failing(tool, *cmd))
+                    continue
+
+                for minutes in (180, 90):
+                    saved_task = dict(task, limitMinutes=minutes)
+                    payload = saved_task if version is None else dict(version=version, task=saved_task)
+                    file.write_text(json.dumps(payload))
+                    if minutes == 180:
+                        self.assertIn('changed after the board save', self.run_failing(tool, *cmd))
+                    else:
+                        self.cli(tool, *cmd)
+                result = json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version']
+                self.assertEqual(result['source'], 'board-task')
+                self.assertEqual(result['goal'], grant['goal'])
+                self.assertEqual(result['stop']['max_hours'], 2)
+
     def test_board_task_grant_accepts_the_short_name_of_a_tagged_controller(self):
         # #934: HCOM gives a tagged controller HCOM_INSTANCE_NAME=livaro; the session record keeps
         # the short name while the board run names the tag. The full name comes from HCOM's list

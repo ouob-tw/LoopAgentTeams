@@ -58,9 +58,10 @@ afterAll(async () => {
 	await fixture?.cleanup();
 });
 
-async function visit(width: number, path: string) {
+async function visit(width: number, path: string, clock?: number) {
 	browser = await launchChrome({ screen: SCREEN });
 	tab = browser.tab;
+	if (clock !== undefined) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `Date.now = () => ${clock};` });
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: width < 761 ? 844 : 800, deviceScaleFactor: width < 761 ? 2 : 1, mobile: width < 761 });
@@ -198,5 +199,54 @@ for (const width of [1280, 390]) {
 
 		// Back to every day for the other width.
 		await send(`/api/automation/${ids.daily}`, 'PUT', command('每兩天修 bug', { type: 'daily' }, '07:00'));
+	});
+}
+
+for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: switch a daily task to hourly, correct its minute, and verify the saved detail and card`, async () => {
+		const { id } = await create(command('每小時整理狀態', { type: 'daily' }, '07:00'));
+		const clock = Date.UTC(2026, 10, 19, 17);
+		await visit(width, `/?automation=${id}`, clock);
+		await tab.until(`!!document.querySelector('.detail .task')`, 'the task page');
+		await click('.detail .actions button:nth-child(3)');
+		await tab.until(`!!document.querySelector('.detail form [name=time]')`, 'the daily form');
+		await click('.detail form [data-schedule="hourly"]');
+		await tab.until(`!!document.querySelector('.detail form [name=minute]')`, 'the minute field');
+		expect(await has('.detail form [name=time]')).toBe(false);
+		await type('.detail form [name=minute]', '5');
+		await click('.detail form [data-kind=agent]');
+		await tab.until(`document.querySelector('.detail form').innerText.includes('一整天最多跑 24 次')`, 'the hourly Agent quota notice');
+		expect(await fits()).toBe(true);
+		expect(await tab.eval<number>(`document.querySelector('[name=minute]').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(44);
+		await shot(tab, `${width}-hourly-form`);
+		await click('.detail form [data-kind=command]');
+		await type('.detail form [name=minute]', '60');
+		await click('.detail form button[type=submit]');
+		await tab.until(`!!document.querySelector('.detail form [data-error=minute]')`, 'the minute error');
+		expect(await text('.detail form [data-error=minute]')).toBe('分鐘請填 0 到 59 的整數');
+		await expectUnderBox('minute');
+
+		await type('.detail form [name=minute]', '5');
+		await type('.detail form [name=maxRuns]', '3');
+		await click('.detail form button[type=submit]');
+		await tab.until(`!!document.querySelector('.detail .task')`, 'the hourly task saved');
+		await openDetails();
+		expect(await text('.detail .task')).toContain('每小時第 5 分');
+		expect(await text('.detail .task')).toContain('11/20 01:05');
+		expect(await fits()).toBe(true);
+		const saved = JSON.parse(readFileSync(join(fixture.dir, 'board-state/automation', `${id}.json`), 'utf8')).task;
+		expect(saved.schedule).toEqual({ type: 'hourly', minute: 5 });
+		expect(saved).not.toHaveProperty('time');
+		await shot(tab, `${width}-hourly-detail`);
+
+		await browser?.close();
+		await visit(width, '/?tab=automation', clock);
+		const selector = `.automation [data-task="${id}"]`;
+		await tab.until(`document.querySelector(${JSON.stringify(selector)})?.innerText.includes('每小時第 5 分')`, 'the hourly card');
+		expect(await text(selector)).toContain('已跑 0／3 次');
+		expect(await text(selector)).toContain('11/20 01:05');
+		expect(await fits()).toBe(true);
+		await shot(tab, `${width}-hourly-card`, { box: selector });
+		expect((await send(`/api/automation/${id}`, 'DELETE')).ok).toBe(true);
 	});
 }
