@@ -232,9 +232,9 @@ uv run --no-project python <skill>/scripts/agy-hook.py install
 
 **登入驗證碼交接**（`captcha-handoff`，只有 agy 有；程式在 `hcom-spawn/scripts/captcha-handoff.py`）：agy 因登入頁的圖形驗證碼停下時，hook 在背景開 Codex 接手，Codex 不能用就改開 Claude。agy 畫面會出現一行「已交給誰、Agent 名稱」，結果由 hcom 送回同一個對話並叫醒 agy；接手者回報後會被關閉。
 
-- 觸發條件：使用者用 hcom 開的 agy、這一輪由使用者輸入開始、回覆提到驗證碼，而且 Decision Model（與 hcom-spawn 的回覆檢查同一把 OpenRouter key 和模型設定）判定是因驗證碼沒做。由其他 Agent 派出的、不在 hcom 名單裡的 agy 不觸發。沒有 key、逾時或回覆讀不懂時不轉派，只告訴使用者可以怎麼交給 GPT。
+- 觸發條件：使用者用 hcom 開的 agy、這一輪由使用者輸入開始、回覆提到驗證碼，而且 Decision Model（與 hcom-spawn 的回覆檢查同一把 OpenRouter key 和模型設定）判定是因驗證碼沒做（機率 0.75 以上）。由其他 Agent 派出的、不在 hcom 名單裡的 agy 不觸發。沒有 key、逾時或回覆讀不懂時不轉派，只告訴使用者可以怎麼交給 GPT。
 - 送給模型的只有提到驗證碼的前後各一句。英數字只留固定清單內的小寫單字，其餘（名稱、金額、網址、密碼）換成代號；中文照送，所以 agy 若在那幾句重複中文密語，也會送出。
-- 說明檔不抄對話內容，只給 `conversation` 指令。接手者先用它讀到停下的那一輪，判斷使用者最新的話是不是還要登入；是問題、翻譯、取消或不要交接時，不開網站，回報 `NOT-WANTED`。只有使用者打的字算數。找不到網站、帳號或期間時回報缺什麼，不猜。
+- 說明檔不抄對話內容，只給 `conversation` 指令。接手者先用它讀完整段對話，送出登入前再讀一次，判斷使用者最新的話是不是還要登入；是問題、翻譯、取消或不要交接時，不開網站，回報 `NOT-WANTED`。只有使用者打的字算數，而且對話原文照給、不遮蔽：在 agy 裡打過的內容（含密碼）接手者的模型也會讀到。找不到網站、帳號或期間時回報缺什麼，不猜。
 - 接手者用 `report` 指令交結果，由程式依對話 ID 找到 agy 目前的名稱再送，並寫明驗證碼是誰讀的。
 - 使用者的每則訊息最多交接一次。前一個接手者還開著、或啟動狀況不明時，不會另開，只告訴使用者。
 - 單獨停用：在 `hooks.json` 的 `captcha-handoff` 加 `"enabled": false`，重跑 install 會保留。

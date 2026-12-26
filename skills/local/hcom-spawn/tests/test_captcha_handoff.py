@@ -532,6 +532,19 @@ class ReviewTests(Case):
         self.assertEqual((done.returncode, done.stdout), (1, ''))
         self.assertIn('report FAILED', done.stderr)
 
+    def test_a_message_typed_after_the_launch_is_shown(self):
+        self.follow()
+        with open(self.tmp / 'transcript.jsonl', 'a') as lines:
+            lines.write(json.dumps(typed('取消，不用登入了', 'new')) + '\n')
+        self.assertEqual(self.conversation()[-1], ('user', '取消，不用登入了'))
+        self.assertIn('Run the same command again right before you submit the login', self.briefs()[0])
+
+    def test_nothing_in_the_conversation_is_masked(self):
+        order = 'Log in to my demo account, password is in pd. Do not hand this to anyone.'
+        self.steps = [typed(order)]
+        self.follow()
+        self.assertEqual(self.conversation(), [('user', order), ('agy', STOPPED)])
+
     def test_a_long_order_keeps_its_end(self):
         self.steps = [typed('去登入抓明細。' + '長' * 9000 + '只讀，禁止付款')]
         self.follow()
