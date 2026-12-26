@@ -4,7 +4,7 @@
 // the tries whose set time has passed (#701), missed periods (one by one after a long stop, one notice per task, dismissed, not while
 // paused), the limit counted from the start, runs kept in the period they started in, 沿用原紀錄,
 // and a try that comes due while the task still runs.
-import { mkdirSync, rmdirSync, truncateSync } from 'node:fs';
+import { mkdirSync, rmdirSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { logged, sleep, startFixture, type Fixture } from '../harness.ts';
@@ -570,3 +570,47 @@ for (const change of [
 		expect((await ended(task.id, 3))[0]).toMatchObject({ trigger: 'auto', startedAt: tomorrow });
 	}, 30_000);
 }
+
+test('hourly: failures retry next hour, a busy hour skips, restart catches up one hour, and the cap completes the task', async () => {
+	await open(tpe(2026, 11, 30, 22));
+	const { time: _, ...input } = commandTask(
+		{ type: 'hourly', minute: 5 },
+		'if [ -f slow ]; then exec sleep 60; fi; exit 3',
+		{ limitMinutes: 90, maxRuns: 3 }
+	);
+	const task = await create(input);
+	await at(tpe(2026, 11, 30, 22, 4));
+	expect(await autoRuns(task.id)).toEqual([]);
+	await at(tpe(2026, 11, 30, 22, 5));
+	expect((await ended(task.id, 1))[0]).toMatchObject({ period: '2026-11-30T22', status: 'failed' });
+	await at(tpe(2026, 11, 30, 22, 45));
+	expect(await autoRuns(task.id)).toHaveLength(1);
+
+	writeFileSync(join(work, 'slow'), '');
+	await at(tpe(2026, 11, 30, 23, 5));
+	expect((await autoRuns(task.id))[0]).toMatchObject({ period: '2026-11-30T23', status: 'running' });
+	await at(tpe(2026, 12, 1, 0, 5));
+	expect((await autoRuns(task.id))[0]).toMatchObject({ period: '2026-12-01T00', status: 'skipped', reason: '上一次還在跑' });
+	expect((await viewOf(task.id)).task.runLimit?.used).toBe(2);
+	expect((await send(`/api/automation/${task.id}/stop`, 'POST')).ok).toBe(true);
+	await ended(task.id, 3);
+	unlinkSync(join(work, 'slow'));
+
+	await restartAt(tpe(2026, 12, 1, 3, 35));
+	const caughtUp = await ended(task.id, 4);
+	expect(caughtUp[0]).toMatchObject({ period: '2026-12-01T03', trigger: 'auto', status: 'failed' });
+	const completed = await viewOf(task.id);
+	expect(completed).toMatchObject({ state: 'completed', nextAt: null, missed: [], task: { runLimit: { used: 3 } } });
+	expect(missedLogs(task.id)).toEqual([]);
+	await at(tpe(2026, 12, 1, 4, 5));
+	expect(await autoRuns(task.id)).toHaveLength(4);
+
+	await at(tpe(2026, 12, 1, 4, 35));
+	expect((await send(`/api/automation/${task.id}`, 'PUT', { ...input, maxRuns: 4 })).ok).toBe(true);
+	await restartAt(tpe(2026, 12, 1, 4, 36));
+	expect((await viewOf(task.id)).nextAt).toBe(tpe(2026, 12, 1, 5, 5));
+	expect(await autoRuns(task.id)).toHaveLength(4);
+	await at(tpe(2026, 12, 1, 5, 5));
+	await ended(task.id, 5);
+	expect(await viewOf(task.id)).toMatchObject({ state: 'completed', task: { runLimit: { used: 4 } } });
+}, 60_000);

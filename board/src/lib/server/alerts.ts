@@ -14,7 +14,7 @@ const KEEP_CLOSED_MS = 7 * 86_400_000;
 
 export interface Alerts {
 	snapshot(): AlertsSnapshot;
-	/** The card an event makes or adds to; null when it makes none. */
+	/** The card to announce, or null when no push is due. */
 	record(event: AutomationEvent): AutomationAlert | null;
 	/** 知道了，關掉紅卡: null when there is no such card. */
 	dismiss(id: string): AutomationAlert | null;
@@ -104,13 +104,24 @@ export function createAlerts(options: { file: string; now(): number; publish(sna
 					if (resolved) save();
 					return null;
 				}
+				const summary = alertSummary(kind, { limitMinutes: task.limitMinutes });
+				const hourly = task.schedule.type === 'hourly';
+				if (hourly) {
+					const open = alerts.findLast((alert) => alert.taskId === task.id && alert.hourlyFailure === true && alert.dismissedAt === undefined);
+					if (open) {
+						Object.assign(open, { kind, runId: event.run.id, summary, taskName: task.name, updatedAt: at });
+						save();
+						return null;
+					}
+				}
 				const alert: AutomationAlert = {
 					id: newId(),
 					taskId: task.id,
 					taskName: task.name,
 					kind,
 					runId: event.run.id,
-					summary: alertSummary(kind, { limitMinutes: task.limitMinutes }),
+					...(hourly ? { hourlyFailure: true as const } : {}),
+					summary,
 					createdAt: at
 				};
 				alerts.push(alert);

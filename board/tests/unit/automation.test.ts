@@ -2,6 +2,10 @@
 // months, the next automatic try, missed windows and a task's state this period. Times are written
 // in Asia/Taipei (UTC+8), whatever zone the host runs in.
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAutomation, validateTask } from '../../src/lib/server/automation.ts';
 import {
 	accountedRuns,
 	chargeForStart,
@@ -292,4 +296,86 @@ test('a rerun is checked first only when the period’s latest run failed and wa
 	expect(runReason({ ...passed, review: undefined, precheck: { of: 'f', by: 'reply', repliedAt: at(2026, 11, 2, 15, 21) } })).toBe('重跑前核對通過：判失敗後 Agent 在 11/02 15:21 回覆 DONE，這期不重跑');
 	expect(runReason({ ...checked, review: { ...passed.review, status: 'fail' } })).toBe('重跑前核對沒過，照常重跑');
 	expect(lastRunText({ ...passed, endedAt: at(2026, 11, 3, 10, 2) }, 'Asia/Taipei')).toBe('11/03 10:02 完成，重跑前核對通過');
+});
+
+test('hourly dispatch and next time share the eligibility boundary across the month end', () => {
+	const schedule = { type: 'hourly', minute: 5 } as const;
+	const hourly = task({ schedule, time: undefined, eligibleAt: at(2026, 11, 30, 22, 35) });
+	const untried = at(2026, 11, 30, 22, 36);
+	const catchUp = at(2026, 11, 30, 23, 35);
+	const midnight = at(2026, 12, 1, 0, 5);
+	expect(scheduleText(schedule)).toBe('每小時第 5 分');
+	expect(dueToday(hourly, [], untried)).toBeNull();
+	expect(nextAutoAt(hourly, [], untried)).toBe(at(2026, 11, 30, 23, 5));
+	expect(dueToday(hourly, [], catchUp)).toBe(at(2026, 11, 30, 23, 5));
+	expect(nextAutoAt(hourly, [], catchUp)).toBe(dueToday(hourly, [], catchUp));
+	const period = periodOf(schedule, catchUp);
+	expect(period).toBe('2026-11-30T23');
+	expect(periodOf(schedule, midnight)).toBe('2026-12-01T00');
+	expect(endedWindows(schedule, untried, midnight)).toEqual([]);
+	const failed = run({ trigger: 'auto', status: 'failed', startedAt: catchUp, period });
+	expect(dueToday(hourly, [failed], catchUp)).toBeNull();
+	expect(precheckDue(hourly, [failed], catchUp)).toBeNull();
+	expect(nextAutoAt(hourly, [failed], catchUp)).toBe(midnight);
+	const done = run({ trigger: 'manual', startedAt: catchUp, period });
+	expect(dueToday(hourly, [done], catchUp)).toBeNull();
+	expect(nextAutoAt(hourly, [done], catchUp)).toBe(midnight);
+});
+
+test('an hourly task saves without time and keeps each new eligibility boundary on restart', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-hourly-'));
+	const { command, review } = task();
+	const input = { name: '每小時檢查', kind: 'command', command: { ...command, folder: dir }, schedule: { type: 'hourly', minute: 5 }, limitMinutes: 30, review };
+	const time = (hour: number, minute: number) => at(2026, 11, 30, hour, minute);
+	let clock = time(10, 35);
+	const open = () => createAutomation({ dir, home: dir, now: () => clock, publish: () => {} });
+	let board = open();
+	try {
+		expect(validateTask({ ...input, time: '' }, dir)).toHaveProperty('errors.time', '每小時排程只填第幾分鐘');
+		for (const minute of [-1, 60, 2.5, '', null, undefined]) {
+			expect(validateTask({ ...input, schedule: { type: 'hourly', minute } }, dir)).toHaveProperty('errors.minute');
+		}
+		for (const minute of [0, 59]) {
+			expect(validateTask({ ...input, schedule: { type: 'hourly', minute } }, dir)).toHaveProperty('task.schedule.minute', minute);
+		}
+		const made = board.create(input);
+		if (!made.ok) throw new Error(JSON.stringify(made.errors));
+		const { id } = made.task;
+		expect(made.task).not.toHaveProperty('time');
+
+		async function restart(after: number) {
+			board.close();
+			clock = after;
+			board = open();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			await board.idle();
+			return board.snapshot().tasks.find((view) => view.task.id === id)!;
+		}
+
+		let view = await restart(time(10, 36));
+		expect(view.nextAt).toBe(time(11, 5));
+		expect(view.runs).toEqual([]);
+		clock = time(11, 0);
+		expect(board.update(id, { ...input, schedule: { type: 'hourly', minute: 15 } }).ok).toBe(true);
+		clock = time(11, 35);
+		expect(board.update(id, input).ok).toBe(true);
+		view = await restart(time(11, 36));
+		expect(view.nextAt).toBe(time(12, 5));
+		expect(view.runs).toEqual([]);
+
+		board.setPaused(id, true);
+		clock = time(12, 35);
+		board.setPaused(id, false);
+		view = await restart(time(12, 36));
+		expect(view.nextAt).toBe(time(13, 5));
+		expect(view.runs).toEqual([]);
+
+		view = await restart(time(16, 35));
+		expect(view.runs.map(({ period, status }) => [period, status])).toEqual([['2026-11-30T16', 'success']]);
+		expect(view.missed).toEqual([]);
+		expect(view.nextAt).toBe(time(17, 5));
+	} finally {
+		board.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
