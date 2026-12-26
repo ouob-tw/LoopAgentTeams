@@ -48,12 +48,14 @@ async function arrived(board: Board, wake: WakeView): Promise<boolean | null> {
 	const next = resumesOf(board, wake.controllerId).find((one) => Date.parse(one.time) > Date.parse(wake.time));
 	const until = next ? second(next.time) : Infinity;
 	const text = plain(wake.text);
+	// In plan mode agy puts `/plan` before what is typed in.
+	const texts = wake.messageClient === 'agy' ? [text, `/plan ${text}`] : [text];
 	let before: number | null = null;
 	for (let page = 0; page < PAGES; page++) {
 		const read = await readTranscript(board.config, wake.messageClient!, wake.controllerId, before);
 		if (!read.ok) return read.missing ? false : null;
 		const timed = read.page.items.filter((item) => item.time !== null);
-		if (timed.some((item) => item.kind === 'user' && plain(item.text) === text && Date.parse(item.time!) >= from && Date.parse(item.time!) < until)) return true;
+		if (timed.some((item) => item.kind === 'user' && texts.includes(plain(item.text)) && Date.parse(item.time!) >= from && Date.parse(item.time!) < until)) return true;
 		before = read.page.before;
 		if (before === null || (timed.length && Date.parse(timed[0].time!) < from)) return false;
 	}

@@ -40,6 +40,7 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
+import { prepareAgyResume, resumeAgy } from './agy-resume.ts';
 import { agentCommand, chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
@@ -365,7 +366,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 
 /**
  * Run hcom's resume of the entry's session in this Herdr workspace, with the entry's text as its
- * first message, and fill in how it went. The attempt is in the sent log before hcom runs, or hcom
+ * first message (an agy gets it once it is checked, `agy-resume.ts`), and fill in how it went. The attempt is in the sent log before hcom runs, or hcom
  * does not run (`logged` false, the entry `refused`). Whether the text arrives is followed from
  * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
@@ -377,6 +378,13 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	entry.workspaceCreated = workspace.created;
 	entry.outcome = 'pending';
 	if (client && entry.text.trim() && !entry.switchId) entry.messageClient = client;
+	const agy = client === 'agy' ? await prepareAgyResume(board, entry.controllerId) : null;
+	if (agy && 'refuse' in agy) {
+		entry.outcome = 'refused';
+		entry.error = agy.refuse;
+		return { logged: false, logError: null };
+	}
+	if (agy) entry.extraArgs = [...agy.args, ...entry.extraArgs];
 	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
 	const busy = board.peerBusy(entry.controllerId, entry.hcomName);
 	if (busy) {
@@ -392,13 +400,8 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 		return { logged: false, logError: (error as Error).message };
 	}
 	fronting.add(entry.id);
-	const resumed = await resumeAgent(board.config, {
-		sessionId: entry.controllerId,
-		herdrWorkspace: workspace.id,
-		prompt: entry.text,
-		extraArgs: entry.extraArgs,
-		intoPane: entry.holdPane
-	});
+	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
+	const resumed = agy ? await resumeAgy(board, agy, how) : await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.reason;
 	entry.resumedName = resumed.hcomName;

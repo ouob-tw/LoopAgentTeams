@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { AGY_UNGUARDED_NOTE, type LaunchList, type LaunchResponse } from '../../src/lib/board/launch.ts';
 import { everyController } from '../../src/lib/board/types.ts';
 import { AGY_OUTSIDE_HOME_REASON } from '../../src/lib/server/trust-gate.ts';
+import { guardAgy } from '../agy-fixture.ts';
 import { checkRunHere, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-agy-'));
@@ -76,16 +77,6 @@ async function launch(body: object): Promise<{ status: number; body: LaunchRespo
 	return { status: response.status, body: await response.json() };
 }
 
-/** Give agy's hooks.json the host-guard entry agy-hook.py installs, or take the file away. */
-function guardAgy(on: boolean) {
-	const config = join(home, '.gemini/config');
-	mkdirSync(config, { recursive: true });
-	if (!on) return rmSync(join(config, 'hooks.json'), { force: true });
-	const [adapter, guard] = ['agy-hook.py', 'host-guard.py'].map((name) => join(import.meta.dir, '../../../skills/local/host-guard/scripts', name));
-	const command = `uv run --no-project python ${adapter} run --timeout 25 ${guard} hook`;
-	writeFileSync(join(config, 'hooks.json'), JSON.stringify({ 'host-guard': { PreToolUse: [{ matcher: '^(run_command|view_file)$', hooks: [{ type: 'command', command }] }] } }));
-}
-
 const asAgent = { workspace: { kind: 'existing', id: 'wA' }, agent: { tabName: '' } };
 
 test('the form lists the model families `agy models` gives, once read', async () => {
@@ -104,7 +95,7 @@ test('a plain agy agent opens through hcom with --model and --effort, its folder
 	const folder = join(home, 'proj-agy');
 	mkdirSync(folder, { recursive: true });
 	hcomPlan('agyone', folder);
-	guardAgy(true);
+	guardAgy(home, true);
 
 	const { status, body } = await launch({ folder, text: '看一下', model: 'gemini-4-neon', effort: 'high', ...asAgent });
 
@@ -129,7 +120,7 @@ test('without host-guard in its hooks agy opens with its approvals on, and the l
 	const folder = join(home, 'proj-unguarded');
 	mkdirSync(folder, { recursive: true });
 	hcomPlan('agytwo', folder);
-	guardAgy(false);
+	guardAgy(home, false);
 
 	const { status, body } = await launch({ folder, ...asAgent });
 
@@ -144,7 +135,7 @@ test('agy opens as a LAT controller: its first message starts LAT, and its conve
 	const folder = join(home, 'proj-lat');
 	mkdirSync(join(folder, '.git'), { recursive: true });
 	hcomPlan('agylat', folder);
-	guardAgy(true);
+	guardAgy(home, true);
 
 	const { status, body } = await launch({ folder, text: '做事', model: 'gemini-4-neon', effort: 'high', mode: 'manual', workspace: { kind: 'existing', id: 'wA' } });
 

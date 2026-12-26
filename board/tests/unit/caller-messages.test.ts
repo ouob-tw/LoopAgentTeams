@@ -35,7 +35,7 @@ test.skipIf(Bun.which('codex') === null)('launch and resume accept a Markdown ch
 	const settings = config({ hcomCommand: command });
 	const prompt = '- [ ] test\nsecond line';
 	expect(await launchAgent(settings, { client: 'codex', folder: '/nonexistent', herdrWorkspace: 'w1', prompt, extraArgs: [] })).toEqual({ outcome: 'started', hcomName: 'test', reason: null });
-	expect(await resumeAgent(settings, { sessionId: 'session-1', herdrWorkspace: 'w1', prompt, extraArgs: [] })).toEqual({ outcome: 'started', hcomName: 'test', reason: null });
+	expect(await resumeAgent(settings, { client: 'codex', sessionId: 'session-1', herdrWorkspace: 'w1', prompt, extraArgs: [] })).toEqual({ outcome: 'started', hcomName: 'test', reason: null });
 });
 /** Says something on both streams and fails. */
 const FAILS = node(`process.stdout.write('out one\\nout two\\n'); process.stderr.write('notice\\nboom\\n'); process.exit(1)`);
@@ -96,7 +96,7 @@ test('hcom', async () => {
 		launchAgent(hcom(hcomCommand), { client: 'claude', folder: '/nonexistent', herdrWorkspace: 'w1', prompt: '', extraArgs: [] });
 	expect(await launch(FAILS)).toEqual({ outcome: 'failed', hcomName: null, reason: 'hcom 啟動失敗：boom' });
 	expect(await launch(HANGS)).toEqual({ outcome: 'pending', hcomName: null, reason: 'hcom 啟動指令逾時（0.3 秒），分頁可能已經開了' });
-	const resume = (hcomCommand: string[]) => resumeAgent(hcom(hcomCommand), { sessionId: 'session-1', herdrWorkspace: 'w1', prompt: '', extraArgs: [] });
+	const resume = (hcomCommand: string[]) => resumeAgent(hcom(hcomCommand), { client: 'claude', sessionId: 'session-1', herdrWorkspace: 'w1', prompt: '', extraArgs: [] });
 	expect(await resume(FAILS)).toEqual({ outcome: 'failed', hcomName: null, reason: 'hcom 接回失敗：boom' });
 	expect(await resume(HANGS)).toEqual({ outcome: 'pending', hcomName: null, reason: 'hcom 接回指令逾時（0.3 秒），分頁可能已經開了' });
 });

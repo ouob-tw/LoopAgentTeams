@@ -1467,7 +1467,7 @@ export function createAutomation(options: {
 				if (!before.ok) return fail(`接不回任務 Agent：讀不到它的對話（${before.reason}）`);
 				update({ judgeAfter: before.seq });
 				const failed = await host
-					.resume(sessionId, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }))
+					.resume(sessionId, spec.client, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }))
 					.catch((error: Error) => error.message);
 				if (failed) return fail(`接不回任務 Agent 原本的對話：${failed}`);
 				const listed = await host.list();

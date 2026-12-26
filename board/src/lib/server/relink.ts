@@ -221,7 +221,7 @@ export function relinkAgent(board: Board, agentId: string) {
 				const begun = otherBoard();
 				if (begun) return { route: 'herdr', reason: `${begun}舊程序已結束，沒有啟動新程序。${wayBack}`, text };
 				mayCome = true;
-				const resumed = await resumeAgent(config, { sessionId: agentId, herdrWorkspace: agent.herdr.workspace, prompt: '', extraArgs, intoPane: pane });
+				const resumed = await resumeAgent(config, { client: agent.client, sessionId: agentId, herdrWorkspace: agent.herdr.workspace, prompt: '', extraArgs, intoPane: pane });
 				if (resumed.outcome === 'failed') mayCome = false;
 				if (resumed.outcome === 'failed') return { route: 'hcom', reason: `舊程序已結束，但新程序沒有啟動：${resumed.reason}。${wayBack}`, text };
 				const back = await waitForLink(board, agentId, pane);

@@ -5,7 +5,7 @@ import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import { FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
 
-interface LaunchResult {
+export interface LaunchResult {
 	outcome: LaunchOutcome;
 	hcomName: string | null;
 	/** Why it failed, or what is not known about a launch that did not report ready. */
@@ -143,11 +143,12 @@ export async function launchAgent(
 
 /** Resume the conversation with this session ID in a new Herdr tab of the workspace, or in
  *  `intoPane`, with this first message (none when it is empty). `extraArgs` go to the client,
- *  after hcom's own flags. */
+ *  after hcom's own flags. An agy one is resumed by `resumeAgy` only, once its checks are done. */
 export async function resumeAgent(
 	config: BoardConfig,
-	resume: { sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string }
+	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; agyChecked?: true }
 ): Promise<LaunchResult> {
+	if (resume.client === 'agy' && !resume.agyChecked) return { outcome: 'failed', hcomName: null, reason: '看板還沒檢查這段 agy 對話的權限，沒有接回' };
 	const prompt = promptArgs(resume.prompt);
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), '--go', ...prompt, ...resume.extraArgs];
 	const run = await runCommand(config.hcomCommand, args, {

@@ -2,23 +2,16 @@
 // accepted until it and the agents it launched have stopped, then 已交付; LAT is not started again.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { delivered, lists, recordLaunch, recordTurn, type Client } from '../delivered-working-fixture.ts';
-import { jsonLines, NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
 import { join } from 'node:path';
-
-const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-inject-'));
 
 let board: Fixture;
 let cookie: string;
 beforeAll(async () => {
-	board = await startFixture({ env: { LAT_BOARD_STATUS_POLL_SECONDS: '0.3', LAT_BOARD_STATUS_POLL_TIMEOUT_SECONDS: '2', LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]) } });
+	board = await startFixture({ env: { LAT_BOARD_STATUS_POLL_SECONDS: '0.3', LAT_BOARD_STATUS_POLL_TIMEOUT_SECONDS: '2' } });
 	cookie = await board.login();
 }, 30_000);
-afterAll(async () => {
-	await board?.cleanup();
-	rmSync(injectDir, { recursive: true, force: true });
-});
+afterAll(() => board?.cleanup());
 
 const post = (path: string, body: object) =>
 	fetch(`${board.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: board.url, cookie }, body: JSON.stringify(body) });
@@ -62,7 +55,7 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 		const lead = delivered(board, client);
 		lists(board, lead, { lead: null, worker: 'listening' }, {
 			resumeDelayMs: 5_000, resumed: { name: 'lead', session_id: lead.session_id, status: 'active', created_at: Date.now() / 1000, launch_context: { pane_id: 'wA:p-new' } },
-			resumedHerdr: { agent: client, agent_status: 'working', pane_id: 'wA:p-new', ...(client === 'agy' ? {} : { agent_session: { kind: 'id', value: lead.session_id } }) }
+			resumedHerdr: { agent: client, agent_status: 'working', pane_id: 'wA:p-new', ...(client === 'agy' ? { cwd: lead.workspace, tab_id: 'wA:t-new', workspace_id: 'wA' } : { agent_session: { kind: 'id', value: lead.session_id } }) }
 		});
 		await board.refresh(cookie);
 		const { page, now, of, seen } = follow(lead.session_id);

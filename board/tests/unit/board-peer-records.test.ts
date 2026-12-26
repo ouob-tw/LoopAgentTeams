@@ -4,7 +4,7 @@
 // temporary folders; the other board is its sent log, written as the board writes its own.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +25,7 @@ import type { Board } from '../../src/lib/server/board.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { peerBusyReason, peerSends } from '../../src/lib/server/peer-records.ts';
 import { appendSent, readPeerLines, type Line } from '../../src/lib/server/sent-log.ts';
+import { agySaid } from '../agy-fixture.ts';
 import { answerHerdrList, PROPOSAL_ACCEPTOR, uvPython } from '../harness.ts';
 import { allowHangUp } from '../hang-up.ts';
 
@@ -97,6 +98,7 @@ beforeAll(async () => {
 		LAT_BOARD_PROCESSES_DIR: join(dir, 'processes'),
 		LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-helper.mjs'), dir]),
 		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-hcom.mjs'), dir]),
+		LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-inject.mjs'), dir]),
 		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-herdr.mjs'), dir]),
 		LAT_BOARD_CSWAP_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-cswap.mjs'), dir]),
 		LAT_BOARD_PD_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-pd.mjs'), dir]),
@@ -378,7 +380,7 @@ test('a restart is announced in the log while it runs, and stops short of `hcom 
 
 test.each([
 	['handback', (host: AgentHost, id: string) => host.resumeController(id, 'claude', 'wA', 'go').then((result) => result.reason ?? '')],
-	['fix-round', (host: AgentHost, id: string) => host.resume(id, 'wA', 'go').then((reason) => reason ?? '')]
+	['fix-round', (host: AgentHost, id: string) => host.resume(id, 'claude', 'wA', 'go').then((reason) => reason ?? '')]
 ])("an event task's or a task agent's resume (%s) is held by the other board's action, and announced here", async (name, call) => {
 	const host = boardAgentHost(loadConfig(), () => board);
 	appendSent(peerDir, openWakeOf(`session-held-${name}`, now()));
@@ -388,6 +390,36 @@ test.each([
 	expect(hcomRuns(`session-free-${name}`)).toHaveLength(1);
 	const marks = readPeerLines(stateDir).filter((line) => line.kind === 'restart-mark' && line.sessionId === `session-free-${name}`);
 	expect(marks.map((mark) => mark.kind === 'restart-mark' && !!mark.done)).toEqual([false, true]);
+});
+
+test("a task agent's fix round brings an agy back by the same check as a wake: its old process gone first, its mode kept, the message last (#1096)", async () => {
+	const sessionId = '0d3f7a52-6b1c-4c8e-9a47-51e2f8b6c930';
+	const host = boardAgentHost(loadConfig(), () => board);
+	writeFileSync(join(dir, 'transcripts', `${sessionId}.jsonl`), JSON.stringify({ kind: 'user', time: now(), text: '開始' }) + '\n');
+	expect(await host.resume(sessionId, 'agy', 'wA', '請修正')).toContain('讀不到這段對話最後的權限模式');
+	expect(hcomRuns(sessionId).filter((line) => !line.includes('"events"'))).toEqual([]);
+
+	agySaid(dir, sessionId, { mode: 'accept-edits' });
+	writeFileSync(join(dir, 'herdr.json'), JSON.stringify({ agents: [], panes: [], tabs: [], workspaces: [{ workspace_id: 'wA', number: 1, label: 'A' }] }));
+	writeFileSync(join(dir, 'hcom.json'), JSON.stringify({ agents: [], agyClient: {}, resumed: { name: 'fixer', session_id: sessionId, status: 'listening', launch_context: { pane_id: 'wA:p-fixer' } } }));
+	// The one just closed takes a moment to end.
+	const lock = join(dir, 'presence', `${sessionId}.lock`);
+	mkdirSync(join(dir, 'presence'), { recursive: true });
+	const old = spawn(NODE, ['-e', `require('node:fs').openSync(${JSON.stringify(lock)}, 'a'); setTimeout(() => {}, 1500)`], { argv0: 'agy', stdio: 'ignore' });
+	const link = join(dir, 'processes', String(old.pid));
+	symlinkSync(`/proc/${old.pid}`, link);
+	let ended = false;
+	old.on('exit', () => (ended = true));
+	try {
+		expect(await host.resume(sessionId, 'agy', 'wA', '請修正')).toBeNull();
+		expect(ended).toBe(true);
+		const [run] = hcomRuns(sessionId).filter((line) => !line.includes('"events"'));
+		expect(run).toContain('"--mode","accept-edits"');
+		expect(run).not.toContain('請修正');
+		expect(readFileSync(join(dir, 'inject-typed.jsonl'), 'utf8')).toContain('請修正');
+	} finally {
+		for (const file of ['herdr.json', 'hcom.json', 'hcom-added.json']) rmSync(join(dir, file), { force: true });
+	}
 });
 
 test('an event task brings its controller back in the permission mode it had, not the one it was launched with', async () => {

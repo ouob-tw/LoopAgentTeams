@@ -4,6 +4,7 @@
 // (CPA or not, #710), through the helper. It never touches a Codex account.
 import { readFile } from 'node:fs/promises';
 import { isAssistantReply } from '../board/transcript.ts';
+import { prepareAgyResume, resumeAgy } from './agy-resume.ts';
 import { closeAgent, sendToAgent } from './agent-control.ts';
 import type { AgentHost, Cut } from './automation-agent.ts';
 import type { Board } from './board.ts';
@@ -48,7 +49,9 @@ export async function closeHalfLaunched(config: BoardConfig, tag: string): Promi
 /** The host every agent task's run goes through; `board` is read when a run first needs it. */
 export function boardAgentHost(config: BoardConfig, board: () => Board, retry: { waitsMs?: readonly number[]; pause?: (ms: number, halted: () => Cut | null) => Promise<void> } = {}): AgentHost {
 	/** `hcom r`, unless the other board is at this conversation, and announced to it meanwhile. */
-	async function resumeAnnounced(sessionId: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = []) {
+	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = []) {
+		const agy = client === 'agy' ? await prepareAgyResume(board(), sessionId) : null;
+		if (agy && 'refuse' in agy) return { refused: agy.refuse };
 		const busy = board().peerBusy(sessionId, null);
 		if (busy) return { refused: busy };
 		let done: () => void;
@@ -57,7 +60,9 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		} catch (error) {
 			return { refused: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
 		}
-		const resumed = await resumeAgent(config, { sessionId, herdrWorkspace, prompt, extraArgs });
+		const resumed = agy
+			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs] })
+			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs });
 		// One that may still come up is left announced, for the launch wait.
 		if (resumed.outcome === 'started' || resumed.outcome === 'failed') done();
 		return resumed;
@@ -156,7 +161,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		async resumeController(sessionId, client, workspace, prompt) {
 			if (!workspace) return { outcome: 'failed', name: null, reason: '不知道原主控開在哪個 Herdr 工作區' };
 			// Nobody watches this resume: it comes back in the permission mode it had when it closed.
-			const resumed = await resumeAnnounced(sessionId, workspace, prompt, await keepPermission(config, client, sessionId));
+			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt, await keepPermission(config, client, sessionId));
 			if ('refused' in resumed) return { outcome: 'failed', name: null, reason: resumed.refused };
 			return { outcome: resumed.outcome === 'started' ? 'started' : resumed.outcome === 'failed' ? 'failed' : 'pending', name: resumed.hcomName, reason: resumed.reason };
 		},
@@ -164,9 +169,9 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			const sent = await sendMessage(config, name, text, EVENT_SENDER);
 			return sent.ok ? sent : { ok: false, reason: sent.reason, unsure: sent.timedOut };
 		},
-		async resume(sessionId, workspace, prompt) {
+		async resume(sessionId, client, workspace, prompt) {
 			if (!workspace) return '不知道它原本開在哪個 Herdr 工作區';
-			const resumed = await resumeAnnounced(sessionId, workspace, prompt);
+			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt);
 			if ('refused' in resumed) return resumed.refused;
 			return resumed.outcome === 'failed' ? (resumed.reason ?? '接回失敗') : null;
 		}

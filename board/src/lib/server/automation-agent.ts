@@ -243,7 +243,7 @@ export interface AgentHost {
 	/** Close the agent the way the board closes one; why it could not, or null. */
 	close(agent: { sessionId: string | null; name: string }): Promise<string | null>;
 	/** Resume the conversation in its workspace with this message; why it could not, or null. */
-	resume(sessionId: string, workspace: string | null, prompt: string): Promise<string | null>;
+	resume(sessionId: string, client: string, workspace: string | null, prompt: string): Promise<string | null>;
 	/** 接回原主控 (#764): resume the closed controller's conversation in its Herdr workspace with this
 	 *  first message, as hcom reports it: `started` (its HCOM name when hcom printed one), `pending`
 	 *  (not known: hcom still starting it, or its command ran out of time), `failed`. */

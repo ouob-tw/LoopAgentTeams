@@ -10,7 +10,7 @@ function now(/** @type {string} */ dir) {
 	return new Date(Number.isNaN(time) ? Date.now() : time).toISOString();
 }
 /** `dir` has the records and the clock, `lists` the fake hcom's and Herdr's lists.
- *  @typedef {{ dir: string, lists: string, session: string, name: string, text: string, lost: boolean, waitMs: number, hcomDir: string }} Job */
+ *  @typedef {{ dir: string, lists: string, session: string, name: string, text: string, lost: boolean, waitMs: number, hcomDir: string, pane?: string }} Job */
 
 /** @param {Job} job */
 export function promptArrives({ dir, session, text }) {
@@ -19,7 +19,7 @@ export function promptArrives({ dir, session, text }) {
 }
 
 /** @param {Job} job */
-function clientEnds({ dir, lists, session, name, hcomDir }) {
+function clientEnds({ dir, lists, session, name, hcomDir, pane }) {
 	const change = (/** @type {string} */ file, /** @type {(value: any) => any} */ make) => {
 		if (!existsSync(file)) return;
 		writeFileSync(`${file}.${process.pid}`, JSON.stringify(make(JSON.parse(readFileSync(file, 'utf8')))));
@@ -33,7 +33,7 @@ function clientEnds({ dir, lists, session, name, hcomDir }) {
 		// A test whose hcom directory cannot be written has no log.
 	}
 	change(join(lists, 'hcom-added.json'), (agents) => agents.filter((/** @type {any} */ agent) => agent.session_id !== session));
-	change(join(lists, 'herdr.json'), (herdr) => ({ ...herdr, agents: (herdr.agents ?? []).filter((/** @type {any} */ agent) => agent.agent_session?.value !== session) }));
+	change(join(lists, 'herdr.json'), (herdr) => ({ ...herdr, agents: (herdr.agents ?? []).filter((/** @type {any} */ agent) => agent.agent_session?.value !== session && agent.pane_id !== pane) }));
 }
 
 if (process.argv[1]?.endsWith('fake-prompt.mjs')) {

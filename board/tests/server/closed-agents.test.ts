@@ -12,6 +12,7 @@ import { noticeTime } from '../../src/lib/board/format.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
 import { answerHerdrList, DAY, morariPass, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { agySaid } from '../agy-fixture.ts';
 import { allowHangUp } from '../hang-up.ts';
 
 let fixture: Fixture;
@@ -55,6 +56,8 @@ function record(session: string, kinds: string[] = ['user', 'assistant']) {
 	const lines = kinds.map((kind, index) => JSON.stringify({ kind, time: '2026-10-19T09:00:00.000Z', text: `第 ${index} 段` }) + '\n');
 	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), lines.join(''));
 }
+/** agy's conversations have IDs of this shape only. */
+const AGY_SESSION = '7c1de0a4-9a53-4e0b-8f5e-2b6f0f1c9a11';
 let eventId = 1000;
 /** hcom's `stopped` event of a session, as `hcom events --full` prints it; `ts` without a zone is UTC. */
 function stopEvent(session: string, by: string, fields: { name?: string; reason?: string; ts?: string; createdAt?: number } = {}) {
@@ -78,7 +81,7 @@ const closedOf = async (): Promise<ClosedAgent[]> => (await fixture.refresh(cook
 const ids = async () => (await closedOf()).map((agent) => agent.id);
 /** The board sees these agents in Herdr, then Herdr no longer lists them. */
 async function seeThenGone(...sessions: string[]) {
-	setHerdr(sessions.map((session) => herdrAgent(session, 'wA', session.endsWith('-codex') ? 'codex' : session.endsWith('-agy') ? 'agy' : 'claude')));
+	setHerdr(sessions.map((session) => herdrAgent(session, 'wA', session.endsWith('-codex') ? 'codex' : session === AGY_SESSION ? 'agy' : 'claude')));
 	await fixture.refresh(cookie);
 	setHerdr([]);
 }
@@ -654,7 +657,7 @@ test("a plain agent's 接回 with a message gives it to the resumed client as it
 	expect(await ids()).toEqual([]);
 });
 
-for (const [client, lat] of [['claude', '/lat 繼續'], ['codex', '$lat 繼續'], ['agy', '/lat 繼續']]) {
+for (const [client, lat] of [['claude', '/lat 繼續'], ['codex', '$lat 繼續']]) {
 	test(`a message brings back a closed ${client} agent as typed, but for /lat to Codex; only white space is no message (#1007)`, async () => {
 		const session = `s-a-${client}`;
 		await closedPlain(session);
@@ -673,10 +676,13 @@ for (const [client, lat] of [['claude', '/lat 繼續'], ['codex', '$lat 繼續']
 
 for (const client of ['claude', 'codex', 'agy']) {
 	test(`${client}: started is not delivered: the client that dies before its first message fails with hcom's reason, and a press tries again (#1007)`, async () => {
-		const session = `s-dies-${client}`;
+		const session = client === 'agy' ? AGY_SESSION : `s-dies-${client}`;
 		await closedPlain(session);
+		// An agy gets the text typed in, once it is seen to be back in its mode.
+		if (client === 'agy') agySaid(fixture.dir, session);
+		const agyClient = client === 'agy' ? {} : undefined;
 		const resumed = { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-dies' } };
-		fixture.setHcom({ agents: [], resumed, prompt: { lost: true, afterMs: 1_500 } });
+		fixture.setHcom({ agents: [], agyClient, resumed, prompt: { lost: true, afterMs: 1_500 } });
 		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
 		const message = async () => (await wakesOf(session))[0];
 		// Running, as hcom and Herdr say, and still not delivered.
@@ -690,7 +696,7 @@ for (const client of ['claude', 'codex', 'agy']) {
 		expect(resumeCalls()).toHaveLength(1);
 
 		// Slow, then there: the same text again counts for the second attempt alone.
-		fixture.setHcom({ agents: [], resumed, prompt: { delayMs: 2_500 } });
+		fixture.setHcom({ agents: [], agyClient, resumed, prompt: { delayMs: 2_500 } });
 		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
 		expect((await message()).message).toBe('waiting');
 		await untilTold(async () => (await message()).message === 'delivered', 15_000, 'the message seen');
