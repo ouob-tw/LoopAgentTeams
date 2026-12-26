@@ -19,7 +19,7 @@ import {
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
-import { afterStop, ONE_AGENT_NAME } from './client-exit.ts';
+import { afterStop, busyNow, notEmptyNow, ONE_AGENT_NAME } from './client-exit.ts';
 import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
@@ -128,7 +128,7 @@ export async function attempt(
 		pane = done.pane ?? pane;
 		// What was typed, when the action itself decided it.
 		text = done.text ?? text;
-		if (route) status = reason ? 502 : 200;
+		if (route || controllerClosed) status = reason ? 502 : 200;
 	}
 	const entry: AgentAction = {
 		id: randomUUID(),
@@ -282,6 +282,14 @@ async function closeAgyByProcess(board: Board, agent: Agent): Promise<boolean> {
 const agyCloseLink = (agent: Agent, link: HcomAgent) =>
 	link.sessionId === agent.id && link.pane === agent.herdr.pane && isConnected(link) && (!link.tool || link.tool === 'antigravity');
 
+async function agyCloseInputRefusal(board: Board, sessionId: string, pane: string): Promise<string | null> {
+	const busy = await busyNow(board, sessionId, pane);
+	if (busy?.kind === 'working') return '它正在工作，沒有關閉。等它停下後再按一次關閉。';
+	if (busy) return `${busy.why}，沒有關閉。請先到 Herdr 查看，等它閒置且輸入框是空的，再按一次關閉。`;
+	const input = await notEmptyNow(board, 'agy', pane);
+	return input ? `${input.why.split('；')[0]}，沒有關閉。請先到 Herdr 查看，保留或處理草稿後再按一次關閉。` : null;
+}
+
 /** What `closeAgent` with `userClose` and `ownClose` is known to come to, from every source read now, for an agent
  *  asking the board to close it (#1021): why it would not be closed, or the pane it is in (null: a
  *  controller Herdr's list does not have) and whether it is a controller whose card is to go too. */
@@ -296,7 +304,9 @@ export async function closeOutlook(board: Board, agentId: string): Promise<{ ref
 	if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
 		const found = await findHeld(board, { id: agentId, client: agent.client }, CLOSE_ACT);
 		if ('refuse' in found) return { refuse: found.refuse };
-		return { pane: 'gone' in found ? null : found.pane, controller };
+		if ('gone' in found) return { pane: null, controller };
+		const refuse = await agyCloseInputRefusal(board, agentId, found.pane);
+		return refuse ? { refuse } : { pane: found.pane, controller };
 	}
 	const refuse = closeRefusal(board, agent);
 	if (refuse) return { refuse };
@@ -359,8 +369,8 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 				const controller = userClose && await closesAsController(board, agentId);
 				const { helperError } = await board.sources();
 				if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
-				return queued(HERDR_CLOSES, () => closeUnlisted(board, { id: agentId, client: agent.client, workspace: agent.folder },
-					controller ? finishController : async () => ({ reason: null })));
+				return queued(HERDR_CLOSES, () => closeByProcess(board, { id: agentId, client: agent.client, workspace: agent.folder },
+					controller ? finishController : async () => ({ reason: null }), true));
 			}
 			const pane = agent.herdr.pane;
 			const refusal = closeRefusal(board, agent);
@@ -443,7 +453,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			if (!controller || eventRecordNow(board, agentId)) return null;
 			const { helperError } = await board.sources();
 			if (helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
-			return queued(HERDR_CLOSES, () => closeUnlisted(board, controller, finishController));
+			return queued(HERDR_CLOSES, () => closeByProcess(board, controller, finishController));
 		} : undefined);
 		if (result.body.entry.controllerClosed) await board.refresh();
 		return result;
@@ -451,19 +461,21 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 }
 
 /**
- * Close a controller Herdr's list does not have by its session (#1008): its client ended, or runs in
- * a pane the board cannot pair with it (Herdr reports no session for agy, and a pane moved to another
- * workspace has another ID than hcom keeps). The process that has the conversation open tells which
- * (`findHeld`), asked again right before its pane is closed. `hcom kill` is not used: it would close
- * the pane hcom knows. `finish` ends its LAT binding, only once no client of it is left.
+ * Close by the process holding the conversation when the roster cannot route the close to HCOM.
+ * A listed agy taking this path must be idle with an empty input. Check the holder again before
+ * closing its pane. When closing a controller, finish its binding only once no client is left.
  */
-async function closeUnlisted(board: Board, controller: Pick<Controller, 'id' | 'client' | 'workspace'>, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>): Promise<ActionResult> {
+async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 'client' | 'workspace'>, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>, guardAgyInput = false): Promise<ActionResult> {
 	const { config } = board;
 	const target = { id: controller.id, client: controller.client };
 	const found = await findHeld(board, target, CLOSE_ACT);
 	if ('refuse' in found) return { route: null, reason: found.refuse };
-	if ('gone' in found) return { route: null, ...(await finish()) };
+	if ('gone' in found) return { route: null, ...(guardAgyInput ? { reason: tell('它的程序剛剛結束了', CLOSE_ACT, RETRY) } : await finish()) };
 	const { pane } = found;
+	if (guardAgyInput) {
+		const reason = await agyCloseInputRefusal(board, target.id, pane);
+		if (reason) return { route: null, reason };
+	}
 	const kept = await keepWorkspaceOpen(config, pane, controller.workspace);
 	if ('reason' in kept) return { route: null, reason: `${kept.reason}，沒有關閉，以免工作區跟著關掉。` };
 	const cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
@@ -474,7 +486,12 @@ async function closeUnlisted(board: Board, controller: Pick<Controller, 'id' | '
 	const now = await findHeld(board, target, CLOSE_ACT);
 	if ('refuse' in now) return refused(now.refuse);
 	if ('gone' in now) return refused(tell('它的程序剛剛結束了', CLOSE_ACT, RETRY));
-	if (!sameClient(found, now) || runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
+	if (!sameClient(found, now)) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
+	if (guardAgyInput) {
+		const reason = await agyCloseInputRefusal(board, target.id, pane);
+		if (reason) return refused(reason);
+	}
+	if (runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
 	const failed = (reason: string): ActionResult => ({ route: 'herdr', pane, reason: reason + cmdTabNote });
 	const act = await closePane(config, pane);
 	if (!act.ok) return failed(herdrReason(act, 'close'));
