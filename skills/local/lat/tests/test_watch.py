@@ -26,6 +26,8 @@ import bindings
 import board
 import questions
 
+RESTORE = lat_watch.restore
+
 
 class Watch(unittest.TestCase):
     def setUp(self):
@@ -43,7 +45,7 @@ class Watch(unittest.TestCase):
         self.reject = False
         self.enterContext(patch('subprocess.run', self.fake))
         # Restoring a watcher starts a real process: WatchRestore covers it with processes of its own.
-        self.enterContext(patch('lat_watch.restore', create=True))
+        self.enterContext(patch('lat_watch.restore'))
         self.record = Path(self.cli('session', 'activate', '--workspace', self.root).strip())
         self.now = datetime.fromisoformat(json.loads(self.record.read_text())['started_at_utc']).timestamp()
         self.enterContext(patch('time.time', lambda: self.now))
@@ -841,6 +843,27 @@ class Watch(unittest.TestCase):
             self.assertIn('Alarm: resume work', self.tick(60)[0][3])
         execv.assert_not_called()
 
+    def test_a_round_in_which_every_check_failed_is_a_failed_round(self):
+        self.tick()
+        checked = self.status()['checked']
+        with patch('lat_watch.progress', side_effect=ValueError('hcom events failed')), \
+                patch('lat_watch.probe', return_value=None), patch('os.execv') as execv:
+            self.assertEqual(self.notices(4), [])
+        execv.assert_called_once()
+        self.assertEqual(self.status()['checked'], checked)
+        self.assertIn('hcom events failed', self.status()['failure'])
+
+    def test_a_process_that_is_no_longer_the_watcher_is_not_signalled(self):
+        for found, started in (([4321, None], [7, 7]), ([4321, 4321], [7, 8])):
+            with self.subTest(found=found, started=started), \
+                    patch('lat_watch.running_watcher', side_effect=found), \
+                    patch('lat_watch.process_start', side_effect=started), \
+                    patch('lat_watch.probe', return_value=None), patch('lat_watch.ensure_running'), \
+                    patch('lat_watch.await_round', return_value=None), \
+                    patch('os.kill') as kill:
+                RESTORE(json.loads(self.record.read_text()), self.watch, force=True)
+                kill.assert_not_called()
+
     def test_updated_code_is_switched_to_once_it_has_settled_and_starts(self):
         versions = iter(['old', 'old', 'half', 'new', 'new', 'new'])
         import lat_watch
@@ -1304,6 +1327,29 @@ class WatchRestore(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('SyntaxError', result.stderr)
         self.assertEqual(self.watchers(), running)  # the old one is not given up for nothing
+
+    def test_a_watcher_started_from_a_venv_switches_after_that_venv_is_gone(self):
+        watcher = self.scripts / 'lat_watch.py'
+        watcher.write_text(watcher.read_text().replace('time.sleep(60)', 'time.sleep(0.2)'))
+        venv = self.root / 'venv'
+        subprocess.run([os.path.realpath(sys.executable), '-m', 'venv', '--without-pip', venv], check=True)
+        subprocess.Popen([venv / 'bin/python3', self.scripts / 'lat.py', 'watch', 'run', '--workspace', self.root,
+                          '--orchestrator', 'owner'], env=self.env, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.wait_for(lambda: self.state().get('checked'))
+        shutil.rmtree(venv)
+        watcher.write_text(watcher.read_text().replace('state.update(running=True,',
+                                                       "state.update(version='new', running=True,"))
+        self.wait_for(lambda: self.state().get('version') == 'new')
+
+    def wait_for(self, met):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            with contextlib.suppress(FileNotFoundError):
+                if met():
+                    return
+            time.sleep(0.2)
+        self.fail('not within 30 seconds')
 
     def test_an_exec_keeps_the_process_its_arguments_and_its_lock(self):
         watcher = self.scripts / 'lat_watch.py'

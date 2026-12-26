@@ -32,7 +32,7 @@ Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `
 
 ## Watcher recovery and upgrades
 
-A running watcher restarts itself when the installed scripts change, once they have stopped changing and the new ones start. After 4 failed rounds in a row it restarts once; after 4 more it tells the controller, once, with the error. `watch wait` and `watch alarm` replace a watcher whose last good round is 5 minutes old or missing, and refuse with the reason when that fails. Waits and alarms are kept; an alarm that fell due while the watcher was down rings within ten minutes of its time, and later than that reaches the controller as expired.
+A running watcher restarts itself when the installed scripts change, once they have stopped changing and the new ones start. A round fails when it breaks as a whole or every agent check in it fails. After 4 failed rounds in a row it restarts once; after 4 more it tells the controller, once, with the error. `watch wait` and `watch alarm` replace a watcher whose last good round is 5 minutes old or missing, and refuse with the reason when that fails. Waits and alarms are kept; an alarm that fell due while the watcher was down rings within ten minutes of its time, and later than that reaches the controller as expired.
 
 Watchers started before the version with this behaviour run the old code and need one restart. After that install, run this once for each active controller, with `workspace` its workspace and `owner` the `agent` in its session record (it stays the same when the HCOM name changes):
 

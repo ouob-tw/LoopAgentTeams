@@ -1,5 +1,6 @@
 """Observe a LAT 2 round and wake stalled agents."""
 import argparse
+import contextlib
 from datetime import datetime
 import fcntl
 from functools import cache
@@ -20,6 +21,9 @@ import lat_ledger
 from lat_session import _bindings, session_path, write
 
 HERE = Path(__file__).parents[1]
+# The interpreter behind a virtual environment, found while that still exists: a watcher outlives the
+# worktree whose .venv started it. These scripts need the standard library only.
+PYTHON = os.path.realpath(sys.executable)
 # Failed rounds in a row before the watcher restarts itself, and again before it tells the
 # controller: about 8 minutes in all, and a passing fault of a few minutes does nothing.
 FAILED_ROUNDS = 4
@@ -508,7 +512,7 @@ def fingerprint():
 
 
 def run_args(record):
-    return [sys.executable, str(HERE / 'scripts/lat.py'), 'watch', 'run',
+    return [PYTHON, str(HERE / 'scripts/lat.py'), 'watch', 'run',
             '--workspace', record['workspace'], '--orchestrator', record['agent']]
 
 
@@ -526,7 +530,7 @@ def probe(record):
 def reexec():
     """Become the installed code, with the same process, session and arguments. The run lock is
     released by the exec; a watcher that takes it first does the same job."""
-    os.execv(sys.executable, [sys.executable, str(HERE / 'scripts/lat.py'), *sys.argv[1:]])
+    os.execv(PYTHON, [PYTHON, str(HERE / 'scripts/lat.py'), *sys.argv[1:]])
 
 
 def alert(record, message):
@@ -644,6 +648,7 @@ def restore(record, root, *, own=True, force=False):
         if not force and fresh(read(path)):
             return
         pid = running_watcher(lock, record)
+        start = pid and process_start(pid)
         if not pid and held(lock):
             raise ValueError(f'Cannot restore the watcher: an unrecognized process holds {lock}')
         # A watcher that just started has not finished its first round yet.
@@ -657,13 +662,17 @@ def restore(record, root, *, own=True, force=False):
                                 if k not in ('HCOM_INSTANCE_NAME', 'HCOM_PROCESS_ID', 'HCOM_TAG')}
         if pid:
             try:
-                env = dict(item.split('=', 1) for item in proc(pid, 'environ') if '=' in item)
+                theirs = dict(item.split('=', 1) for item in proc(pid, 'environ') if '=' in item)
             except OSError:
-                pass
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+                theirs = None
+            # The waits above are long enough for it to end and its PID to be reused: look again.
+            if running_watcher(lock, record) != pid or process_start(pid) != start:
+                pid = None
+            else:
+                env = env if theirs is None else theirs
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGTERM)
+        if pid:
             end = time.monotonic() + 10
             while running_watcher(lock, record) == pid:
                 if time.monotonic() >= end:
@@ -763,8 +772,9 @@ def monitor(args):
                 rows.setdefault(owner, [])
                 # Before the first dispatch the controller is usually talking with the user.
                 talking = record['client'] != 'agy' and not lat_ledger.read(Path(record['ledger']))['items']
-                state.update(running=True, checked=now, pid=os.getpid(), start=process_start(os.getpid()),
+                state.update(running=True, pid=os.getpid(), start=process_start(os.getpid()),
                              agents={a: state['agents'].get(a, {}) for a in rows})
+                checks = []  # why each agent's check failed; None for one that passed
                 for agent, saved in state['agents'].items():
                     try:
                         if agent in pauses:
@@ -775,8 +785,13 @@ def monitor(args):
                         if saved.get('stall', {}).get('nudged') == now:
                             saved['echo_offset'] = saved['marker'][1]
                         saved.pop('failure', None)
+                        checks.append(None)
                     except Exception as error:  # noqa: BLE001 - one agent never stops the others
-                        saved['failure'] = str(error)
+                        saved['failure'] = str(error) or repr(error)
+                        checks.append(saved['failure'])
+                if checks and all(checks):
+                    raise ValueError(f'Every agent check failed: {checks[0]}')
+                state['checked'] = now
                 for key in ('failure', 'failures', 'restarted', 'alerted'):
                     state.pop(key, None)
             except Exception as error:  # noqa: BLE001 - a half-installed module must not end the watch
