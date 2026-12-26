@@ -40,10 +40,10 @@ function reader() {
 
 test('usage: each group\'s 5 小時 then 7 天 as percent used; a window never used has no reset', () => {
 	expect(parseAgyUsage(printed(usage(0.75)))).toEqual([
-		{ label: 'Gemini 5 小時', used: 25, resetsAt: Date.parse(FIVE) },
-		{ label: 'Gemini 7 天', used: 25, resetsAt: Date.parse(WEEK) },
-		{ label: 'Claude/GPT 5 小時', used: 0, resetsAt: null },
-		{ label: 'Claude/GPT 7 天', used: 0, resetsAt: null }
+		{ label: '5 小時', used: 25, resetsAt: Date.parse(FIVE) },
+		{ label: '7 天', used: 25, resetsAt: Date.parse(WEEK) },
+		{ label: 'Claude 5 小時', used: 0, resetsAt: null },
+		{ label: 'Claude 7 天', used: 0, resetsAt: null }
 	]);
 });
 
@@ -122,8 +122,8 @@ test('the kept reading: private, without redeem keys, and worded with what is le
 	expect(text).toContain('c@example.com（Plus，冷卻中・額度用完，剛剛更新）');
 	expect(text).toContain('5 小時：剩 0%，已過重置時間，等待新資料');
 	expect(text).toContain('7 天：剩 18%，12/25 20:20 重置（台灣時間）');
-	expect(text).toContain('Gemini 5 小時：剩 90%，19:13 重置（台灣時間）');
-	expect(text).toContain('Claude/GPT 7 天：剩 100%');
+	expect(text).toContain('    5 小時：剩 90%，19:13 重置（台灣時間）');
+	expect(text).toContain('Claude 7 天：剩 100%');
 	expect(quotaJson(kept, NOW + FILE_STALE_MS + 1)).toMatchObject({
 		stale: true,
 		claude: { ok: false, accounts: [] },
