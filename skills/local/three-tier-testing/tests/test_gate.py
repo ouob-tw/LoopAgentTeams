@@ -1695,7 +1695,7 @@ elif args[:2] == ['image', 'inspect'] or args[0] == 'build':
         sys.exit(0)
     context = Path(args[-1]).resolve()
     assert context.is_relative_to(home) and context.name == 'env-context'
-    assert (context / 'Dockerfile').read_text() == 'FROM scratch\\n'
+    assert (context / 'Dockerfile').read_text().splitlines()[0] == 'FROM scratch'
     if (base / 'build-fails').exists():
         print('builder failed', file=sys.stderr)
         sys.exit(1)
@@ -2136,6 +2136,83 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         reused = self.records()[-1]
         self.assertEqual((reused['kind'], reused['reused_from']), ('reuse', original['record_id']))
+
+    def register_scoped_suite(self, **options):
+        suite = {'cwd': 'backend', 'command': 'echo backend', 'depends_on': [], **options}
+        directory = self.repo / suite['cwd']
+        directory.mkdir()
+        (directory / 'app.py').write_text('x = 1\n')
+        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': [suite]}))
+        return directory, suite['command']
+
+    def run_scoped_suite(self, directory, command):
+        result = self.gate('run', '--purpose', 'release', '--', command, cwd=directory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.records()[-1]
+
+    def test_dockerfile_change_invalidates_full_suite_pass(self):
+        directory, command = self.register_scoped_suite()
+        first = self.run_scoped_suite(directory, command)
+        self.assertEqual(first['mode'], 'container')
+
+        (self.context / 'Dockerfile').write_text('FROM scratch\n# new image\n')
+        second = self.run_scoped_suite(directory, command)
+
+        self.assertEqual(second['mode'], 'container')
+        self.assertIsNone(second['reused_from'])
+        self.assertEqual(second['tree'], first['tree'])
+        self.assertNotEqual(second['envversion'], first['envversion'])
+        self.assertNotEqual(second['fingerprint'], first['fingerprint'])
+
+    def test_listed_lock_change_invalidates_a_full_suite_outside_its_scope(self):
+        directory, command = self.register_scoped_suite()
+        first = self.run_scoped_suite(directory, command)
+
+        (self.repo / 'files/b.lock').write_text('updated lock\n')
+        second = self.run_scoped_suite(directory, command)
+
+        self.assertEqual(second['mode'], 'container')
+        self.assertIsNone(second['reused_from'])
+        self.assertEqual(second['tree'], first['tree'])
+        self.assertNotEqual(second['fingerprint'], first['fingerprint'])
+
+    def test_identical_image_and_suite_reuse_the_previous_pass(self):
+        directory, command = self.register_scoped_suite()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registered suite')
+        tested = rev(self.repo, 'HEAD')
+        first = self.run_scoped_suite(directory, command)
+        second = self.run_scoped_suite(directory, command)
+        self.assertEqual(first['mode'], 'container')
+        self.assertEqual((second['kind'], second['reused_from']), ('reuse', first['record_id']))
+
+        # Release checks validate the committed image, even if the work tree has a different one.
+        (self.context / 'inputs.txt').write_text('# dirty image\nfiles/b.lock\n')
+        self.assertEqual(gate_call(self, 'lacking_full_suites', tested), [])
+
+    def test_image_change_keeps_the_pass_for_suites_that_skip_the_container(self):
+        for options, mode in (({'local_only': True}, 'local'), ({'container': False}, 'remote-host')):
+            with self.subTest(mode=mode):
+                if mode == 'local':
+                    self.unbrake_here()
+                else:
+                    self.brake_here()
+                directory, command = self.register_scoped_suite(cwd=mode, **options)
+                first = self.run_scoped_suite(directory, command)
+                self.assertEqual(first['mode'], mode)
+                (self.context / 'inputs.txt').write_text(f'# image change for {mode}\nfiles/b.lock\n')
+                second = self.run_scoped_suite(directory, command)
+                self.assertEqual((second['kind'], second['reused_from']), ('reuse', first['record_id']))
+        self.assertEqual(self.docker_calls(), [])
+
+    def test_no_dockerfile_keeps_the_legacy_fingerprint(self):
+        (self.context / 'Dockerfile').unlink()
+        directory, command = self.register_scoped_suite()
+        first = self.run_scoped_suite(directory, command)
+        legacy = hashlib.sha256(f"{first['tree']}\0shell\0echo backend\0backend".encode()).hexdigest()
+        self.assertEqual(first['fingerprint'], legacy)
+        self.assertEqual(first['mode'], 'remote-host')
+        self.assertEqual(self.docker_calls(), [])
 
     def test_directory_opt_out_runs_on_remote_host_without_reading_bad_contract(self):
         (self.context / 'inputs.txt').write_text('../outside\n')

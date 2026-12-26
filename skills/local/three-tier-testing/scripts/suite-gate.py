@@ -901,29 +901,49 @@ def shell_argv(command):
 def include_patterns(registry):
     return [p for p in registry.get('fingerprint_include') or [] if isinstance(p, str)]
 
-def digest(tree, argv, rel):
+def digest(tree, argv, rel, envversion=None):
     mode = 'shell' if len(argv) == 1 else 'exec'
     command = normalize_command(argv)
-    return hashlib.sha256(f'{tree}\0{mode}\0{command}\0{rel}'.encode()).hexdigest()
+    content = f'{tree}\0{mode}\0{command}\0{rel}'
+    if envversion is not None:
+        content += f'\0{envversion}'
+    return hashlib.sha256(content.encode()).hexdigest()
 
 def rel_cwd(root, cwd):
     return os.path.relpath(Path(cwd).resolve(), root.resolve())
 
-def suite_scope(root, registry, rel, argv):
-    if len(argv) != 1 or rel == '.':
+def matching_full_suite(root, registry, rel, argv):
+    if len(argv) != 1:
         return None
     try:
         suites = read_full_suites(registry)
     except ValueError:
         return None
     command = normalize_command(argv)
-    suite = next((s for s in suites if s['command'] == command
-                  and rel_cwd(root, suite_cwd(root, s)) == rel), None)
-    if suite is None or suite.get('depends_on') is None:
+    return next((s for s in suites if s['command'] == command
+                 and rel_cwd(root, suite_cwd(root, s)) == rel), None)
+
+def suite_scope(root, registry, rel, argv):
+    suite = matching_full_suite(root, registry, rel, argv)
+    if rel == '.' or suite is None or suite.get('depends_on') is None:
         return None
     return [f'{rel}/**', *GATE_WIDE, *include_patterns(registry), *suite['depends_on']]
 
-def fingerprint(cwd, argv):
+def full_suite_envversion(root, registry, rel, argv, commit=None):
+    if not suite_container_enabled(registry, rel):
+        return None
+    if commit is None and not os.path.lexists(root / ENV_DOCKERFILE):
+        return None
+    if local_only_reason(root, root / rel, argv, registry, commit=commit):
+        return None
+    try:
+        return environment_version(root, commit=commit)
+    except ValueError:
+        # Keep invalid contracts distinct from an absent image and let the runner
+        # report the description fault and fall back through the normal path.
+        return 'invalid-environment'
+
+def fingerprint(cwd, argv, *, full_suite=True):
     """Fingerprint and its content scope, or None outside a Git work tree."""
     root = repo_root(cwd)
     if root is None:
@@ -932,7 +952,10 @@ def fingerprint(cwd, argv):
     rel = rel_cwd(root, cwd)
     scope = suite_scope(root, registry, rel, argv)
     tree = content_tree(root, include_patterns(registry), scope=scope)
-    return {'fingerprint': digest(tree, argv, rel), 'tree': tree, 'scope': scope, 'repo': str(root),
+    version = (full_suite_envversion(root, registry, rel, argv)
+               if full_suite and matching_full_suite(root, registry, rel, argv) else None)
+    return {'fingerprint': digest(tree, argv, rel, version), 'tree': tree, 'scope': scope,
+            'image_version': version, 'repo': str(root),
             'rel_cwd': rel, 'profile_key': profile_key(root, rel, normalize_command(argv))}
 
 def profile_key(root, rel, command):
@@ -2301,43 +2324,84 @@ def suite_container_enabled(registry, rel):
                    for suite in suites)
 
 
-def environment_spec(root, project, context):
-    """Take a snapshot of the build context and hash the inputs in contract order."""
-    source = root / ENV_DIR
-    if not os.path.lexists(root / ENV_DOCKERFILE):
-        return None
+def environment_path(root, path, error):
+    target = root / path
+    if target.is_symlink() or not target.is_file() or not target.resolve().is_relative_to(root):
+        raise ValueError(error)
+    return target
+
+
+def environment_file(root, path, error, commit=None, *, optional=False):
+    if commit is None:
+        if optional and not os.path.lexists(root / path):
+            return None
+        return environment_path(root, path, error).read_bytes()
+    entry = git(['--literal-pathspecs', 'ls-tree', commit, '--', path.as_posix()], root)
+    if entry.returncode:
+        raise RuntimeError(f'git ls-tree failed: {entry.stderr.strip()}')
+    if not entry.stdout:
+        if optional:
+            return None
+        raise ValueError(error)
+    mode, _, oid = entry.stdout.partition('\t')[0].split()
+    if mode not in ('100644', '100755'):
+        raise ValueError(error)
+    data = subprocess.run(['git', 'cat-file', 'blob', oid], cwd=root, capture_output=True)
+    if data.returncode:
+        raise RuntimeError(f'git cat-file failed: {data.stderr.decode(errors="replace").strip()}')
+    return data.stdout
+
+
+def environment_version(root, *, context=None, commit=None):
+    """Hash the image contract in order, copying build files only for a build."""
     try:
-        for name in ('Dockerfile', 'inputs.txt'):
-            path = source / name
-            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
-                raise ValueError(f'{ENV_DIR}/{name} must be an ordinary file')
-        shutil.copytree(source, context, symlinks=True)
-        inputs = context / 'inputs'
-        if inputs.is_symlink() or inputs.is_file():
-            inputs.unlink()
-        elif inputs.is_dir():
-            shutil.rmtree(inputs)
-        listing = (context / 'inputs.txt').read_bytes()
-        digest = hashlib.sha256()
-        digest.update((context / 'Dockerfile').read_bytes())
+        dockerfile_error = f'{ENV_DOCKERFILE} must be an ordinary file'
+        inputs_error = f'{ENV_INPUTS} must be an ordinary file'
+        if context is None:
+            dockerfile = environment_file(root, Path(ENV_DOCKERFILE), dockerfile_error,
+                                          commit, optional=True)
+            if dockerfile is None:
+                return None
+            listing = environment_file(root, Path(ENV_INPUTS), inputs_error, commit)
+        else:
+            if not os.path.lexists(root / ENV_DOCKERFILE):
+                return None
+            environment_path(root, Path(ENV_DOCKERFILE), dockerfile_error)
+            environment_path(root, Path(ENV_INPUTS), inputs_error)
+            shutil.copytree(root / ENV_DIR, context, symlinks=True)
+            dockerfile = environment_file(context, Path('Dockerfile'), dockerfile_error)
+            listing = environment_file(context, Path('inputs.txt'), inputs_error)
+            inputs = context / 'inputs'
+            if inputs.is_symlink() or inputs.is_file():
+                inputs.unlink()
+            elif inputs.is_dir():
+                shutil.rmtree(inputs)
+        digest = hashlib.sha256(dockerfile)
         digest.update(listing)
         for number, line in enumerate(listing.decode().splitlines(), 1):
             item = line.strip()
             if not item or item.startswith('#'):
                 continue
             path = Path(item)
-            target = root / path
-            if path.is_absolute() or '..' in path.parts or not target.is_file() \
-                    or target.is_symlink() or not target.resolve().is_relative_to(root):
-                raise ValueError(f'{ENV_INPUTS}:{number} must name a repository-relative ordinary file')
-            content = target.read_bytes()
+            error = f'{ENV_INPUTS}:{number} must name a repository-relative ordinary file'
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError(error)
+            content = environment_file(root, path, error, commit)
             digest.update(content)
-            copied = inputs / path
-            copied.parent.mkdir(parents=True, exist_ok=True)
-            copied.write_bytes(content)
+            if context is not None:
+                copied = inputs / path
+                copied.parent.mkdir(parents=True, exist_ok=True)
+                copied.write_bytes(content)
     except (OSError, UnicodeError) as exc:
         raise ValueError(f'cannot read environment contract: {exc}') from None
-    version = digest.hexdigest()[:12]
+    return digest.hexdigest()[:12]
+
+
+def environment_spec(root, project, context):
+    """Take a snapshot of the build context and describe the image it builds."""
+    version = environment_version(root, context=context)
+    if version is None:
+        return None
     return {'project': project, 'envversion': version,
             'image': environment_image(project, version)}
 
@@ -2447,7 +2511,7 @@ def command_paths(root, cwd, text, files):
             found += [f for f in files if f == target or f.startswith(target + '/')]
     return list(dict.fromkeys(found))
 
-def local_only_reason(root, cwd, argv, registry, tests=None, check=False, paths_from=None):
+def local_only_reason(root, cwd, argv, registry, tests=None, check=False, paths_from=None, *, commit=None):
     """Why the run of argv in cwd has to stay on this host by the registry's local_only
     marks, or None. It stays when its command matches `local_only.commands`, when it is a
     full suite marked `local_only`, or when a file it runs matches `local_only.paths` or lies
@@ -2483,7 +2547,8 @@ def local_only_reason(root, cwd, argv, registry, tests=None, check=False, paths_
             return (f'it runs in {rel}, in the directory of a full suite marked '
                     f'{LOCAL_ONLY_KEY}')
     if tests is None:
-        files = _git_paths(['ls-files', '-co', '--exclude-standard'], root)
+        files = (_git_paths(['ls-tree', '-r', '--name-only', commit], root) if commit is not None
+                 else _git_paths(['ls-files', '-co', '--exclude-standard'], root))
         tests = command_paths(root, cwd, text, files)
         # A full suite runs its directory whatever files its command names (a runner
         # script, a config).
@@ -3796,9 +3861,12 @@ class Gate:
             state['slots'] = [h for h in state['slots'] if still_held(h)]
         with_state(change)
 
+    def fingerprint(self):
+        return fingerprint(self.cwd, self.argv, full_suite=self.extra.get('kind') != 'affected')
+
     def run(self):
         while True:
-            info = fingerprint(self.cwd, self.argv)
+            info = self.fingerprint()
             fp = info and info['fingerprint']
             self.me['fingerprint'] = fp
             self.key = info and info['profile_key']
@@ -3818,7 +3886,7 @@ class Gate:
             while True:
                 self.acquire_slot()
                 if info is not None:
-                    again = fingerprint(self.cwd, self.argv)
+                    again = self.fingerprint()
                     if again['fingerprint'] != fp:
                         warn('content changed while queued; starting over with the new content')
                         self.release()
@@ -4271,9 +4339,11 @@ class Gate:
         duration = round(seconds, 1)
         host = self.remote.host if self.remote else None
         environment = self.remote.environment if self.remote else None
-        after = fingerprint(self.cwd, self.argv) if info else None
+        after = self.fingerprint() if info else None
+        image_changed = (info and info['image_version'] is not None and environment
+                         and environment['envversion'] != info['image_version'])
         changed = info is not None and (after['fingerprint'] != info['fingerprint']
-                                        or self.remote_changed())
+                                        or image_changed or self.remote_changed())
         if self.remote:  # its output names paths there
             there = '/work' if environment else self.remote.tree_path
             scan.checkout = (there, str(self.remote_root))
@@ -4290,7 +4360,7 @@ class Gate:
                 root, commands, groups, names = plan
                 rerun = self.rerun_failed(root, commands, groups, code)
                 code = rerun['exit_code']
-                changed = (fingerprint(self.cwd, self.argv)['fingerprint'] != info['fingerprint']
+                changed = (image_changed or self.fingerprint()['fingerprint'] != info['fingerprint']
                            or not self.rerun_lost and self.remote_changed())
                 if code == 0:
                     flaky = [{'file': path, 'tests': tests} for path, tests in names.items()]
@@ -6543,7 +6613,7 @@ def _run_left(root, amap, selected, groups, checks, extra, unprepared, via, resu
                 metadata['test_fingerprints'] = {t: now.test(directory, t) for t in tests}
             gate = Gate([text], cwd, None, load_config(), metadata, template=not check)
             result = drive_group(results, kind, directory, text, gate,
-                                 lambda: gate.execute_unqueued(fingerprint(cwd, [text])), tests)
+                                 lambda: gate.execute_unqueued(gate.fingerprint()), tests)
         if result:
             failed.append((directory, text, tests or ['check']))
             code = code or result
@@ -7707,7 +7777,7 @@ def suite_fingerprint(root, registry, suite, commit=None):
     `fingerprint_include` files from the work tree, the command and its directory."""
     rel, argv = rel_cwd(root, suite_cwd(root, suite)), [suite['command']]
     tree = content_tree(root, include_patterns(registry), commit, suite_scope(root, registry, rel, argv))
-    return digest(tree, argv, rel)
+    return digest(tree, argv, rel, full_suite_envversion(root, registry, rel, argv, commit))
 
 def lacking_full_suites(root, commit, registry):
     """The registered full suites with no reusable pass for commit's content
