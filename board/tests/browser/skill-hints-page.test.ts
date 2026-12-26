@@ -454,6 +454,11 @@ test.skipIf(!CHROME)('agy is hinted where its message begins: the command line a
 		// A second name right after the first is one too; one in the middle of a sentence is not.
 		await type('/');
 		await shows(AGY_NAMES);
+		// Not after a name agy would not take: the one after it would not be a command either.
+		await clear(LINE);
+		await type('@gem /nosuchcommand /');
+		await Bun.sleep(300);
+		expect(await evaluate(SHOWN)).toBe('[]');
 		await clear(LINE);
 		await type('@gem 請 /');
 		await Bun.sleep(300);
@@ -487,7 +492,8 @@ test.skipIf(!CHROME)("agy's list that does not come says so within its time, and
 		await evaluate(`(() => {
 			const fetch = window.fetch;
 			const timeout = AbortSignal.timeout.bind(AbortSignal);
-			AbortSignal.timeout = (ms) => { window.waited = ms; return timeout(1500); };
+			// Only the list's own limit: the page times other requests too.
+			AbortSignal.timeout = (ms) => (ms === 20000 ? ((window.waited = ms), timeout(1500)) : timeout(ms));
 			window.asks = 0;
 			window.fetch = (input, init) => {
 				if (!String(input).includes('/api/skills') || ++window.asks > 1) return fetch(input, init);
@@ -511,4 +517,28 @@ test.skipIf(!CHROME)("agy's list that does not come says so within its time, and
 		expect(await evaluate<number>('window.asks')).toBe(2);
 		await clear(LINE);
 	}
+}, TEST_MS);
+
+test.skipIf(!CHROME)("agy's list too old to trust is not offered while it is read again", async () => {
+	await tab().send('Emulation.setDeviceMetricsOverride', WIDTHS[0]!);
+	await tab().navigate(`${fixture.url}/?launch`);
+	await tab().boardStarted();
+	await until(`!!document.querySelector('#folder-box')?.value`, 'the page hydrated');
+	await clear(LINE);
+	await type('@gem /');
+	await shows(AGY_NAMES);
+	// Five minutes on, on a line that does not answer yet.
+	await clear(LINE);
+	await evaluate(`(() => {
+		const now = Date.now.bind(Date);
+		Date.now = () => now() + 300001;
+		const fetch = window.fetch;
+		window.fetch = (input, init) => (String(input).includes('/api/skills') ? new Promise((done) => { window.answer = () => done(fetch(input, init)); }) : fetch(input, init));
+	})()`);
+	await type('@gem /');
+	await until(`${NOTE} === '讀取技能清單中……'`, 'said to be reading');
+	expect(await evaluate(SHOWN)).toBe('[]');
+	await evaluate('window.answer()');
+	await shows(AGY_NAMES);
+	await clear(LINE);
 }, TEST_MS);

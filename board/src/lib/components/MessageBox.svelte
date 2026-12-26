@@ -13,7 +13,7 @@
 	import { attaching } from '#lib/board/attaching.svelte.ts';
 	import { sendsOnEnter } from '#lib/board/messages.ts';
 	import { skillHints } from '#lib/board/skill-hints.svelte.ts';
-	import { insertSkill, leadsMessage, matchSkills, skillQuery, skillTrigger, type Skill } from '#lib/board/skills.ts';
+	import { insertSkill, leadingNames, matchSkills, skillQuery, skillTrigger, type Skill } from '#lib/board/skills.ts';
 	import { enterMakesNewline } from '#lib/board/messaging.svelte.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { insertAt } from '#lib/board/voice.ts';
@@ -111,14 +111,16 @@
 	const LIST_GAP_PX = 8;
 	const trigger = $derived(skillsFor ? skillTrigger(skillsFor.client) : null);
 	/** The skill name being typed at the cursor; null when none is. */
-	let typing = $state<{ start: number; query: string } | null>(null);
+	let typing = $state<{ start: number; query: string; before: string[] } | null>(null);
 	/** Where the name Esc closed the list for starts; it stays closed until another is typed. */
 	let dismissed = $state<number | null>(null);
 	let active = $state(0);
 	let composing = false;
 	const hints = $derived.by<Skill[]>(() => {
 		const listed = typing && skillsFor ? skillHints.get(skillsFor.client, skillsFor.folder) : null;
-		return listed && typing ? matchSkills(listed, typing.query).slice(0, HINTS_SHOWN) : [];
+		// Behind a name that is not a command, agy takes no other either.
+		if (!listed || !typing || !typing.before.every((name) => listed.some((skill) => skill.name === name))) return [];
+		return matchSkills(listed, typing.query).slice(0, HINTS_SHOWN);
 	});
 	const open = $derived(typing !== null && typing.start !== dismissed && !disabled);
 	const hinting = $derived(open && hints.length > 0);
@@ -179,8 +181,9 @@
 
 	/** Find the skill name at the cursor again, after typing or moving the cursor. */
 	function look() {
-		let found = trigger && !composing && box.selectionStart === box.selectionEnd ? skillQuery(box.value, box.selectionStart, trigger) : null;
-		if (found && skillsFor?.client === 'agy' && !leadsMessage(box.value, found.start, !!skillsFor.addressed)) found = null;
+		const query = trigger && !composing && box.selectionStart === box.selectionEnd ? skillQuery(box.value, box.selectionStart, trigger) : null;
+		const before = query && skillsFor?.client === 'agy' ? leadingNames(box.value, query.start, !!skillsFor.addressed) : [];
+		const found = query && before ? { ...query, before } : null;
 		const anew = found !== null && found.start !== typing?.start;
 		if (found?.start !== typing?.start || found?.query !== typing?.query) active = 0;
 		if (found?.start !== dismissed) dismissed = null;

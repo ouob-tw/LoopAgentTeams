@@ -149,9 +149,12 @@ describe("agy's skills, as agy 1.6.4 was seen to take them", () => {
 	symlinkSync(join(base, 'agy-store/linked'), join(cli, 'linked'));
 	write(join(cli, 'hidden/SKILL.md'), '---\nname: hidden\ndisable-slash-command: true\n---\n');
 	write(join(cli, 'self-only/SKILL.md'), '---\nname: self-only\ndescription: Typed only.\ndisable-model-invocation: true\n---\n');
-	// The higher copy cannot be called: the lower one is.
+	// The higher copy turns the command off: the lower one is not called in its place.
 	write(join(roots[0]!, 'shade/SKILL.md'), '---\nname: shade\ndescription: Off.\ndisable-slash-command: true\n---\n');
-	write(join(cli, 'shade/SKILL.md'), skill('The one called.', 'shade'));
+	write(join(cli, 'shade/SKILL.md'), skill('Shaded.', 'shade'));
+	// Of two in one root one is off: whether the name is called was not seen.
+	write(join(cli, 'half-a/SKILL.md'), '---\nname: half\ndisable-slash-command: true\n---\n');
+	write(join(cli, 'half-b/SKILL.md'), skill('On.', 'half'));
 	// Two folders of one root under one name: which one agy takes was not seen.
 	write(join(cli, 'twin-a/SKILL.md'), skill('First.', 'twin'));
 	write(join(cli, 'twin-b/SKILL.md'), skill('Second.', 'twin'));
@@ -172,9 +175,8 @@ describe("agy's skills, as agy 1.6.4 was seen to take them", () => {
 		expect(found.dotted).toBe('Dotted.');
 		expect(found.linked).toBe('Linked.');
 		expect(found['self-only']).toBe('Typed only.');
-		expect(found.shade).toBe('The one called.');
 		expect(found.twin).toBe('');
-		for (const name of ['folder-name', 'no-front-matter', 'group', 'nested', 'hidden']) expect(found[name]).toBeUndefined();
+		for (const name of ['folder-name', 'no-front-matter', 'group', 'nested', 'hidden', 'shade', 'half']) expect(found[name]).toBeUndefined();
 	});
 	test("outside a Git project only the folder's own workspace skills", () => {
 		const plain = join(base, 'agy-plain');

@@ -1,7 +1,7 @@
 // The rules of the skill-name hints in the command line and the new form: which character opens
 // the list for which client, what is being typed, the order of the matches, and what goes in.
 import { describe, expect, test } from 'bun:test';
-import { firstSentence, insertSkill, leadsMessage, matchSkills, skillQuery, skillTrigger, type Skill } from '../../src/lib/board/skills.ts';
+import { firstSentence, insertSkill, leadingNames, matchSkills, skillQuery, skillTrigger, type Skill } from '../../src/lib/board/skills.ts';
 
 describe('the trigger', () => {
 	test('Claude takes `/`, Codex `$`; another client gets no hints', () => {
@@ -98,13 +98,16 @@ describe('the summary', () => {
 });
 
 describe('where agy takes a name as a command', () => {
-	const at = (text: string, addressed = false) => leadsMessage(text, text.lastIndexOf('/'), addressed);
-	test('at the start of the message, after nothing but other names', () => {
-		for (const text of ['/x', '  /x', '\n/x', '/lat /x', '/lat\n/x']) expect(at(text)).toBe(true);
-		for (const text of ['請 /x', '/lat 幫我 /x', 'a\n/x', '/home/u /x', '@luna /x']) expect(at(text)).toBe(false);
+	const at = (text: string, addressed = false) => leadingNames(text, text.lastIndexOf('/'), addressed);
+	test('at the start of the message, after nothing but other names, which it gives', () => {
+		for (const text of ['/x', '  /x', '\n/x']) expect(at(text)).toEqual([]);
+		expect(at('/lat /x')).toEqual(['lat']);
+		expect(at('/lat\n/a:b /x')).toEqual(['lat', 'a:b']);
+		for (const text of ['請 /x', '/lat 幫我 /x', 'a\n/x', '/home/u /x', '@luna /x']) expect(at(text)).toBeNull();
 	});
 	test("the command line's own `@name` is not part of the message", () => {
-		for (const text of ['@luna /x', ' @luna /lat /x', '/x']) expect(at(text, true)).toBe(true);
-		for (const text of ['@luna 請 /x', '@luna @sol /x']) expect(at(text, true)).toBe(false);
+		expect(at('@luna /x', true)).toEqual([]);
+		expect(at(' @luna /lat /x', true)).toEqual(['lat']);
+		for (const text of ['@luna 請 /x', '@luna @sol /x']) expect(at(text, true)).toBeNull();
 	});
 });

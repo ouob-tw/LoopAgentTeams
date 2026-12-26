@@ -41,7 +41,11 @@ class SkillHints {
 		if (!again && asked !== undefined && Date.now() - asked < (key in this.lists ? KEEP_MS : RETRY_MS)) return;
 		this.#askedAt.set(key, Date.now());
 		const waited = client === 'agy';
-		if (waited) this.states[key] = 'reading';
+		// An old list of agy's may name a skill that is gone: it is not offered while it is read again.
+		if (waited) {
+			delete this.lists[key];
+			this.states[key] = 'reading';
+		}
 		const result = await request<SkillList>(`/api/skills?client=${encodeURIComponent(client)}&folder=${encodeURIComponent(folder)}`, waited ? { signal: AbortSignal.timeout(WAIT_MS) } : undefined);
 		delete this.states[key];
 		if (result.ok && Array.isArray(result.value.skills)) this.lists[key] = result.value.skills;
