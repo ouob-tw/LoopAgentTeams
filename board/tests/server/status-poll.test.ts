@@ -228,6 +228,55 @@ test('a stale pause record does not hold the status read: Herdr\'s pane list is 
 	}
 }, 30_000);
 
+test.each(['before the pause', 'during hcom stop'])('a status poll begun %s cannot end the confirmed pause', async (when) => {
+	const f = await startFixture({ env: {
+		LAT_BOARD_STATUS_POLL_SECONDS: '0.5', LAT_BOARD_STATUS_POLL_TIMEOUT_SECONDS: '8',
+		LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '8'
+	} });
+	const list = { ready: join(f.dir, 'list-ready'), release: join(f.dir, 'list-release') };
+	const stop = { ready: join(f.dir, 'stop-ready'), release: join(f.dir, 'stop-release') };
+	const file = join(f.dir, 'hcom-paused', 's-one.json');
+	let action: Promise<Response> | undefined;
+	try {
+		const login = await f.login();
+		const agents = [hcomAgent('one', 's-one', 'listening')];
+		const pause = () => f.fetch('/api/agents/pause', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: 's-one' }), cookie: login
+		});
+		setLists(f, 'listening');
+		await f.refresh(login);
+		const page = f.watch(login);
+		await until(() => status(page.latest()) === 'idle', 5_000, 'the first snapshot');
+		if (when === 'before the pause') {
+			f.setHcom({ agents, listBarrier: list });
+			await until(() => existsSync(list.ready), 5_000, 'the poll holding the linked list');
+			f.setHcom({ agents });
+			action = pause();
+		} else {
+			f.setHcom({ agents, stop: { barrier: stop } });
+			action = pause();
+			await until(() => existsSync(stop.ready), 5_000, 'the pause at hcom stop');
+			expect(existsSync(file)).toBe(true);
+			f.setHcom({ agents, listBarrier: list });
+			await until(() => existsSync(list.ready), 5_000, 'the poll during the stop');
+			writeFileSync(stop.release, '');
+		}
+		expect((await action).status).toBe(200);
+		expect(existsSync(file)).toBe(true);
+		const before = listCalls(f);
+		writeFileSync(list.release, '');
+		await until(() => listCalls(f) > before, 5_000, 'the next poll after judgment of the old list');
+		expect(existsSync(file)).toBe(true);
+		expect(page.latest()?.agents.find((entry) => entry.id === 's-one')).toMatchObject({ hcom: 'paused', hcomName: 'one' });
+		page.close();
+	} finally {
+		writeFileSync(stop.release, '');
+		writeFileSync(list.release, '');
+		await Promise.allSettled([action]);
+		await f.cleanup();
+	}
+}, 30_000);
+
 test('a full read that waits on Herdr\'s pane list after listing does not put its older statuses back', async () => {
 	const dir = join(fixture.dir, 'hcom-paused');
 	setLists(fixture, 'listening', 'idle', { slowMs: { 'pane list': 3_000 } });
