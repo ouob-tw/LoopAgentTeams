@@ -80,7 +80,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_CSWAP_COMMAND` | claude-swap 指令（JSON 字串陣列），「額度」分頁讀 Claude 帳號時在後面加上 `list --json --cached-only`（只讀 claude-swap 自己的檔案，不連網、不刷新登入）；看板不會執行其他 cswap 指令 | `["cswap"]` |
 | `LAT_BOARD_CSWAP_TIMEOUT_SECONDS` | 上一項多久沒結束就放棄 | `10` |
 | `LAT_BOARD_AGY_COMMAND` | agy 指令（JSON 字串陣列）：新建 Agent 時以 `models` 讀模型，「額度」分頁以 `login --status` 與 `usage --json` 讀帳號與額度（`src/lib/server/agy-quota.ts`，每次最多等 15 秒）。看板是背景服務，沒有 SSH 連線，agy 會改找桌面鑰匙圈而看不到經 SSH 做的登入，所以讀額度時看板替它設 `SSH_CONNECTION` | 主機的 `~/.local/bin/agy`，沒有就不讀 |
-| `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），額度已恢復卻還在冷卻的帳號也從這裡解除（`routing/cooldown/reset`，見「額度分頁：解除過期的冷卻」），Codex 重置次數也經這裡讀取與兌換（見「額度分頁：Codex 重置次數」），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
+| `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），額度已恢復卻還在冷卻的帳號也從這裡解除（`routing/cooldown/reset`，見「額度分頁：解除過期的冷卻」），Codex 重置次數也經這裡讀取與兌換（見「額度分頁：Codex 重置次數」），Codex 帳號也經這裡登入（`oauth/*`，見「額度分頁：登入 Codex 帳號」），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
 | `LAT_BOARD_CPA_MANAGEMENT_KEY_FILE` | 只放 CPA 管理金鑰一行的檔案，權限 600、放在 repo 之外；看板只把這把金鑰送給 CPA，不讀帳號憑證。CPA 跑在 Docker 等不算本機連線的環境時，要在 CPA 設定開啟遠端管理（`management.allow-remote`，舊版設定叫 `remote-management.allow-remote`），否則寫「CPA 未開放遠端管理」。金鑰被拒後不再重送同一把，改好檔案內容才再試（CPA 連續 5 次拒絕會封鎖來源約 30 分鐘） | 不設定 |
 | `LAT_BOARD_COOKIE_NAME` | 登入 cookie 的名稱；同一個主機名稱下要並存的第二個看板（例如示意看板）才需要改 | `lat_board_device` |
 | `LAT_BOARD_QUOTA_SECONDS` | 「額度」分頁的資料多久讀一次，所有瀏覽器共用 | `30` |
@@ -244,16 +244,16 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 ## 額度分頁：解除過期的冷卻
 
-使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/quota.ts`（`staleQuotaCooldowns` 與 `createCodexQuotaReader`），併在額度輪詢裡，沒開網頁也會執行（ouob-tw/LoopAgentTeams-work#796）。這是看板唯一自動寫入 CPA 的動作；另一個寫入動作是使用者在頁面上按的重置兌換（見「額度分頁：Codex 重置次數」）。
+使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/quota.ts`（`staleQuotaCooldowns` 與 `createCodexQuotaReader`），併在額度輪詢裡，沒開網頁也會執行（ouob-tw/LoopAgentTeams-work#796）。這是看板唯一自動寫入 CPA 的動作；其他寫入都由使用者在頁面上操作或設定：重置兌換、權重與啟用、保留額度，以及登入 Codex 帳號。
 
 - **何時解除**：每個條件都要成立，任一項不符或看不懂就不動。
   - 這一輪剛向 ChatGPT 查到的用量（不用記住的舊結果）寫明可用：`rate_limit.allowed` 是 `true`、`limit_reached` 是 `false`，而且每個期間都低於 100%。
   - CPA 清單裡這個帳號是 Codex，`disabled` 是 `false`，`requires_sign_in` 是 `false`，狀態是 `error`、`active` 或 `ready`。
   - 恰好有一筆帳號層級（`scope: credential`）的 `credential_quota`，而且還沒到期。
   - 其餘每一筆都是模型冷卻，有 `model_key`，原因是 `quota` 或 `credential_quota`，而且 `retry_at` 和帳號那筆的字串完全相同。
-  - 依據 CPA v8.1.2 的原始碼：帳號額度用完時，冷卻會以同一個結束時間帶到各模型，回報的模型顯示 `quota`。模型比帳號晚結束，表示它另有自己的限制，所以不解除。
+  - 依據 CPA v8.1.38（主機目前版本）的原始碼：帳號額度用完時，冷卻會以同一個結束時間帶到各模型，回報的模型顯示 `quota`。模型比帳號晚結束，表示它另有自己的限制，所以不解除。
 - **解除前再讀一次**：清單查完用量後，再讀一次帳號清單。這次讀取一定是查完用量後才發出的新請求：還在進行、比較早發出的讀取會先等它結束，不沿用它的結果。冷卻和第一次讀到的不同（例如剛收到新的 429），或清單讀不到、帳號不見了，就不解除，也不算一次嘗試。第二次讀取和送出解除之間又收到 429 的情況無法排除；這時解除會把新的冷卻一起清掉，下一個請求再收到 429 時 CPA 會重新冷卻，而這次解除仍算一次嘗試。
-- **請求**：`POST /v8/management/routing/cooldown/reset`，內容是 `{"auth_index"}`，依據 CPA v8.1.2 原始碼的 `ResetQuota`（`internal/api/handlers/management/quota.go`；v0 的 `/reset-quota` 是同一個處理函式）。回 200、`status` 是 `ok`、`auth_index` 相同才算成功。逾時 15 秒。成功後看板立刻再讀一次，額度分頁顯示 CPA 的新狀態。
+- **請求**：`POST /v8/management/routing/cooldown/reset`，內容是 `{"auth_index"}`，依據 CPA v8.1.38 原始碼的 `ResetQuota`（`internal/api/handlers/management/quota.go`；v0 的 `/reset-quota` 是同一個處理函式）。回 200、`status` 是 `ok`、`auth_index` 相同才算成功。逾時 15 秒。成功後看板立刻再讀一次，額度分頁顯示 CPA 的新狀態。
 - **次數與間隔**：同一個帳號（依 `auth_index`）兩次嘗試至少隔 60 分鐘，任何 24 小時內最多 3 次，失敗也算（`RESET_SPACING_MS`、`RESET_LIMIT`、`RESET_WINDOW_MS`）。所以「解除 → 429 → 再解除」不會一直重複：就算 ChatGPT 的用量一直說可用、CPA 卻一直收到額度用完的 429，一個帳號一天最多解除 3 次，每次只放行到下一個 429 為止。
 - **看板重啟後**：嘗試紀錄只存在記憶體，重啟就清空，從頭計算：重啟後第一輪查到用量時就可能再試，之後同樣隔 60 分鐘、24 小時內最多 3 次。所以每重啟一次，最多再多 3 次（例如 0、1、2 點各試一次，3 點重啟，3、4、5 點還能各試一次）。看板只在部署或主機重開時重啟。
 - **解除失敗**：解除在額度分頁的資料送出後才在背景進行，不會拖慢分頁，也不會讓同組其他帳號看不到。同一個帳號的解除還沒結束時，不會再試。
@@ -262,10 +262,10 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
   - 404、400、500、503、看不懂的回應或逾時：只記一行紀錄。CPA 回 500 時，冷卻可能已經清掉。
 - **紀錄**：每次嘗試寫一行 `board.quota` 的 `cpa_cooldown_reset`。成功是 INFO，失敗是 WARNING。欄位只有固定的時間、`result`（`ok`、`refused`、`forbidden`、`not_found`、`failed`、`unreachable`、`garbled`），以及 CPA 有回應時的 `http_status`。不寫金鑰、權杖、`auth_index`、email 或 CPA 的原文。
 - **已知限制**（使用者在 ZAMIDA-COOLDOWN-LIMIT r1 接受）：
-  - CPA v8.1.2 的解除會清掉帳號的所有冷卻，包括被額度冷卻蓋住、清單上看不到的短暫限流或其他原因的冷卻。
+  - CPA v8.1.38 的解除只清額度造成的冷卻，其他原因的冷卻照原本的時間結束（`ResetCredentialQuota`）。較舊的 v8.1.2 會清掉帳號的所有冷卻，包括清單上看不到的短暫限流。
   - CPA 處理解除時會走帳號檔的存檔流程，可能改寫該帳號的檔案。
   - 看板本身不碰任何檔案，不使用重置券，不重啟 CPA，也不改 CPA 或 Codex 的設定。
-  - 依據是 CPA v8.1.2 原始碼裡的 `Manager.ResetQuota`、`resetModelState` 與 `clearCooldownStateForAuth`（`sdk/cliproxy/auth/conductor_cooldown.go`），以及管理介面沒有略過存檔的 `persistLocked`（`conductor_persistence.go`）。
+  - 依據是 CPA v8.1.38 原始碼裡的 `Manager.ResetQuota`（`sdk/cliproxy/auth/conductor_cooldown.go`）與 `ResetCredentialQuota`（`credential_snapshot.go`），以及管理介面沒有略過存檔的 `persistLocked`（`conductor_persistence.go`）。
 - **測試**：`tests/server/quota-reset.test.ts` 以 `tests/fake-cpa.ts` 代替 CPA，涵蓋上面每條路徑（不需建置）；`tests/unit/quota-reset.test.ts` 測輪詢在解除成功後立刻重讀，以及 `bun test` 裡不採用 CPA 設定；`tests/server/quota-server.test.ts` 的最後一個測試在沒開網頁的情況下，從實際啟動的看板走完整個流程。
   - 假 CPA 的解除回應依原始碼寫成；為了不動到真的帳號，沒有向真的 CPA 送過解除請求，所以真的 CPA 會怎麼回應未經驗證。
   - 在 `bun test` 裡（`NODE_ENV=test`），`loadConfig` 不採用 CPA 設定，測試不會碰到真的 CPA；測試要用 CPA 時，自己傳入指向假 CPA 的設定。
@@ -280,6 +280,19 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - **紀錄**：每次兌換（含 `busy`、`gone`、`changed` 這些沒送出的）寫一行 `board.quota` 的 `codex_reset_redeem`，除了紀錄本身的時間等固定欄位，只有 `result`。
 - **已知限制**：登入在請求進來時檢查一次；裝置在兌換送出前的幾秒內被登出或撤銷，這次兌換仍會送出。CPA 拒絕次數查詢本身（401、403）時，和查用量被拒一樣整組改顯示原因。
 - **測試**：`tests/unit/quota-resets.test.ts`（解析、頻率、失敗字樣、兌換的請求內容、四種結果、同帳號只送一次、確認的那一次已變、兌換時正在路上的讀取、紀錄）、`tests/server/quota-redeem-server.test.ts`（建置後的看板：未登入被擋、兌換後立刻重讀、頁面與紀錄沒有秘密）、`tests/browser/quota-resets-page.test.ts`（1280 與 390 寬的畫面、確認與取消、連按只送一次）。全部用 `tests/fake-cpa.ts`；從沒對真的 CPA 送過兌換，真的兌換回應未經驗證。
+
+## 額度分頁：登入 Codex 帳號
+
+使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/codex-login.ts`，畫面是 `CodexLogin.svelte` 與 `src/lib/board/codex-login.svelte.ts`（ouob-tw/LoopAgentTeams-work#1109）。
+
+- **API**：`GET /api/quota/codex-login` 回目前的登入；`POST` 收 `{action:"start", resetKey}`（新帳號 `resetKey` 是 `null`）、`{action:"submit", id, text}`、`{action:"cancel", id}`，都回 `{login, problem?}`。只限已登入裝置，GET 也拒絕測試裝置；GET 與 POST 都拒絕其他網站的請求，POST 只收 JSON。
+- **CPA 請求**（依 CPA v8.1.38 原始碼 `internal/api/handlers/management/`）：`POST /v8/management/oauth/auth-url`、`POST …/oauth/callback`、`GET …/oauth/status`、`DELETE …/oauth/session`。重新登入帶 `name` 與 `auth_index` 指定帳號，並確認 CPA 回的 `target_auth_id` 是它：CPA 會存回同一個檔案，權重、啟用狀態與 `auth_index`（保留額度的依據）不變；登入成別的帳號時 CPA 拒絕、不存檔，也不說是哪個帳號。
+- **網址**：登入網址只接受 `https://auth.openai.com`，且 `state` 要相同。貼回的網址只當文字解析，取 `code` 與 `state`，看板不連線過去；`state` 不是這次登入的就不送出。
+- **成功的判定**：CPA 沒收到 `state` 時也回 `ok`，所以要有 `auth_id`，並且重讀的帳號清單裡有這個帳號、`requires_sign_in` 是 `false` 才算成功，CPA 也要回 `saved` 與 `adopted`（已改用新權杖）。CPA 說完成後 30 秒內確認不到，就寫原因或「無法確認登入結果」。
+- **不提早放開**：CPA 的 5 分鐘只算等授權碼，換權杖沒有期限。授權碼送出後（回應遺失也算，看板會立刻改問 CPA 進度，也可以再貼一次；CPA 已忘記這次登入時不從帳號清單猜，寫「無法確認登入結果」並重讀清單），要等 CPA 說出結果，或 CPA 接受取消，才能開始下一個登入；這段期間 CPA 連不上或拒絕金鑰會寫在畫面上，繼續詢問。最多等 10 分鐘，之後放開並告訴使用者怎麼做，背景再問到 CPA 忘記這次登入（30 分鐘）為止，晚存成的帳號會立刻重讀。
+- **狀態**：只有一個登入，存在記憶體；結束後留 10 分鐘或到按「關閉」為止。被拒的金鑰與額度讀取共用同一個記錄，不重送。
+- **紀錄**：`board.quota` 的 `cpa_codex_login`，欄位只有 `step`、`result`、`kind`、`http_status`。這只管看板自己的輸出；CPA 的容器紀錄本來就會寫出含 email 的帳號檔名，和從終端機登入時一樣。
+- **測試**：`tests/unit/codex-login.test.ts`、`tests/server/codex-login-server.test.ts`、`tests/browser/codex-login-page.test.ts`，都用 `tests/fake-cpa.ts`；沒有向真的 CPA 或 OpenAI 登入過。
 
 ## 對話紀錄
 
@@ -305,7 +318,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - **模型設定**（`src/lib/server/model-config.ts`）：翻譯、語音整理、兩者共用的 Claude 備援與自動化複查的模型，都來自 hcom-spawn 的 `model_config.py show`（技能內的預設表加上 `~/.config/lat/models.toml`）。每次使用前比對兩個檔案的修改時間，有變才重讀並等結果，不用重啟看板。讀取失敗（含超過 10 秒）沿用上次結果，每 30 秒最多重試一次；從未讀成功時，這些用途直接回報原因，不猜模型。設定檔裡的模型也加進新建、切換、接回與自動化（`GET /api/models`）的模型選單，送出時用同一份清單檢查；自動化的模型欄位也能直接輸入別的名稱。設定的「模型」分類（`ModelSettings.svelte`、`ModelRow.svelte`）走 `GET /api/model-settings` 與 `POST /api/model-settings`（`{item, model, version}`，`model` 為 null 是還原）：看板執行 `model_config.py set`／`restore` 並帶 `--expect <version>`，檔案在讀取後被改過就拒絕；沒存成回 409 `{code, reason, message}`（`code` 同該指令），指令沒有回應回 500 `failed`，存了卻讀不回來回 500 `unread`。這個指令的 PATH 是看板的 PATH 再加上 `~/.local/bin` 與 `~/.bun/bin`，服務的 PATH 沒列 codex 等客戶端的目錄也找得到。版本相依：看板需要同一版的 hcom-spawn，部署時先裝技能。下面的 Haiku 與 luna 是預設模型，失敗訊息依實際設定的模型家族寫。
 - **Haiku 備援**（`src/lib/server/luna-fallback.ts`、`claude-turn.ts`，翻譯與語音整理共用）：只有確定是額度用完才換，有兩種情況：Codex 明確回報（回合失敗的 `error.codexErrorInfo` 是 `usageLimitExceeded`，或訊息是 Codex 的「You've hit your usage limit」，比照 `automation-agent.ts` 的 `CODEX_USAGE_LIMIT`），或 Codex 收到 429 而 CPA 確認額度用完（見下一項）；逾時、提前結束、看不懂、其他失敗與記號遺失都照舊失敗，不換。換的那一批（同一批段落）立刻改由 Haiku 翻，提示（`BASE_INSTRUCTIONS` 加上翻譯規則，含記號、`<reply>` 標籤與 Markdown 規則）與送給 Codex 的文字完全相同，譯文一樣轉台灣正體、換回記號、存進譯文快取並送出；Haiku 不串流，整批在回合結束時一起送出。從確定額度用完的那一刻起 30 分鐘內（`HAIKU_HOLD_MS`），新的翻譯與語音整理都直接用 Haiku、不啟動 Codex；這 30 分鐘不因 Haiku 失敗而延長或提早結束，過了之後下一次先試 luna，仍額度用完就再換 30 分鐘。這個狀態只記在記憶體、翻譯與整理共用，重啟看板就清掉。Haiku 也失敗時（含 Claude 自己的額度用完：CLI 的錯誤結果，或回覆本身就是 Claude Code 的額度用完訊息），照 Codex 失敗的方式處理：該段留原文加小字，原因寫成 `Haiku 沒有完成：…`（CLI 的錯誤文字最多 200 字；CLI 沒標示錯誤卻以非 0 結束時，錯誤紀錄只寫「結束碼不是 0」，不記它的回覆）、`Haiku 逾時（60 秒）`、`Haiku 提前結束`、`Haiku 回應看不懂`，同樣 5 分鐘內沿用。
 - **存放**：譯文以原文的 SHA-256 為鍵存在狀態目錄的 `translations.json`（權限 600，不存原文），所有裝置共用，重開頁面或換裝置直接用、不再呼叫 Codex。同一段文字正在翻時又被要求，等同一次翻譯。每段記最後使用時間（最多一小時更新一次），每次請求與每次存檔時清掉超過 `LAT_BOARD_TRANSLATE_KEEP_DAYS` 天沒用到的。失敗不存；同一段失敗後 5 分鐘內再被要求，直接回同一個失敗原因、不再呼叫 Codex（只記在記憶體，重啟看板就清掉），過了才會再翻。
-- **收到 429 時問 CPA**（`codex-turn.ts`、`quota.ts` 的 `codexQuotaSpent`，翻譯與語音整理共用）：Codex 經 CPA 用完額度時，app server 只送一則 `error` 通知（`codexErrorInfo` 裡的 `httpStatusCode` 是 429）就一直重試，看不出是額度用完還是短暫限流。看板在回合中第一次收到這種通知時讀一次 CPA 的 `credentials`（與「額度」分頁用同一組設定、金鑰與讀取程式，不問 ChatGPT；同時讀就共用一次，被拒的金鑰兩邊都不再重送）。至少有一個啟用中的 Codex 帳號，而且每個啟用中的帳號現在都有整個帳號的額度冷卻（`scope` 是 `credential`、`reason` 是 `credential_quota`，`retry_at` 還沒到），同時沒有其他原因的帳號冷卻或這一回合所用模型的冷卻，才算額度用完（只有模型的 `quota` 不算：CPA v8.1.2 對短暫限流等一般 429 也會這樣標；CPA 對 Codex 開了 `model-level-cooling` 時沒有帳號冷卻，就不會因此改用 Haiku）：立刻結束 Codex 回合，改由 Haiku 處理。停用的帳號不算；其他模型的冷卻、已到期的冷卻都不看。CPA 沒設定、讀不到、逾時（15 秒）、資料看不懂、有帳號可用、只有模型被限流、要重新登入或因其他原因冷卻，都不算，回合照舊繼續。查詢不延長回合的逾時；回合結束後才回來的結果不影響任何事，也不會開始 30 分鐘。
+- **收到 429 時問 CPA**（`codex-turn.ts`、`quota.ts` 的 `codexQuotaSpent`，翻譯與語音整理共用）：Codex 經 CPA 用完額度時，app server 只送一則 `error` 通知（`codexErrorInfo` 裡的 `httpStatusCode` 是 429）就一直重試，看不出是額度用完還是短暫限流。看板在回合中第一次收到這種通知時讀一次 CPA 的 `credentials`（與「額度」分頁用同一組設定、金鑰與讀取程式，不問 ChatGPT；同時讀就共用一次，被拒的金鑰兩邊都不再重送）。至少有一個啟用中的 Codex 帳號，而且每個啟用中的帳號現在都有整個帳號的額度冷卻（`scope` 是 `credential`、`reason` 是 `credential_quota`，`retry_at` 還沒到），同時沒有其他原因的帳號冷卻或這一回合所用模型的冷卻，才算額度用完（只有模型的 `quota` 不算：CPA v8.1.38 對短暫限流等一般 429 也會這樣標；CPA 對 Codex 開了 `model-level-cooling` 時沒有帳號冷卻，就不會因此改用 Haiku）：立刻結束 Codex 回合，改由 Haiku 處理。停用的帳號不算；其他模型的冷卻、已到期的冷卻都不看。CPA 沒設定、讀不到、逾時（15 秒）、資料看不懂、有帳號可用、只有模型被限流、要重新登入或因其他原因冷卻，都不算，回合照舊繼續。查詢不延長回合的逾時；回合結束後才回來的結果不影響任何事，也不會開始 30 分鐘。
 - **紀錄**：失敗寫一行 `[translate] Codex translation failed: …` 到錯誤紀錄，附 Codex 標準錯誤輸出的最後 300 字；對話文字（原文與換成記號後的文字）在讀取時就換成「…」，再截短，所以再長的原文被 Codex 原樣印出也不會留下片段。Haiku 失敗寫 `[translate] Haiku translation failed: …`，附 CLI 標準錯誤輸出的最後 300 字，對話文字一樣換成「…」（標準錯誤輸出超過 1MB 時整段不記，以免截斷處留下片段）。改用 Haiku 時寫一行 `[luna-fallback] Codex usage limit at <UTC 時間>: translation and tidy use Claude until <UTC 時間>`，不含任何對話內容；同時跑的幾批一起碰到額度用完只寫一次。
 - 測試以 `tests/fake-codex.mjs` 代替 Codex（`usageLimit` 照真的 Codex app server 回報額度用完的樣子結束回合，`reconnect` 照實際的樣子送出 429 等重試通知）、`tests/fake-cpa.ts` 代替 CPA（沒給時看板當作沒設定 CPA，測試不會連到真的 CPA）、`tests/fake-claude.mjs` 代替 Claude CLI（`tests/harness.ts` 預設就把 `LAT_BOARD_HAIKU_COMMAND` 指向它，測試不會呼叫真的 Claude）；Haiku 備援見 `tests/unit/luna-fallback.test.ts`（只有額度用完才換、同一批改由 Haiku、提示與輸入相同、30 分鐘內翻譯與整理共用、到 30 分鐘先試 luna、重啟回到 luna、Haiku 各種失敗與紀錄不留對話、429 經 CPA 確認才換、CPA 查不到或太晚回來不影響回合）、`tests/unit/quota.test.ts`（哪些 CPA 資料算額度用完、與「額度」分頁共用被拒的金鑰）與 `translate-server.test.ts`、`voice-server.test.ts` 的最後兩個測試；其餘：`tests/unit/translate.test.ts`（英文判斷、記號、快取命中與過期、同時數、失敗與 5 分鐘內沿用、出錯不中斷、頁面離開取消排隊、頁面請求）、`tests/server/translate-server.test.ts`（登入、串流、重啟後沿用、30 天過期、失敗與逾時、頁面離開取消排隊）、`tests/browser/translate-page.test.ts`（真瀏覽器：預設關閉不送請求、翻譯中與替換、看原文、重新整理回到原文、失敗小字、載入更早只翻新的一頁、手機寬度）、`tests/server/translate-mode.test.ts`（共用偏好的讀寫：未登入、不合法的值、跨裝置推送與重啟後沿用、存檔失敗、壞檔）、`tests/browser/translate-mode-page.test.ts`（真瀏覽器，使用起點加 77 與加 78：兩種偏好的頁面行為、圖示只改目前對話、他處改變即時跟隨、存檔失敗的通知、舊的裝置開關被清掉）；自動翻譯下三種頁面的行為見 `tests/browser/page-navigation.test.ts`。
 

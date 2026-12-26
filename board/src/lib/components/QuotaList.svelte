@@ -6,7 +6,8 @@
 	// failed keeps its last numbers with their time and says so. Nothing here switches the Claude
 	// account or asks for new data; the server reads the sources by itself. Below them, the Codex
 	// accounts' reset credits (CodexResets.svelte), and at the very bottom each Codex account's weight,
-	// on/off and weekly reserve (CodexAccountSettings.svelte, #926, moved off the cards by #931).
+	// on/off and weekly reserve (CodexAccountSettings.svelte, #926, moved off the cards by #931). A Codex account CPA wants logged in
+	// again has 重新登入 on its card, which opens the login in those settings (#1109).
 	import {
 		agoText,
 		groupObservedAt,
@@ -27,6 +28,9 @@
 		type QuotaSnapshot,
 		type QuotaStateKind
 	} from '#lib/board/quota.ts';
+	import { onMount, tick } from 'svelte';
+	import { CodexLoginState, LOGIN_POLL_MS } from '#lib/board/codex-login.svelte.ts';
+	import { preview } from '#lib/board/preview.ts';
 	import CodexAccountSettings from './CodexAccountSettings.svelte';
 	import CodexResets from './CodexResets.svelte';
 
@@ -38,6 +42,21 @@
 		const timer = setInterval(() => (now = Date.now()), 30_000);
 		return () => clearInterval(timer);
 	});
+
+	const codexLogin = new CodexLoginState();
+	onMount(() => void codexLogin.load());
+	$effect(() => {
+		if (!codexLogin.open) return;
+		const timer = setInterval(() => void codexLogin.load(), LOGIN_POLL_MS);
+		return () => clearInterval(timer);
+	});
+	async function logIn(resetKey: string | null) {
+		await codexLogin.start(resetKey);
+		await tick();
+		const panel = document.querySelector<HTMLElement>('[data-codex-login]');
+		panel?.scrollIntoView({ block: 'center' });
+		panel?.focus({ preventScroll: true });
+	}
 
 	/** A shape beside each state's word, so it does not rest on color alone. */
 	const STATE_MARK: Record<QuotaStateKind, string> = { ready: '●', cooling: '◐', disabled: '⊘', unknown: '?' };
@@ -64,6 +83,9 @@
 				</span>
 			{/if}
 		</p>
+		{#if account.signIn && account.resetKey}
+			<button type="button" class="primary sign-in" disabled={!quota?.codex.ok || preview.on || codexLogin.open || codexLogin.sending} onclick={() => logIn(account.resetKey!)}>重新登入</button>
+		{/if}
 		{#if ownAge || (account.unreadable && account.windows.length)}
 			<p class="age" class:stale={ownAge && isStale(account.observedAt, now, client)}>
 				{#if ownAge}<span>{agoText(account.observedAt!, now)}更新</span>{/if}
@@ -134,7 +156,7 @@
 		</section>
 	{/each}
 	<CodexResets group={quota?.codex} {now} />
-	<CodexAccountSettings group={quota?.codex} {now} />
+	<CodexAccountSettings group={quota?.codex} {now} login={codexLogin} onLogin={logIn} />
 </div>
 
 <style>
@@ -243,6 +265,11 @@
 	.state.disabled,
 	.state.unknown {
 		color: var(--muted);
+	}
+	.sign-in {
+		align-self: flex-start;
+		min-height: 44px;
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.age {
 		display: flex;

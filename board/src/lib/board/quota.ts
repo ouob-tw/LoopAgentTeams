@@ -33,6 +33,9 @@ export interface QuotaState {
 	note?: string;
 }
 
+/** Why an account whose login CPA can no longer renew is cooling. */
+export const SIGN_IN_NOTE = '需要重新登入';
+
 export interface QuotaAccount {
 	email: string;
 	current: boolean;
@@ -46,6 +49,8 @@ export interface QuotaAccount {
 	note?: string;
 	/** Codex: how CPA routes the account now. */
 	state?: QuotaState;
+	/** Codex: CPA says the account must be logged in again, whatever else its state is. */
+	signIn?: true;
 	/** Codex and agy: the latest usage read failed; the windows, if any, are the last good ones, read at `observedAt`. */
 	unreadable?: true;
 	/** Codex: the account's rate-limit reset credits (重置次數), read with its usage. */

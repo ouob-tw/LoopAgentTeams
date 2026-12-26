@@ -1,8 +1,9 @@
 // A stand-in for CPA's management API (v8 layout, as CPA v8.1.2 answers it): the credentials list,
 // api-call, which answers each account's ChatGPT usage, reset-credit list and redeem requests from
-// `accounts`, the cooldown reset, and an account's weight and on/off (#926). It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
+// `accounts`, the cooldown reset, an account's weight and on/off (#926), and the Codex login (#1109). It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
 // stand-ins for what must never leave the board's server: host paths, account IDs, an upstream
 // cookie and CPA's own status text.
+import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -91,6 +92,23 @@ export interface FakeCpaCall {
 	/** api-call only: the method and raw `data` it asked CPA to send. */
 	method?: string;
 	data?: string;
+	/** Login endpoints only: the HTTP method and the query. */
+	verb?: string;
+	query?: Record<string, string>;
+}
+
+/** One login session, as CPA v8.1.38's `oauthSession` (oauth_sessions.go). */
+export interface FakeSession {
+	/** The account a re-login is aimed at, by its index. */
+	target: string | null;
+	error: string | null;
+	/** CPA waits 5 minutes from here for the code; the exchange after it has no such end. */
+	startedAt: number;
+	hasCode: boolean;
+	committing: boolean;
+	/** The file ID of the account saved, and when; CPA forgets a completed login after a minute. */
+	authId: string | null;
+	savedAt: number;
 }
 
 export interface FakeCpa {
@@ -129,6 +147,24 @@ export interface FakeCpa {
 	calls: FakeCpaCall[];
 	/** Hold api-call's redeem answers until this is done. */
 	consumeGate: Promise<void> | null;
+	/** Whom the user signs in as at OpenAI: the account CPA gets for the next code it exchanges. */
+	signsInAs: { email: string; plan?: string } | null;
+	/** End the code exchange with this session error instead (CPA's own words). */
+	exchangeError: string | null;
+	/** Whether CPA uses the tokens it saved; false as when its runtime kept the old ones. */
+	adopts: boolean;
+	/** The clock of its 5 minutes' wait for a code. */
+	now: () => number;
+	/** Hold the code exchange (the session stays `wait`) until this is done. */
+	exchangeGate: Promise<void> | null;
+	/** Answer the login start with this address instead of OpenAI's; `{state}` is filled in. */
+	loginUrl: string | null;
+	/** Answer one of the login endpoints with this instead, by its last path part. */
+	oauthAnswer: { on: 'auth-url' | 'callback' | 'status' | 'session'; status: number; body: unknown } | null;
+	/** The login sessions CPA holds, by state. */
+	sessions: Map<string, FakeSession>;
+	/** The login requests so far: the last path part, the query and the body, parsed. */
+	oauthCalls(): { on: string; method: string; query: Record<string, string>; body: unknown }[];
 	/** The usage asks so far for one account. */
 	usageCalls(authIndex: string): number;
 	/** The reset-credit list asks so far for one account. */
@@ -221,6 +257,8 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
 	return Buffer.concat(chunks).toString('utf8');
 }
 
+const OAUTH_PATH = '/v8/management/oauth/';
+
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 const RESETS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
 const CONSUME_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume';
@@ -243,6 +281,18 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		patchGate: null,
 		patchIgnored: false,
 		consumeGate: null,
+		signsInAs: null,
+		exchangeError: null,
+		exchangeGate: null,
+		adopts: true,
+		now: Date.now,
+		loginUrl: null,
+		oauthAnswer: null,
+		sessions: new Map(),
+		oauthCalls: () =>
+			fake.calls
+				.filter((call) => call.path.startsWith(OAUTH_PATH))
+				.map((call) => ({ on: call.path.slice(OAUTH_PATH.length), method: call.verb!, query: call.query!, body: call.data ? JSON.parse(call.data) : null })),
 		calls: [],
 		usageCalls: (authIndex) => apiCalls(authIndex, USAGE_URL).length,
 		resetListCalls: (authIndex) => apiCalls(authIndex, RESETS_URL).length,
@@ -255,6 +305,27 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 			fake.calls
 				.filter((call) => call.path === FIELDS_PATH || call.path === STATUS_PATH)
 				.map((call) => ({ kind: call.path === FIELDS_PATH ? ('fields' as const) : ('status' as const), body: call.data === undefined ? null : JSON.parse(call.data) }))
+	};
+	/** CPA's wait for the code, the exchange and `commitAndCompleteBuiltinOAuthSession`: a login aimed at
+	 *  an account saves over that account's own file, keeping its weight and on/off, or is refused with
+	 *  nothing saved when another account signed in; one not aimed saves to the file its identity names. */
+	const exchange = async (state: string) => {
+		await fake.exchangeGate;
+		const session = fake.sessions.get(state);
+		if (!session || session.error || session.authId) return;
+		if (fake.exchangeError) return void (session.error = fake.exchangeError);
+		const who = fake.signsInAs;
+		if (!who) return void (session.error = 'Failed to exchange authorization code for tokens: raw status text SECRET');
+		const target = session.target === null ? null : fake.accounts.find((one) => one.authIndex === session.target);
+		if (session.target !== null && target?.email !== who.email) return void (session.error = 'Authenticated account does not match target credential');
+		let account = target ?? fake.accounts.find((one) => one.email === who.email);
+		if (!account) {
+			account = { authIndex: `new-${fake.accounts.length}`, email: who.email, disabled: false, usage: { body: usageBody(who.plan ?? 'plus', { used: 5, seconds: 18_000, resetAt: Date.now() + 3_600_000 }) } };
+			fake.accounts.push(account);
+		}
+		Object.assign(account, { status: account.disabled ? 'disabled' : 'active', unavailable: false, requiresSignIn: false, ...(who.plan ? { plan: who.plan } : {}) });
+		session.authId = entry(account).id;
+		session.savedAt = fake.now();
 	};
 	const server = createServer(async (request, response) => {
 		const send = (status: number, body: unknown) => {
@@ -362,6 +433,57 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 			if (weight > 1_000_000) return send(400, { error: 'weight must not exceed 1000000' });
 			if (!fake.patchIgnored) account.weight = Math.max(0, weight);
 			return send(200, { status: 'ok' });
+		}
+		// CPA v8.1.38's login endpoints (`StartOAuthV8`, `handleOAuthCallback`, `GetAuthStatus` and
+		// `CancelAuthSession` in internal/api/handlers/management/), read from its source: a real login
+		// needs OpenAI, so no test and no person has seen these from a real CPA.
+		if (path.startsWith(OAUTH_PATH)) {
+			const on = path.slice(OAUTH_PATH.length);
+			const query = Object.fromEntries(new URL(request.url!, 'http://cpa').searchParams);
+			Object.assign(call, { verb: request.method, query, ...(raw ? { data: raw } : {}) });
+			if (fake.oauthAnswer?.on === on) return send(fake.oauthAnswer.status, fake.oauthAnswer.body);
+			let asked: Record<string, unknown> = {};
+			try {
+				if (raw) asked = JSON.parse(raw);
+			} catch {
+				return send(400, { error: 'invalid request body' });
+			}
+			if (request.method === 'POST' && on === 'auth-url') {
+				if (asked.provider !== 'codex') return send(400, { error: 'provider is required' });
+				const aimed = asked.name !== undefined || asked.auth_index !== undefined;
+				const target = aimed ? fake.accounts.find((one) => (asked.name === undefined || entry(one).name === asked.name) && (asked.auth_index === undefined || one.authIndex === asked.auth_index)) : null;
+				if (aimed && !target) return send(404, { error: 'auth file not found' });
+				const state = randomBytes(16).toString('hex');
+				fake.sessions.set(state, { target: target?.authIndex ?? null, error: null, startedAt: fake.now(), hasCode: false, committing: false, authId: null, savedAt: 0 });
+				const url = (fake.loginUrl ?? 'https://auth.openai.com/oauth/authorize?client_id=app_fake&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state={state}').replace('{state}', state);
+				return send(200, { status: 'ok', url, state, ...(target ? { target_auth_id: entry(target).id } : {}) });
+			}
+			const state = String((on === 'callback' ? asked.state : query.state) ?? '').trim();
+			for (const [key, one] of fake.sessions) if (one.authId && fake.now() - one.savedAt > 60_000) fake.sessions.delete(key);
+			const session = fake.sessions.get(state);
+			if (session && !session.hasCode && !session.error && fake.now() - session.startedAt > 5 * 60_000) session.error = 'Timeout waiting for OAuth callback';
+			if (request.method === 'POST' && on === 'callback') {
+				if (!state) return send(400, { status: 'error', error: 'state is required' });
+				if (!asked.code && !asked.error) return send(400, { status: 'error', error: 'code or error is required' });
+				if (!session) return send(404, { status: 'error', error: 'unknown or expired state' });
+				if (session.authId) return send(409, { status: 'error', error: 'oauth flow is already completed' });
+				if (session.error) return send(409, { status: 'error', error: session.error });
+				session.hasCode = true;
+				void exchange(state);
+				return send(200, { status: 'ok' });
+			}
+			if (request.method === 'GET' && on === 'status') {
+				if (!state) return send(200, { status: 'ok' });
+				if (!session) return send(200, { status: 'error', error: 'unknown or expired state' });
+				if (session.authId) return send(200, { status: 'ok', auth_id: session.authId, saved: true, adopted: fake.adopts, requires_sign_in: false });
+				return send(200, session.error ? { status: 'error', error: session.error } : { status: 'wait' });
+			}
+			if (request.method === 'DELETE' && on === 'session') {
+				if (!state) return send(400, { status: 'error', error: 'missing state' });
+				const cancelled = !!session && !session.error && !session.authId && !session.committing;
+				if (cancelled) fake.sessions.delete(state);
+				return send(200, { status: 'ok', cancelled });
+			}
 		}
 		send(404, { error: 'not found' });
 	});

@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { codexQuotaSpent, CODEX_USAGE_INTERVAL_MS, CPA_REASONS, createCodexQuotaReader, RESET_LIMIT, RESET_SPACING_MS, RESET_WINDOW_MS } from '../../src/lib/server/quota.ts';
 import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, limitedAccount, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
+import { until } from '../harness.ts';
 import type { QuotaGroup } from '../../src/lib/board/quota.ts';
 
 const NOW = Date.parse('2026-12-01T00:00:00Z');
@@ -448,4 +449,24 @@ test('a clear never holds up the tab: while one waits on CPA every read comes ba
 	expect(fake.resets().length).toBe(1);
 	held.open();
 	await eventually(() => refreshed.count === 1, 'the clear back');
+});
+
+test('an account logged in again while the same read waits on another is not cleared on its old usage (#1109)', async () => {
+	const fake = await startFakeCpa([stale(), ready('b')]);
+	try {
+		const { read } = reader(fake);
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => (open = resolve));
+		// Holds what is asked for b alone.
+		Object.defineProperty(fake, 'apiCallGate', { get: () => (fake.calls.at(-1)?.authIndex === 'b' ? gate : null) });
+		const reading = read();
+		await until(() => fake.usageCalls('b') > 0, 2_000, 'b asked');
+		read.reread(ID);
+		open();
+		await reading;
+		await Bun.sleep(50);
+		expect(fake.resets()).toEqual([]);
+	} finally {
+		await fake.close();
+	}
 });

@@ -60,6 +60,8 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/quota/account': 'deny',
 	// Sets when the board turns a real Codex account off in CPA.
 	'POST /api/quota/reserve': 'deny',
+	// Logs a real Codex account in to a real CPA.
+	'POST /api/quota/codex-login': 'deny',
 	// Decides what real agents and advisor votes may run on.
 	'POST /api/quota/codex-use': 'deny',
 	// Decides which models they run, and a trial spends real quota.
