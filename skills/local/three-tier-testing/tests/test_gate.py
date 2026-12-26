@@ -1530,6 +1530,77 @@ class RemoteMixin:
 
 
 class RemoteWatchdogTests(unittest.TestCase):
+    def test_watchdog_cleans_up_after_the_job_directory_disappears(self):
+        with tempfile.TemporaryDirectory(prefix='suite-gate-watchdog-') as directory:
+            root = Path(directory)
+            folder = root / 'jobs'
+            folder.mkdir()
+            job = folder / 'job-12345678-1'
+            container = root / f'suite-gate-{job.name}'
+            container.touch()
+            for suffix in ('container', 'out', 'err', 'wpid'):
+                job.with_suffix(f'.{suffix}').touch()
+            job.with_suffix('.out').write_text(f'{gate.CONTAINER_STARTED}\n')
+            job.with_suffix('.run').write_text('echo "$$" > suite.pid\nexec sleep 30\n')
+            docker = root / 'docker'
+            docker.write_text(f'''#!/bin/sh
+echo "$*" >> docker.log
+case "$1" in
+    events) echo "$$" > events.pid; exec sleep 30 ;;
+    kill) [ "$2" = {container.name} ] ;;
+    rm) [ "$2" = -f ] && [ "$3" = {container.name} ] && rm "$3" ;;
+    *) exit 1 ;;
+esac
+''')
+            docker.chmod(0o755)
+            date = root / 'date'
+            date.write_text(f'#!/bin/sh\n[ ! -f jobs/{job.name}.pid ] || : > watchdog.polling\n'
+                            'exec /bin/date "$@"\n')
+            date.chmod(0o755)
+            watch = job.with_suffix('.watch')
+            watch.write_text(gate.REMOTE_WATCHDOG)
+            env = dict(os.environ, PATH=f'{root}{os.pathsep}{os.environ["PATH"]}')
+            self.assertEqual(shutil.which('docker', path=env['PATH']), str(docker))
+            with subprocess.Popen(['/bin/sh', str(watch), str(job), '25', '3', '25', '0'],
+                                  cwd=root, env=env, stderr=subprocess.PIPE, text=True) as watchdog:
+                suite_pid = events_pid = None
+                try:
+                    deadline = time.monotonic() + 2
+                    pid_files = (root / 'suite.pid', root / 'events.pid')
+                    while time.monotonic() < deadline and not (
+                            (root / 'watchdog.polling').exists()
+                            and all(path.exists() and path.stat().st_size for path in pid_files)):
+                        time.sleep(0.01)
+                    suite_pid = int((root / 'suite.pid').read_text())
+                    events_pid = int((root / 'events.pid').read_text())
+                    self.assertEqual(os.getpgid(suite_pid), suite_pid)
+                    self.assertIsNotNone(running_since(events_pid))
+                    self.assertTrue((root / 'watchdog.polling').exists())
+                    self.assertIsNone(watchdog.poll())
+                    self.assertTrue(container.exists())
+                    folder.rename(root / 'moved')
+                    _, stderr = watchdog.communicate(timeout=12)
+                    calls = (root / 'docker.log').read_text().splitlines()
+                    suite_running = running_since(suite_pid) is not None
+                    events_running = running_since(events_pid) is not None
+                    observed = (f'watchdog exit={watchdog.returncode}, container exists={container.exists()}, '
+                                f'suite running={suite_running}, events running={events_running}, '
+                                f'docker calls={calls!r}, stderr={stderr!r}')
+                    self.assertEqual(watchdog.returncode, 0, observed)
+                    self.assertIn(f'kill {container.name}', calls, observed)
+                    self.assertIn(f'rm -f {container.name}', calls, observed)
+                    self.assertFalse(container.exists(), observed)
+                    self.assertFalse(suite_running, observed)
+                    self.assertFalse(events_running, observed)
+                    self.assertEqual(stderr, '', observed)
+                finally:
+                    if watchdog.poll() is None:
+                        watchdog.kill()
+                    for pid in (suite_pid, events_pid):
+                        if pid is not None and running_since(pid) is not None:
+                            with contextlib.suppress(ProcessLookupError):
+                                os.kill(pid, signal.SIGKILL)
+
     def test_missing_heartbeat_keeps_the_last_valid_timestamp(self):
         with tempfile.TemporaryDirectory(prefix='suite-gate-heartbeat-') as directory:
             root = Path(directory)

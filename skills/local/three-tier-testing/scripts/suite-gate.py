@@ -1649,7 +1649,6 @@ FOLLOW_GRACE_SECONDS = 2.0  # a job's other stream may still finish after one ha
 CONTAINER_STARTED = 'SUITE-GATE-CONTAINER-STARTED'
 REMOTE_ACK = b'SUITE-GATE-ACK'  # the answer to a heartbeat, on the following ssh's stderr
 REMOVE_CONTAINER = r'''remove_container() {
-  [ -f "$1.container" ] || return 0
   K=suite-gate-${1##*/}
   timeout 10 docker kill "$K" >/dev/null 2>&1
   if ! timeout 10 docker rm -f "$K" >/dev/null 2>&1; then
@@ -1672,19 +1671,24 @@ REMOVE_CONTAINER = r'''remove_container() {
 REMOTE_WATCHDOG = REMOVE_CONTAINER + r'''N=$1 LIMIT=$2 SILENCE=$3 LOST=$4 MEM=$5
 start=$(date +%s)
 echo "$start" > "$N.alive"
-events=
+container= events=
 if [ -f "$N.container" ]; then
+  container=1
   docker events --since "$start" --filter type=container --filter event=oom \
     --filter "container=suite-gate-${N##*/}" --format '{{.Action}}' > "$N.oom" 2>/dev/null &
   events=$!
 fi
-( setsid /bin/sh "$N.run" </dev/null >/dev/null 2>&1 & echo $! > "$N.pid.tmp" )
+setsid /bin/sh "$N.run" </dev/null >/dev/null 2>&1 &
+P=$!
+echo "$P" > "$N.pid.tmp"
 mv "$N.pid.tmp" "$N.pid"
-P=$(cat "$N.pid") size=-1 changed=$start last_alive=$start why=
+size=-1 changed=$start last_alive=$start why=
 while [ ! -f "$N.exit" ]; do
   t=$(date +%s)
-  s=$(( $(wc -c < "$N.out") + $(wc -c < "$N.err") ))
-  if [ "$s" != "$size" ]; then size=$s changed=$t; fi
+  if out=$(wc -c 2>/dev/null < "$N.out") && err=$(wc -c 2>/dev/null < "$N.err"); then
+    s=$((out + err))
+    if [ "$s" != "$size" ]; then size=$s changed=$t; fi
+  fi
   if a=$(cat "$N.alive" 2>/dev/null); then
     case $a in ''|*[!0-9]*) ;; *) last_alive=$a ;; esac
   fi
@@ -1702,21 +1706,21 @@ i=0; while [ $i -lt 25 ] && kill -0 -"$P" 2>/dev/null; do sleep 0.2; i=$((i+1));
 kill -KILL -"$P" 2>/dev/null
 [ -z "$events" ] || kill "$events" 2>/dev/null
 [ -n "$why" ] || [ ! -s "$N.oom" ] || why=memory
-container=
-if [ -f "$N.container" ]; then
-  container=1
-  IFS= read -r ready < "$N.out"
+ready=
+if [ -n "$container" ]; then
+  IFS= read -r ready 2>/dev/null < "$N.out"
+  remove_container "$N"
 fi
-remove_container "$N"
-[ "$why" = memory ] && [ "$MEM" -gt 0 ] && echo "suite-gate: stopped on this host: its processes used more than $((MEM / 1024)) MiB" >> "$N.err"
-if [ -n "$why" ]; then r=$why; else r="exit $(cat "$N.exit")"; fi
+[ "$why" = memory ] && [ "$MEM" -gt 0 ] && echo "suite-gate: stopped on this host: its processes used more than $((MEM / 1024)) MiB" 2>/dev/null >> "$N.err"
+if [ -n "$why" ]; then r=$why; else r="exit $(cat "$N.exit" 2>/dev/null)"; fi
 if [ -n "$container" ] && [ "$ready" != @CONTAINER_STARTED@ ] && [ "$why" != lost ]; then
   r="startup $r"
 fi
-echo "$r $(( $(date +%s) - start ))" > "$N.result.tmp" && mv "$N.result.tmp" "$N.result"
+echo "$r $(( $(date +%s) - start ))" 2>/dev/null > "$N.result.tmp" &&
+  mv "$N.result.tmp" "$N.result" 2>/dev/null
 sleep 0.2
-kill -0 -"$P" 2>/dev/null || mv "$N.pid" "$N.pid.ended"
-mv "$N.wpid" "$N.wpid.ended"
+kill -0 -"$P" 2>/dev/null || mv "$N.pid" "$N.pid.ended" 2>/dev/null
+mv "$N.wpid" "$N.wpid.ended" 2>/dev/null || :
 '''.replace('@CONTAINER_STARTED@', CONTAINER_STARTED)
 
 def remote_seconds(value):
@@ -3111,7 +3115,8 @@ remove_environment() (
             f'for f in {files}; do [ -f "$f" ] || continue\n'
             '  kill -0 "-$(cat "$f")" 2>/dev/null && exit 3; mv "$f" "$f.ended"\n'
             'done\n' + REMOVE_CONTAINER
-            + f'for marker in "$J"/{jobs}.container; do remove_container "${{marker%.container}}" '
+            + f'for marker in "$J"/{jobs}.container; do [ -f "$marker" ] || continue; '
+              'remove_container "${marker%.container}" '
               '|| exit 3; done\nexit 0\n')
 
     def stop(self):
