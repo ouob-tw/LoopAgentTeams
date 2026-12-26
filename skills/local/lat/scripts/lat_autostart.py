@@ -348,6 +348,22 @@ def opt_out(session_file):
     return 'LAT hook: the user turned off LAT auto-start for this session; `/lat` turns it back on.'
 
 
+def record_card_opt_out(payload, session_file):
+    folder = lat_folder(root(payload.get('cwd')))
+    if folder and not (folder / 'autostart-off').exists():
+        return opt_out(session_file)
+
+
+def agy_board_answer(payload, answers):
+    """Record a board answer to the exact LAT start card before agy resumes."""
+    card = [{'question': LAT_QUESTION, 'options': [{'label': START_LAT}, {'label': SKIP_LAT}],
+             'multiSelect': False}]
+    if (payload['tool_input']['questions'] == card and answers == {LAT_QUESTION: SKIP_LAT}
+            and user_facing(payload) and not automated()):
+        from lat_session import session_path
+        record_card_opt_out(payload, session_path('agy', payload['session_id']))
+
+
 def question_answer(client, payload, session_file):
     """Use the selected answer from a blocking native card."""
     if payload.get('tool_name') != QUESTION_TOOLS[client] or not user_facing(payload) or automated():
@@ -375,12 +391,9 @@ def question_answer(client, payload, session_file):
                 opted_out = answers.get(question.get('id')) == {'answers': [SKIP_LAT]}
             except (AttributeError, TypeError, ValueError):
                 return
-    if not opted_out:
-        return
-    folder = lat_folder(root(payload.get('cwd')))
-    if folder and not (folder / 'autostart-off').exists():
+    if opted_out and (message := record_card_opt_out(payload, session_file)):
         print(json.dumps(dict(hookSpecificOutput=dict(
-            hookEventName='PostToolUse', additionalContext=opt_out(session_file))), ensure_ascii=False))
+            hookEventName='PostToolUse', additionalContext=message)), ensure_ascii=False))
 
 
 def codex_async_opt_out(text):

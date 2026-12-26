@@ -20,11 +20,15 @@ For Antigravity (agy), run `agy-hook.py install` from the installed host-guard s
 - HCOM cannot wake an idle agy. Activation inside HCOM starts the watcher (for other clients, also inside Herdr), which wakes it for unread messages within about a minute unless its input box holds a draft. The watcher finds the controller by client and session, so it keeps waking one that was resumed under another HCOM name. If messages stay unread, check `watch status`.
 - Ticket links are checked only for active controllers.
 
+若要在看板回答 agy 的選單提問，請從看板發布目錄執行 `uv run --no-project python board/hooks/board-ask.py install --client agy --preview`，預覽後去掉 `--preview` 安裝。重新開啟 agy 後生效。看板的安裝指令只管理 `board-ask`，host-guard 的安裝指令仍管理 LAT 的工作規則。
+
 The router also starts LAT from the user's prompt: `/lat` (Codex also `$lat`) activates LAT. In a workspace with `.lat/`, an inactive user-facing session may change up to 3 files and 100 lines (added plus deleted) of the workspace's repository in one conversation. Files already uncommitted when it began, ignored files, `.lat/` and anything outside the repository do not count. Past the limit only a fixed list of read-only commands and edits outside the repository run. After a change request, merging, pushing, deploying and installing also wait for LAT. HCOM agents, sub-agents and the board's automation agents (`HCOM_TAG` `auto-…` or `autochk-…`) are exempt.
 
 At the warning or block, the agent presents two choices, `啟動 LAT` and `不用 LAT，直接改`. The first uses the existing activation command. The second turns off auto-start for the conversation, like typing `不用 LAT`. Put `.lat/autostart-off` in the workspace to turn off the guard for all sessions there.
 
 Claude Code uses `AskUserQuestion`, and interactive Antigravity uses `ask_question`. Codex uses `request_user_input` when its mode allows it, or `request_user_input_async` when its model exposes that tool. The hook receives blocking card answers in `PostToolUse`; Codex delivers asynchronous answers as user messages. Clients without an available native question tool ask in text. After upgrading, rerun the hook installer for each client as described above so it registers the answer matchers, then restart the client.
+
+在看板回答 agy 的啟動選單時，看板會在填回答案前把「不用 LAT，直接改」記到該對話。「啟動 LAT」仍由 Agent 依照啟動指令執行。
 
 On Stop the router also holds a reply to the user that names tickets (`#N`) without a link, with or without LAT, and hands the model the finished `票號連結：…` line to add; it holds once per turn, and a reply that already holds any ticket link passes. The ticket repo comes from the workspace's `docs/agents/issue-tracker.md` and the highest ticket number from `gh`, once a day; without either, nothing is checked. HCOM workers, board automations, sub-agents and print-mode runs are never checked.
 

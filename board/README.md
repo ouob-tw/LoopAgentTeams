@@ -382,6 +382,10 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 使用方式見[使用說明](../docs/lat-board.md#在看板回答-agent-的提問)。實作上，hook 與看板只靠共用目錄（`LAT_BOARD_ASKS_DIR`）裡的檔案溝通，見 ADR 0009；檔案格式寫在 `hooks/board-ask.py` 開頭。
 
+- agy：看板的 `board-ask.py install --client agy` 在 `~/.gemini/config/hooks.json` 登記 `board-ask`，保留 `hcom-lifecycle` 和 host-guard 管理的項目。PreToolUse 只接 `^ask_question$`，把字串選項和 `is_multi_select` 轉成看板題目格式。子 Agent 的對話 ID 與根對話 ID 不同，沿用終端機選單。
+- agy 回填：答案放在 PreToolUse 的 `deny` 理由裡，對話紀錄讀取器會把這筆結果顯示為提問和答案。agy 不會因此觸發 PostToolUse，LAT 技能會從看板的答案記錄「不用 LAT，直接改」。逾時後下一次 PreInvocation 讀到停止記號，會在呼叫模型前結束該回合。若使用者已開始新回合，第一次 PreInvocation 清除停止記號，讓新回合照常執行。
+- Herdr 未提供 agy 的對話 ID 時，先讀 HCOM。未連接 HCOM 的窗格可比對看板 hook 登記的程序 ID 和程序啟動時間，取得目前前景 agy 的對話 ID。
+
 - hook：`hooks/board-ask.py hook` 是 Claude 的 PreToolUse hook（matcher `AskUserQuestion`）與 PermissionRequest hook，`hook --client codex` 是 Codex 的 PermissionRequest、Stop 與 PostToolUse hook；會等看板的兩種 `timeout` 660 秒、等待 600 秒（依 #284 的實測），Stop 與 PostToolUse 不等待，`timeout` 10 秒。只用標準函式庫。心跳超過 90 秒、共用目錄寫不進去、輸入看不懂、沒有 `HERDR_PANE_ID`、輸入帶 `agent_id`（Task 子 Agent）、tool_name 為 `AskUserQuestion` 的 PermissionRequest（Claude 在 PreToolUse 沒給決定時也會為它發），或任何例外，都不輸出、以 0 結束、不留提問檔。例外是 LAT 主控：看板在執行（心跳未過期）時，hook 以 session ID 呼叫面板輔助工具 `resolve --session-id`（指令格式與預設路徑和看板相同，但這兩個環境變數讀的是 Agent 自己的環境，不是看板服務的：`LAT_BOARD_HELPER_COMMAND`、`LAT_BOARD_LAT_DIR`；10 秒逾時），退出碼 0 且輸出是 JSON 物件就是主控，立即輸出 `permissionDecision: deny` 與固定英文提醒（改用待答面板的 `lat.py ask`、以 DECIDE 結尾），不寫提問檔、不等待；查詢失敗、逾時或輸出看不懂都當一般 Agent。
 - 提問檔 `<id>.json` 以暫存檔改名寫入；結果檔 `<id>.result.json` 先寫暫存檔再 hard link 到位，已存在就失敗，看板的答案與 hook 的逾時標記搶同一個位置，只有一方成功。hook 讀到答案後以 `allow` 加 `updatedInput`（原題目加 `answers`，以題目文字對應答案）填回，並在提問檔記 `outcome: filled`；時間到先搶到逾時標記就記 `timed_out`，輸出 `deny` 加 `continue: false` 與 `stopReason`，結束這一回合。檔案權限 0600、目錄 0700。
 - 看板：啟動時與每 30 秒寫一次心跳檔 `heartbeat`；監看共用目錄（不含心跳檔與 `.` 開頭的暫存檔），和其他資料一起重讀，放進 `snapshot.asks`，有等待中提問的 Agent 標 `asking`，清單與 Agent 頁面的狀態改顯示「等你回答」。

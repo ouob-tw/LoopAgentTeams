@@ -10,6 +10,7 @@ import type { HerdrPlace } from '../board/format.ts';
 import type { KeyInput } from '../board/screen.ts';
 import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
+import { readAgyAskSession } from './board-asks.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
 import { listAgents } from './hcom.ts';
 import { mainProject } from './git.ts';
@@ -440,9 +441,8 @@ const AGY_SESSIONS_MS = 30_000;
 const AGY_REREAD_MS = 2_000;
 const agySessions = new WeakMap<object, { at: number; byPane: Map<string, string> }>();
 
-/** Herdr detects agy but reports no session for it (#944): the session hcom lists in the same pane
- *  stands in, so an agy agent has an ID on the board like any other. hcom's list is read only while
- *  some agy pane has no session known from a fresh enough read. */
+/** Herdr detects agy but may report no session for it (#944). Use HCOM's binding or the board
+ *  hook's session for the pane's live agy process. */
 async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[]): Promise<HerdrAgent[]> {
 	const missing = agents.filter((agent) => agent.client === 'agy' && agent.sessionId === null);
 	if (!missing.length) return agents;
@@ -456,14 +456,20 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[]): Promi
 			agySessions.set(config, known);
 		}
 	}
-	if (!known) return agents;
-	const byPane = known.byPane;
-	return agents.map((agent) => (agent.client === 'agy' && agent.sessionId === null ? { ...agent, sessionId: byPane.get(agent.pane) ?? null } : agent));
+	return Promise.all(agents.map(async (agent) => {
+		if (agent.client !== 'agy' || agent.sessionId !== null) return agent;
+		const sessionId = known?.byPane.get(agent.pane);
+		if (sessionId) return { ...agent, sessionId };
+		const pane = await paneProcess(config, agent.pane);
+		if ('reason' in pane) return agent;
+		const links = pane.foreground.map(({ pid }) => readAgyAskSession(config.asksDir, pid)).filter(Boolean);
+		return links.length === 1 ? { ...agent, sessionId: links[0] } : agent;
+	}));
 }
 
 /** Every agent `herdr agent list` reports, across all workspaces, with the labels of `workspace
  *  list` and `tab list`, and every workspace in Herdr's order; or why they cannot be told. An agy
- *  agent's session is hcom's (`fillAgySessions`). */
+ *  agent without a Herdr session can be identified by HCOM or the board hook. */
 export async function listHerdrAgents(
 	config: BoardConfig
 ): Promise<{ ok: true; agents: HerdrAgent[]; workspaces: HerdrWorkspace[]; places: Record<string, HerdrPlace> } | { ok: false; reason: string }> {

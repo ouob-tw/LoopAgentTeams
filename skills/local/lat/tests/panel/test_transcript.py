@@ -386,6 +386,17 @@ class AgyTests(TranscriptTestCase):
 
     INJECTED = "The following system message was injected by a PreInvocation hook:\n"
 
+    def test_ask_question_board_answer_reads_as_a_question_with_its_answer(self):
+        ask = {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "ask_question",
+               "args": {"questions": [{"question": "Fruit?", "options": ["Apple", "Plum"]}]}}]}
+        self.write(ask, {"type": "GENERIC", "status": "ERROR", "error":
+                         'tool call denied by pre-tool hook: 使用者已在 LAT 看板作答，'
+                         '請依照以下答案繼續，無須重問。看板答案：{"Fruit?": "Plum"}'},
+                   ask, {"type": "GENERIC", "status": "ERROR", "error": "tool call denied by pre-tool hook: denied"})
+        tools = [item for item in self.transcript("agy", AGY_SESSION)["items"] if item["kind"] == "tool"]
+        self.assertEqual([(item["label"], item["detail"], item["error"]) for item in tools],
+                         [("提問", "Fruit? → Plum", False), ("提問", "Fruit?", True)])
+
     def test_texts_and_operations_come_in_the_order_they_happened(self):
         path = self.write(
             {"type": "USER_INPUT", "content": "<USER_REQUEST>\n/lat 修好匯出\n</USER_REQUEST>\n"

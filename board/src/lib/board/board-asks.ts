@@ -1,4 +1,4 @@
-// 看板提問: a question an agent's client asked through its menu (Claude's AskUserQuestion), or a
+// 看板提問: a question asked through Claude's AskUserQuestion or agy's ask_question, or a
 // permission request of Claude or Codex, which the board-ask hook wrote to the shared folder and
 // waits on in place. Shared by the server and the page; the folder's format is in
 // `hooks/board-ask.py`.
@@ -9,7 +9,7 @@ export interface AskOption {
 	description?: string;
 }
 
-/** One question of an AskUserQuestion call, as the client gave it. */
+/** One menu question in the board's shared format. */
 export interface AskQuestion {
 	question: string;
 	header?: string;
