@@ -272,7 +272,8 @@ def handler(script, args=(), timeout=30):
 
 
 def wanted_hooks(skills=SKILLS, home=None):
-    """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms.
+    """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms, and
+    captcha-handoff, which only agy needs.
 
     Left out: board-ask (agy has no PermissionRequest and uses a different question tool) and
     herdr-agent-state (Herdr's own client integration, not part of this repo).
@@ -297,6 +298,7 @@ def wanted_hooks(skills=SKILLS, home=None):
                         'PostToolUse': lat_post, 'Stop': [lat]},
         'block-start-ack': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-start-ack.py'))]},
+        'captcha-handoff': {'Stop': [handler(skills / 'hcom-spawn/scripts/captcha-handoff.py')]},
     }
     dockerignore = home / '.agents/hooks/dockerignore-env.py'
     if dockerignore.is_file():

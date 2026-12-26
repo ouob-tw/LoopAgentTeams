@@ -1,0 +1,17 @@
+{
+  "map": [
+    {
+      "paths": [
+        "skills/local/hcom-spawn/scripts/captcha-handoff.py",
+        "skills/local/hcom-spawn/scripts/block-start-ack.py",
+        "skills/local/hcom-spawn/scripts/spawn.py",
+        "skills/local/hcom-spawn/scripts/screen.py",
+        "skills/local/lat/scripts/lat_watch.py",
+        "skills/local/host-guard/scripts/agy-hook.py"
+      ],
+      "tests": [
+        "skills/local/hcom-spawn/tests/test_captcha_handoff.py"
+      ]
+    }
+  ]
+}

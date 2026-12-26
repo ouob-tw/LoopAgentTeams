@@ -7,6 +7,7 @@
       "tests": [
         "skills/local/hcom-spawn/tests/test_block_broadcast.py",
         "skills/local/hcom-spawn/tests/test_block_start_ack.py",
+        "skills/local/hcom-spawn/tests/test_captcha_handoff.py",
         "skills/local/hcom-spawn/tests/test_close_agent.py",
         "skills/local/hcom-spawn/tests/test_empty_panes.py",
         "skills/local/hcom-spawn/tests/test_launch.py",
