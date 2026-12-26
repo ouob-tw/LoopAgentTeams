@@ -1,7 +1,7 @@
 // What the LINE agent sent a controller is marked in its conversation and in 「我說過的話」, the
 // user's own words are not (ouob-tw/LoopAgentTeams-work#1091).
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MyMessagesUpdate } from '../../src/lib/board/my-messages.ts';
@@ -26,41 +26,39 @@ afterAll(async () => {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const row = (kind: 'user' | 'assistant', text: string, ms: number) => JSON.stringify({ kind, time: iso(ms), text }) + '\n';
-const recordPath = (session: string) => join(fixture.dir, 'transcripts', `${session}.jsonl`);
+const recordPath = (session: string, on = fixture) => join(on.dir, 'transcripts', `${session}.jsonl`);
 /** Lines the board logged before. */
 const logged = (...lines: object[]) => {
 	mkdirSync(join(fixture.dir, 'board-state'), { recursive: true });
 	appendFileSync(join(fixture.dir, 'board-state/sent-log.jsonl'), lines.map((entry) => JSON.stringify(entry) + '\n').join(''));
 };
-async function running(name: string) {
-	const bound = fixture.bound('alpha', name);
-	fixture.list([...fixture.listed(), bound]);
-	fixture.setHcom({ agents: [{ name, session_id: bound.session_id, tool: 'claude', status: 'listening', directory: bound.workspace }] });
-	await fixture.refresh(cookie);
+async function running(name: string, on = fixture, as = cookie) {
+	const bound = on.bound('alpha', name);
+	on.list([...on.listed(), bound]);
+	on.setHcom({ agents: [{ name, session_id: bound.session_id, tool: 'claude', status: 'listening', directory: bound.workspace }] });
+	await on.refresh(as);
 	return bound;
 }
-async function page(session: string, before?: number): Promise<TranscriptPage> {
-	const response = await fixture.fetch(`/api/transcript?controller=${session}${before === undefined ? '' : `&before=${before}`}`, { cookie });
+async function page(session: string, before?: number, on = fixture, as = cookie): Promise<TranscriptPage> {
+	const response = await on.fetch(`/api/transcript?controller=${session}${before === undefined ? '' : `&before=${before}`}`, { cookie: as });
 	const update: TranscriptUpdate = await response.json();
 	if (!update.ok) throw new Error(update.reason);
 	return update.page;
 }
 const marked = (found: TranscriptPage) => found.items.flatMap((item) => (item.kind === 'user' && item.via === 'line' ? [item.seq] : []));
-async function mine(session: string): Promise<number[]> {
+async function mine(session: string, on = fixture, as = cookie): Promise<number[]> {
 	for (;;) {
-		const update: MyMessagesUpdate = await (await fixture.fetch(`/api/transcript/mine?controller=${session}`, { cookie })).json();
+		const update: MyMessagesUpdate = await (await on.fetch(`/api/transcript/mine?controller=${session}`, { cookie: as })).json();
 		if (!update.ok) throw new Error(update.reason);
 		if (update.complete) return update.messages.flatMap((message) => (message.via === 'line' ? [message.seq] : []));
 		await sleep(50);
 	}
 }
-
-test('a message the LINE agent sends is marked in every update, also while it is still being typed; the user’s same words are not', async () => {
-	const luna = await running('luna');
-	writeFileSync(recordPath(luna.session_id), row('assistant', '好了', Date.now() - 60_000));
+/** An open conversation page: what it is sent. */
+async function feed(session: string, on = fixture, as = cookie) {
 	const abort = new AbortController();
 	const updates: TranscriptPage[] = [];
-	const response = await fixture.fetch(`/api/transcript/events?controller=${luna.session_id}`, { cookie, signal: abort.signal });
+	const response = await on.fetch(`/api/transcript/events?controller=${session}`, { cookie: as, signal: abort.signal });
 	void (async () => {
 		let buffer = '';
 		const decoder = new TextDecoder();
@@ -71,6 +69,13 @@ test('a message the LINE agent sends is marked in every update, also while it is
 			for (const block of blocks) if (block.startsWith('event: transcript')) updates.push(JSON.parse(block.split('\ndata: ')[1]).page);
 		}
 	})().catch(() => undefined);
+	return { updates, abort };
+}
+
+test('a message the LINE agent sends is marked in every update, also while it is still being typed; the user’s same words are not', async () => {
+	const luna = await running('luna');
+	writeFileSync(recordPath(luna.session_id), row('assistant', '好了', Date.now() - 60_000));
+	const { updates, abort } = await feed(luna.session_id);
 	try {
 		// The client records the text at once; the input command returns seconds later, and only then is it logged.
 		writeFileSync(join(injectDir, 'inject.json'), JSON.stringify({ luna: { sleepMs: 4_000 } }));
@@ -146,3 +151,70 @@ test('pages agree where the same words are said again: a send from before the pa
 	const near: MyMessagesUpdate = await (await fixture.fetch(`/api/transcript/mine?controller=${pia.session_id}&newest=1`, { cookie })).json();
 	expect(near).toMatchObject({ ok: true, complete: false, messages: [{ seq: 70, via: 'line' }] });
 });
+
+for (const preview of [true, false]) {
+	test(`what the other board typed in is marked on the ${preview ? 'preview' : 'live'} board, from its log as it stands, which is only read`, async () => {
+		const peerDir = mkdtempSync(join(tmpdir(), 'lat-board-relayed-peer-'));
+		const peerLog = join(peerDir, 'sent-log.jsonl');
+		const board = await startFixture({ env: { LAT_BOARD_PEER_STATE_DIR: peerDir, ...(preview && { LAT_BOARD_PREVIEW: '1' }) } });
+		let open: Awaited<ReturnType<typeof feed>> | undefined;
+		try {
+			const as = await board.login();
+			mkdirSync(join(board.dir, 'transcripts'), { recursive: true });
+			const { session_id: session } = await running('vera', board, as);
+			const t = Date.now() - 3 * 3_600_000;
+			const min = 60_000;
+			const base = { controllerId: session, hcomName: 'vera', ok: true, error: null };
+			const text = (...lines: object[]) => lines.map((entry) => JSON.stringify(entry) + '\n').join('');
+			// Logged by both: it counts once, so the same words said again are the user's.
+			const both = { ...base, id: 'both', kind: 'message', time: iso(t + 10 * min), text: '進度？', via: 'line' };
+			mkdirSync(join(board.dir, 'board-state'), { recursive: true });
+			appendFileSync(join(board.dir, 'board-state/sent-log.jsonl'), text(both, { ...base, id: 'own', kind: 'message', time: iso(t + 20 * min), typedAt: iso(t + 20 * min), text: '繼續' }));
+			const peerText = text(
+				// Past what a board keeps of its own log.
+				{ ...base, id: 'ancient', kind: 'message', time: iso(t - 40 * 24 * 60 * min), text: '很久以前', via: 'line' },
+				{ id: 'peer-l', kind: 'launch', time: iso(t), client: 'claude', folder: '/x', scope: '/x', text: '做 A', gitInit: false, herdrWorkspace: null, herdrWorkspaceLabel: null, workspaceCreated: false, hcomName: 'other', earlierSessions: [], outcome: 'started', error: null, via: 'line' },
+				{ kind: 'launch-bound', launchId: 'peer-l', controllerId: session, time: iso(t + min) },
+				both,
+				{ ...base, id: 'peer-m', kind: 'message', time: iso(t + 21 * min), typedAt: iso(t + 21 * min), text: '繼續', via: 'line' },
+				{ id: 'peer-w', controllerId: session, hcomName: 'vera', error: null, kind: 'wake', time: iso(t + 40 * min), text: '醒來', route: 'inject', herdrWorkspace: null, herdrWorkspaceLabel: null, workspaceCreated: false, resumedName: null, pane: null, extraArgs: [], outcome: 'sent', via: 'line' }
+			);
+			writeFileSync(
+				recordPath(session, board),
+				[
+					row('user', '/lat 做 A', t + 5_000),
+					row('user', '進度？', t + 10 * min),
+					row('user', '進度？', t + 12 * min),
+					// Recorded together once the client's turn ended: the first is this board's user's.
+					row('user', '繼續', t + 25 * min),
+					row('user', '繼續', t + 25 * min),
+					row('user', '醒來', t + 40 * min + 3_000),
+					row('user', '順便改', t + 50 * min)
+				].join('')
+			);
+			// Missing, then not readable: this board's own log alone.
+			expect(marked(await page(session, undefined, board, as))).toEqual([1]);
+			mkdirSync(peerLog);
+			expect(marked(await page(session, undefined, board, as))).toEqual([1]);
+			rmSync(peerLog, { recursive: true });
+			writeFileSync(peerLog, peerText);
+			expect(marked(await page(session, undefined, board, as))).toEqual([0, 1, 4, 5]);
+			expect(await mine(session, board, as)).toEqual([5, 4, 1, 0]);
+
+			// An open conversation follows the other board's log with no new message.
+			open = await feed(session, board, as);
+			const { updates } = open;
+			await until(() => updates.length > 0, 10_000, 'the first page');
+			expect(marked(updates.at(-1)!)).toEqual([0, 1, 4, 5]);
+			const later = text({ ...base, id: 'peer-late', kind: 'message', time: iso(t + 50 * min), text: '順便改', via: 'line' });
+			appendFileSync(peerLog, later);
+			await until(() => marked(updates.at(-1)!).includes(6), 5_000, 'the mark from the other board');
+			expect(await mine(session, board, as)).toEqual([6, 5, 4, 1, 0]);
+			expect(readFileSync(peerLog, 'utf8')).toBe(peerText + later);
+		} finally {
+			open?.abort.abort();
+			await board.cleanup();
+			rmSync(peerDir, { recursive: true, force: true });
+		}
+	}, 40_000);
+}

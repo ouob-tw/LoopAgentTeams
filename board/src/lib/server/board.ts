@@ -131,6 +131,8 @@ export interface Board {
 	 *  name, forbid waking, switching or restarting it now; null when they do not. Its log is read
 	 *  again at each call, so asked right before the action. */
 	peerBusy(sessionId: string, hcomName: string | null): string | null;
+	/** The other board's log as of now, and its file to watch (null without another board); see `peer-records.ts`. */
+	peerLog: { file: string | null; lines(): readonly Line[] };
 	/** What became of that wake's message: the conversation has it (`arrived`), or it never will, and the
 	 *  controller no longer counts as at work for it. */
 	resumeTold(controllerId: string, wakeId: string, arrived: boolean): void;
@@ -1263,6 +1265,7 @@ function createBoard(): Board {
 				void pollStatus();
 			}, config.statusAfterActionMs);
 		},
+		peerLog: peer,
 		peerBusy: (sessionId, hcomName) => peerBusyReason(peer.lines(), sessionId, hcomName, config.now(), config.launchWaitMs),
 		sentTo(controllerId, since, wakeId) {
 			sentWait.add(controllerId, since, wakeId);
