@@ -104,7 +104,40 @@ test.skipIf(!CHROME)('at the largest UI scale the badge grows with the mark and 
 	const rail = await evaluate<Record<string, { paused: boolean; clear: boolean }>>(RAIL);
 	expect(Object.values(rail).filter((mark) => mark.paused).map((mark) => mark.clear)).toEqual([true, true, true]);
 	const ratio = `(() => { const entry = document.querySelector('.rail .entry.current'); return entry.querySelector('.paused').getBoundingClientRect().width / entry.querySelector('.mark').getBoundingClientRect().width; })()`;
-	expect(await evaluate<number>(ratio)).toBeCloseTo(0.72, 1);
+	expect(await evaluate<number>(ratio)).toBeCloseTo(0.52, 1);
 	await shot(browser!.tab, 'rail-pause-1280-light-scale150');
 	await evaluate(`localStorage.removeItem('lat-board-scale')`);
 });
+
+// A long roster gives the column a scrollbar that takes part of the rail: the marks narrow, and the
+// badge must still leave the light theme's frame (2px, ending 1px inside the mark's box) whole.
+for (const scale of [100, 150]) {
+	test.skipIf(!CHROME)(`at UI scale ${scale}% with a scrollbar narrowing the rail, the badge stays inside the current frame`, async () => {
+		await visit('light', 1280);
+		await evaluate(`localStorage.setItem('lat-board-scale', '${scale}')`);
+		await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 360, deviceScaleFactor: 4, mobile: false });
+		await send('Page.reload');
+		await until(`document.documentElement.style.getPropertyValue('--ui-scale') === '${scale / 100}'`);
+		await browser!.tab.started();
+		await until(`!!document.querySelector('.rail .entry.current .paused')`);
+		await evaluate(`document.querySelector('.rail .entry.current').scrollIntoView({ block: 'center' })`);
+		const at = await evaluate<{ scrollbar: number; width: number; over: number; x: number; y: number }>(`(() => {
+			const column = document.querySelector('.roster');
+			const entry = document.querySelector('.rail .entry.current');
+			const frame = entry.getBoundingClientRect();
+			const badge = entry.querySelector('.paused').getBoundingClientRect();
+			return { scrollbar: column.offsetWidth - column.clientWidth, width: frame.width, x: frame.x, y: frame.y,
+				over: Math.max(badge.right - (frame.right - 3), badge.bottom - (frame.bottom - 3), frame.left + 3 - badge.left, frame.top + 3 - badge.top) };
+		})()`);
+		expect(at.scrollbar).toBeGreaterThan(0);
+		expect(at.width).toBeLessThan(2.25 * 16 * (scale / 100));
+		if (process.env.LAT_BOARD_SHOTS) {
+			const clip = { x: 0, y: at.y - 12, width: 60 * (scale / 100), height: at.width + 40, scale: 1 };
+			const { data } = (await send('Page.captureScreenshot', { format: 'png', clip })) as { data: string };
+			writeFileSync(join(process.env.LAT_BOARD_SHOTS, `rail-pause-narrow-${scale}.png`), Buffer.from(data, 'base64'));
+		}
+		console.log(`scale ${scale}: scrollbar ${at.scrollbar}, mark box ${at.width}, badge past the frame by ${at.over}`);
+		expect(at.over).toBeLessThanOrEqual(0);
+		await evaluate(`localStorage.removeItem('lat-board-scale')`);
+	});
+}
