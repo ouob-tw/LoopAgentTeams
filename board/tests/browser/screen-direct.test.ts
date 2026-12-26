@@ -272,7 +272,8 @@ test('computer: a key that fails stops the keys typed after it until the screen 
 	await visit();
 	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
-	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) }, 'pane read': { exit: 1, stderr: 'herdr is down' } } });
+	// Reads fail only once the key has: a read that failed first would have the page refuse the key (#808).
+	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) } }, thenFail: { 'pane send-keys': { 'pane read': { exit: 1, stderr: 'herdr is down' } } } });
 	await key('Escape', { code: 'Escape', vk: 27 });
 	await tab.until(`document.querySelector('.dock')?.innerText.includes('按鍵可能沒送到，請看畫面確認')`, 'the notice');
 	await key('q', { code: 'KeyQ', vk: 81, text: 'q' });

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import type { LaunchResponse } from '../../src/lib/board/launch.ts';
 import type { TrustConfirmation } from '../../src/lib/board/trust-confirm.ts';
 import { answerHerdrList, NODE, startFixture, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-trust-confirm-'));
 const socketPath = join(commandDir, 'herdr.sock');
@@ -19,6 +20,7 @@ let socket: Server;
 
 beforeAll(async () => {
 	socket = createServer((connection) => {
+		allowHangUp(connection);
 		connection.on('data', async (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			const listing = await answerHerdrList(commandDir, request);

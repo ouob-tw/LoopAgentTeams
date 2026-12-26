@@ -11,6 +11,7 @@ import { TEST_DEVICE_DENIED, TEST_DEVICE_NOT_OWNED } from '../../src/lib/board/t
 import { TEST_DEVICE_RULES } from '../../src/lib/server/test-device.ts';
 import { addOwned, carryOwnership } from '../../src/lib/server/devices.ts';
 import { answerHerdrList, NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-test-login-'));
 const socketPath = join(commandDir, 'herdr.sock');
@@ -24,6 +25,7 @@ let socket: Server;
 
 beforeAll(async () => {
 	socket = createServer((connection) => {
+		allowHangUp(connection);
 		connection.on('data', async (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			const listing = await answerHerdrList(commandDir, request);

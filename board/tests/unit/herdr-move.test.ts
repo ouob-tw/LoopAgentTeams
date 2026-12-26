@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { BoardConfig } from '../../src/lib/server/config.ts';
 import { tabToFront } from '../../src/lib/server/herdr.ts';
 import { NODE } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'lat-board-herdr-move-'));
 const socketPath = join(dir, 'herdr.sock');
@@ -28,6 +29,7 @@ const config = { herdrCommand: [NODE, fakeCli], herdrTimeoutMs: 1_000, herdrSock
 async function fakeSocket(reply: (request: { id: string; method: string; params: object }) => string | null) {
 	const requests: { method: string; params: object }[] = [];
 	server = createServer((socket) => {
+		allowHangUp(socket);
 		socket.on('data', (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			requests.push({ method: request.method, params: request.params });

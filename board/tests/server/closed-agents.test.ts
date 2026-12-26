@@ -12,6 +12,7 @@ import { noticeTime } from '../../src/lib/board/format.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
 import { answerHerdrList, DAY, morariPass, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -105,6 +106,7 @@ beforeAll(async () => {
 			connection.write(JSON.stringify({ id: request.id, result: { type: 'tab_moved' } }) + '\n');
 		})
 	);
+	socket.on('connection', allowHangUp);
 	await new Promise<void>((resolve) => socket.listen(socketPath, resolve));
 	// A host set to UTC: what the board shows must not follow it.
 	fixture = await startFixture({ env: { TZ: 'UTC', HERDR_SOCKET_PATH: socketPath, LAT_BOARD_LAUNCH_WAIT_SECONDS: '5' } });

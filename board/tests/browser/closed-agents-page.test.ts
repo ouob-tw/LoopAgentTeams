@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { DAY, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const TIME_ZONE = 'Asia/Taipei';
 
@@ -110,6 +111,7 @@ beforeAll(async () => {
 			connection.write(JSON.stringify({ id: request.id, result: { type: 'tab_moved' } }) + '\n');
 		})
 	);
+	socket.on('connection', allowHangUp);
 	await new Promise<void>((resolve) => socket.listen(socketPath, resolve));
 	fixture = await startFixture({ env: { TZ: TIME_ZONE, HERDR_SOCKET_PATH: socketPath, LAT_BOARD_LAUNCH_WAIT_SECONDS: '5' } });
 	cookie = await fixture.login();

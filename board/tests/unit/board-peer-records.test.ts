@@ -26,6 +26,7 @@ import { loadConfig } from '../../src/lib/server/config.ts';
 import { peerBusyReason, peerSends } from '../../src/lib/server/peer-records.ts';
 import { appendSent, readPeerLines, type Line } from '../../src/lib/server/sent-log.ts';
 import { answerHerdrList, PROPOSAL_ACCEPTOR, uvPython } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const NODE = Bun.which('node') ?? process.execPath;
@@ -38,6 +39,7 @@ const KEY = Symbol.for('lat-board');
 let board: Board;
 /** Herdr's socket, answering for a Herdr that runs no agent. */
 const herdr = createServer((connection) => {
+	allowHangUp(connection);
 	let buffer = '';
 	connection.on('data', (chunk) => {
 		buffer += chunk.toString();

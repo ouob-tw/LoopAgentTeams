@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { waitToAppear } from '../../src/lib/server/appear.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { answerHerdrList, NODE } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'lat-board-appear-'));
 const socketPath = join(dir, 'herdr.sock');
@@ -15,6 +16,7 @@ const server = createServer((connection) => connection.on('data', async (chunk) 
 	const answer = await answerHerdrList(dir, JSON.parse(chunk.toString().trim()));
 	if (!connection.destroyed) connection.end(answer ?? '');
 }));
+server.on('connection', allowHangUp);
 await new Promise<void>((resolve) => server.listen(socketPath, resolve));
 const config = loadConfig({
 	HERDR_SOCKET_PATH: socketPath,

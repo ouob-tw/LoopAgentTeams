@@ -28,6 +28,7 @@ import type {
 	InboxReport,
 	Report
 } from '../src/lib/board/types.ts';
+import { allowHangUp } from './hang-up.ts';
 
 /** A running process with hcom's environment, as a client hcom started has, and what the fake
  *  Herdr's `processes` says of a pane it runs in. For the test to stop, by its PID. */
@@ -594,6 +595,7 @@ export async function startFixture(
 	const herdrCommand = options.env?.LAT_BOARD_HERDR_COMMAND;
 	const herdrDir = herdrCommand ? JSON.parse(herdrCommand).at(-1) as string : dir;
 	const herdrSocket = createServer((connection) => {
+		allowHangUp(connection);
 		let buffer = '';
 		connection.on('data', (chunk) => {
 			buffer += chunk.toString();

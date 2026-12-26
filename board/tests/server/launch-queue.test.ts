@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LaunchList, LaunchResponse, LaunchView } from '../../src/lib/board/launch.ts';
 import { NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { allowHangUp } from '../hang-up.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-launch-queue-'));
 const socketPath = join(commandDir, 'herdr.sock');
@@ -33,6 +34,7 @@ beforeAll(async () => {
 	// Herdr's socket: each `tab.move` is logged when it comes in and when it is answered, which is
 	// only once Herdr runs every agent hcom was told to start, and HOLD_MS after that.
 	socket = createServer((connection) => {
+		allowHangUp(connection);
 		connection.on('data', async (chunk) => {
 			const request = JSON.parse(chunk.toString().trim());
 			const listing = await answerHerdrList(commandDir, request);
