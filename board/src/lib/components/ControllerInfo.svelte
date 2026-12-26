@@ -166,8 +166,10 @@
 	// A sent-log entry's 查看對話: the conversation tab, scrolled to the text it typed in. Another
 	// controller's page looks for nothing.
 	let sentLook = $state<SentLook | null>(null);
+	// The ID as a value: each list the board reads hands over a new `controller`, for the same one too.
+	const controllerId = $derived(controller.id);
 	$effect.pre(() => {
-		void controller.id;
+		void controllerId;
 		sentLook = null;
 	});
 	// A step to look for in this conversation (pd's or a task proposal's) shows its tab.
