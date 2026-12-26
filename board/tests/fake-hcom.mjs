@@ -10,6 +10,7 @@
 //     "database is locked" in its log; `{ silent: true }` never, the client running on.
 //   - `sessionLateMs`: Herdr lists the resumed client without its session for that long, as a slow Codex.
 //   - `listDelayMs`: `list` waits this long before printing, holding back a read of the board.
+//   - `listBarrier: { ready, release }`: signals after capturing the list, then waits before printing.
 //   - `agyClient`: a resume starts this stand-in for agy (`fake-agy.mjs`, which has its fields), with the
 //     arguments of the session's last `stopped` event and the resume's own, as hcom gives them.
 //   - `resumed`: an agent a resume adds to the agent list, as `list --json` prints one.
@@ -107,6 +108,13 @@ function defaultAgents() {
 	return existsSync(runningFile) ? JSON.parse(readFileSync(runningFile, 'utf8')) : [];
 }
 
+/** @param {{ ready: string, release: string } | undefined} barrier */
+async function waitAt(barrier) {
+	if (!barrier) return;
+	writeFileSync(barrier.ready, 'ready');
+	while (!existsSync(barrier.release)) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
 if (args[0] === 'list') {
 	appendFileSync(join(dir, 'hcom-list-calls.jsonl'), JSON.stringify(args) + '\n');
 	if (plan.listFail) {
@@ -144,6 +152,7 @@ if (args[0] === 'list') {
 		}
 	}
 	if (plan.listDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.listDelayMs));
+	await waitAt(plan.listBarrier);
 	process.stdout.write(JSON.stringify(
 			[...listed, ...added()].map(({ untracked: _, givesUp, ...agent }) =>
 				givesUp && Date.now() >= givesUp.at ? { ...agent, status: 'inactive', status_context: 'launch_failed', status_detail: givesUp.detail } : agent
@@ -240,6 +249,8 @@ appendFileSync(join(dir, 'hcom-env.jsonl'), JSON.stringify({ command: args[0], a
 
 if (args[0] === 'stop') {
 	const stop = plan.stop ?? {};
+	// Keep the agent listed until the test lets the stop take effect.
+	await waitAt(stop.barrier);
 	if (stop.herdrStatus) {
 		const herdrFile = join(dir, 'herdr.json');
 		const herdr = JSON.parse(readFileSync(herdrFile, 'utf8'));

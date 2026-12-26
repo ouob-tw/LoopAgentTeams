@@ -63,6 +63,25 @@ test('a session ID that would leave the folder is never a file name', () => {
 	clearPause(dir, '../x');
 });
 
+test('after the board doing the stop exits, only a list started after recovery can clear the record', async () => {
+	const dir = folder();
+	const pending = { ...record, stop_check: { pid: 2_147_483_647, ticks: 0 } };
+	const config = loadConfig({ LAT_HCOM_PAUSED_DIR: dir });
+	const hcom = { ok: true as const, agents: [{ name: 'lino', sessionId: 's-1', pane: null, status: 'listening' }] };
+	const herdr = { ok: false as const, reason: 'down' };
+	writePause(dir, pending);
+
+	const began = Date.now();
+	expect((await settlePauses(config, hcom, herdr, began, false)).has('s-1')).toBe(true);
+	const check = readPauses(dir).get('s-1')?.stop_check;
+	expect(typeof check).toBe('string');
+	const recovered = Date.parse(check as string);
+	expect(recovered).toBeGreaterThanOrEqual(began);
+	expect((await settlePauses(config, hcom, herdr, recovered, false)).has('s-1')).toBe(true);
+	expect((await settlePauses(config, hcom, herdr, recovered + 1, false)).has('s-1')).toBe(false);
+	expect(readPauses(dir).has('s-1')).toBe(false);
+});
+
 test('only a session back on its link ends a pause: listed while starting or failed is not', () => {
 	const entry = (status: string) => ({ name: 'lino', sessionId: 's-1', pane: null, status });
 	expect(linkedAgain([entry('listening')], 's-1')).toBeDefined();

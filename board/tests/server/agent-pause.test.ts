@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import type { Agent, BoardSnapshot } from '../../src/lib/board/types.ts';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
-import { hcomStartedProcess, named, question, startFixture, type Fixture } from '../harness.ts';
+import { hcomStartedProcess, named, NODE, question, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -78,12 +78,12 @@ const hcomCalls = () => lines(join(fixture.dir, 'hcom-calls.jsonl')).map((call: 
 const records = () => (existsSync(pausedDir) ? readdirSync(pausedDir) : []);
 const record = (session: string) => JSON.parse(readFileSync(join(pausedDir, `${session}.json`), 'utf8'));
 
-async function act(action: 'pause' | 'unpause' | 'close', session: unknown): Promise<{ status: number; body: AgentActionResponse }> {
-	const response = await fixture.fetch(`/api/agents/${action}`, {
+async function act(action: 'pause' | 'unpause' | 'close', session: unknown, board = fixture, login = cookie): Promise<{ status: number; body: AgentActionResponse }> {
+	const response = await board.fetch(`/api/agents/${action}`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ session }),
-		cookie
+		cookie: login
 	});
 	return { status: response.status, body: await response.json() };
 }
@@ -105,8 +105,9 @@ test('pausing stops the agent with hcom stop, keeps its pane, writes its record 
 	expect(herdrCalls()).toEqual([]);
 	const written = record('s-linked');
 	expect(written).toMatchObject({ session_id: 's-linked', hcom_name: 'lino', client: 'claude', pane: pane('s-linked') });
-	expect(Object.keys(written).sort()).toEqual(['client', 'hcom_name', 'pane', 'paused_at', 'session_id']);
+	expect(Object.keys(written).sort()).toEqual(['client', 'hcom_name', 'pane', 'paused_at', 'session_id', 'stop_check']);
 	expect(Date.parse(written.paused_at)).toBeGreaterThan(Date.now() - 60_000);
+	expect(Date.parse(written.stop_check)).toBeGreaterThanOrEqual(Date.parse(written.paused_at));
 	// Still listed, under its HCOM name, as paused rather than not linked.
 	expect(await agent('s-linked')).toMatchObject({ hcom: 'paused', name: 'lino', hcomName: 'lino', statusSource: 'herdr', inHerdr: true });
 	// Paused again: refused, nothing run.
@@ -115,6 +116,83 @@ test('pausing stops the agent with hcom stop, keeps its pane, writes its record 
 	expect(again.body.reason).toContain('已經暫停通訊');
 	expect(hcomCalls()).toEqual([['stop', 'lino']]);
 });
+
+test.each(['requested before the pause', 'judged during stop', 'judged after stop'])('the live full read keeps the preview pause with a stale list %s', async (when) => {
+	const peer = await startFixture({ env: {
+		LAT_BOARD_PREVIEW: '1',
+		LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+		LAT_HCOM_PAUSED_DIR: pausedDir,
+		LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '8',
+		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+	} });
+	const list = { ready: join(peer.dir, 'list-ready'), release: join(peer.dir, 'list-release') };
+	const stop = { ready: join(peer.dir, 'stop-ready'), release: join(peer.dir, 'stop-release') };
+	let action: ReturnType<typeof act> | undefined;
+	let full: ReturnType<Fixture['refresh']> | undefined;
+	try {
+		fixture.list([fixture.bound('alpha', 'lino', { session_id: 's-linked', herdr_pane: pane('s-linked') })]);
+		await fixture.refresh(cookie);
+		const login = await peer.login();
+		await peer.refresh(login);
+		const plan = hcomPlan();
+		const pause = () => act('pause', 's-linked', peer, login);
+		if (when === 'requested before the pause') {
+			fixture.setHcom({ ...plan, listBarrier: list });
+			full = fixture.refresh(cookie);
+			await until(() => existsSync(list.ready), 5_000, 'the full read holding the linked list');
+			fixture.setHcom(plan);
+			action = pause();
+		} else {
+			fixture.setHcom({ ...plan, stop: { barrier: stop } });
+			action = pause();
+			await until(() => existsSync(stop.ready), 5_000, 'the preview pause at hcom stop');
+			expect(records()).toContain('s-linked.json');
+			fixture.setHcom({ ...plan, listBarrier: list });
+			full = fixture.refresh(cookie);
+			await until(() => existsSync(list.ready), 5_000, 'the full read during the stop');
+		}
+		if (when !== 'judged during stop') {
+			writeFileSync(stop.release, '');
+			expect((await action).status).toBe(200);
+		}
+		writeFileSync(list.release, '');
+		const stale = await full;
+		expect(records()).toContain('s-linked.json');
+		if (when !== 'judged during stop') {
+			expect(named(stale, 'lino')).toMatchObject({ running: true, paused: true });
+			expect(stale.agents.find(({ id }) => id === 's-linked')).toMatchObject({ hcom: 'paused', hcomName: 'lino' });
+		}
+		if (when === 'judged during stop') {
+			writeFileSync(stop.release, '');
+			expect((await action).status).toBe(200);
+		}
+		expect(await agent('s-linked')).toMatchObject({ hcom: 'paused', hcomName: 'lino' });
+	} finally {
+		writeFileSync(stop.release, '');
+		writeFileSync(list.release, '');
+		await Promise.allSettled([action, full]);
+		await peer.cleanup();
+	}
+}, 30_000);
+
+test('a poll reflects a controller paused by the other board without showing it as closed', async () => {
+	// With the page open, a pause from another board can first be learned through the light poll.
+	fixture.list([fixture.bound('alpha', 'lino', { session_id: 's-linked', herdr_pane: pane('s-linked') })]);
+	await fixture.refresh(cookie);
+	const page = fixture.watch(cookie);
+	try {
+		await until(() => named(page.latest(), 'lino')?.running === true, 5_000, 'the linked controller');
+		// The other board is represented by its effects on the two shared sources.
+		paused('s-linked', 'lino');
+		fixture.setHcom({ ...hcomPlan(), agents: hcomPlan().agents.filter(({ name }: { name: string }) => name !== 'lino') });
+		await until(() => page.latest()?.agents.some(({ id, hcom }) => id === 's-linked' && hcom === 'paused') === true, 5_000, 'the poll seeing the pause');
+		expect(named(page.latest(), 'lino')).toMatchObject({ running: true, paused: true });
+		expect(page.latest()?.closed.agents.some(({ id }) => id === 's-linked')).toBe(false);
+	} finally {
+		page.close();
+	}
+}, 15_000);
 
 test('an agent not linked, or in the pane the board itself runs in, is not paused', async () => {
 	const plain = await act('pause', 's-plain');
@@ -258,10 +336,10 @@ test('a resume whose list cannot be read while it waits cannot be told, and keep
 });
 
 test('a record ends when its session is back by hand, when the agent is closed, and when its pane is gone', async () => {
-	paused('s-linked', 'lino');
-	paused('s-codex', 'coda', 'codex');
-	paused('s-plain', 'plai');
-	fixture.setHcom({ agents: [hcomAgent('bord', 's-board')] });
+	fixture.setHcom({ agents: [...hcomPlan().agents, hcomAgent('plai', 's-plain')] });
+	for (const session of ['s-linked', 's-codex', 's-plain']) {
+		expect((await act('pause', session)).status).toBe(200);
+	}
 	expect((await agent('s-linked'))?.hcom).toBe('paused');
 	expect(records().sort()).toEqual(['s-codex.json', 's-linked.json', 's-plain.json']);
 
@@ -330,3 +408,70 @@ test('while hcom\'s list cannot be read, a paused agent is still typed into thro
 	expect(response.status).toBe(200);
 	expect(herdrCalls()).toEqual([['agent', 'prompt', pane('s-linked'), 'still there?']]);
 });
+
+test.each(['ordinary agents', 'controllers'])('paused Claude and Codex %s keep their identity across reads, outages and a board restart', async (role) => {
+	const targets = [
+		{ session: 's-linked', name: 'lino', client: 'claude' },
+		{ session: 's-codex', name: 'coda', client: 'codex' }
+	] as const;
+	const controller = role === 'controllers';
+	if (controller) {
+		fixture.list(targets.map(({ session, name, client }) => fixture.bound('alpha', name, {
+			session_id: session, client, herdr_pane: pane(session)
+		})));
+		await fixture.refresh(cookie);
+	}
+	for (const { session } of targets) expect((await act('pause', session)).status).toBe(200);
+
+	async function check(hcom: 'paused' | 'unknown') {
+		const snapshot: BoardSnapshot = await fixture.refresh(cookie);
+		for (const { session, name, client } of targets) {
+			expect(snapshot.agents.find(({ id }) => id === session)).toMatchObject({ hcom, hcomName: name, name, client, controller });
+			expect(snapshot.closed.agents.some(({ id }) => id === session)).toBe(false);
+			if (controller) {
+				expect(named(snapshot, name)).toMatchObject({ running: true, paused: true });
+				expect(named(snapshot, name)?.status).not.toBe('closed');
+			}
+		}
+		expect(records().sort()).toEqual(['s-codex.json', 's-linked.json']);
+	}
+	await check('paused');
+	const connectedHerdr = herdrPlan();
+	const disconnectedHcom = hcomPlan();
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	for (const { session } of targets) {
+		const turn = { kind: 'user', time: new Date().toISOString(), text: 'earlier message' };
+		writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify(turn) + '\n');
+	}
+	fixture.setHcom({ ...disconnectedHcom, eventsRaw: targets.map(({ session, name, client }, index) => JSON.stringify({
+		id: 200 + index, ts: new Date().toISOString(), type: 'life', instance: name,
+		data: { action: 'stopped', by: 'cli', reason: 'stop', snapshot: { name, session_id: session, tool: client } }
+	})).join('\n') + '\n' });
+	// Herdr can omit an agent while its pane is still there. The hcom stop event alone
+	// must not give a paused agent with a saved conversation a closed card.
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...connectedHerdr, agents: [] }));
+	const omitted: BoardSnapshot = await fixture.refresh(cookie);
+	expect(omitted.closed.agents.filter(({ id }) => targets.some(({ session }) => id === session))).toEqual([]);
+	expect(records().sort()).toEqual(['s-codex.json', 's-linked.json']);
+	fixture.setHcom(disconnectedHcom);
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(connectedHerdr));
+	await check('paused');
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...connectedHerdr, fail: { 'agent list': { exit: 1, stderr: 'down' } } }));
+	await check('paused');
+	fixture.setHcom({ ...disconnectedHcom, listFail: { exit: 1, stderr: 'down' } });
+	await check('unknown');
+
+	await fixture.stop();
+	await fixture.start();
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(connectedHerdr));
+	await check('unknown');
+	fixture.setHcom(disconnectedHcom);
+	await check('paused');
+
+	// Both can reconnect by hand, either under the old name or under a new one.
+	fixture.setHcom({ ...disconnectedHcom, agents: [...disconnectedHcom.agents, hcomAgent('lino', 's-linked'), hcomAgent('coda-new', 's-codex')] });
+	const back: BoardSnapshot = await fixture.refresh(cookie);
+	expect(back.agents.find(({ id }) => id === 's-linked')).toMatchObject({ hcom: 'linked', hcomName: 'lino' });
+	expect(back.agents.find(({ id }) => id === 's-codex')).toMatchObject({ hcom: 'linked', hcomName: 'coda-new' });
+	expect(records()).toEqual([]);
+}, 30_000);

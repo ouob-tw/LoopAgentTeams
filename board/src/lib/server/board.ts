@@ -34,7 +34,7 @@ import { createReadPace } from './read-pace.ts';
 import { createSentWait, SENT_WAIT_MS } from './sent-wait.ts';
 import { createPeerRecords, peerBusyReason, peerSends, peerSwitches } from './peer-records.ts';
 import { createClosedRoster } from './closed-agents.ts';
-import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
+import { ordinaryPauses, pausedSessions, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
 import { createBindingsCheck, helperDirectories } from './sources.ts';
@@ -837,7 +837,7 @@ function createBoard(): Board {
 			reportsError: reports.error,
 			running: lastRunning,
 			// Listed but not on its link (a half-done reconnect) is still paused; without a list a record says so.
-			paused: new Set([...ordinaryPauses(paused).keys()].filter((id) => !(agents.ok && linkedAgain(agents.agents, id)))),
+			paused: pausedSessions(ordinaryPauses(paused), agents),
 			hcomError: agents.ok ? null : agents.reason,
 			agents: finalAgents.agents,
 			herdrError: finalAgents.herdrError,
@@ -1091,14 +1091,18 @@ function createBoard(): Board {
 			keepNewest(began, agents, herdrAgents);
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
 			const hookless = await hookWatch.update(limited, herdrAgents, agents);
-			const paused = await settlePauses(config, agents, herdrAgents, Date.now(), false, hookless);
+			const paused = await settlePauses(config, agents, herdrAgents, began, false, hookless);
 			// The newest lists as of now: a full read may have read newer ones meanwhile.
 			const useAgents = newer(agents, began, newest.agents);
 			const useHerdr = newer(herdrAgents, began, newest.herdr);
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
-			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
+			const records = ordinaryPauses(paused);
+			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, records, hookless);
+			// A pause from the other board can first arrive on a light poll. Keep its controller
+			// running even when the new hcom list no longer includes it.
+			const pausedControllers = pausedSessions(records, useAgents);
 			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
 			if (useHerdr.ok) closedRoster.see(rostered.agents, config.now());
 			// One gone from Herdr's list may be closed: the 已關閉 section is read now, not at the next full
@@ -1109,7 +1113,7 @@ function createBoard(): Board {
 			// A stop from before it was seen back says nothing once it is gone again: the next full read has the new one.
 			const back = lastRunning ?? new Set<string>();
 			const stoppedAt = new Map([...(sources.stoppedAt ?? [])].filter(([id]) => !back.has(id)));
-			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways, stoppedAt, hcomAgents: newest.agents?.list.agents };
+			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, paused: pausedControllers, aways, stoppedAt, hcomAgents: newest.agents?.list.agents };
 			sourcesListedAt = listedSince();
 			publish(sources);
 			void learnLaunches();
