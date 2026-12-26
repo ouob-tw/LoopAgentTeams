@@ -136,10 +136,10 @@ def decision_key():
     return match[1]
 
 
-def request_decision(request, result):
+def request_decision(request, result, timeout):
     try:
         opener = urllib.request.build_opener(NoDecisionRedirect)
-        with opener.open(request, timeout=DECISION_TIMEOUT) as response:
+        with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
                 result.put((None, None, 'http_error'))
                 return
@@ -166,9 +166,9 @@ def request_decision(request, result):
         result.put((None, None, 'invalid_response'))
 
 
-def log_decision(model, probability=None, cost=None, latency_ms=None, fallback=None):
+def log_decision(model, probability=None, cost=None, latency_ms=None, fallback=None, *, log):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
-    path = state / 'lat/noreply-decisions.jsonl'
+    path = state / 'lat' / log
     row = dict(model=model, probability=probability, cost=cost, latency_ms=latency_ms)
     if fallback:
         row['fallback'] = fallback
@@ -180,20 +180,28 @@ def log_decision(model, probability=None, cost=None, latency_ms=None, fallback=N
         pass
 
 
-def decision_probability(message):
+def masked(text):
+    """The text with credentials it shows replaced by placeholders."""
+    for pattern, replacement in DECISION_MASKS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def decision_probability(message, question=DECISION_QUESTION, timeout=DECISION_TIMEOUT,
+                         log='noreply-decisions.jsonl'):
+    """How likely the model finds the question true of the message, or None without a usable answer.
+    captcha-handoff.py asks its own question here."""
     model = decision_model()
     try:
         key = decision_key()
     except FileNotFoundError:
-        log_decision(model, fallback='missing_key')
+        log_decision(model, fallback='missing_key', log=log)
         return None
     except (OSError, ValueError):
-        log_decision(model, fallback='invalid_key')
+        log_decision(model, fallback='invalid_key', log=log)
         return None
-    state = message.strip().replace(key, '[MASKED]')
-    for pattern, replacement in DECISION_MASKS:
-        state = pattern.sub(replacement, state)
-    data = dict(model=model, state=state[:4000], questions={'q': DECISION_QUESTION},
+    state = masked(message.strip().replace(key, '[MASKED]'))
+    data = dict(model=model, state=state[:4000], questions={'q': question},
                 provider={'data_collection': 'deny'})
     request = urllib.request.Request('https://openrouter.ai/api/v1/decisions',
                                      data=json.dumps(data).encode(),
@@ -202,13 +210,13 @@ def decision_probability(message):
     # Bound the whole HTTP wait, including DNS and slow response reads.
     result = Queue(maxsize=1)
     started = time.monotonic()
-    Thread(target=request_decision, args=(request, result), daemon=True).start()
+    Thread(target=request_decision, args=(request, result, timeout), daemon=True).start()
     try:
-        remaining = max(0, DECISION_TIMEOUT - (time.monotonic() - started))
+        remaining = max(0, timeout - (time.monotonic() - started))
         probability, cost, fallback = result.get(timeout=remaining)
     except Empty:
         probability, cost, fallback = None, None, 'timeout'
-    log_decision(model, probability, cost, round((time.monotonic() - started) * 1000), fallback)
+    log_decision(model, probability, cost, round((time.monotonic() - started) * 1000), fallback, log=log)
     return probability
 
 

@@ -284,8 +284,9 @@ class InstallTests(Case):
         self.assertEqual(list(config)[0], 'hcom-lifecycle')
         self.assertEqual([b.read_text() for b in self.backups()], [original])
         for name in ('host-guard', 'suite-gate', 'lat-session', 'block-broadcast', 'spawn-guard',
-                     'block-start-ack'):
+                     'block-start-ack', 'captcha-handoff'):
             self.assertIn(name, config)
+        self.assertTrue(config['captcha-handoff']['Stop'][0]['command'].endswith('/captcha-handoff.py'))
         guard, = config['host-guard']['PreToolUse']
         self.assertIn('read_file', guard['matcher'])
         self.assertIn(f'{ADAPTER} run', guard['hooks'][0]['command'])
@@ -303,12 +304,14 @@ class InstallTests(Case):
         self.cli('install')
         config = json.loads(self.path.read_text())
         config['suite-gate']['enabled'] = False
+        config['captcha-handoff']['enabled'] = False
         self.path.write_text(json.dumps(config))
         (self.tmp / '.agents/hooks').mkdir(parents=True)
         (self.tmp / '.agents/hooks/dockerignore-env.py').write_text('')
         self.cli('install')
         config = json.loads(self.path.read_text())
         self.assertIs(config['suite-gate']['enabled'], False)
+        self.assertIs(config['captcha-handoff']['enabled'], False)
         self.assertIn('write_file', config['dockerignore-env']['PostToolUse'][0]['matcher'])
         done = self.cli('uninstall')
         self.assertEqual(done.returncode, 0, done.stderr)

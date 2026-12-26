@@ -19,6 +19,7 @@ For Antigravity (agy), run `agy-hook.py install` from the installed host-guard s
 - agy 主控在接回對話或手動執行 `/compact` 後，會在下一則提示重讀規則與工作總表。兩者同時發生時只重讀一次，重讀失敗會在下一則提示再試。啟用前的壓縮紀錄不會觸發重讀。
 - HCOM cannot wake an idle agy. Activation inside HCOM starts the watcher (for other clients, also inside Herdr), which wakes it for unread messages within about a minute unless its input box holds a draft. The watcher finds the controller by client and session, so it keeps waking one that was resumed under another HCOM name. If messages stay unread, check `watch status`.
 - Ticket links are checked only for active controllers.
+- `captcha-handoff` runs on Stop: when agy the user started stops at a login captcha, it launches Codex (or Claude) for the user's request and returns the result to that conversation. The agy section of host-guard's SKILL.md has the conditions and how to turn it off.
 
 若要在看板回答 agy 的選單提問，請從看板發布目錄執行 `uv run --no-project python board/hooks/board-ask.py install --client agy --preview`，預覽後去掉 `--preview` 安裝。重新開啟 agy 後生效。看板的安裝指令只管理 `board-ask`，host-guard 的安裝指令仍管理 LAT 的工作規則。
 

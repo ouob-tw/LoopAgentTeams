@@ -88,26 +88,34 @@ def claude_tool(name, args, cwd):
     return name, dict(args), cwd
 
 
-def last_reply(transcript):
-    """The model's last text reply to the latest prompt in an agy transcript, or ''."""
+def last_turn(transcript):
+    """(the model's last text reply to the latest prompt, that prompt's step) from one read of an agy
+    transcript; ('', None) without them. An earlier turn's reply was judged when that turn ended."""
     try:
         with open(transcript, 'rb') as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - 1_000_000))
-            lines = handle.read().decode('utf-8', 'replace').splitlines()
+            size = handle.seek(0, os.SEEK_END)
+            window = 1_000_000
+            while True:
+                handle.seek(max(0, size - window))
+                lines = handle.read(min(window, size)).decode('utf-8', 'replace').splitlines()
+                reply = ''
+                for line in reversed(lines):
+                    try:
+                        step = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(step, dict):
+                        continue
+                    if step.get('type') == 'USER_INPUT':
+                        return reply, step
+                    if not reply and step.get('type') == 'PLANNER_RESPONSE' \
+                            and isinstance(step.get('content'), str) and step['content'].strip():
+                        reply = step['content']
+                if window >= size:
+                    return reply, None
+                window *= 8
     except (OSError, TypeError, ValueError):
-        return ''
-    for line in reversed(lines):
-        try:
-            step = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(step, dict) and step.get('type') == 'USER_INPUT':
-            return ''  # An earlier turn's reply was judged when that turn ended.
-        if isinstance(step, dict) and step.get('type') == 'PLANNER_RESPONSE' \
-                and isinstance(step.get('content'), str) and step['content'].strip():
-            return step['content']
-    return ''
+        return '', None
 
 
 def claude_payload(agy):
@@ -131,9 +139,11 @@ def claude_payload(agy):
         # or a limit; asking agy to continue then would override the user's Esc.
         if agy.get('terminationReason', 'NO_TOOL_CALL') not in TURN_ENDS:
             return None
+        reply, prompt = last_turn(agy.get('transcriptPath'))
+        # agy_prompt is not Claude's: captcha-handoff.py needs the prompt this very reply answers.
         return dict(base, hook_event_name='Stop',
                     stop_hook_active=bool(agy.get('continuationActive')),
-                    last_assistant_message=last_reply(agy.get('transcriptPath')))
+                    last_assistant_message=reply, agy_prompt=prompt)
     if event == 'PreInvocation':
         # Fires before every model call; only the first of a turn carries a new prompt.
         if type(agy.get('invocationNum')) is not int or agy['invocationNum'] != 0:
@@ -272,7 +282,8 @@ def handler(script, args=(), timeout=30):
 
 
 def wanted_hooks(skills=SKILLS, home=None):
-    """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms.
+    """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms, and
+    captcha-handoff, which only agy needs.
 
     The board's installer owns board-ask. Herdr registers its own client integration.
     """
@@ -296,6 +307,7 @@ def wanted_hooks(skills=SKILLS, home=None):
                         'PostToolUse': lat_post, 'Stop': [lat]},
         'block-start-ack': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-start-ack.py'))]},
+        'captcha-handoff': {'Stop': [handler(skills / 'hcom-spawn/scripts/captcha-handoff.py')]},
     }
     dockerignore = home / '.agents/hooks/dockerignore-env.py'
     if dockerignore.is_file():

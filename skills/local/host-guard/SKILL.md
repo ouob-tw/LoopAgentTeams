@@ -229,3 +229,14 @@ uv run --no-project python <skill>/scripts/agy-hook.py install
 - 寫入 `~/.gemini/config/hooks.json`（`--config-dir` 可改），每個 hook 一個具名項目；不是本工具寫的項目（如 `hcom-lifecycle`）原樣保留，同名但不是本工具寫的會拒絕。寫入前備份為同目錄的 `hooks.json.agy-hook-backup-*`。`uninstall` 只移除本工具寫的項目；在項目上設的 `"enabled": false` 重跑 install 會保留。
 - agy 的看板提問由看板的 `board-ask.py install --client agy` 登記。Herdr 管理自己的狀態回報。LAT 的使用者提示掛在 `PreInvocation`（每輪只看第一次），Stop 只在模型正常結束時接手。LAT 在新程序的第一則提示認出接回的對話，對話壓縮後須重新讀取規則。
 - 新開的 agy session 才會載入。
+
+**登入驗證碼交接**（`captcha-handoff`，只有 agy 有；程式在 `hcom-spawn/scripts/captcha-handoff.py`）：agy 因登入頁的圖形驗證碼停下時，hook 在背景開 Codex 接手，Codex 不能用就改開 Claude。agy 畫面會出現一行「已交給誰、Agent 名稱」，結果由 hcom 送回同一個對話並叫醒 agy；接手者回報後會被關閉。
+
+- 觸發條件：使用者用 hcom 開的 agy、這一輪由使用者輸入開始、回覆提到驗證碼，而且 Decision Model（與 hcom-spawn 的回覆檢查同一把 OpenRouter key 和模型設定）判定是因驗證碼沒做（機率 0.65 以上）。由其他 Agent 派出的、不在 hcom 名單裡的 agy 不觸發。沒有 key、逾時或回覆讀不懂時不轉派，只告訴使用者可以怎麼交給 GPT。
+- 判定偶爾會出錯：只是提到驗證碼的回覆仍可能開出一個接手者。這是接受的限制，因為接手者會先確認使用者要不要登入，才開網站或讀帳密。
+- 送給模型的只有提到驗證碼的前後各一句。先遮掉有標示的帳密（例如「密碼：」後面的字），英文再只留純字母的一般單字；含數字、符號或中間有大寫的（金額、網址、多數密碼）換成代號。中文照送。所以 agy 若在那幾句重複沒有標示的純字母密碼或中文密語，會送出去；`pass:`、`passcode` 不算標示，後面的純字母密碼也一樣。
+- 說明檔不抄對話內容，只給 `conversation` 指令。接手者先用它讀完整段對話，送出登入前再讀一次，判斷使用者最新的話是不是還要登入；是問題、翻譯、取消或不要交接時，不開網站，回報 `NOT-WANTED`。只有使用者打的字算數，而且對話原文照給、不遮蔽：在 agy 裡打過的內容（含密碼）接手者的模型也會讀到。找不到網站、帳號或期間時回報缺什麼，不猜。
+- 接手者用 `report` 指令交結果，由程式依對話 ID 找到 agy 目前的名稱再送，並寫明驗證碼是誰讀的。
+- 使用者的每則訊息最多交接一次。前一個接手者還開著、或啟動狀況不明時，不會另開，只告訴使用者。
+- 單獨停用：在 `hooks.json` 的 `captcha-handoff` 加 `"enabled": false`，重跑 install 會保留。
+- 說明檔與紀錄在 `~/.local/state/lat/captcha-handoff/<對話 ID>/`；`log.jsonl` 只記判斷機率與結果，不記內容。

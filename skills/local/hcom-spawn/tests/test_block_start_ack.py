@@ -173,7 +173,7 @@ class BlockStartAckTests(unittest.TestCase):
             settings.parent.mkdir()
             asked = []
 
-            def answer(request, result):
+            def answer(request, result, timeout):
                 asked.append(json.loads(request.data)['model'])
                 result.put((0.9, 0, None))
 
