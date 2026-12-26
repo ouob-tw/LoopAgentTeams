@@ -30,7 +30,7 @@ import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
 import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
-import { inject, queued, typedText } from './send.ts';
+import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
 import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
@@ -183,9 +183,9 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 			if (agent.hcom === 'unknown' && !paused) return { route: null, reason: AGENT_HCOM_UNKNOWN_REASON };
 			typedAt = Date.now();
 			typing(id, { sessionId: agentId, text, at: typedAt });
-			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board.config, agent.hcomName!, text), typedAt };
+			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board, agentId, agent.hcomName!, text), typedAt };
 			// Herdr takes the argument after the pane as the text, whatever it looks like.
-			const act = await agentCommand(board.config, ['prompt', agent.herdr.pane, text]);
+			const act = await promptPane(board, agentId, agent.herdr.pane, text);
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send'), typedAt };
 		}).finally(() => typingOver(id));
 		const outcome: RelayOutcome = done.body.ok ? 'sent' : done.gone ? 'gone' : 'failed';
@@ -590,7 +590,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 				return { route: null, reason: `@${name} 這個名稱已經被另一個 session 用著，沒有送出接回指令；暫停紀錄保留。` };
 			}
 			const text = reconnectText(agent.client, name);
-			const act = await agentCommand(config, ['prompt', agent.herdr.pane, text]);
+			const act = await promptPane(board, agentId, agent.herdr.pane, text);
 			if (!act.ok) return { route: 'herdr', reason: herdrReason(act, 'unpause'), text };
 			const back = await waitForLink(board, record);
 			if (back !== true) return { route: 'herdr', reason: `已送出接回指令，但${back}`, text };

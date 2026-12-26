@@ -3,6 +3,7 @@
 import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HelperController } from '../src/lib/board/types.ts';
+import { agySaid } from './agy-fixture.ts';
 import type { Fixture } from './harness.ts';
 
 export type Client = 'claude' | 'codex' | 'agy';
@@ -16,8 +17,9 @@ export function recordLaunch(board: Fixture, agoMs: number): void {
 
 /** Bind the controller `lead`, delivered, and (unless `launched` is false) record that it launched `worker`. */
 export function delivered(board: Fixture, client: Client, launched = true): HelperController {
-	const lead = board.bound('proj', 'lead', { client, session_id: `s-lead-${client}`, session_status: 'inactive', herdr_pane: 'wA:p-lead' });
+	const lead = board.bound('proj', 'lead', { client, session_id: client === 'agy' ? '5b0f6c1e-3a52-4f0e-9d1b-7d2c4e8a6f30' : `s-lead-${client}`, session_status: 'inactive', herdr_pane: 'wA:p-lead' });
 	board.list([lead]);
+	if (client === 'agy') agySaid(board.dir, lead.session_id);
 	board.report(lead.session_id, { tag: 'DONE', summary: '交付完成', hcom_name: 'lead', client, workspace: lead.workspace });
 	if (launched) recordLaunch(board, 60_000);
 	else rmSync(join(board.dir, 'hcom-events.jsonl'), { force: true });
@@ -40,6 +42,7 @@ export function lists(board: Fixture, lead: HelperController, states: { lead: St
 		{ session: 's-worker', name: 'lead-r1-worker', client: 'claude', pane: 'wA:p-worker', state: states.worker, startedAgo: states.workerAgo ?? 60 }
 	].filter((agent) => agent.state !== null);
 	board.setHcom({
+		...(lead.client === 'agy' && { agyClient: {} }),
 		...plan,
 		agents: agents.map(({ session, name, pane, state, startedAgo }) => ({ name, session_id: session, status: state, process_bound: true, created_at: Date.now() / 1000 - startedAgo, launch_context: { pane_id: pane } }))
 	});

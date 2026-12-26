@@ -629,6 +629,8 @@ export async function startFixture(
 		LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-helper.mjs'), dir]),
 		// Every read asks hcom which clients still run; never the real one.
 		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-hcom.mjs'), dir]),
+		// What is typed into a client goes to a log; never to the real hcom.
+		LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-inject.mjs'), dir]),
 		// Every read lists Herdr's agents too; never the real Herdr's.
 		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-herdr.mjs'), dir]),
 		// The 額度 tab reads claude-swap's list and CPA's management API; never the real ones.

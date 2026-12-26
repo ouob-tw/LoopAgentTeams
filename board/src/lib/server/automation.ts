@@ -1467,7 +1467,7 @@ export function createAutomation(options: {
 				if (!before.ok) return fail(`接不回任務 Agent：讀不到它的對話（${before.reason}）`);
 				update({ judgeAfter: before.seq });
 				const failed = await host
-					.resume(sessionId, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }))
+					.resume(sessionId, spec.client, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }))
 					.catch((error: Error) => error.message);
 				if (failed) return fail(`接不回任務 Agent 原本的對話：${failed}`);
 				const listed = await host.list();
@@ -1681,7 +1681,7 @@ export function createAutomation(options: {
 			const own = listed.agents.filter((agent) => agent.sessionId === sessionId);
 			const running = own.find((agent) => isConnected(agent));
 			if (running) {
-				const sent = await host.message(running.name, text);
+				const sent = await host.message(running.name, text, sessionId);
 				if (sent.ok) return handed({ ...(sent.messageId ? { messageId: sent.messageId } : {}), to: running.name });
 				return sent.unsure ? unsure(`HCOM 訊息可能已經送到：${sent.reason}`) : fail(`HCOM 訊息沒有送到 @${running.name}：${sent.reason}`);
 			}

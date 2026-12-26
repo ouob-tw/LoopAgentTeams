@@ -13,6 +13,8 @@ const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒�
 
 /** How long a started 接回 reads as under way without the board saying so. */
 const ASKED_KEPT_MS = 10_000;
+/** How long the confirmation of a resumed agy may take before its result is called unknown. */
+const AGY_CONFIRM_MS = 20_000;
 /** With no answer to a 接回 by then, its outcome is unknown: past the server's own waits, which add up. */
 const RESUME_MS = 300_000;
 
@@ -80,6 +82,11 @@ class AgentControl {
 		const entry = answer && 'entry' in answer ? answer.entry : null;
 		const restarted = !!entry && ('to' in entry || ('action' in entry && entry.action === 'relink'));
 		return { ok: answer.ok, reason: answer.ok ? logNote || null : answer.reason + logNote, abandon, ...(restarted && { restarted }) };
+	}
+
+	/** The user's word that a resumed agy may be given messages as it is; `unknown` without an answer in time. */
+	confirmAgy(agentId: string): Promise<Outcome> {
+		return this.#post('/api/agents/agy-confirm', agentId, {}, AbortSignal.timeout(AGY_CONFIRM_MS));
 	}
 
 	/** One attempt; the caller keeps the text when it fails. */

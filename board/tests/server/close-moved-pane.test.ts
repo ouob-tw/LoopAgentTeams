@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import { WAKE_RUNNING_CHOICE_REASON } from '../../src/lib/board/models.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
+import { agySaid } from '../agy-fixture.ts';
 import { NODE, startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
@@ -274,7 +275,8 @@ test('once closed, the conversation is on the 已關閉 list and can be brought 
 	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), JSON.stringify({ kind: 'user', text: 'hi', time: '2026-12-22T00:00:00Z' }) + '\n');
 	expect((await close()).body.reason).toBeNull();
 	// As hcom does once the pane is closed: off its list, with a stop of its own.
-	fixture.setHcom({ agents: [] });
+	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'vabo', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-back' } } });
+	agySaid(fixture.dir, controller.session_id);
 	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'vabo', session_id: controller.session_id, tool: 'antigravity', directory: controller.workspace } };
 	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'vabo', ts: new Date().toISOString(), type: 'life' }) + '\n');
 	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toContain(controller.session_id);
@@ -578,6 +580,10 @@ for (const client of CLIENTS) {
 		const twin = randomUUID();
 		const other = await startClient(client, resuming(client, twin), twin);
 		setHerdr([{ pane: OTHER_PANE, client, pty: other.pty }]);
+		if (client === 'agy') {
+			agySaid(fixture.dir, controller.session_id);
+			fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'mimi', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-again' } } });
+		}
 		const { body } = await wake();
 		expect(body.reason).toBeNull();
 		expect(body.entry.route).toBe('resume');

@@ -10,6 +10,8 @@
 //     "database is locked" in its log; `{ silent: true }` never, the client running on.
 //   - `sessionLateMs`: Herdr lists the resumed client without its session for that long, as a slow Codex.
 //   - `listDelayMs`: `list` waits this long before printing, holding back a read of the board.
+//   - `agyClient`: a resume starts this stand-in for agy (`fake-agy.mjs`, which has its fields), with the
+//     arguments of the session's last `stopped` event and the resume's own, as hcom gives them.
 //   - `resumed`: an agent a resume adds to the agent list, as `list --json` prints one.
 //   - `resumedHerdr`: an agent a resume adds to the fake Herdr's <dir>/herdr.json, as `agent list`
 //     prints one, with its pane (in the agent's workspace and folder) and, when herdr.json lists
@@ -319,13 +321,14 @@ if (args[0] === 'stop') {
 		plan.resumedHerdr ??
 		(plan.resumed?.session_id && !plan.resumedExits
 			? {
-					agent: 'claude',
+					agent: plan.agyClient ? 'agy' : 'claude',
 					agent_status: 'idle',
 					cwd: '/',
 					pane_id: plan.resumed.launch_context?.pane_id ?? `${process.env.HERDR_WORKSPACE_ID}:p-${plan.resumed.session_id}`,
 					tab_id: `${process.env.HERDR_WORKSPACE_ID}:t-${plan.resumed.session_id}`,
 					workspace_id: process.env.HERDR_WORKSPACE_ID,
-					agent_session: { value: plan.resumed.session_id }
+					// Herdr reports no session for agy.
+					...(plan.agyClient ? {} : { agent_session: { value: plan.resumed.session_id } })
 				}
 			: null);
 	if (args[0] === 'r' && resumedHerdr) {
@@ -341,6 +344,15 @@ if (args[0] === 'stop') {
 			herdr.tabs = [...herdr.tabs, { tab_id: resumed.tab_id, workspace_id: resumed.workspace_id, label: 'resumed' }];
 		}
 		write(herdrFile, JSON.stringify(herdr));
+	}
+	if (args[0] === 'r' && plan.agyClient && resumedHerdr) {
+		const board = process.env.LAT_BOARD_CLOCK_FILE ? dirname(process.env.LAT_BOARD_CLOCK_FILE) : dir;
+		const eventsFile = join(dir, 'hcom-events.jsonl');
+		const stops = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((event) => event.data?.snapshot?.session_id === args[1]) : [];
+		const stored = JSON.parse(stops.at(-1)?.data.snapshot.launch_args || '[]');
+		const own = args.slice(args.indexOf('--go') + 1);
+		const job = { ...plan.agyClient, board, lists: dir, session: args[1], name: plan.resumed?.name, pane: resumedHerdr.pane_id, prompt: plan.prompt, hcomDir: process.env.HCOM_DIR || join(process.env.HOME ?? dir, '.hcom') };
+		spawn(process.execPath, [new URL('./fake-agy.mjs', import.meta.url).pathname, '--conversation', args[1], ...stored, ...own], { argv0: 'agy', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } }).unref();
 	}
 	const promptAt = args.indexOf('--hcom-prompt');
 	const up = plan.resumed ? plan.resumed.session_id && !plan.resumedExits : !plan.exit && !plan.sleepMs;

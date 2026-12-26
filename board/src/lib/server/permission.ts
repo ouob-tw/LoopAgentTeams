@@ -111,7 +111,8 @@ export async function bypassResumeArgs(config: BoardConfig, sessionId: string, g
 	return 'refuse' in added ? keepPermission(config, 'claude', sessionId, given) : added;
 }
 
-/** The arguments that keep this session's permission mode on a resume: none but for Claude and Codex.
+/** The arguments that keep this session's permission mode on a resume: for Claude and Codex; agy's come
+ *  from `agy-resume.ts`, which may also refuse.
  *  Stored arguments that cannot be read count as none, which at worst repeats the mode they give.
  *  `given`: arguments the resume gives before these, which count as stored ones do. */
 export async function keepPermission(config: BoardConfig, client: string, sessionId: string, given: string[] = []): Promise<string[]> {

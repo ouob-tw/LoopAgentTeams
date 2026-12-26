@@ -40,14 +40,15 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
-import { agentCommand, chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
+import { prepareAgyResume, resumeAgy } from './agy-resume.ts';
+import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
-import { forClient, inject, queued, typedText } from './send.ts';
+import { forClient, inject, promptPane, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
-import { appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
+import { appendMessage, appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
 import { followMessage, messageAwaited } from './wake-message.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
@@ -99,6 +100,8 @@ interface Delivery {
 	abandon: string | null;
 	logged: boolean;
 	logError: string | null;
+	/** Why the text of a resume that may still come up was held back: it is not awaited. */
+	unsent?: string;
 	/** Just before the text was typed into the running client. */
 	typedAt?: number;
 }
@@ -106,7 +109,7 @@ interface Delivery {
 /** Type the entry's text into a client hcom does not list, filling in how it went. */
 async function typeThroughHerdr(board: Board, pane: string, entry: SentWake): Promise<Delivery> {
 	const typedAt = Date.now();
-	const typed = await agentCommand(board.config, ['prompt', pane, entry.text]);
+	const typed = await promptPane(board, entry.controllerId, pane, entry.text);
 	entry.route = 'inject';
 	entry.outcome = typed.ok ? 'sent' : 'failed';
 	entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
@@ -189,7 +192,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (!typedText(request.text).trim()) return refuse('主控已經在執行，沒有接回。');
 	entry.route = 'inject';
 	const typedAt = Date.now();
-	entry.error = await inject(board.config, plan.agent.name, entry.text);
+	entry.error = await inject(board, entry.controllerId, plan.agent.name, entry.text);
 	entry.outcome = entry.error ? 'failed' : 'sent';
 	return { abandon: null, logged: false, logError: null, typedAt };
 }
@@ -223,7 +226,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		choice: { model: request.model, effort: request.effort }
 	};
 
-	const { abandon, logged, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry).catch((error) => {
+	const { abandon, logged, unsent, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry).catch((error) => {
 		typingOver(entry.id);
 		throw error;
 	});
@@ -245,7 +248,8 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		open: logged && (ok || logError !== null),
 		closed: null,
 		closedAt: null,
-		message: !entry.messageClient ? null : ok ? 'waiting' : 'lost',
+		message: !entry.messageClient ? null : ok && !unsent ? 'waiting' : 'lost',
+		...(unsent && { messageReason: unsent }),
 		overdue: false
 	};
 	return {
@@ -365,7 +369,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 
 /**
  * Run hcom's resume of the entry's session in this Herdr workspace, with the entry's text as its
- * first message, and fill in how it went. The attempt is in the sent log before hcom runs, or hcom
+ * first message (an agy gets it once it is checked, `agy-resume.ts`), and fill in how it went. The attempt is in the sent log before hcom runs, or hcom
  * does not run (`logged` false, the entry `refused`). Whether the text arrives is followed from
  * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
@@ -377,6 +381,13 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	entry.workspaceCreated = workspace.created;
 	entry.outcome = 'pending';
 	if (client && entry.text.trim() && !entry.switchId) entry.messageClient = client;
+	const agy = client === 'agy' ? await prepareAgyResume(board, entry.controllerId) : null;
+	if (agy && 'refuse' in agy) {
+		entry.outcome = 'refused';
+		entry.error = agy.refuse;
+		return { logged: false, logError: null };
+	}
+	if (agy) entry.extraArgs = [...agy.args, ...entry.extraArgs];
 	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
 	const busy = board.peerBusy(entry.controllerId, entry.hcomName);
 	if (busy) {
@@ -392,13 +403,8 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 		return { logged: false, logError: (error as Error).message };
 	}
 	fronting.add(entry.id);
-	const resumed = await resumeAgent(board.config, {
-		sessionId: entry.controllerId,
-		herdrWorkspace: workspace.id,
-		prompt: entry.text,
-		extraArgs: entry.extraArgs,
-		intoPane: entry.holdPane
-	});
+	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
+	const resumed = agy ? await resumeAgy(board, agy, how) : await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.reason;
 	entry.resumedName = resumed.hcomName;
@@ -417,15 +423,17 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 		pane: entry.pane,
 		time: new Date(board.config.now()).toISOString()
 	};
+	const unsent = resumed.unsent && entry.messageClient ? { unsent: resumed.reason! } : {};
 	try {
+		if (unsent.unsent) appendMessage(appendTo(stateDir), entry.id, 'lost', board.config.now(), unsent.unsent);
 		appendResult(appendTo(stateDir), result);
 	} catch (error) {
 		// The attempt stays open as logged; the next wake checks it like any other open one.
 		if (entry.messageClient) void followMessage(board, entry);
-		return { logged: true, logError: (error as Error).message };
+		return { logged: true, logError: (error as Error).message, ...unsent };
 	}
 	if (entry.messageClient) void followMessage(board, entry);
-	return { logged: true, logError: null };
+	return { logged: true, logError: null, ...unsent };
 }
 
 /**

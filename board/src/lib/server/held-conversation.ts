@@ -210,7 +210,7 @@ export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldCl
  * or why neither can be told. What only hcom or Herdr still lists does not count here: the wake has
  * asked them itself.
  */
-export async function findRunning(board: Board, target: Target): Promise<{ pane: string } | { gone: true } | { unsure: string }> {
+export async function findRunning(board: Board, target: Target): Promise<HeldClient | { gone: true } | { unsure: string }> {
 	if (!CLIENTS.includes(target.client)) return { gone: true };
 	const found = await find(board, target, null);
 	return 'refuse' in found ? { unsure: found.why } : found;
