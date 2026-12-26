@@ -14,12 +14,14 @@
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
-import { endPlans, openPlan, plansOf, type AgyLimits } from './agy-plan.ts';
+import { endPlans, markAgyLaunch, openPlan, plansOf, type AgyLimits, type AgyPlanLine } from './agy-plan.ts';
+import { closeResume } from './resume-record.ts';
+import { appendTo } from './sent-log.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startedAt, whyNotEmpty } from './client-exit.ts';
-import { killAgent, listAgents, resumeAgent, storedLaunchArgs, type LaunchResult } from './hcom.ts';
+import { inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
 import { listHerdrAgents } from './herdr.ts';
 import { findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
@@ -137,7 +139,11 @@ export interface AgyClient extends RunningAgy {
 	name: string;
 }
 type AgyMissing = { gone: true } | { unsure: string; runs?: true };
-type ControlCheck = { restarting?: boolean; reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean };
+type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean };
+
+function uniqueInactiveAgy(agent: HcomAgent, agents: HcomAgent[]): boolean {
+	return inactiveAgy(agent) && ONE_AGENT_NAME.test(agent.name) && !agents.some((other) => other !== agent && other.name === agent.name);
+}
 
 /** That client; `gone` when none runs it; or why it cannot be told. What a stop must ask first: nothing
  *  may be ended on an `unsure`. */
@@ -149,22 +155,34 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	const [list, herdr] = await Promise.all([listAgents(board.config), listHerdrAgents(board.config)]);
 	if (!list.ok) return { unsure: list.reason };
 	if (!herdr.ok) return { unsure: herdr.reason };
-	if (control?.restarting && list.agents.some((agent) => agent.sessionId === sessionId && agent.status === 'inactive'))
-		return { unsure: 'HCOM 還留著這段對話的舊登記。請先恢復通訊，或等舊登記消失後再試' };
 	if (control?.reclaimName && list.agents.some((agent) => agent.name === control.reclaimName && agent.sessionId !== sessionId && isConnected(agent)))
 		return { unsure: `@${control.reclaimName} 已被另一段對話使用` };
 	const shown = herdr.agents.find(({ pane, client, sessionId: id }) => pane === running.pane && client === 'agy' && (id === null || id === sessionId));
-	const linked = list.agents.filter((agent) => agent.sessionId === sessionId && isConnected(agent));
-	const [link] = linked;
-	const matches = link && (!link.tool || link.tool === 'antigravity') && (
-		link.pane === running.pane || (link.pane === null && link.tool === 'antigravity') ||
-		(allowUnlinked && link.tool === 'antigravity' && link.pane === shown?.agyMovedFrom)
+	const claims = list.agents.filter((agent) => agent.sessionId === sessionId);
+	const [claim] = claims;
+	const link = claim && isConnected(claim) ? claim : null;
+	const matches = claim && (!claim.tool || claim.tool === 'antigravity') && (
+		claim.pane === running.pane || (claim.pane === null && claim.tool === 'antigravity') ||
+		(allowUnlinked && claim.tool === 'antigravity' && claim.pane === shown?.agyMovedFrom)
 	);
-	if (!shown || running.processes.length !== 1 || linked.length > 1 || (link ? !matches : !allowUnlinked) ||
-		(!link && list.agents.some((entry) => entry.sessionId === sessionId && entry.status !== 'inactive')) ||
+	if (!shown || running.processes.length !== 1 || claims.length > 1 || (claim && !matches) ||
+		(!link && (!allowUnlinked || (claim && !uniqueInactiveAgy(claim, list.agents)))) ||
 		list.agents.some((entry) => entry.pane === running.pane && entry.sessionId !== sessionId && isConnected(entry)))
 		return { unsure: 'agy 的程序、窗格與 hcom 的紀錄對不起來', runs: true };
 	return { ...running.processes[0], pane: running.pane, workspace: shown.workspace, name: link?.name ?? null };
+}
+
+/** Resolve only from an independently identified process. A deadline is never launch evidence. */
+export async function pendingAgyResume(board: Board, sessionId: string): Promise<AgyPlanLine | null> {
+	const { config } = board;
+	const pending = plansOf(config, sessionId).pending.at(-1);
+	if (!pending) return null;
+	const running = await findRunning(board, { id: sessionId, client: 'agy' });
+	if ('pane' in running && running.processes.length === 1) {
+		if (markAgyLaunch(config, sessionId, pending.id, 'seen') && pending.wakeId)
+			closeResume(appendTo(config.stateDir), pending.wakeId, 'succeeded', config.now());
+	}
+	return plansOf(config, sessionId).pending.at(-1) ?? null;
 }
 
 /** A control action must reach the idle, empty agy input in the pane identified by its process. */
@@ -408,7 +426,7 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
 export async function resumeAgy(
 	board: Board,
 	plan: AgyPlan,
-	resume: { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string }
+	resume: { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string }
 ): Promise<LaunchResult> {
 	const { config } = board;
 	const refuse = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: null, reason });
@@ -417,18 +435,47 @@ export async function resumeAgy(
 	if (resume.folder && !insideHome(resume.folder, config.trustFiles.home)) return refuse(AGY_OUTSIDE_HOME_REASON);
 	let id: string;
 	try {
-		id = openPlan(config, plan.sessionId, plan);
+		const claimed = openPlan(config, plan.sessionId, plan, resume.wakeId);
+		if ('pending' in claimed) return { ...refuse('前一次接回的結果不明，請先到 Herdr 查看。'), abandon: claimed.pending };
+		id = claimed.id;
 	} catch (error) {
 		return { outcome: 'failed', hcomName: null, reason: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
 	}
-	// The restart's last HCOM read can finish after the guard has gone away. From this
-	// check to dispatch there are only synchronous argument and environment operations.
-	if (plan.skip && !agyGuarded(config.agyHooksFile)) {
+	const preflightRefused = (reason: string) => {
 		settle(config, plan.sessionId, 'failed', id);
-		return refuse(AGY_UNGUARDED_RESUME_REASON);
+		return refuse(reason);
+	};
+	let extraArgs = resume.extraArgs;
+	const listed = await listAgents(config);
+	if (!listed.ok) return preflightRefused(listed.reason);
+	const claims = listed.agents.filter((agent) => agent.sessionId === plan.sessionId);
+	if (claims.length) {
+		const [stale] = claims;
+		if (claims.length !== 1 || !uniqueInactiveAgy(stale, listed.agents))
+			return preflightRefused('HCOM 的登記仍在使用或互相矛盾，沒有接回。');
+		// Remove only this inactive registration, after the native client has exited.
+		const stopped = await stopAgent(config, stale.name);
+		const after = await listAgents(config);
+		if (!after.ok || after.agents.some((agent) => agent.sessionId === plan.sessionId))
+			return preflightRefused(`無法確認 HCOM 已清除這段對話的停用登記，沒有接回。${stopped.failure ?? ''}`);
+		// hcom stop can update the arguments hcom will replay.
+		const refreshed = await prepareAgyResume(board, plan.sessionId);
+		if ('refuse' in refreshed) return preflightRefused(refreshed.refuse);
+		if (refreshed.mode !== plan.mode || refreshed.skip !== plan.skip || refreshed.sandbox !== plan.sandbox || refreshed.settings !== plan.settings)
+			return preflightRefused('清除停用登記後，接回的權限設定有變更，沒有啟動 agy。');
+		extraArgs = [...refreshed.args, ...extraArgs.slice(plan.args.length)];
 	}
-	const resumed = await resumeAgent(config, { ...resume, client: 'agy', sessionId: plan.sessionId, prompt: '', agyChecked: true });
+	const beforeDispatch = await findRunning(board, { id: plan.sessionId, client: 'agy' });
+	if (!('gone' in beforeDispatch)) return preflightRefused('無法確認這段對話的 agy 已經結束，沒有接回。');
+	if (plansOf(config, plan.sessionId).abandoned.has(id)) return preflightRefused('已放棄這次接回，沒有啟動。');
+	// The last HCOM read can finish after the guard has gone away. The remaining
+	// argument and environment operations before dispatch are synchronous.
+	if (plan.skip && !agyGuarded(config.agyHooksFile)) return preflightRefused(AGY_UNGUARDED_RESUME_REASON);
+	const resumed = await resumeAgent(config, { ...resume, extraArgs, client: 'agy', sessionId: plan.sessionId, prompt: '', agyChecked: true });
 	if (resumed.outcome === 'failed') {
+		const [after, list] = await Promise.all([findRunning(board, { id: plan.sessionId, client: 'agy' }), listAgents(config)]);
+		if (!('gone' in after) || !list.ok || list.agents.some((agent) => (agent.sessionId === plan.sessionId || agent.name === resumed.hcomName) && !inactiveAgy(agent)))
+			return { ...resumed, outcome: 'pending', unsent: true };
 		settle(config, plan.sessionId, 'failed', id);
 		return resumed;
 	}
@@ -438,10 +485,13 @@ export async function resumeAgy(
 	let ran = false;
 	for (;;) {
 		const seen = await look(board, plan);
+		if ('client' in seen) markAgyLaunch(config, plan.sessionId, id, 'seen');
 		if ('client' in seen && !('wrong' in seen)) {
 			if (resume.folder && agyWorkingFolder(seen.client) !== resume.folder)
 				return failed('agy 已啟動，但工作資料夾和原本不同；請到 Herdr 查看。');
+			const abandoned = plansOf(config, plan.sessionId).abandoned.has(id);
 			settle(config, plan.sessionId, 'checked');
+			if (abandoned) return { outcome: 'started', hcomName: seen.client.name, reason: '已放棄前一次接回，沒有送出訊息。', unsent: true };
 			const typed = resume.prompt.trim() ? await tryInject(config, seen.client.name, resume.prompt) : null;
 			if (typed && !typed.unsure) return failed(`已接回，但訊息沒有送出：${typed.reason}`);
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };

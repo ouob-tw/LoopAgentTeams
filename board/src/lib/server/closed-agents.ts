@@ -26,7 +26,8 @@ import { TIME_ZONE } from '../board/automation.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
-import { MESSAGE_TEXT, type SentWake, type WakeRequest } from '../board/wake.ts';
+import { MESSAGE_TEXT, RESUME_UNCONFIRMED_REASON, type SentWake, type WakeRequest } from '../board/wake.ts';
+import { pendingAgyResume } from './agy-resume.ts';
 import { waitToAppear } from './appear.ts';
 import { agyExits } from './agy-plan.ts';
 import type { Board } from './board.ts';
@@ -366,10 +367,14 @@ export function resumeClosed(board: Board, sessionId: string, wake: ClosedWake):
 async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promise<{ value: Result; follow?: Promise<unknown> }> {
 	const { config } = board;
 	const row = (await board.refresh()).closed.agents.find((agent) => agent.id === sessionId);
-	const refuse = (reason: string) => {
+	const refuse = (reason: string, abandon: string | null = null) => {
 		const { logError } = logResume(board, { id: sessionId, hcomName: row?.hcomName ?? '' }, null, null, reason);
-		return { value: { status: 409, body: { ok: false, reason, logError, abandon: null } } };
+		return { value: { status: 409, body: { ok: false, reason, logError, abandon } } };
 	};
+	if (row?.client === 'agy') {
+		const pending = await pendingAgyResume(board, sessionId);
+		if (pending) return refuse(RESUME_UNCONFIRMED_REASON, pending.id);
+	}
 	// Before the row is looked for: what the other board is switching is not listed.
 	const busy = board.peerBusy(sessionId, row?.hcomName ?? null);
 	if (busy) return refuse(busy);

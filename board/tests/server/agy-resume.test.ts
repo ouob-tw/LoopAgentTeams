@@ -593,14 +593,14 @@ test('review B: a draft entered while resume reads HCOM is never submitted', asy
 });
 
 for (const outside of [false, true]) {
-	test(`review ${outside ? 'E: outside HOME' : 'D: inactive HCOM entry'} is refused before exit`, async () => {
+	test(`review ${outside ? 'E: outside HOME' : 'D: conflicting inactive HCOM entries'} is refused before exit`, async () => {
 		const old = await pausable('idle', {}, outside ? fixture.dir : homeProject);
 		expect(await linkAction('pause')).toMatchObject({ ok: true });
 		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 		writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
 		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
-		if (!outside) fixture.setHcom({ agents: [{ name: 'lead', session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: pane } }] });
-		expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining(outside ? '家目錄' : '舊登記') });
+		if (!outside) fixture.setHcom({ agents: ['lead', 'other'].map((name) => ({ name, session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: pane } })) });
+		expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.any(String) });
 		expect(old.exitCode).toBeNull();
 		expect(calls('r')).toEqual([]);
 	});
@@ -626,7 +626,7 @@ test('review D recovery: a failed native restart still offers 接回 after confi
 	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
 	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
 	fixture.setHcom({ agents: [], exit: 1, stderr: 'test launch refused' });
-	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('可從「已關閉」按「接回」') });
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('等「已關閉」顯示這段對話再按「接回」') });
 	await untilTold(async () => (await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session), 7_000, 'closed agy');
 	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
 	const response = await fixture.fetch('/api/agents/closed/resume', {
@@ -636,3 +636,72 @@ test('review D recovery: a failed native restart still offers 接回 after confi
 	expect(calls('r')).toHaveLength(2);
 	expect(typed()).toEqual([]);
 });
+
+test('R2 sole inactive HCOM entry allows a disconnected agy to restart from HOME', async () => {
+	const old = await pausable('idle', { exitDelayMs: 1_200 });
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({
+		agents: [{ name: 'lead', session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: pane } }],
+		agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } }
+	});
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'none', status: 'idle' });
+	const restarting = linkAction('relink');
+	await until(() => prompts().some((args) => args[3] === '/exit'), 5_000, 'exit requested');
+	expect(old.exitCode).toBeNull();
+	expect(calls('stop')).toHaveLength(0);
+	expect(calls('r')).toHaveLength(0);
+	expect(await restarting).toMatchObject({ ok: true });
+	expect(await old.exited).toBe(0);
+	expect(calls('stop')).toHaveLength(1);
+	expect(calls('r')).toHaveLength(1);
+});
+
+test.each(['live', 'preview'])('R2 both boards hold an overdue restart until the %s board abandons it', async (abandoner) => {
+	const old = await pausable();
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	const peer = await startFixture({ env: {
+		LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATE_DIR: peerDir, LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+		LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', HOME: home, LAT_USAGE_DIR: join(fixture.dir, 'usage'),
+		LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), fixture.dir]),
+		LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'), LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+	} });
+	const resume = async (board: Fixture, login: string) => (await board.fetch('/api/agents/closed/resume', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '' }), cookie: login
+	})).json();
+	try {
+		const previewCookie = await peer.login();
+		expect((await peer.refresh(previewCookie)).agents.some((agent) => agent.id === session)).toBe(true);
+		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+		fixture.setHcom({ agents: [], exit: 2 });
+		expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('重新啟動結果不明') });
+		await untilTold(async () => (await peer.refresh(previewCookie)).closed.agents.some((agent) => agent.id === session), 7_000, 'preview closed card');
+		fixture.setHcom({ agents: [], exit: 1, stderr: 'a second launch was dispatched' });
+		const local = await resume(fixture, cookie);
+		const remote = await resume(peer, previewCookie);
+		expect(calls('r')).toHaveLength(1);
+		expect(local.ok).toBe(false);
+		expect(typeof local.abandon).toBe('string');
+		expect(remote.ok).toBe(false);
+		expect(remote.abandon).toBe(local.abandon);
+		const abandonBoard = abandoner === 'preview' ? peer : fixture;
+		const abandonCookie = abandoner === 'preview' ? previewCookie : cookie;
+		const retryBoard = abandoner === 'preview' ? fixture : peer;
+		const retryCookie = abandoner === 'preview' ? cookie : previewCookie;
+		const abandoned = await abandonBoard.fetch('/api/wake/abandon', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: session, wakeId: remote.abandon }), cookie: abandonCookie
+		});
+		expect(await abandoned.json()).toMatchObject({ ok: true });
+		fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+		expect(await resume(retryBoard, retryCookie)).toMatchObject({ ok: true });
+		expect(calls('r')).toHaveLength(2);
+	} finally {
+		await peer.cleanup();
+	}
+}, 40_000);

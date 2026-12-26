@@ -6,6 +6,7 @@ import type { AgyMode } from './agy-resume.ts';
 import type { BoardConfig } from './config.ts';
 import type { HcomStop } from './hcom.ts';
 import { appendSent, readLines, readPeerLines } from './sent-log.ts';
+import { withLock } from './state-file.ts';
 
 /** What of an agy's launch and mode decides what it may do. */
 export interface AgyLimits {
@@ -21,6 +22,7 @@ export interface AgyPlanLine extends AgyLimits {
 	id: string;
 	time: string;
 	sessionId: string;
+	wakeId?: string;
 }
 
 /** `failed`: hcom started nothing. `closed`: its client was wrong, and is gone. */
@@ -30,6 +32,16 @@ export interface AgyPlanEnd {
 	time: string;
 	sessionId: string;
 	by: 'checked' | 'user' | 'failed' | 'closed';
+}
+
+/** A client seen or an explicit abandonment resolves the launch, while its permission gate
+ *  can still be needed for a client that showed up without the expected mode. */
+export interface AgyLaunchMark {
+	kind: 'agy-launch-mark';
+	id: string;
+	time: string;
+	sessionId: string;
+	by: 'seen' | 'abandoned';
 }
 
 /** A board restart verified the old client gone. A client without HCOM has no stopped event. */
@@ -70,24 +82,47 @@ export function agyExits(config: Stores, since: number, stops: readonly HcomStop
 
 /** This conversation's plans in both boards' logs: those not ended, and the latest with its end.
  *  Throws when a log cannot be read. */
-export function plansOf(config: Stores, sessionId: string): { open: AgyPlanLine[]; last: AgyPlanLine | null; end: AgyPlanEnd | null } {
+export function plansOf(config: Stores, sessionId: string) {
 	const lines = [...readLines(config.stateDir, config.now()), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
 	const plans: AgyPlanLine[] = [];
 	const ends = new Map<string, AgyPlanEnd>();
+	const launched = new Set<string>();
+	const abandoned = new Set<string>();
 	for (const line of lines) {
 		if (line.kind === 'agy-plan' && line.sessionId === sessionId) plans.push(line);
 		if (line.kind === 'agy-plan-end' && line.sessionId === sessionId) ends.set(line.id, line);
+		if (line.kind === 'agy-launch-mark' && line.sessionId === sessionId) {
+			launched.add(line.id);
+			if (line.by === 'abandoned') abandoned.add(line.id);
+		}
 	}
 	plans.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
 	// One that started nothing says nothing of what runs, or ran.
 	const last = plans.findLast((plan) => ends.get(plan.id)?.by !== 'failed') ?? null;
-	return { open: plans.filter((plan) => !ends.has(plan.id)), last, end: (last && ends.get(last.id)) ?? null };
+	const open = plans.filter((plan) => !ends.has(plan.id));
+	return { open, pending: open.filter((plan) => !launched.has(plan.id)), abandoned, last, end: (last && ends.get(last.id)) ?? null };
 }
 
-export function openPlan(config: Stores, sessionId: string, { mode, skip, sandbox, settings }: AgyLimits): string {
-	const id = randomUUID();
-	appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date().toISOString(), sessionId, mode, skip, sandbox, settings });
-	return id;
+type SharedStores = Stores & Pick<BoardConfig, 'pausedDir'>;
+
+/** Read both logs and reserve before dispatch, under the boards' shared state directory lock. */
+export function openPlan(config: SharedStores, sessionId: string, { mode, skip, sandbox, settings }: AgyLimits, wakeId?: string): { id: string } | { pending: string } {
+	return withLock(config.pausedDir, () => {
+		const pending = plansOf(config, sessionId).pending.at(-1);
+		if (pending) return { pending: pending.id };
+		const id = randomUUID();
+		appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date(config.now()).toISOString(), sessionId, mode, skip, sandbox, settings, ...(wakeId && { wakeId }) });
+		return { id };
+	});
+}
+
+export function markAgyLaunch(config: SharedStores, sessionId: string, id: string, by: AgyLaunchMark['by']): boolean {
+	return withLock(config.pausedDir, () => {
+		if (!plansOf(config, sessionId).pending.some((plan) => plan.id === id)) return false;
+		const time = new Date(config.now()).toISOString();
+		appendSent(config.stateDir, { kind: 'agy-launch-mark', id, time, sessionId, by });
+		return true;
+	});
 }
 
 /** End every open plan of the conversation, the other board's too, or the `only` one. */

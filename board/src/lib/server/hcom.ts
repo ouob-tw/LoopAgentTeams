@@ -12,6 +12,8 @@ export interface LaunchResult {
 	reason: string | null;
 	/** The first message was held back and never went out, though the client may still come up. */
 	unsent?: true;
+	/** The still-unresolved agy launch the user may explicitly abandon. */
+	abandon?: string;
 }
 
 /** The one agent name the launch output's `Names:` line gives, or null. */
@@ -192,6 +194,8 @@ export function findAgent(agents: HcomAgent[], sessionId: string, names: (string
 }
 
 export type AgentList = { ok: true; agents: HcomAgent[] } | { ok: false; reason: string };
+
+export const inactiveAgy = (agent: HcomAgent): boolean => agent.status === 'inactive' && agent.tool === 'antigravity';
 
 /** hcom's list of agents. Whether a client is still running is told by its session ID in it. */
 export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcomListTimeoutMs'>): Promise<AgentList> {

@@ -15,7 +15,7 @@ import { delegatedOf, reviewCardsOf, seenKey, withSeen } from '../board/delegate
 import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
-import { listAgents, type AgentList, statusesSince, turnEnded } from './hcom.ts';
+import { inactiveAgy, listAgents, type AgentList, statusesSince, turnEnded } from './hcom.ts';
 import { openLog, readLines, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
@@ -761,7 +761,7 @@ function createBoard(): Board {
 		// The settings and grant files each controller's mode comes from, so a change to one is read in.
 		if (unattended.ok) unattendedPaths = [...unattended.views.values()].flatMap((read) => read.files);
 		// A list that cannot be read must not close every controller: the last one read stands in.
-		if (agents.ok) lastRunning = new Set(agents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
+		if (agents.ok) lastRunning = new Set(agents.agents.flatMap((agent) => (agent.sessionId && !inactiveAgy(agent) ? [agent.sessionId] : [])));
 		if (helper.ok) {
 			lastActive = answered.ok ? withRecorded(helper.controllers, answered.files) : helper.controllers;
 			try {
@@ -1097,7 +1097,7 @@ function createBoard(): Board {
 			const useHerdr = newer(herdrAgents, began, newest.herdr);
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
-			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
+			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId && !inactiveAgy(agent) ? [agent.sessionId] : [])));
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
 			if (useHerdr.ok) closedRoster.see(rostered.agents, config.now());
@@ -1277,7 +1277,11 @@ function createBoard(): Board {
 			}, config.statusAfterActionMs);
 		},
 		peerLog: peer,
-		peerBusy: (sessionId, hcomName) => peerBusyReason(peer.lines(), sessionId, hcomName, config.now(), config.launchWaitMs),
+		peerBusy: (sessionId, hcomName) => {
+			const there = peer.lines();
+			const closes = there.length ? readLines(config.stateDir, config.now()).filter((line) => line.kind === 'resume-closed') : [];
+			return peerBusyReason([...there, ...closes], sessionId, hcomName, config.now(), config.launchWaitMs);
+		},
 		sentTo(controllerId, since, wakeId) {
 			sentWait.add(controllerId, since, wakeId);
 			if (!closed && sources) publish(sources);

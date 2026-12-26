@@ -64,7 +64,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs] })
 			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs });
 		// One that may still come up is left announced, for the launch wait.
-		if (resumed.outcome === 'started' || resumed.outcome === 'failed') done();
+		if (agy || resumed.outcome === 'started' || resumed.outcome === 'failed') done();
 		return resumed;
 	}
 	return {
