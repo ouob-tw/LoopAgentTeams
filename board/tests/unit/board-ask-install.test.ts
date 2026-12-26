@@ -88,6 +88,39 @@ function codex(...args: string[]) {
 }
 const hooksJson = () => join(dir, 'hooks.json');
 
+test('agy preview, reinstall and removal preserve HCOM and host-guard entries', () => {
+	const adapter = join(import.meta.dir, '../../../skills/local/host-guard/scripts/agy-hook.py');
+	const foreign = {
+		'hcom-lifecycle': { Stop: [{ command: 'hcom hook stop' }] },
+		'other-question-hook': { PreToolUse: [{ matcher: '^ask_question$', hooks: [{ command: 'other-check' }] }] }
+	};
+	const agy = (script: string, action: string, ...flags: string[]) => {
+		const config = script === HOOK ? ['--client', 'agy', '--agy-config-dir', dir] : ['--config-dir', dir];
+		const run = Bun.spawnSync(['uv', 'run', '--no-project', 'python', script, action, ...config, ...flags]);
+		expect(run.exitCode).toBe(0);
+		return run.stdout.toString();
+	};
+	writeFileSync(hooksJson(), JSON.stringify(foreign));
+	expect(agy(HOOK, 'install', '--preview')).toContain('^ask_question$');
+	expect(JSON.parse(readFileSync(hooksJson(), 'utf8'))).toEqual(foreign);
+	agy(HOOK, 'install');
+	const installed = JSON.parse(readFileSync(hooksJson(), 'utf8'));
+	expect(installed).toMatchObject(foreign);
+	expect(installed['board-ask'].PreToolUse[0].matcher).toBe('^ask_question$');
+	expect(installed['board-ask'].PreToolUse[0].hooks[0].timeout).toBe(660);
+	expect(installed['board-ask'].PreInvocation).toHaveLength(1);
+	expect(agy(HOOK, 'install')).toContain('No changes');
+	agy(adapter, 'install');
+	expect(JSON.parse(readFileSync(hooksJson(), 'utf8'))['board-ask']).toEqual(installed['board-ask']);
+	agy(HOOK, 'uninstall');
+	expect(JSON.parse(readFileSync(hooksJson(), 'utf8'))['host-guard']).toBeDefined();
+	agy(HOOK, 'install');
+	agy(adapter, 'uninstall');
+	expect(JSON.parse(readFileSync(hooksJson(), 'utf8'))).toEqual(installed);
+	agy(HOOK, 'uninstall');
+	expect(JSON.parse(readFileSync(hooksJson(), 'utf8'))).toEqual(foreign);
+});
+
 test('Codex: --preview writes nothing; install adds PermissionRequest, Stop and PostToolUse with a name and keeps the rest; again changes nothing; uninstall takes out only these', () => {
 	writeFileSync(hooksJson(), JSON.stringify(CODEX_ORIGINAL, null, 2) + '\n');
 	const before = readFileSync(hooksJson(), 'utf8');

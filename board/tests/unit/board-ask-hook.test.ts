@@ -58,8 +58,8 @@ function input(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-function hook(payload: unknown, env: Record<string, string> = {}) {
-	const process = Bun.spawn(['uv', 'run', '--no-project', 'python', HOOK, 'hook'], {
+function hook(payload: unknown, env: Record<string, string> = {}, client = 'claude') {
+	const process = Bun.spawn(['uv', 'run', '--no-project', 'python', HOOK, 'hook', '--client', client], {
 		stdin: new TextEncoder().encode(typeof payload === 'string' ? payload : JSON.stringify(payload)),
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -81,6 +81,55 @@ async function waitingAsk() {
 }
 
 const askFiles = () => readdirSync(dir).filter((name) => name !== 'heartbeat');
+
+const agyInput = {
+	conversationId: 'agy-session',
+	rootConversationId: 'agy-session',
+	hookEventName: 'PreToolUse',
+	cwd: '/work/project',
+	stepIdx: 2,
+	toolCall: { id: 'call_1', name: 'ask_question', args: { questions: [
+		{ question: 'Fruit?', options: ['Apple', 'Banana'], is_multi_select: false },
+		{ question: 'Colours?', options: ['Red', 'Blue'], is_multi_select: true }
+	] } }
+};
+
+test('agy publishes single- and multiple-choice questions and returns the board answers to the model', async () => {
+	const run = hook(agyInput, {}, 'agy');
+	const ask = await waitingAsk();
+	expect(ask).toMatchObject({ client: 'agy', sessionId: 'agy-session', state: 'waiting', questions: [
+		{ question: 'Fruit?', options: [{ label: 'Apple' }, { label: 'Banana' }], multiSelect: false },
+		{ question: 'Colours?', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: true }
+	] });
+	takeAsk(dir, ask.id, { 'Fruit?': 'Mango', 'Colours?': 'Red, Blue' });
+	const output = JSON.parse((await run.done).stdout);
+	expect(output.decision).toBe('deny');
+	expect(output.reason).toContain('{"Fruit?": "Mango", "Colours?": "Red, Blue"}');
+	expect(readAsks(dir)[0].state).toBe('filled');
+});
+
+test('agy times out, stops before the next model call, and admits a new turn', async () => {
+	const run = hook(agyInput, { LAT_BOARD_ASK_WAIT_SECONDS: '0.3' }, 'agy');
+	expect(JSON.parse((await run.done).stdout).decision).toBe('deny');
+	expect(readAsks(dir)[0].state).toBe('timed_out');
+	const invocation = { ...agyInput, hookEventName: 'PreInvocation', invocationNum: 1 };
+	expect(JSON.parse((await hook(invocation, {}, 'agy').done).stdout).terminationBehavior).toBe('terminate');
+	expect((await hook({ ...invocation, invocationNum: 0 }, {}, 'agy').done).stdout).toBe('');
+	expect((await hook(invocation, {}, 'agy').done).stdout).toBe('');
+});
+
+test('agy leaves the native menu for a subagent, malformed input, outside Herdr or without a board', async () => {
+	for (const [payload, env] of [
+		[{ ...agyInput, rootConversationId: 'different' }, {}],
+		[{ ...agyInput, toolCall: { ...agyInput.toolCall, args: { questions: [{ question: 'Fruit?', options: [1] }] } } }, {}],
+		[agyInput, { HERDR_PANE_ID: '' }]
+	] as const) {
+		expect(await hook(payload, env, 'agy').done).toEqual({ code: 0, stdout: '', stderr: '' });
+	}
+	beat(120);
+	expect(await hook(agyInput, {}, 'agy').done).toEqual({ code: 0, stdout: '', stderr: '' });
+	expect(askFiles()).toEqual([]);
+});
 
 test('an answer from the board comes back as allow with the questions and their answers', async () => {
 	const run = hook(input(), { HCOM_INSTANCE_NAME: 'bure' });

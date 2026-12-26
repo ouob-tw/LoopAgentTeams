@@ -706,21 +706,22 @@ Agent 頁與主控頁的分頁列在「對話紀錄」後面有「終端」（�
 
 ## 在看板回答 Agent 的提問
 
-一般 Claude Agent 用選單問你問題（AskUserQuestion）時，題目會出現在看板上它自己的頁面，你在看板點選作答，答案直接填回去，它接著做，不必回到終端機。Claude 與 Codex 跳出權限確認時（包括你直接召喚、沒接 LAT 的 Codex，以及 Codex 執行 MCP 工具前的核准），看板同樣顯示一張權限確認卡讓你「允許」或「拒絕」，見下面「權限確認」。
+一般 Claude 或 Antigravity（agy）Agent 用選單問你問題時，題目會出現在看板上的 Agent 頁和「待辦」。你在看板作答後，Agent 收到答案就接著做。Claude 與 Codex 跳出權限確認時，看板也會顯示權限確認卡，見下面「權限確認」。
 
 - **在哪裡作答**：「Herdr」分頁裡這個 Agent 那一筆的狀態改成「等你回答」；點開它的頁面，題目卡在對話紀錄裡它提問的時間點（剛問的就在最上面、最新的位置），之後的訊息排在它上面，卡片不會一直停在最上面；對話紀錄還在讀取時，只有還在等你回答的卡片先顯示在最上面，已經答過或已逾時的等讀完才出現在原位置（對話紀錄讀不到時，還能作答的卡片照樣列出）。題目卡和待決題卡片一樣：單選題點一個選項，複選題可以勾多個，也可以選「其他」自己打字；沒有備註欄。一次問好幾題時全部一起顯示，每一題都答了才能送出。卡片上顯示還剩多久。
 - **送出後**：Agent 收到答案接著做，卡片變成唯讀並標「已填回」，你的選擇以 ✓ 標在選項上。複選題的答案是各選項以逗號連接，自填文字照你打的送出。每次作答都記在它的「操作紀錄」，種類是「看板提問」。
 - **兩台裝置同時作答**：只有先送到的算數；另一台跳出通知，卡片標「已有人作答」，那份答案不會送出。
-- **等多久**：Agent 問完原地等你最多 10 分鐘，等待期間它的終端機顯示「正在等看板作答，按 Esc 可中斷改在終端機回答」。時間到還沒作答時，它先結束這一回合（終端機會寫明你會從看板回答、答案會以訊息傳給它），不會自己猜答案。
+- **等多久**：Agent 問完會等你最多 10 分鐘。Claude 在終端機顯示「正在等看板作答，按 Esc 可中斷改在終端機回答」，agy 顯示正在執行提問。時間到還沒作答時，Agent 結束這一回合，等你在看板回答後再繼續。
+- **agy 的終端機與對話紀錄**：agy 終端機會把看板填回的答案顯示在工具的錯誤欄位。看板對話紀錄會顯示提問與使用者的答案。
 - **逾時之後再作答**：卡片仍留著，標「已逾時，作答會當訊息傳給它」，照樣可以作答。送出時看板重讀 Herdr 的清單：清單上有它，答案就當成你打的一則訊息打進它的輸入框（和其他傳話排同一個隊伍），訊息開頭附原本的題目，說明這是對先前逾時題目的回答，卡片標「已傳話」，操作紀錄記下這則訊息。兩台裝置同時作答時同樣只有一則送出，另一台標「已有人作答」。
 - **Agent 已經不在時**：Herdr 的清單讀得到、但上面已經沒有它（就算 hcom 的清單還有它），卡片標「Agent 已不在，無法送出」，答案不會送到任何地方。只是暫時讀不到 Herdr 的清單時，通知寫「無法確認這個 Agent 仍在 Herdr 的清單上」，卡片維持已逾時、你選的內容還在，之後再送一次就好。
 - **看板在傳話途中停掉**：重啟後那張卡片標「結果不明，請看對話紀錄」，看板不會自己重送，以免它收到兩個答案。卡片上有「再送一次」按鈕，旁邊註明「可能已送過，請先看對話紀錄」：先看它的對話紀錄，確定沒收到再按，會用同樣的方式把原本的答案再送一次，並記在操作紀錄；兩台裝置同時按時只會送出一則，另一台標「已有人作答」。
 - **在終端機中斷**：等待中你在終端機按 Esc（或 Agent 被關掉）時，看板下一次更新就把卡片標「已在終端機中斷」（Claude 的權限確認例外，見下面「權限確認」），不能再送。
 - **保留多久**：已填回、已逾時、已傳話、結果不明、已中斷、Agent 已不在的提問，結束滿 7 天後連同題目卡從看板與共用目錄刪除；已逾時的從逾時那一刻算起。操作紀錄裡的那筆照原本的 30 天保留。
-- **看板沒開的時候**：看板沒在執行（約 90 秒沒有心跳）時，Agent 照舊在終端機跳出原本的選單，不會等。不在 Herdr 裡執行的 Agent 看板上沒有它的頁面，Claude 的 Task 子 Agent 也不攔，都照舊在終端機問。看板在等待途中重新啟動，題目卡仍在，截止前照樣可以作答。
+- **看板沒開的時候**：看板沒在執行（約 90 秒沒有心跳）、Agent 在 Herdr 以外執行、由子 Agent 提問，或看板無法接收提問時，終端機會顯示原本的選單。看板在等待途中重新啟動，題目卡仍在，截止前照樣可以作答。
 - **LAT 主控用選單問你**：會被擋下，主控看到一則英文提醒，要它改用 `lat.py ask` 寫題並以 DECIDE 結尾；看板上不出現題目卡，待辦也不會多一筆看板提問，你照舊在待辦裡回答它重問的題目。hook 用輔助工具查面板的綁定登記，session 有綁定就是主控；查不到、輔助工具壞了或看板沒在執行時，當一般 Agent 處理。
 - **你要留意**：等待期間 Claude 的選單提問與 Codex 的權限確認在終端機不會出現原本的畫面，你人在終端機時要按 Esc 中斷這一回合，才能在終端機自己處理。Claude 的權限確認則兩邊同時看得到，見下面「權限確認」。
-- **安裝 hook**：要先把看板附的 hook 裝進 Claude 與 Codex 的全域設定。先預覽，確認無誤再安裝；安裝前會備份設定檔，保留你原本的其他 hook，重跑不會重複，移除只拿掉這幾筆：
+- **安裝 hook**：用看板附的指令註冊提問與權限確認。先預覽再安裝。安裝前會備份設定檔，保留原有的 hook，重跑只會更新既有設定。
 
   ```bash
   uv run --no-project python board/hooks/board-ask.py install --client claude --preview
@@ -729,9 +730,14 @@ Agent 頁與主控頁的分頁列在「對話紀錄」後面有「終端」（�
   uv run --no-project python board/hooks/board-ask.py install --client codex --preview
   uv run --no-project python board/hooks/board-ask.py install --client codex
   uv run --no-project python board/hooks/board-ask.py uninstall --client codex
+  uv run --no-project python board/hooks/board-ask.py install --client agy --preview
+  uv run --no-project python board/hooks/board-ask.py install --client agy
+  uv run --no-project python board/hooks/board-ask.py uninstall --client agy
   ```
 
   Claude 裝的是選單提問與權限確認兩筆（`settings.json`）；Codex 裝的是權限確認、回合結束與工具執行完三筆（`hooks.json`）。要裝到別的設定檔時，Claude 加 `--claude-settings <路徑>`，Codex 加 `--codex-home <資料夾>`。已在執行的 Claude 要重開才生效。Codex 裝好後，每個 Codex 都要在 `/hooks` 信任這個 hook 一次，已在執行的 Codex 要重開才生效；還沒信任或還沒重開的 Codex 照舊在終端機問。
+
+  agy 的提問設定在 `~/.gemini/config/hooks.json`，請重開 agy 讓它載入。要指定其他設定目錄，可加 `--agy-config-dir <資料夾>`。若要讓看板的「不用 LAT，直接改」選擇生效，也要更新已安裝的 LAT 技能。
 
 ### 權限確認
 
@@ -1198,6 +1204,7 @@ uv run --no-project python scripts/release.py rollback --commit <提交>   # 三
 | --- | --- | --- |
 | `~/.claude/settings.json` 的 `PreToolUse`、`PermissionRequest` hook | `board/hooks/board-ask.py` | 改路徑 |
 | `~/.codex/hooks.json` 的 `PermissionRequest`、`PostToolUse`、`Stop` hook | `board/hooks/board-ask.py` | 改路徑後在 `/hooks` 重新信任 |
+| `~/.gemini/config/hooks.json` 的 `board-ask` hook | `board/hooks/board-ask.py` | 從發布目錄執行 `install --client agy`，再重開 agy |
 | `~/.claude/settings.json` 與 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine` | `board/scripts/usage-recorder.sh` | 改路徑 |
 | `~/.local/bin/lat-quota` | `board/scripts/lat-quota`（連同 `board/src` 與它的套件） | `ln -sfn` |
 | `~/.local/bin/lat-agent-restore`、`lat-agent-restore.service` | `scripts/lat-agent-restore` | 先 `ln -sfn <發布目錄>/scripts/lat-agent-restore ~/.local/bin/lat-agent-restore`，再執行發布目錄的 `scripts/install-agent-restore.py install --apply` |

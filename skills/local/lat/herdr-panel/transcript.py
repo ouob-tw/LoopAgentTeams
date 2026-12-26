@@ -582,6 +582,10 @@ _AGY_TOOLS = {
 def _agy_tool(call, time):
     name = _text_field(call.get("name")) or "工具"
     arguments = call.get("args") if isinstance(call.get("args"), dict) else {}
+    if name == "ask_question" and isinstance(questions := arguments.get("questions"), list):
+        detail = " ／ ".join(_one_line(question["question"]) for question in questions
+                            if isinstance(question, dict) and isinstance(question.get("question"), str))
+        return _tool(time, name, "提問", detail)
     label, keys, kind = _AGY_TOOLS.get(name, (name, (), "text"))
     value = next((arguments[key] for key in keys if isinstance(arguments.get(key), str)), "")
     if kind == "command":
@@ -606,6 +610,22 @@ _AGY_HOOK = re.compile(
 
 
 _HCOM_NOTES = re.compile(r"<hcom_system_context>.*?(?:</hcom_system_context>|\Z)", re.DOTALL)
+_AGY_BOARD_ANSWER = ("tool call denied by pre-tool hook: "
+                     "使用者已在 LAT 看板作答，請依照以下答案繼續，無須重問。看板答案：")
+
+
+def _agy_board_answer(tool, record):
+    error = _text_field(record.get("error")) or ""
+    if tool["name"] != "ask_question" or not error.startswith(_AGY_BOARD_ANSWER):
+        return False
+    try:
+        answers = json.loads(error[len(_AGY_BOARD_ANSWER):])
+    except ValueError:
+        return False
+    if not isinstance(answers, dict) or not answers or not all(isinstance(answer, str) for answer in answers.values()):
+        return False
+    tool["detail"] = " ／ ".join(f"{question} → {answer}" for question, answer in answers.items())
+    return True
 
 
 def _agy_system(content, time):
@@ -644,7 +664,8 @@ def _agy_items(records):
             waiting[:] = tools
         elif kind == "GENERIC" and waiting:
             tool = waiting.pop(0)
-            tool["error"] = record.get("status") == "ERROR" or record.get("exit_code") not in (0, None)
+            if not _agy_board_answer(tool, record):
+                tool["error"] = record.get("status") == "ERROR" or record.get("exit_code") not in (0, None)
 
     return _each_record(records, handle)
 

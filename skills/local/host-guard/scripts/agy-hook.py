@@ -274,8 +274,7 @@ def handler(script, args=(), timeout=30):
 def wanted_hooks(skills=SKILLS, home=None):
     """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms.
 
-    Left out: board-ask (agy has no PermissionRequest and uses a different question tool) and
-    herdr-agent-state (Herdr's own client integration, not part of this repo).
+    The board's installer owns board-ask. Herdr registers its own client integration.
     """
     home = Path(home or Path.home())
     lat = handler(skills / 'lat/scripts/lat.py', ['session', 'hook', '--client', 'agy'], 120)
