@@ -413,6 +413,11 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - 待辦：`snapshot.asks` 在頁面轉成 `AskRow`（`src/lib/board/ask-inbox.ts`），沒結束的（不在 `ENDED_ASK_STATES`）是待辦的一筆，與項目一起排序（`sortEntries`、`groupEntriesByProject`，專案取 Agent 的工作資料夾，Agent 已不在清單時取提問檔的 `cwd`）；結束的併進已處理清單（`mergeProcessed`，依結束時間，還有更早的項目沒載入時，比已載入最舊一筆更早的提問等它那一頁）。點開走 `openAsk`：一般 Agent 到 Agent 頁面，主控的權限確認到主控資訊頁，然後捲到 `[data-ask]` 的題目卡。
 - 測試：待辦在 `tests/unit/ask-inbox.test.ts` 與 `tests/browser/ask-inbox.test.ts`；hook 在 `tests/unit/board-ask-hook.test.ts`（暫存共用目錄與假心跳，主控判斷用真的輔助工具讀暫存綁定登記，含兩個程序同時搶結果檔、答案與截止同時發生），安裝在 `tests/unit/board-ask-install.test.ts`（只用暫存設定檔），伺服器端在 `tests/server/board-asks.test.ts`（含重啟）與 `tests/server/board-ask-late.test.ts`（逾時後傳話、失效、讀不到 Herdr 清單、中斷、7 天清理），瀏覽器端在 `tests/browser/board-ask.test.ts`（真的 hook 程序對測試看板提問，含兩個瀏覽器同時送出、逾時後兩個瀏覽器同時作答）。權限確認：hook 在 `tests/unit/board-ask-permission-hook.test.ts`（#284 的 Claude 與 Codex 輸入樣本、假的對話紀錄延遲寫入結果、Stop 與 PostToolUse），伺服器端在 `tests/server/board-ask-permission.test.ts`（逾時後傳話、Codex 已執行才通知、縮短的 7 天），瀏覽器端在 `tests/browser/board-ask-permission.test.ts`（含主控頁）。
 
+## 週期任務的最大次數
+
+- 每月、每週、每 N 天的任務可填 `maxRuns`（1–9999）。看板在派出指令或 Agent 前寫下自動執行的開始紀錄並計次。任務檔另存計次起點和累計次數，重啟會補讀已寫下的開始紀錄，清理舊執行紀錄也不會少算。用完次數且執行、檢查、修正及待回覆都結束後，任務移到「已完成」。使用方式見[週期任務分頁](../docs/lat-board.md#週期任務分頁)。
+- 先更新預覽看板，再更新會執行排程的正式看板，完成後再設定最大次數。有上限的任務使用第 2 版任務檔，舊版看板會以紅色「設定檔讀不出來」提示並停止執行。未設上限的任務仍可由舊版執行。
+
 ## 任務提案
 
 Agent 用 `skills/local/task-proposal/scripts/task-proposal.py` 提出新的自動化任務（#699；核准與畫面是 #760、#761）。
@@ -423,6 +428,7 @@ Agent 用 `skills/local/task-proposal/scripts/task-proposal.py` 提出新的自�
 - API：`GET /api/task-proposals` 列出等待中的提案（含提案檔的 SHA-256 `contentHash`），`GET /api/task-proposals/<id>` 回單筆與結果；編號格式不對回 `400 {"error":"bad-request"}`。兩者和其他 API 一樣要登入，未登入、登入過期或被撤銷只拿到 `401 {"error":"unpaired"}`。
 - 核准與拒絕：`POST /api/task-proposals/<id>/challenge`（`{contentHash}`，回 `{options}`）發一次性挑戰，只給這個提案的這個版本與這個登入，5 分鐘內有效；`POST …/approve`（`{response}`）驗證看板 passkey 後把「核准中」連同核准內容與其雜湊寫進結果檔，任務只照它建立（任務編號 `proposal-<id>`），再改寫成「已核准」或「核准失敗」；寫不進去時留在「核准中」，下次檢查再試。核准內容損壞且任務不存在時記「核准失敗」並推播「任務提案核准失敗」。`POST …/reject`（`{reason?}`，最多 500 字）直接拒絕。測試用登入三者都回 403。登入紀錄事件是 `task_proposal_challenge`、`task_proposal_approve`。
 - 核准的 Agent 任務把說明檔全文另存在看板狀態目錄的 `automation/approved/<任務編號>.md`，執行時讀它。
+- 帶 `maxRuns` 的週期任務提案會在核准畫面列出最大次數。新版提案檔與核准紀錄讓舊版看板無法核准或接著建立這類任務。
 - 結果通知：最終結果（已核准、核准失敗、已拒絕、已過期、無效）以寄件者 `lat-board` 傳一則 HCOM 訊息，收件者按提案者的 session ID 找；`<id>.notify.json` 先寫「通知中」，再改「已通知」或「通知失敗」，看板重啟時仍是「通知中」就記「通知結果不明」，不重送。
 
 ## 用量與快取

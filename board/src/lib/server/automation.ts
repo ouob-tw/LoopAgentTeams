@@ -1941,7 +1941,7 @@ export function createAutomation(options: {
 
 	// Read only, the tick just reads again, soon enough that a page keeps up with the live board.
 	const ticker = options.readOnly
-		? setInterval(() => publish(false), Math.min(options.tickMs ?? 60_000, 5_000))
+		? setInterval(() => publish(false), Math.min(options.tickMs ?? 60_000, 4_000))
 		: setInterval(() => check(), options.tickMs ?? 60_000);
 	ticker.unref?.();
 	// Right after the board starts, once whatever builds on the automation has it: the runs it
