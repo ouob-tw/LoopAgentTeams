@@ -1091,7 +1091,7 @@ function createBoard(): Board {
 			keepNewest(began, agents, herdrAgents);
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
 			const hookless = await hookWatch.update(limited, herdrAgents, agents);
-			const paused = await settlePauses(config, agents, herdrAgents, Date.now(), false, hookless);
+			const paused = await settlePauses(config, agents, herdrAgents, began, false, hookless);
 			// The newest lists as of now: a full read may have read newer ones meanwhile.
 			const useAgents = newer(agents, began, newest.agents);
 			const useHerdr = newer(herdrAgents, began, newest.herdr);

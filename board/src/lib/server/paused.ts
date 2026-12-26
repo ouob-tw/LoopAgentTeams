@@ -17,7 +17,7 @@ import type { BoardConfig } from './config.ts';
 import type { AgentList, HcomAgent } from './hcom.ts';
 import { paneExists } from './herdr.ts';
 import { agyAbsent } from './held-conversation.ts';
-import { agyInputPending } from './agy-resume.ts';
+import { settleAgyInput, settleExitedAgyInputs } from './agy-input.ts';
 import type { ProcessRun } from './untracked-stop.ts';
 
 export interface PauseRecord {
@@ -126,6 +126,7 @@ export const pausing = new Set<string>();
  * and is resumed by its event task, which removes it.
  */
 export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<Map<string, PauseRecord>> {
+	if (!config.preview && askHerdr) settleExitedAgyInputs(config);
 	const records = readPauses(config.pausedDir);
 	for (const record of [...records.values()]) {
 		const id = record.session_id;
@@ -136,7 +137,11 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 			const [link] = links;
 			over = links.length === 1 && (!link.tool || link.tool === 'antigravity') && herdr.ok &&
 				herdr.agents.some((agent) => agent.client === 'agy' && agent.sessionId === id && (link.pane === null || agent.pane === link.pane || agent.agyMovedFrom === link.pane));
-			if (over && link.name === record.hcom_name && record.agy_process && agyInputPending({ config }, id, record.agy_process, 'pause', link.name)) over = false;
+		}
+		if (!config.preview && record.client === 'agy' && record.agy_process && hcom.ok && herdr.ok) {
+			const disconnected = !hcom.agents.some((agent) => agent.sessionId === id && agent.status !== 'inactive');
+			if ((over || disconnected) && !settleAgyInput(config, id, record.agy_process, 'pause', record.hcom_name, listedAt)) over = false;
+			if (over) settleAgyInput(config, id, record.agy_process, 'unpause', String(Date.parse(record.paused_at)));
 		}
 		if (!over && askHerdr && herdr.ok && record.pane && !herdr.agents.some((agent) => agent.sessionId === id || agent.pane === record.pane)) {
 			const pane = await paneExists(config, record.pane);

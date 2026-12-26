@@ -108,6 +108,7 @@ function defaultAgents() {
 }
 
 if (args[0] === 'list') {
+	if (plan.removeGuardBeforeResume && existsSync(join(dir, 'agy-restart-replay-read'))) write(join(dir, 'home/.gemini/config/hooks.json'), '{}');
 	appendFileSync(join(dir, 'hcom-list-calls.jsonl'), JSON.stringify(args) + '\n');
 	if (plan.listFail) {
 		process.stderr.write(plan.listFail.stderr ?? '');
@@ -165,6 +166,11 @@ if (args[0] === 'config') {
 }
 
 if (args[0] === 'events') {
+	if (plan.removeGuardBeforeResume && args.includes('--sql')) {
+		const file = join(dir, 'agy-restart-args-reads');
+		appendFileSync(file, '.');
+		if (readFileSync(file, 'utf8').length >= 2) write(join(dir, 'agy-restart-replay-read'), '');
+	}
 	appendFileSync(join(dir, 'hcom-events-calls.jsonl'), JSON.stringify(args) + '\n');
 	if (plan.eventsFail) {
 		process.stderr.write(plan.eventsFail.stderr ?? '');

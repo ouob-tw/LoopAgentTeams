@@ -83,8 +83,8 @@ export async function inject(board: Board, sessionId: string, hcomName: string, 
 }
 
 /** The same through Herdr, for a client hcom's input does not reach. */
-export async function promptPane(board: Board, sessionId: string, pane: string, text: string): Promise<HerdrAct> {
-	const held = await agyHeld(board, sessionId);
+export async function promptPane(board: Board, sessionId: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>): Promise<HerdrAct> {
+	const held = (await agyHeld(board, sessionId)) ?? (beforeTyping ? await beforeTyping() : null);
 	return held ? { ok: false, timedOut: false, code: 'agy_held', reason: held } : agentCommand(board.config, ['prompt', pane, text]);
 }
 

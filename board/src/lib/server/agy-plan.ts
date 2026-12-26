@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgyMode } from './agy-resume.ts';
 import type { BoardConfig } from './config.ts';
+import type { HcomStop } from './hcom.ts';
 import { appendSent, readLines, readPeerLines } from './sent-log.ts';
 
 /** What of an agy's launch and mode decides what it may do. */
@@ -31,7 +32,41 @@ export interface AgyPlanEnd {
 	by: 'checked' | 'user' | 'failed' | 'closed';
 }
 
+/** A board restart verified the old client gone. A client without HCOM has no stopped event. */
+export interface AgyExit {
+	kind: 'agy-exit';
+	id: string;
+	time: string;
+	sessionId: string;
+	name: string;
+	folder: string;
+}
+
 type Stores = Pick<BoardConfig, 'stateDir' | 'peerStateDir' | 'now'>;
+
+export function recordAgyExit(config: Stores, sessionId: string, name: string, folder: string): void {
+	appendSent(config.stateDir, { kind: 'agy-exit', id: randomUUID(), time: new Date(config.now()).toISOString(), sessionId, name, folder });
+}
+
+/** For the closed-agent list only. Use the native HCOM stop when it is at least as recent. */
+export function agyExits(config: Stores, since: number, stops: readonly HcomStop[]): HcomStop[] {
+	try {
+		const recent = new Map<string, number>();
+		for (const stop of stops) if (stop.sessionId) recent.set(stop.sessionId, Math.max(stop.time, recent.get(stop.sessionId) ?? 0));
+		const exited = new Map<string, HcomStop>();
+		const lines = [...readLines(config.stateDir, config.now()), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+		for (const line of lines) {
+			if (line.kind !== 'agy-exit') continue;
+			const time = Date.parse(line.time);
+			if (!Number.isFinite(time) || time < since || time <= (recent.get(line.sessionId) ?? 0)) continue;
+			if (time <= (exited.get(line.sessionId)?.time ?? 0)) continue;
+			exited.set(line.sessionId, { id: -time, time, sessionId: line.sessionId, name: line.name, folder: line.folder, by: 'board', reason: 'agy-exit', client: 'agy', createdAt: null });
+		}
+		return [...exited.values()];
+	} catch {
+		return [];
+	}
+}
 
 /** This conversation's plans in both boards' logs: those not ended, and the latest with its end.
  *  Throws when a log cannot be read. */

@@ -5,11 +5,11 @@
 	// An agent with a switch left unfinished is pointed to the command line to continue or give it up
 	// instead; one Herdr no longer lists is shown only for that. A controller's information page
 	// closes its agent this way too.
-	import type { Snippet } from 'svelte';
+	import { getContext, type Snippet } from 'svelte';
 	import Info from '@lucide/svelte/icons/info';
 	import { AGENT_ACTION_LABEL, AGENT_HCOM_UNKNOWN_REASON, AGENT_NO_HOOKS_TEXT, AGENT_PAUSE_POINTS, agentCloseConfirmText } from '#lib/board/agent-actions.ts';
 	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
-	import { agentControl } from '#lib/board/agent-control.svelte.ts';
+	import { agentControl, AGY_CONTROL_WAIT, type AgyControlWait } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -19,6 +19,7 @@
 
 	/** `before` is shown in the button row, left of the close. */
 	let { agent, label = '關閉 Agent', before }: { agent: KnownAgent; label?: string; before?: Snippet } = $props();
+	const wait = getContext<AgyControlWait>(AGY_CONTROL_WAIT);
 
 	/** Agents whose close confirmation is open. */
 	let confirming = $state<Record<string, boolean>>({});
@@ -66,7 +67,7 @@
 	async function relink() {
 		const { id, name, client } = agent;
 		busy[id] = 'relink';
-		const result = await agentControl.relink(id, client === 'agy' ? AbortSignal.timeout(90_000) : undefined);
+		const result = await agentControl.relink(id, client === 'agy' && wait ? AbortSignal.timeout(wait.relink) : undefined);
 		delete busy[id];
 		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${name} 已重新啟動並接回 HCOM。` : client === 'agy' && result.unknown ? '重新啟動結果不明。請先到 Herdr 查看。' : (result.reason ?? '重新啟動失敗'));
 	}
@@ -75,7 +76,7 @@
 	async function link(action: 'pause' | 'unpause') {
 		const { id, name, client } = agent;
 		busy[id] = action;
-		const signal = client === 'agy' ? AbortSignal.timeout(action === 'pause' ? 20_000 : 60_000) : undefined;
+		const signal = client === 'agy' ? AbortSignal.timeout(action === 'pause' ? 20_000 : (wait?.unpause ?? 60_000)) : undefined;
 		const result = await (action === 'pause' ? agentControl.pause(id, signal) : agentControl.unpause(id, signal));
 		delete busy[id];
 		const done = action === 'pause' ? `已暫停 ${name} 的 HCOM 通訊。` : `${name} 已恢復 HCOM 通訊。`;

@@ -20,7 +20,8 @@ import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { afterStop, ONE_AGENT_NAME } from './client-exit.ts';
-import { agyAtInput, agyHeld, agyInputPending, findAgy, reserveAgyInput } from './agy-resume.ts';
+import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
+import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, stopAgent, type HcomAgent } from './hcom.ts';
@@ -535,11 +536,16 @@ export function pauseAgent(board: Board, agentId: string) {
 			// One record per session: a pause's would take the place of its 事件等待 record, closed or
 			// still running, and its event task would no longer bring it back.
 			if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
-			const token = agy && reserveAgyInput(board, agentId, agy, 'pause', name);
+			const token = agy && reserveAgyInput(config, agentId, agy, 'pause', name);
 			if (token && 'refuse' in token) return { route: null, reason: token.refuse };
 			let keepToken = false;
 			pausing.add(record.session_id);
 			try {
+				if (agy) {
+					const ready = await agyAtInput(board, agentId, { expected: agy, requireGuard: true });
+					if ('refuse' in ready) return { route: null, reason: `${ready.refuse}，沒有暫停通訊。` };
+					if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
+				}
 				try {
 					writePause(config.pausedDir, record);
 				} catch (error) {
@@ -551,6 +557,7 @@ export function pauseAgent(board: Board, agentId: string) {
 				if (after === 'stopped') return { route: 'hcom', reason: null };
 				if (agy && (stop.timedOut || after !== 'linked')) {
 					keepToken = true;
+					token?.unknown();
 					return { route: 'hcom', reason: '暫停結果不明。請先查看它的通訊狀態。' };
 				}
 				if (after === 'linked') {
@@ -605,26 +612,41 @@ export function unpauseAgent(board: Board, agentId: string) {
 				const why = agent.status === 'working' ? '它正在工作' : '它停在需要核准的確認畫面';
 				return { route: null, reason: `${why}，接回指令送不進輸入框，沒有送出；等它停下再按「恢復通訊」。` };
 			}
+			const listedAt = Date.now();
 			const list = await listAgents(config);
 			if (!list.ok) return { route: null, reason: `讀不到 hcom 的 Agent 清單，沒有送出接回指令：${list.reason}` };
+			if (agy && linkedAgain(list.agents, agentId)) return { route: null, reason: '它已連上 HCOM，請查看更新後的通訊名稱。' };
 			if (list.agents.some((other) => other.name === name && other.sessionId !== record.session_id && isConnected(other))) {
 				return { route: null, reason: `@${name} 這個名稱已經被另一個 session 用著，沒有送出接回指令；暫停紀錄保留。` };
 			}
+			if (agy && record.agy_process && !settleAgyInput(config, agentId, record.agy_process, 'pause', name, listedAt))
+				return { route: null, reason: '暫停通訊仍在進行或結果不明。請先查看它的通訊狀態。' };
 			const text = reconnectText(agent.client, name);
-			const token = agy && reserveAgyInput(board, agentId, agy, 'unpause', String(Date.parse(record.paused_at)));
+			const token = agy && reserveAgyInput(config, agentId, agy, 'unpause', String(Date.parse(record.paused_at)));
 			if (token && 'refuse' in token) return { route: null, reason: token.refuse };
-			if (agy && agyInputPending(board, agentId, agy, 'exit')) {
+			if (agy && agyInputPending(config, agentId, agy, 'exit')) {
 				token?.release();
 				return { route: null, reason: '重新啟動仍在進行或結果不明。請先到 Herdr 查看。' };
 			}
 			const pane = agy?.pane ?? agent.herdr.pane;
-			const act = await promptPane(board, agentId, pane, text);
+			const act = await promptPane(board, agentId, pane, text, agy ? async () => {
+				const ready = await agyAtInput(board, agentId, { expected: agy, reclaimName: name, requireGuard: true });
+				if ('refuse' in ready) return ready.refuse;
+				return eventRecordNow(board, agentId) ? EVENT_WAIT_REASON : null;
+			} : undefined);
+			if (agy && !act.ok && act.code === 'agy_held') {
+				token?.release();
+				return { route: null, reason: `${act.reason}，沒有恢復通訊。`, pane };
+			}
 			if (!act.ok && (!agy || (!act.timedOut && act.code !== null))) {
 				token?.release();
 				return { route: 'herdr', reason: herdrReason(act, 'unpause'), text, pane };
 			}
 			const back = await waitForLink(board, record, agy);
-			if (back !== true) return { route: 'herdr', reason: agy ? back : `已送出接回指令，但${back}`, text, pane };
+			if (back !== true) {
+				token?.unknown();
+				return { route: 'herdr', reason: agy ? back : `已送出接回指令，但${back}`, text, pane };
+			}
 			token?.release();
 			try {
 				if (!agy || readPauses(config.pausedDir).get(record.session_id)?.paused_at === record.paused_at)

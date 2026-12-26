@@ -18,6 +18,9 @@ const AGY_CONFIRM_MS = 20_000;
 /** With no answer to a 接回 by then, its outcome is unknown: past the server's own waits, which add up. */
 const RESUME_MS = 300_000;
 
+export const AGY_CONTROL_WAIT = Symbol('agy-control-wait');
+export type AgyControlWait = { unpause: number; relink: number };
+
 class AgentControl {
 	/** Operation record by session ID, newest first; an agent is missing until its record is loaded. */
 	log = $state<Record<string, AgentAction[]>>({});

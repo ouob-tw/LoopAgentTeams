@@ -374,7 +374,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
  * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
  */
-async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }, restart?: { plan: AgyPlan; folder: string }): Promise<Omit<Delivery, 'abandon'>> {
+async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }, restart?: { plan?: AgyPlan; folder: string }): Promise<Omit<Delivery, 'abandon'>> {
 	const { stateDir } = board.config;
 	entry.herdrWorkspace = workspace.id;
 	entry.herdrWorkspaceLabel = workspace.label;
@@ -469,7 +469,8 @@ export function resumePlain(
 	agent: { sessionId: string; hcomName: string; client: string },
 	message: Pick<WakeRequest, 'text' | 'id'>,
 	workspace: { id: string; label: string | null; created: boolean },
-	extraArgs: string[]
+	extraArgs: string[],
+	folder?: string
 ): Promise<{ entry: SentWake; abandon: string | null; logError: string | null; settled: () => void }> {
 	return queued(agent.sessionId, async () => {
 		const text = typedText(message.text);
@@ -486,7 +487,7 @@ export function resumePlain(
 		// Written since the caller's checks: it is left to its event task.
 		if (eventRecordNow(board, agent.sessionId)) return refuse(EVENT_WAIT_REASON);
 		entry.route = 'resume';
-		const { logError } = await runResume(board, entry, agent.client, workspace);
+		const { logError } = await runResume(board, entry, agent.client, workspace, folder ? { folder } : undefined);
 		return { entry, abandon: null, logError, settled };
 	});
 }

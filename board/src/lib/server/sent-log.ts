@@ -18,7 +18,7 @@ import type { WakeLine } from './wake-record.ts';
 import type { SwitchLine } from './switch-record.ts';
 import type { LaunchLine } from './launch-record.ts';
 import type { ResumeLine } from './resume-record.ts';
-import type { AgyPlanEnd, AgyPlanLine } from './agy-plan.ts';
+import type { AgyExit, AgyPlanEnd, AgyPlanLine } from './agy-plan.ts';
 import { actingTestDevice, actingVia, actingWithConsent } from './acting.ts';
 import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
@@ -109,6 +109,7 @@ export interface RestartMark {
 
 export type Line =
 	| RestartMark
+	| AgyExit
 	| AgyPlanLine
 	| AgyPlanEnd
 	| AutomationTaskSave
