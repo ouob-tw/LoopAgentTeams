@@ -19,6 +19,8 @@ test('the user’s own send from the board takes its message, so the LINE agent�
 	// Both recorded together once a busy client's turn ended.
 	expect(marks([said(1, 600), said(2, 600)], [sent(0, false), sent(60, true)])).toEqual([2]);
 	expect(marks([said(1, 600), said(2, 600)], [sent(0, true), sent(60, false)])).toEqual([1]);
+	// 「我說過的話」 holds the newest first.
+	expect(marks([said(2, 600), said(1, 600)], [sent(0, false), sent(60, true)])).toEqual([2]);
 });
 
 test('white space the client changes does not count; an entry without its start may be recorded a little earlier', () => {

@@ -144,7 +144,7 @@ test('an already-open conversation replaces rewound history within five seconds,
 			resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')
 		])
 	});
-	const board = { config: { ...config, fallbackMs: 60_000, debounceMs: 10 } } as Board;
+	const board = { config: { ...config, fallbackMs: 60_000, debounceMs: 10 }, peerLog: { file: null, lines: () => [] } } as unknown as Board;
 	let view: TranscriptView | null = null;
 	const stop = followTranscript(board, { client: 'codex', sessionId }, (update) => {
 		if (update.ok) view = withLatest(view, update.page);

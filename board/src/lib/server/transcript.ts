@@ -174,6 +174,8 @@ function startFollower(
 		latest = result.ok ? { ok: true, page: result.page } : result.missing ? { ok: true, page: { items: [], before: null, skipped: 0 } } : { ok: false, reason: result.reason };
 		const targets: WatchTargets = new Map();
 		if (result.ok) addFile(targets, result.path);
+		// The other board logs what it typed in once that is over, after the client's record has it.
+		if (board.peerLog.file) addFile(targets, board.peerLog.file);
 		watcher.sync(targets);
 		// A line written while this read ran was missed, and no watch event covers it: read again.
 		const path = result.ok ? result.path : null;

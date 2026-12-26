@@ -1,5 +1,6 @@
 // Which of the user's messages in a conversation the resident LINE agent typed in for the user
-// (ouob-tw/LoopAgentTeams-work#1091): worked out from the sent log with every page the server hands
+// (ouob-tw/LoopAgentTeams-work#1091): worked out from the sent logs, this board's and the other
+// board's of the host (`peer-records.ts`), as either may have typed it, with every page the server hands
 // out, so the first page, live updates, earlier pages and 「我說過的話」 agree. A client's record does
 // not tell who typed. Every text the board typed in, the user's own too, takes at most one message:
 // the same words said once more keep their own mark. A message no entry fits is the user's.
@@ -14,7 +15,7 @@ import { actingVia } from './acting.ts';
 import type { Board } from './board.ts';
 import { readTranscript } from './helper.ts';
 import { exceptionFields, log } from './log.ts';
-import { readLines } from './sent-log.ts';
+import { readLines, type Line } from './sent-log.ts';
 import { wakesOf } from './wake-record.ts';
 
 /** A message as it is compared: its whole text as a short digest. */
@@ -60,11 +61,20 @@ export const typingOver = (id: string): void => void typingNow.delete(id);
 const second = (ms: number) => Math.floor(ms / 1_000) * 1_000;
 const typed = (text: string, at: number, via: ActingVia | null | undefined, from = second(at)): Typed => ({ key: textKey(text), at, from, line: via === 'line' });
 
-/** What the board typed into this conversation, oldest first; none when the LINE agent typed
+/** The lines of both boards' logs, one that both hold once. */
+function linesOf(board: Board): readonly Line[] {
+	const own = readLines(board.config.stateDir, board.config.now());
+	const peer = board.peerLog.lines();
+	if (!peer.length) return own;
+	const ids = new Set(own.flatMap((line) => ('id' in line ? [line.id] : [])));
+	return [...own, ...peer.filter((line) => !('id' in line && ids.has(line.id)))];
+}
+
+/** What the boards typed into this conversation, oldest first; none when the LINE agent typed
  *  nothing in, so there is nothing to mark. */
 async function typedInto(board: Board, sessionId: string): Promise<Typed[]> {
-	const { stateDir, now, launchWaitMs } = board.config;
-	const lines = readLines(stateDir, now());
+	const { now, launchWaitMs } = board.config;
+	const lines = linesOf(board);
 	const under = [...typingNow];
 	const byLine = lines.some((line) => 'via' in line && line.via === 'line' && (line.kind === 'launch' || ('controllerId' in line ? line.controllerId : 'agentId' in line ? line.agentId : null) === sessionId));
 	if (!byLine && !under.some(([, one]) => one.via === 'line')) return [];
@@ -105,7 +115,8 @@ async function typedInto(board: Board, sessionId: string): Promise<Typed[]> {
 }
 
 /** The messages the LINE agent sent, by `seq`: each text, oldest first, takes the message with the
- *  same text nearest its time that none before it took. */
+ *  same text nearest its time that none before it took, the earlier of two as near: the pages
+ *  and 「我說過的話」 hold them in opposite orders. */
 export function relayedSeqs(said: readonly SaidKey[], sent: readonly Typed[]): Set<number> {
 	const taken = new Set<number>();
 	const relayed = new Set<number>();
@@ -116,7 +127,7 @@ export function relayedSeqs(said: readonly SaidKey[], sent: readonly Typed[]): S
 			const time = Date.parse(message.time);
 			if (time < one.from || time > one.at + SENT_AFTER_MS) continue;
 			const distance = Math.abs(time - one.at);
-			if (!best || distance < best.distance) best = { seq: message.seq, distance };
+			if (!best || distance < best.distance || (distance === best.distance && message.seq < best.seq)) best = { seq: message.seq, distance };
 		}
 		if (!best) continue;
 		taken.add(best.seq);
