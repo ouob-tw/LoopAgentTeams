@@ -14,8 +14,9 @@ import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
 import { findAgent } from './hcom.ts';
-import { agentCommand, type HerdrAct } from './herdr.ts';
-import { isPaused, runsWithoutHooks } from './model.ts';
+import { agentCommand, listHerdrAgents, type HerdrAct } from './herdr.ts';
+import { isPaused } from './model.ts';
+import { readPauses } from './paused.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
 
@@ -151,31 +152,39 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 	} else if (await closedNow(board, controllerId)) {
 		// Its client is gone from hcom's list: there is no input box to type into; the page wakes it.
 		reason = CLOSED_REASON;
-	} else if (isPaused(await board.sources(), controllerId) || runsWithoutHooks(await board.sources(), controllerId)) {
-		// hcom's input does not reach it: paused, or its process has no hooks.
-		const sources = await board.sources();
-		const listed = sources.agents.find((agent) => agent.id === controllerId);
-		const pane = listed?.herdr.pane || binding.herdr_pane;
-		typedAt = Date.now();
-		typing(id, { sessionId: controllerId, text, at: typedAt });
-		const act = await promptPane(board, controllerId, pane, text);
-		reason = act.ok ? null : `${listed?.noHooks ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
-		status = reason ? 502 : 200;
 	} else {
-		// One with a 事件等待 record may have gone or come back since the first list: it is asked again,
-		// for whether to send and under which name.
-		const waits = eventRecordNow(board, controllerId) !== null;
-		const now = waits ? await board.listHcomForSend() : list;
-		const agents = now.ok ? now.agents : board.lastReadableHcomAgents();
-		const known = findAgent(agents, binding.client, binding.session_id, [binding.hcom_name])?.name;
-		if (waits && now.ok && !known) reason = EVENT_WAIT_REASON;
-		else if (!known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.ok ? 'hcom 的清單上找不到符合客戶端和對話編號的唯一項目' : now.reason}`;
-		else {
-			hcomName = known;
-			typedAt = Date.now();
-			typing(id, { sessionId: controllerId, text, at: typedAt });
-			reason = await inject(board, controllerId, hcomName, text);
-			status = reason ? 502 : 200;
+		const sources = await board.sources();
+		const paused = isPaused(sources, controllerId) && readPauses(board.config.pausedDir).get(binding.session_id)?.client === binding.client;
+		const hookless = sources.agents.some((agent) => agent.inHerdr && agent.noHooks && agent.client === binding.client && agent.id === binding.session_id);
+		if (paused || hookless) {
+			// A pause or a process without hooks needs Herdr. Verify the pane on a fresh list.
+			const herdr = await listHerdrAgents(board.config);
+			const panes = herdr.ok ? herdr.agents.filter((agent) => agent.client === binding.client && agent.sessionId === binding.session_id) : [];
+			if (panes.length !== 1) {
+				reason = `無法確認主控現在的 Herdr 窗格，沒有送出：${herdr.ok ? '清單上找不到符合客戶端和對話編號的唯一窗格' : herdr.reason}`;
+			} else {
+				typedAt = Date.now();
+				typing(id, { sessionId: controllerId, text, at: typedAt });
+				const act = await promptPane(board, controllerId, panes[0].pane, text);
+				reason = act.ok ? null : `${hookless ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
+				status = reason ? 502 : 200;
+			}
+		} else {
+			// One with a 事件等待 record may have gone or come back since the first list: it is asked again,
+			// for whether to send and under which name.
+			const waits = eventRecordNow(board, controllerId) !== null;
+			const now = waits ? await board.listHcomForSend() : list;
+			const agents = now.ok ? now.agents : board.lastReadableHcomAgents();
+			const known = findAgent(agents, binding.client, binding.session_id, [binding.hcom_name])?.name;
+			if (waits && now.ok && !known) reason = EVENT_WAIT_REASON;
+			else if (!known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.ok ? 'hcom 的清單上找不到符合客戶端和對話編號的唯一項目' : now.reason}`;
+			else {
+				hcomName = known;
+				typedAt = Date.now();
+				typing(id, { sessionId: controllerId, text, at: typedAt });
+				reason = await inject(board, controllerId, hcomName, text);
+				status = reason ? 502 : 200;
+			}
 		}
 	}
 
