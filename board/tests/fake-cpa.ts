@@ -106,8 +106,9 @@ export interface FakeSession {
 	startedAt: number;
 	hasCode: boolean;
 	committing: boolean;
-	/** The file ID of the account saved; set once completed. */
+	/** The file ID of the account saved, and when; CPA forgets a completed login after a minute. */
 	authId: string | null;
+	savedAt: number;
 }
 
 export interface FakeCpa {
@@ -324,6 +325,7 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		}
 		Object.assign(account, { status: account.disabled ? 'disabled' : 'active', unavailable: false, requiresSignIn: false, ...(who.plan ? { plan: who.plan } : {}) });
 		session.authId = entry(account).id;
+		session.savedAt = fake.now();
 	};
 	const server = createServer(async (request, response) => {
 		const send = (status: number, body: unknown) => {
@@ -452,11 +454,12 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 				const target = aimed ? fake.accounts.find((one) => (asked.name === undefined || entry(one).name === asked.name) && (asked.auth_index === undefined || one.authIndex === asked.auth_index)) : null;
 				if (aimed && !target) return send(404, { error: 'auth file not found' });
 				const state = randomBytes(16).toString('hex');
-				fake.sessions.set(state, { target: target?.authIndex ?? null, error: null, startedAt: fake.now(), hasCode: false, committing: false, authId: null });
+				fake.sessions.set(state, { target: target?.authIndex ?? null, error: null, startedAt: fake.now(), hasCode: false, committing: false, authId: null, savedAt: 0 });
 				const url = (fake.loginUrl ?? 'https://auth.openai.com/oauth/authorize?client_id=app_fake&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state={state}').replace('{state}', state);
 				return send(200, { status: 'ok', url, state, ...(target ? { target_auth_id: entry(target).id } : {}) });
 			}
 			const state = String((on === 'callback' ? asked.state : query.state) ?? '').trim();
+			for (const [key, one] of fake.sessions) if (one.authId && fake.now() - one.savedAt > 60_000) fake.sessions.delete(key);
 			const session = fake.sessions.get(state);
 			if (session && !session.hasCode && !session.error && fake.now() - session.startedAt > 5 * 60_000) session.error = 'Timeout waiting for OAuth callback';
 			if (request.method === 'POST' && on === 'callback') {

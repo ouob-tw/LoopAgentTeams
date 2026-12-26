@@ -27,6 +27,30 @@
 	}
 </script>
 
+{#snippet address()}
+	<form onsubmit={submit}>
+		<label for="codex-login-address">登入後出現打不開的頁面是正常的，請複製該頁的完整網址貼到這裡。</label>
+		<textarea
+			id="codex-login-address"
+			rows="3"
+			placeholder="{CALLBACK_ADDRESS}?code=…"
+			autocomplete="off"
+			autocapitalize="off"
+			spellcheck="false"
+			bind:value={pasted}
+			aria-invalid={codex.problem ? 'true' : undefined}
+			aria-describedby={codex.problem ? 'codex-login-problem' : undefined}
+			onkeydown={(event) => {
+				if (event.key === 'Enter' && !event.isComposing) submit(event);
+			}}></textarea>
+		{#if codex.problem}<p class="problem" id="codex-login-problem" role="alert">⚠ {codex.problem}</p>{/if}
+		<div class="actions">
+			<button type="submit" class="primary" disabled={codex.sending || !pasted.trim()}>完成登入</button>
+			<button type="button" disabled={codex.sending} onclick={codex.cancel}>取消</button>
+		</div>
+	</form>
+{/snippet}
+
 {#if login}
 	<div class="login" data-codex-login={login.phase} role="group" aria-label="登入 Codex 帳號" tabindex="-1">
 		{#if !login.target}<p class="title">登入新帳號</p>{/if}
@@ -36,27 +60,7 @@
 					<a class="go" href={login.url} target="_blank" rel="noopener noreferrer">開啟 OpenAI 登入<ExternalLink size="1em" aria-hidden="true" /></a>
 				</li>
 				<li>
-					<form onsubmit={submit}>
-						<label for="codex-login-address">登入後出現打不開的頁面是正常的，請複製該頁的完整網址貼到這裡。</label>
-						<textarea
-							id="codex-login-address"
-							rows="3"
-							placeholder="{CALLBACK_ADDRESS}?code=…"
-							autocomplete="off"
-							autocapitalize="off"
-							spellcheck="false"
-							bind:value={pasted}
-							aria-invalid={codex.problem ? 'true' : undefined}
-							aria-describedby={codex.problem ? 'codex-login-problem' : undefined}
-							onkeydown={(event) => {
-								if (event.key === 'Enter' && !event.isComposing) submit(event);
-							}}></textarea>
-						{#if codex.problem}<p class="problem" id="codex-login-problem" role="alert">⚠ {codex.problem}</p>{/if}
-						<div class="actions">
-							<button type="submit" class="primary" disabled={codex.sending || !pasted.trim()}>完成登入</button>
-							<button type="button" disabled={codex.sending} onclick={codex.cancel}>取消</button>
-						</div>
-					</form>
+					{@render address()}
 				</li>
 			</ol>
 			<p class="until">請在 {clockText(login.expiresAt!, now)} 前完成</p>
@@ -74,8 +78,13 @@
 		{:else}
 			<p class="busy" role="status"><span class="spinner" aria-hidden="true"></span>{login.phase === 'starting' ? '正在取得登入網址…' : '正在確認登入…'}</p>
 			{#if login.phase === 'checking'}
-				{#if login.note ?? codex.problem}<p class="problem" role="status">⚠ {login.note ?? codex.problem}</p>{/if}
-				<div class="actions"><button type="button" disabled={codex.sending} onclick={codex.cancel}>取消</button></div>
+				{#if login.note}<p class="problem" role="status">⚠ {login.note}</p>{/if}
+				{#if login.again}
+					{@render address()}
+				{:else}
+					{#if codex.problem}<p class="problem" role="alert">⚠ {codex.problem}</p>{/if}
+					<div class="actions"><button type="button" disabled={codex.sending} onclick={codex.cancel}>取消</button></div>
+				{/if}
 			{/if}
 		{/if}
 	</div>

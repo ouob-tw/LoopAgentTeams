@@ -23,6 +23,8 @@ export interface CodexLoginView {
 	expiresAt?: number;
 	/** While `checking`: why CPA cannot be asked right now. */
 	note?: string;
+	/** While `checking`: CPA may not have got the address, which may be pasted again. */
+	again?: true;
 	/** With `done`: which account was logged in. */
 	result?: { kind: CodexLoginKind; email: string };
 	/** With `failed`: why. */
@@ -56,6 +58,7 @@ export const LOGIN_REASONS = {
 	badLoginAddress: 'CPA 提供的登入網址不是 OpenAI 的網址，已停止登入',
 	gone: '找不到這個帳號，請等額度更新後再試',
 	failed: 'CPA 未能完成登入',
+	unanswered: '無法確認 CPA 是否收到網址，可以等待結果或再貼一次',
 	stuck: 'CPA 一直沒有回報結果，請稍後查看這個帳號；仍未登入再重新開始',
 	unsure: '無法確認登入結果，請先查看帳號狀態再決定是否重試'
 } as const;

@@ -18,11 +18,11 @@ function requestOf(body: unknown): CodexLoginRequest | null {
 }
 
 /** Whether another site's page sent it: by the browser's own word, or without that by its Origin. */
-function crossSite({ request, url }: RequestEvent): boolean {
+function crossSite({ request, url, locals }: RequestEvent): boolean {
 	const site = request.headers.get('sec-fetch-site');
 	if (site) return site !== 'same-origin';
 	const origin = request.headers.get('origin');
-	return origin !== null && !(URL.canParse(origin) && new URL(origin).host === url.host);
+	return origin !== null && origin !== `${locals.https ? 'https' : 'http'}://${url.host}`;
 }
 const refuseCrossSite = () => json({ error: 'cross_site' }, { status: 403 });
 

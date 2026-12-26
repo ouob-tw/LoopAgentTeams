@@ -290,11 +290,16 @@ test('the pasted address: only its code and state are taken', () => {
 test('CPA out of reach or refusing the key says so, a refused key is not sent again, and it can be started again', async () => {
 	const { fake, login, keyFile } = await setup([account('a')]);
 	const { login: view } = await login.start(null);
-	// Lost on the way: the login waits on, and the same address can be pasted again.
+	// Its answer lost: CPA is asked how it goes, and the login can be given up.
 	fake.oauthAnswer = { on: 'callback', status: 502, body: 'raw status text SECRET' };
 	const held = await login.submit(view!.id, landed(stateOf(fake)));
-	expect(held).toMatchObject({ problem: LOGIN_REASONS.failed, login: { phase: 'waiting', url: view!.url } });
+	expect(held.login).toMatchObject({ phase: 'checking', note: LOGIN_REASONS.unanswered });
+	// The same address pasted again now arrives.
 	fake.oauthAnswer = null;
+	fake.exchangeGate = new Promise(() => {});
+	const again = await login.submit(view!.id, landed(stateOf(fake)));
+	expect(again.login!.phase).toBe('checking');
+	expect(again.login!.again).toBeUndefined();
 	await login.cancel(view!.id);
 	const { login: next } = await login.start(null);
 	fake.key = 'another';
@@ -312,19 +317,21 @@ test('CPA out of reach or refusing the key says so, a refused key is not sent ag
 	expect((await gone.start(null)).login!.reason).toBe(CPA_REASONS.unreachable);
 });
 
-test('cancelling after a code that may have arrived believes CPA, not the button', async () => {
-	const { fake, login, ended } = await setup([account('a')]);
+test('a code that arrived although its answer was lost is followed at once, before CPA forgets the login', async () => {
+	const { fake, login, clock, ended, loggedIn } = await setup([account('a')]);
 	fake.signsInAs = { email: 'fresh@example.com' };
 	const { login: view } = await login.start(null);
 	const state = stateOf(fake);
-	fake.oauthAnswer = { on: 'callback', status: 500, body: {} };
+	fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
 	await login.submit(view!.id, landed(state));
-	// CPA had it after all, and has saved the account.
 	fake.oauthAnswer = null;
 	await fetch(`${fake.url}/v8/management/oauth/callback`, { method: 'POST', headers: { authorization: `Bearer ${FAKE_CPA_KEY}` }, body: JSON.stringify({ state, code: 'c' }) });
-	await until(() => fake.sessions.get(state)!.authId ?? undefined, 2_000, 'saved');
-	await login.cancel(view!.id);
+	// Nobody pastes again.
+	await until(() => fake.sessions.get(state)?.authId ?? undefined, 2_000, 'saved');
+	await Bun.sleep(100);
+	clock.now += 61_000;
 	expect((await ended()).result).toEqual({ kind: 'added', email: 'fresh@example.com' });
+	expect(loggedIn).toEqual(['new-1']);
 });
 
 test('an account CPA no longer has cannot be logged in again', async () => {
@@ -433,3 +440,32 @@ test('CPA that never says how it ended lets go in the end, says what to do, and 
 	release();
 	await until(() => loggedIn.includes('new-1') || undefined, 2_000, 'the late save read');
 });
+
+test('a late save is still read after the key was changed meanwhile', async () => {
+	const { fake, login, ended, loggedIn, keyFile } = await setup([account('a')], 100);
+	fake.signsInAs = { email: 'late@example.com' };
+	let release!: () => void;
+	fake.exchangeGate = new Promise((resolve) => (release = resolve));
+	const { login: view } = await login.start(null);
+	await login.submit(view!.id, landed(stateOf(fake)));
+	fake.key = 'another';
+	expect((await ended()).reason).toBe(LOGIN_REASONS.stuck);
+	writeFileSync(keyFile, 'another\n');
+	expect((await login.start(null)).login!.phase).toBe('waiting');
+	release();
+	await until(() => loggedIn.includes('new-1') || undefined, 2_000, 'the late save read');
+});
+
+for (const again of [true, false])
+	test(`a login CPA has already forgotten is confirmed from its list (${again ? 'again' : 'new'})`, async () => {
+		const { fake, login, keyOf, ended } = await setup([signedOut('a'), account('b')]);
+		const { login: view } = await login.start(again ? await keyOf('a@example.com') : null);
+		const state = stateOf(fake);
+		fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
+		// Saved, and forgotten before CPA could be asked.
+		fake.sessions.delete(state);
+		if (again) Object.assign(fake.accounts[0], account('a'));
+		else fake.accounts.push(account('c'));
+		await login.submit(view!.id, landed(state));
+		expect((await ended()).result).toEqual(again ? { kind: 'renewed', email: 'a@example.com' } : { kind: 'added', email: 'c@example.com' });
+	});

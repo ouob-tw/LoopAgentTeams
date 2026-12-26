@@ -532,15 +532,17 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	/** Clears each account found stale in a read, one after another. Before each, CPA's list is read
 	 *  anew, by a request started after the usage answer: a cooldown that changed meanwhile (a new
 	 *  429, say) or a list that cannot be read is left be, untried. */
-	async function clearStale(found: { authIndex: string; cooldowns: string }[]): Promise<void> {
+	async function clearStale(found: { authIndex: string; cooldowns: string; usageOf: number }[]): Promise<void> {
 		let cleared = false;
 		try {
-			for (const { authIndex, cooldowns } of found) {
+			for (const { authIndex, cooldowns, usageOf } of found) {
 				const list = await readCredentials(settings, cpa.started);
 				if (!list.ok) return;
 				const row = list.files.find((each): each is Json => isRecord(each) && text(each.auth_index) === authIndex);
 				const now = options.now();
 				if (!row || staleQuotaCooldowns(row, now) !== cooldowns || !mayTry(authIndex, now)) continue;
+				// Redeemed or logged in again since its usage was read: that usage says nothing any more.
+				if (usageGeneration(authIndex) !== usageOf) continue;
 				// The key refused by another request since this list came back: not sent again.
 				if (cpa.refused === list.keyHash) return;
 				tries.set(authIndex, [...(tries.get(authIndex) ?? []), now]);
@@ -634,6 +636,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	 *  moment has its answer shown but is asked again at the next read, so it never stands in for the
 	 *  read after the redeem. */
 	const redeemed = new Map<string, number>();
+	/** Which usage an account's numbers are of: moved on by a redeem and by a new login. */
+	const usageGeneration = (authIndex: string) => redeemed.get(authIndex) ?? 0;
 
 	async function redeem(resetKey: string, creditKey: string): Promise<RedeemResult> {
 		const authIndex = resetKeys.get(resetKey);
@@ -701,8 +705,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		// The rule's records that could not be saved before: tried again.
 		for (const [key, record] of [...unsaved]) save(key, record);
 		const accounts: QuotaAccount[] = [];
-		const stale: { authIndex: string; cooldowns: string }[] = [];
-		const reserveChanges: { authIndex: string; action: 'disable' | 'enable' }[] = [];
+		const stale: { authIndex: string; cooldowns: string; usageOf: number }[] = [];
+		const reserveChanges: { authIndex: string; action: 'disable' | 'enable'; usageOf: number }[] = [];
 		const keys = new Map<string, string>();
 		for (const row of rows) {
 			const authIndex = text(row.auth_index);
@@ -723,7 +727,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 					memory = { askedAt: fresh ? now : -Infinity, failed: !read.ok, good, resets: resets.resets, credits, listedAt: now };
 					// Only an answer from this very read counts, never one remembered.
 					const cooldowns = read.ok && read.usage.open ? staleQuotaCooldowns(row, now) : null;
-					if (!options.readOnly && fresh && cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
+					if (!options.readOnly && fresh && cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns, usageOf: redeems });
 				}
 				memory.listedAt = now;
 				usage.set(authIndex, memory);
@@ -749,7 +753,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				} else if (JSON.stringify(decision.record ?? null) !== JSON.stringify(stored(key) ?? null)) save(key, decision.record);
 				const failure = reserveFailed.get(authIndex);
 				if (failure && now - failure.at >= CODEX_USAGE_INTERVAL_MS) reserveFailed.delete(authIndex);
-				if (decision.action && !reserving.has(authIndex) && !reserveFailed.has(authIndex)) reserveChanges.push({ authIndex, action: decision.action });
+				if (decision.action && !reserving.has(authIndex) && !reserveFailed.has(authIndex)) reserveChanges.push({ authIndex, action: decision.action, usageOf: usageGeneration(authIndex) });
 				const record = decision.record;
 				if (record) {
 					const problem = reserveFailed.get(authIndex)?.reason ?? (unsaved.has(key) ? RESERVE_REASONS.unsaved : decision.problem);
@@ -905,13 +909,16 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	/** The reserve rule's changes from one read, one after another, each sent only if the account is
 	 *  still as the rule found it: in use and not excepted to turn off, held and off to turn on. A
 	 *  failure is shown with why and not tried again for CODEX_USAGE_INTERVAL_MS. */
-	async function applyReserve(found: { authIndex: string; action: 'disable' | 'enable' }[]): Promise<void> {
+	async function applyReserve(found: { authIndex: string; action: 'disable' | 'enable'; usageOf: number }[]): Promise<void> {
 		let sent = false;
 		try {
-			for (const { authIndex, action } of found) {
+			for (const { authIndex, action, usageOf } of found) {
+				// Redeemed or logged in again since the usage it was judged on: the next read judges it afresh.
+				if (usageGeneration(authIndex) !== usageOf) continue;
 				const key = hashKey('account', authIndex);
 				const enabled = action === 'enable';
 				const still = (row: Json) => {
+					if (usageGeneration(authIndex) !== usageOf) return false;
 					const record = stored(key);
 					if (!record) return false;
 					return enabled ? !!record.held && !inUse(row) : !record.held && record.exceptionUntil === undefined && record.percent !== null && inUse(row);

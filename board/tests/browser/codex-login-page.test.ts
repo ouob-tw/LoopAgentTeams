@@ -7,6 +7,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { DAY, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { LOGIN_REASONS } from '../../src/lib/board/codex-login.ts';
 import { FAKE_CPA_KEY, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
 
 const PANEL = '[data-codex-login]';
@@ -192,6 +193,20 @@ for (const view of VIEWS) {
 			await button('關閉');
 			await tab.until(`!document.querySelector('${PANEL}')`, 'the panel closed');
 
+			// The answer to the pasted address lost: said, and it can be pasted again.
+			await click('[data-login-new]');
+			await phase('waiting');
+			fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
+			await paste(landed());
+			await tab.until(`document.querySelector('${PANEL}')?.innerText.includes('無法確認 CPA 是否收到網址')`, 'the lost answer');
+			await look('unanswered');
+			fake.oauthAnswer = null;
+			fake.signsInAs = { email: 'fine@example.com' };
+			await paste(landed());
+			await phase('done');
+			await button('關閉');
+			await tab.until(`!document.querySelector('${PANEL}')`, 'the panel closed');
+
 			// CPA in trouble at the start, then the login running out of time.
 			fake.oauthAnswer = { on: 'auth-url', status: 500, body: {} };
 			await click('[data-login-new]');
@@ -205,6 +220,14 @@ for (const view of VIEWS) {
 			await phase('failed');
 			expect(await said()).toContain('登入已逾時');
 			await look('expired');
+			// Ten minutes without CPA's word, as the server then answers (codex-login.test.ts): only the screen.
+			await tab.send('Page.addScriptToEvaluateOnNewDocument', {
+				source: `{ const real = window.fetch; window.fetch = (input, init) => String(input).endsWith('/api/quota/codex-login') ? Promise.resolve(Response.json({ login: { id: 'x', target: null, phase: 'failed', reason: ${JSON.stringify(LOGIN_REASONS.stuck)} } })) : real(input, init); }`
+			});
+			await open();
+			await phase('failed');
+			expect(await said()).toContain(LOGIN_REASONS.stuck);
+			await look('stuck');
 			expect(tab.errors).toEqual([]);
 		},
 		TEST_MS * 2

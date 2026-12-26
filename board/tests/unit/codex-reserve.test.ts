@@ -417,3 +417,22 @@ test('usage read before the account was logged in again never turns it off (#110
 	expect(statuses(fake)).toEqual([]);
 	expect(byEmail(await read(), 'a@example.com').reserve?.held).toBe(false);
 });
+
+test('a login that ends while the same read waits on another account stops what was queued for it (#1109)', async () => {
+	const { fake, read, clock } = await setup([account('a', 92), account('b', 20)]);
+	await read.setReserve(byEmail(await read(), 'a@example.com').resetKey!, 10);
+	clock.now += 6 * 60_000;
+	const asked = fake.usageCalls('b');
+	let open!: () => void;
+	const gate = new Promise<void>((resolve) => (open = resolve));
+	// Holds what is asked for b alone.
+	Object.defineProperty(fake, 'apiCallGate', { get: () => (fake.calls.at(-1)?.authIndex === 'b' ? gate : null) });
+	const stale = read();
+	await until(() => fake.usageCalls('b') > asked, 2_000, 'b asked');
+	read.reread('a');
+	fake.accounts[0].usage = usage(20);
+	open();
+	await stale;
+	await Bun.sleep(50);
+	expect(statuses(fake)).toEqual([]);
+});
