@@ -20,6 +20,8 @@ export interface AutomationAlert {
 	kind: AlertKind;
 	/** The run the card is about; none for missed periods. */
 	runId?: string;
+	/** Set on cards shared by an hourly task's failures. */
+	hourlyFailure?: true;
 	/** The missed periods, oldest first; one card holds every period found for the task until it is closed. */
 	periods?: MissedPeriod[];
 	/** One sentence saying how it ended: the card's title after the task name, and the push's body.

@@ -105,8 +105,9 @@ export function createAlerts(options: { file: string; now(): number; publish(sna
 					return null;
 				}
 				const summary = alertSummary(kind, { limitMinutes: task.limitMinutes });
-				if (task.schedule.type === 'hourly') {
-					const open = alerts.findLast((alert) => alert.taskId === task.id && alert.runId !== undefined && alert.kind !== 'ask' && alert.dismissedAt === undefined);
+				const hourly = task.schedule.type === 'hourly';
+				if (hourly) {
+					const open = alerts.findLast((alert) => alert.taskId === task.id && alert.hourlyFailure === true && alert.dismissedAt === undefined);
 					if (open) {
 						Object.assign(open, { kind, runId: event.run.id, summary, taskName: task.name, updatedAt: at });
 						save();
@@ -119,6 +120,7 @@ export function createAlerts(options: { file: string; now(): number; publish(sna
 					taskName: task.name,
 					kind,
 					runId: event.run.id,
+					...(hourly ? { hourlyFailure: true as const } : {}),
 					summary,
 					createdAt: at
 				};

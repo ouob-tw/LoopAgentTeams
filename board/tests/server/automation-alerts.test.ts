@@ -307,6 +307,58 @@ test('an hourly task pushes once across failures, success and a restart, then ag
 	expect((await send(phone.cookie, `/api/automation/${task.id}`, 'DELETE')).ok).toBe(true);
 }, 30_000);
 
+test('hourly failures reuse only the hourly card when a task switches schedules', async () => {
+	const name = '變更排程的檢查任務';
+	const daily = command(name, 'exit 2', { schedule: { type: 'daily' }, time: '23:59' });
+	const { time: _, ...hourlyFields } = daily;
+	const hourly = { ...hourlyFields, schedule: { type: 'hourly', minute: 59 } };
+	const [phone] = devices;
+	const from = received.length;
+	const task = await create(daily);
+	const path = `/api/automation/${task.id}`;
+	const open = async () => (await alerts()).filter((card) => card.taskId === task.id && card.dismissedAt === undefined);
+	const pushedCards = () => pushesSince(from).filter((push) => push.message.title === name).map((push) => push.message.alert);
+	const fail = async () => {
+		const response = await send(phone.cookie, `${path}/run`, 'POST');
+		expect(response.status).toBe(202);
+		const run = await response.json();
+		return eventually(async () => (await open()).find((card) => card.runId === run.id && card.pushed), 'the failure card');
+	};
+	const switchTo = async (input: object) => {
+		expect((await send(phone.cookie, path, 'PUT', input)).status).toBe(200);
+	};
+
+	const original = await fail();
+	await switchTo(hourly);
+	const firstHourly = await fail();
+	expect(firstHourly.id).not.toBe(original.id);
+	const secondHourly = await fail();
+	expect(secondHourly.id).toBe(firstHourly.id);
+	expect(await open()).toMatchObject([
+		{ id: firstHourly.id, runId: secondHourly.runId }, { id: original.id, runId: original.runId }
+	]);
+	expect(pushedCards()).toEqual([original.id, firstHourly.id]);
+
+	await switchTo(daily);
+	const secondDaily = await fail();
+	expect(secondDaily.id).not.toBe(firstHourly.id);
+	expect(secondDaily.id).not.toBe(original.id);
+	await switchTo(hourly);
+	await fixture.stop();
+	await fixture.start();
+	expect((await fail()).id).toBe(firstHourly.id);
+	expect((await open()).filter((card) => card.id !== firstHourly.id)).toMatchObject([
+		{ id: secondDaily.id, runId: secondDaily.runId }, { id: original.id, runId: original.runId }
+	]);
+	expect(pushedCards()).toEqual([original.id, firstHourly.id, secondDaily.id]);
+
+	expect((await send(phone.cookie, `/api/alerts/${firstHourly.id}/dismiss`, 'POST')).ok).toBe(true);
+	const nextHourly = await fail();
+	expect(nextHourly.id).not.toBe(firstHourly.id);
+	expect(pushedCards()).toEqual([original.id, firstHourly.id, secondDaily.id, nextHourly.id]);
+	expect((await send(phone.cookie, path, 'DELETE')).ok).toBe(true);
+}, 30_000);
+
 test('a login past its time gets no pushes, as it gets no pages: its subscription is dropped', async () => {
 	const [phone, laptop] = devices;
 	expect((await send(laptop.cookie, '/api/push/subscription', 'PUT', { endpoint: `${ORIGIN}/push/laptop`, keys: laptop.keys.json })).status).toBe(200);
