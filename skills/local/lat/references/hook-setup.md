@@ -16,7 +16,7 @@ Run `lat.py session install --client codex` and `--client claude` from the insta
 
 For Antigravity (agy), run `agy-hook.py install` from the installed host-guard scripts instead and start a new agy session. The same checks run there, with these differences:
 
-- agy sends no event for a resumed conversation. The first prompt under a new agy process reloads the rules and ledger instead. A compacted conversation is not detected: read this skill and `ledger show` again if the rules are gone.
+- agy 主控在接回對話或手動執行 `/compact` 後，會在下一則提示重讀規則與工作總表。兩者同時發生時只重讀一次，重讀失敗會在下一則提示再試。啟用前的壓縮紀錄不會觸發重讀。
 - HCOM cannot wake an idle agy. Activation inside HCOM starts the watcher (for other clients, also inside Herdr), which wakes it for unread messages within about a minute unless its input box holds a draft. The watcher finds the controller by client and session, so it keeps waking one that was resumed under another HCOM name. If messages stay unread, check `watch status`.
 - Ticket links are checked only for active controllers.
 

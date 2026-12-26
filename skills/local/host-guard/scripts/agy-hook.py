@@ -136,7 +136,7 @@ def claude_payload(agy):
                     last_assistant_message=last_reply(agy.get('transcriptPath')))
     if event == 'PreInvocation':
         # Fires before every model call; only the first of a turn carries a new prompt.
-        if agy.get('invocationNum', 0) != 0:
+        if type(agy.get('invocationNum')) is not int or agy['invocationNum'] != 0:
             return None
         return dict(base, hook_event_name='UserPromptSubmit', prompt=agy.get('lastUserInput', ''))
     if event == 'SessionStart':
