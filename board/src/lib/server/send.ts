@@ -13,7 +13,7 @@ import type { BoardConfig } from './config.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
-import { findAgent, listAgents } from './hcom.ts';
+import { findAgent } from './hcom.ts';
 import { agentCommand, type HerdrAct } from './herdr.ts';
 import { isPaused, runsWithoutHooks } from './model.ts';
 import { typing, typingOver } from './relayed.ts';
@@ -124,7 +124,7 @@ export function sendMessage(
 
 async function attempt(board: Board, controllerId: string, rawText: string, id: string) {
 	// Read first, so the slow list adds no wait between the checks below and the typing.
-	const list = await listAgents(board.config);
+	const list = await board.listHcomForSend();
 	// Ask the binding registry now: the target must still be bound at this moment, whatever the
 	// board's last snapshot says. A registry that cannot be read confirms nothing.
 	const registry = await listControllers(board.config);
@@ -134,8 +134,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 	const text = forClient(binding?.client ?? '', typedText(rawText));
 	// A delivered controller hcom does not list: the board's last read may still have it running, so
 	// read again, or it would not be told closed (and brought back).
-	const delivered = binding?.session_status === 'inactive';
-	if (delivered && list.ok && !findAgent(list.agents, controllerId, [])) await board.refresh();
+	if (binding?.session_status === 'inactive' && list.ok && !findAgent(list.agents, binding.client, controllerId, [binding.hcom_name])) await board.refresh();
 
 	let status = 409;
 	let typedAt = 0;
@@ -163,24 +162,16 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 		reason = act.ok ? null : `${listed?.noHooks ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
 		status = reason ? 502 : 200;
 	} else {
-		// A session that rejoined hcom is listed under a new name; the bound one only stands in
-		// when the list has no entry for the session, or cannot be read.
 		// One with a 事件等待 record may have gone or come back since the first list: it is asked again,
-		// for whether to send and under which name. A list that cannot be read leaves the name the
-		// board's read just now has for it, or the first list's; without either nothing is sent.
+		// for whether to send and under which name.
 		const waits = eventRecordNow(board, controllerId) !== null;
-		const now = waits ? await listAgents(board.config) : list;
-		const listed = now.ok ? findAgent(now.agents, controllerId, [])?.name : undefined;
-		// A delivered controller is typed into only under the name its session is listed by now: its bound one may be another agent's.
-		const known =
-			waits && !now.ok
-				? (await board.sources()).agents.find((agent) => agent.id === controllerId)?.hcomName || (list.ok ? findAgent(list.agents, controllerId, [])?.name : undefined)
-				: listed;
-		if (waits && now.ok && !listed) reason = EVENT_WAIT_REASON;
-		else if (delivered && !listed) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.ok ? 'hcom 的清單上沒有它' : now.reason}`;
-		else if (waits && !now.ok && !known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.reason}`;
+		const now = waits ? await board.listHcomForSend() : list;
+		const agents = now.ok ? now.agents : board.lastReadableHcomAgents();
+		const known = findAgent(agents, binding.client, binding.session_id, [binding.hcom_name])?.name;
+		if (waits && now.ok && !known) reason = EVENT_WAIT_REASON;
+		else if (!known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.ok ? 'hcom 的清單上找不到符合客戶端和對話編號的唯一項目' : now.reason}`;
 		else {
-			hcomName = known || hcomName;
+			hcomName = known;
 			typedAt = Date.now();
 			typing(id, { sessionId: controllerId, text, at: typedAt });
 			reason = await inject(board, controllerId, hcomName, text);

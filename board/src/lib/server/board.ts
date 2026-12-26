@@ -15,7 +15,7 @@ import { delegatedOf, reviewCardsOf, seenKey, withSeen } from '../board/delegate
 import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
-import { listAgents, type AgentList, statusesSince, turnEnded } from './hcom.ts';
+import { listAgents, type AgentList, type HcomAgent, statusesSince, turnEnded } from './hcom.ts';
 import { openLog, readLines, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
@@ -107,6 +107,9 @@ export interface Board {
 	sentLogError(): string | null;
 	/** The sources as last read, reading them first if nothing has been read yet. */
 	sources(): Promise<Sources>;
+	/** Read hcom for a send and retain a readable result for subsequent sends. */
+	listHcomForSend(): Promise<AgentList>;
+	lastReadableHcomAgents(): HcomAgent[];
 	/** Mark one inbox report read or unread for every logged-in device. */
 	mark(key: string, read: boolean): Promise<MarkResult>;
 	/** Mark one controller's delegated decision card opened, for every logged-in device. `unknown`
@@ -769,7 +772,9 @@ function createBoard(): Board {
 				const onPane = (pane: string) => void tabToFront(config, pane).then((reason) => reason === null && tabMoved());
 				const launchesError = settleLaunches(log, helper.controllers, reports.files, config.now());
 				anyNew(agents, herdrAgents);
-				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, resumeActions));
+				const clientFor = (sessionId: string) => helper.controllers.find((binding) => binding.session_id === sessionId)?.client ??
+					reports.files.find((file) => file.sessionId === sessionId)?.reports.at(-1)?.client;
+				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, { ...resumeActions, clientFor }));
 			} catch (error) {
 				// A sent log that cannot be read or written must not stop the board; its own view says so.
 				sentLogError = (error as Error).message;
@@ -1049,8 +1054,11 @@ function createBoard(): Board {
 	 *  status poll overlap, and whichever applies last must not put an older list back. */
 	const newest: { agents: { at: number; list: Extract<AgentList, { ok: true }> } | null; herdr: { at: number; list: Extract<Awaited<ReturnType<typeof listHerdrAgents>>, { ok: true }> } | null } = { agents: null, herdr: null };
 	function keepNewest(at: number, agents: AgentList, herdr: Awaited<ReturnType<typeof listHerdrAgents>>): void {
-		if (agents.ok && (!newest.agents || at >= newest.agents.at)) newest.agents = { at, list: agents };
+		keepNewestHcom(at, agents);
 		if (herdr.ok && (!newest.herdr || at >= newest.herdr.at)) newest.herdr = { at, list: herdr };
+	}
+	function keepNewestHcom(at: number, agents: AgentList): void {
+		if (agents.ok && (!newest.agents || at >= newest.agents.at)) newest.agents = { at, list: agents };
 	}
 	/** `own`, read from `at`, unless a list that began after `at` has been read since. */
 	const newer = <T>(own: T, at: number, kept: { at: number; list: T } | null): T => (kept && kept.at > at ? kept.list : own);
@@ -1255,6 +1263,13 @@ function createBoard(): Board {
 		seenAgent: (sessionId) => closedRoster.seen(sessionId),
 		sentLogError: () => sentLogError,
 		sources: readSources,
+		async listHcomForSend() {
+			const at = Date.now();
+			const list = await listAgents(config);
+			keepNewestHcom(at, list);
+			return list;
+		},
+		lastReadableHcomAgents: () => newest.agents?.list.agents ?? [],
 		mark: async (key, read) => publish(await readSources(), { key, read })!,
 		async markDelegatedSeen(controllerId, cardId) {
 			const listed = (from: BoardSnapshot) => everyController(from).some((controller) => controller.id === controllerId && [...delegatedOf(controller), ...reviewCardsOf(controller)].some((card) => card.id === cardId));
