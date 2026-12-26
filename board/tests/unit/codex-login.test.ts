@@ -31,7 +31,7 @@ const account = (authIndex: string, extra: Partial<FakeCpaAccount> = {}): FakeCp
 });
 const signedOut = (authIndex: string, extra: Partial<FakeCpaAccount> = {}) => account(authIndex, { status: 'error', unavailable: true, requiresSignIn: true, ...extra });
 
-async function setup(accounts: FakeCpaAccount[]) {
+async function setup(accounts: FakeCpaAccount[], followMs?: number) {
 	const fake = await startFakeCpa(accounts);
 	const dir = mkdtempSync(join(tmpdir(), 'lat-board-login-'));
 	cleanups.push(() => fake.close(), () => rmSync(dir, { recursive: true, force: true }));
@@ -39,15 +39,17 @@ async function setup(accounts: FakeCpaAccount[]) {
 	writeFileSync(keyFile, `${FAKE_CPA_KEY}\n`, { mode: 0o600 });
 	const settings = { url: fake.url, keyFile };
 	const clock = { now: NOW };
+	fake.now = () => clock.now;
 	const logs: string[] = [];
-	const loggedIn: string[] = [];
+	const loggedIn: (string | null)[] = [];
 	const read = createCodexQuotaReader(settings, { now: () => clock.now, log: () => {} });
 	const login = createCodexLogin(settings, {
 		now: () => clock.now,
 		onLogin: (index) => loggedIn.push(index),
 		log: (level, message, fields) => logs.push(JSON.stringify({ level, message, ...fields })),
 		pollMs: 5,
-		checkMs: 400
+		confirmMs: 300,
+		followMs
 	});
 	const keyOf = async (email: string) => {
 		const group = await read();
@@ -137,7 +139,7 @@ test('another account signing in to an aimed login changes nothing', async () =>
 	expect(over).toMatchObject({ reason: LOGIN_REASONS.mismatch, mismatch: true });
 	expect(loginFailedText(over)).toBe('這次登入的不是 a@example.com，a@example.com 沒有變動');
 	expect(fake.accounts).toEqual(before);
-	expect(loggedIn).toEqual([]);
+	expect(loggedIn).toEqual([null]);
 });
 
 test('a wrong address or one of another login is held back, nothing is sent, and the right one still works', async () => {
@@ -217,8 +219,8 @@ describe('how CPA ends it', () => {
 
 	for (const [name, answer] of [
 		['ok with no account', { status: 'ok' }],
-		['ok for an account the list does not have', { status: 'ok', auth_id: 'codex-ghost.json' }],
-		['ok for one the list says must sign in', { status: 'ok', auth_id: 'codex-a.json' }],
+		['ok for an account the list does not have', { status: 'ok', auth_id: 'codex-ghost.json', saved: true, adopted: true }],
+		['ok for one the list says must sign in', { status: 'ok', auth_id: 'codex-a.json', saved: true, adopted: true }],
 		['a login it does not know', { status: 'error', error: 'unknown or expired state' }]
 	] as const)
 		test(`${name} is no success`, async () => {
@@ -228,7 +230,8 @@ describe('how CPA ends it', () => {
 			fake.exchangeGate = new Promise(() => {});
 			await login.submit(view!.id, landed(stateOf(fake)));
 			expect((await ended()).reason).toBe(LOGIN_REASONS.unsure);
-			expect(loggedIn).toEqual([]);
+			// The tab is read again all the same: something may have been saved.
+			expect(loggedIn).toEqual([null]);
 		});
 });
 
@@ -292,8 +295,10 @@ test('CPA out of reach or refusing the key says so, a refused key is not sent ag
 	const held = await login.submit(view!.id, landed(stateOf(fake)));
 	expect(held).toMatchObject({ problem: LOGIN_REASONS.failed, login: { phase: 'waiting', url: view!.url } });
 	fake.oauthAnswer = null;
+	await login.cancel(view!.id);
+	const { login: next } = await login.start(null);
 	fake.key = 'another';
-	expect((await login.submit(view!.id, landed(stateOf(fake)))).login).toMatchObject({ phase: 'failed', reason: CPA_REASONS.rejected });
+	expect((await login.submit(next!.id, landed(stateOf(fake)))).login).toMatchObject({ phase: 'failed', reason: CPA_REASONS.rejected });
 	const sent = fake.calls.length;
 	expect((await login.start(null)).login).toMatchObject({ phase: 'failed', reason: CPA_REASONS.rejected });
 	expect(fake.calls.length).toBe(sent);
@@ -325,4 +330,106 @@ test('cancelling after a code that may have arrived believes CPA, not the button
 test('an account CPA no longer has cannot be logged in again', async () => {
 	const { login } = await setup([account('a')]);
 	expect((await login.start('0123456789abcdef')).login).toMatchObject({ phase: 'failed', reason: LOGIN_REASONS.gone });
+});
+
+test('a list that cannot be read at first keeps the account chosen for the retry', async () => {
+	const { fake, login, keyOf } = await setup([signedOut('a')]);
+	const key = await keyOf('a@example.com');
+	fake.list = { status: 503, body: {} };
+	const failed = (await login.start(key)).login!;
+	expect(failed).toMatchObject({ phase: 'failed', target: { resetKey: key } });
+	fake.list = null;
+	await login.start(failed.target!.resetKey);
+	expect(fake.oauthCalls()[0].body).toMatchObject({ auth_index: 'a' });
+});
+
+test('tokens saved but not adopted are no success, though the old row looks healthy', async () => {
+	const { fake, login, keyOf, ended } = await setup([account('a')]);
+	fake.signsInAs = { email: 'a@example.com' };
+	fake.adopts = false;
+	const { login: view } = await login.start(await keyOf('a@example.com'));
+	await login.submit(view!.id, landed(stateOf(fake)));
+	expect((await ended()).reason).toBe(LOGIN_REASONS.unsure);
+});
+
+test('a list that cannot be read after a success says why', async () => {
+	const { fake, login, ended } = await setup([account('a')]);
+	fake.signsInAs = { email: 'a@example.com' };
+	const { login: view } = await login.start(null);
+	fake.list = { status: 503, body: {} };
+	await login.submit(view!.id, landed(stateOf(fake)));
+	expect((await ended()).reason).toBe(CPA_REASONS.garbled);
+});
+
+for (const lost of [true, false])
+	test(`a slow exchange keeps the one place until CPA has ended it (${lost ? 'its answer lost' : 'its answer in'})`, async () => {
+		const { fake, login, clock, ended, loggedIn } = await setup([account('a')]);
+		fake.signsInAs = { email: 'late@example.com' };
+		let release!: () => void;
+		fake.exchangeGate = new Promise((resolve) => (release = resolve));
+		const { login: view } = await login.start(null);
+		const state = stateOf(fake);
+		if (lost) {
+			fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
+			await login.submit(view!.id, landed(state));
+			fake.oauthAnswer = null;
+			await fetch(`${fake.url}/v8/management/oauth/callback`, { method: 'POST', headers: { authorization: `Bearer ${FAKE_CPA_KEY}` }, body: JSON.stringify({ state, code: 'c' }) });
+		} else await login.submit(view!.id, landed(state));
+		clock.now += LOGIN_WAIT_MS + 1;
+		await Bun.sleep(400);
+		expect(login.current()!.phase).toBe('checking');
+		expect((await login.start(null)).problem).toBe(LOGIN_REASONS.busy);
+		release();
+		expect((await ended()).result).toEqual({ kind: 'added', email: 'late@example.com' });
+		expect(loggedIn).toEqual(['new-1']);
+	});
+
+test('a lost code that never arrived expires once CPA says so', async () => {
+	const { fake, login, clock, ended } = await setup([account('a')]);
+	const { login: view } = await login.start(null);
+	fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
+	await login.submit(view!.id, landed(stateOf(fake)));
+	clock.now += LOGIN_WAIT_MS + 1;
+	expect((await ended()).reason).toBe(LOGIN_REASONS.expired);
+});
+
+test('cancelling while CPA exchanges the code frees the place, and nothing is saved after', async () => {
+	const { fake, login } = await setup([account('a')]);
+	fake.signsInAs = { email: 'late@example.com' };
+	let release!: () => void;
+	fake.exchangeGate = new Promise((resolve) => (release = resolve));
+	const { login: view } = await login.start(null);
+	await login.submit(view!.id, landed(stateOf(fake)));
+	expect((await login.cancel(view!.id)).login).toMatchObject({ phase: 'failed', reason: LOGIN_REASONS.cancelled });
+	release();
+	await Bun.sleep(30);
+	expect(fake.accounts).toHaveLength(1);
+	expect(login.current()!.reason).toBe(LOGIN_REASONS.cancelled);
+});
+
+test('a key refused while CPA exchanges the code is said, and a new key goes on with the login', async () => {
+	const { fake, login, keyFile, ended } = await setup([account('a')]);
+	fake.signsInAs = { email: 'late@example.com' };
+	let release!: () => void;
+	fake.exchangeGate = new Promise((resolve) => (release = resolve));
+	const { login: view } = await login.start(null);
+	await login.submit(view!.id, landed(stateOf(fake)));
+	fake.key = 'another';
+	await until(() => login.current()!.note === CPA_REASONS.rejected || undefined, 2_000, 'the refusal said');
+	expect((await login.cancel(view!.id)).login!.phase).toBe('checking');
+	writeFileSync(keyFile, 'another\n');
+	release();
+	expect((await ended()).phase).toBe('done');
+});
+
+test('CPA that never says how it ended lets go in the end, says what to do, and a late save is still read', async () => {
+	const { fake, login, ended, loggedIn } = await setup([account('a')], 100);
+	fake.signsInAs = { email: 'late@example.com' };
+	let release!: () => void;
+	fake.exchangeGate = new Promise((resolve) => (release = resolve));
+	const { login: view } = await login.start(null);
+	await login.submit(view!.id, landed(stateOf(fake)));
+	expect((await ended()).reason).toBe(LOGIN_REASONS.stuck);
+	release();
+	await until(() => loggedIn.includes('new-1') || undefined, 2_000, 'the late save read');
 });

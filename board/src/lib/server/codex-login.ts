@@ -12,9 +12,14 @@
 //   account signed in, nothing is saved and the status is an error that does not say which it was.
 // - `POST oauth/callback {provider, state, code}` → 200, 404 unknown state, 409 no longer waiting.
 // - `GET oauth/status?state=` → `wait`, `error` with its text, or `ok` with the saved file's
-//   `auth_id`. `ok` with no `auth_id` is also the answer to no state at all, and a login ended by
+//   `auth_id`, `saved` and `adopted` (CPA now uses the new
+//   tokens). `ok` with no `auth_id` is also the answer to no state at all, and a login ended by
 //   another one: a success counts only once CPA's list, read after it, has that account logged in.
-// - `DELETE oauth/session?state=` → `{cancelled}`, false once it is saving or over.
+// - `DELETE oauth/session?state=` → `{cancelled}`, false once it is saving or over; true means
+//   nothing will be saved any more, even with the code exchanged.
+//
+// Once CPA may have the code, the login keeps its place until CPA says how it ended or takes the
+// cancel: its 5 minutes are for the code to come, not for the exchange, so it could still save late.
 //
 // Each step writes one log line with its result: never the address, code, state, email or CPA's text.
 import { randomUUID } from 'node:crypto';
@@ -30,14 +35,15 @@ const SESSION_PATH = '/v8/management/oauth/session';
 const LOGIN_HOST = 'auth.openai.com';
 /** How long CPA waits for the code. */
 export const LOGIN_WAIT_MS = 5 * 60_000;
-/** How long the board waits for CPA to exchange a code and list the account. */
-const CHECK_MS = 90_000;
+/** How long the page is held for CPA's word on a login it may have the code of; then the user is told
+ *  what to do, and CPA is still asked, unseen, until it has forgotten the login itself. */
+const FOLLOW_MS = 10 * 60_000;
+/** How long CPA keeps a login (`oauthSessionTTL`). */
+const SESSION_MS = 30 * 60_000;
+/** How long a login CPA calls done may take to be adopted and listed. */
+const CONFIRM_MS = 30_000;
 /** How long an ended login stays on the page. */
 export const LOGIN_KEPT_MS = 10 * 60_000;
-/** Whether a re-login names its account to CPA. Without it another account signing in is saved as
- *  its own, and the same account whose plan changed becomes a second file. */
-const AIMED = true;
-
 /** CPA's `ValidateOAuthState`. */
 const STATE = /^(?!.*\.\.)[\w.-]{1,128}$/;
 
@@ -51,8 +57,11 @@ interface Login {
 	/** The target's index, and the indexes CPA had before the login. */
 	targetIndex: string | null;
 	before: Set<string>;
-	/** CPA may have the code although no answer said so. */
-	maybeSent: boolean;
+	/** CPA has the code, or may have it although no answer said so. */
+	sent: boolean;
+	/** Being followed; being given up, whose answer then decides. */
+	following: boolean;
+	stopping: boolean;
 	endedAt: number;
 }
 
@@ -63,19 +72,22 @@ export interface CodexLogin {
 	start(resetKey: string | null): Promise<CodexLoginAnswer>;
 	/** The address the user ended on, as pasted. */
 	submit(id: string, pasted: string): Promise<CodexLoginAnswer>;
-	/** Give up a waiting login; clear an ended one off the page. */
+	/** Give up an open login, unless CPA is already saving it; clear an ended one off the page. */
 	cancel(id: string): Promise<CodexLoginAnswer>;
 }
 
 interface Options {
 	now(): number;
-	/** Called once an account is logged in, with CPA's index of it. */
-	onLogin(authIndex: string): void;
+	/** Called once an account is logged in, with CPA's index of it; with null when CPA may have saved
+	 *  one the board could not confirm. */
+	onLogin(authIndex: string | null): void;
 	log?(level: 'INFO' | 'WARNING', message: string, fields: Record<string, unknown>): void;
 	/** Between two asks of how the login goes; 1 second by default. */
 	pollMs?: number;
-	/** CHECK_MS by default. */
-	checkMs?: number;
+	/** FOLLOW_MS by default. */
+	followMs?: number;
+	/** CONFIRM_MS by default. */
+	confirmMs?: number;
 }
 
 /** The address CPA gave, if it is OpenAI's login over https and carries CPA's state; else null. */
@@ -132,6 +144,7 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 	function fail(each: Login, reason: string, answer?: Answer) {
 		move(each, 'failed', { reason, ...(reason === LOGIN_REASONS.mismatch ? { mismatch: true as const } : {}) });
 		each.endedAt = options.now();
+		if (each.sent && reason !== LOGIN_REASONS.cancelled) options.onLogin(null);
 		record('end', reason === LOGIN_REASONS.cancelled, { result: reasonName(reason), ...(answer?.ok ? { http_status: answer.status } : {}) });
 	}
 
@@ -146,10 +159,20 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 		return answer.ok && answer.status === 403 ? { answer, refused: forbidden(answer.body) } : { answer };
 	}
 
-	/** The login as of now: one CPA stopped waiting for has expired, one long ended is gone. */
+	/** Asks CPA to give the login up; whether it says nothing will be saved. */
+	async function drop(each: Login): Promise<boolean> {
+		const { answer } = await send(each.session!, `${SESSION_PATH}?state=${encodeURIComponent(each.state)}`, undefined, 'DELETE');
+		return answer.ok && answer.status === 200 && isRecord(answer.body) && answer.body.cancelled === true;
+	}
+
+	/** The login as of now: one CPA stopped waiting for has expired (unless it may have the code: then
+	 *  CPA says how it ended), one long ended is gone. */
 	function settle(): Login | null {
 		const now = options.now();
-		if (login?.view.phase === 'waiting' && now >= login.view.expiresAt!) fail(login, LOGIN_REASONS.expired);
+		if (login?.view.phase === 'waiting' && now >= login.view.expiresAt!) {
+			if (login.sent) check(login);
+			else fail(login, LOGIN_REASONS.expired);
+		}
 		if (login && !isOpenLogin(login.view) && now - login.endedAt > LOGIN_KEPT_MS) login = null;
 		return login;
 	}
@@ -160,7 +183,7 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 	async function start(resetKey: string | null): Promise<CodexLoginAnswer> {
 		if (isOpenLogin(settle()?.view ?? null)) return answerNow(LOGIN_REASONS.busy);
 		// Taken before anything is awaited: a second start finds it.
-		const mine: Login = { view: { id: randomUUID(), target: null, phase: 'starting' }, session: null, state: '', targetIndex: null, before: new Set(), maybeSent: false, endedAt: 0 };
+		const mine: Login = { view: { id: randomUUID(), target: resetKey === null ? null : { resetKey, email: null }, phase: 'starting' }, session: null, state: '', targetIndex: null, before: new Set(), sent: false, following: false, stopping: false, endedAt: 0 };
 		login = mine;
 		const list = await readCredentials(settings, cpa.started);
 		if (!list.ok) return fail(mine, list.reason), answerNow();
@@ -172,7 +195,7 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 			mine.targetIndex = text(row.auth_index);
 			mine.view.target = { resetKey: resetKey!, email: text(row.email) ?? '（沒有 email）' };
 		}
-		const aim = row && AIMED ? { name: text(row.name), auth_index: mine.targetIndex } : null;
+		const aim = row ? { name: text(row.name), auth_index: mine.targetIndex } : null;
 		if (row === undefined || aim?.name === null) return fail(mine, LOGIN_REASONS.gone), answerNow();
 		const asked = options.now();
 		const { answer, refused } = await send(list, START_PATH, { provider: 'codex', ...aim });
@@ -189,7 +212,7 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 		const aimed = !aim || body.target_auth_id === row?.id;
 		if (!url || !aimed) {
 			fail(mine, url ? CPA_REASONS.garbled : LOGIN_REASONS.badLoginAddress, answer);
-			await send(list, `${SESSION_PATH}?state=${encodeURIComponent(state)}`, undefined, 'DELETE');
+			await drop(mine);
 			return answerNow();
 		}
 		move(mine, 'waiting', { url, expiresAt: asked + LOGIN_WAIT_MS });
@@ -203,35 +226,92 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 		return each?.view.id === id && each.view.phase === 'waiting' ? each : null;
 	};
 
-	/** Follows CPA until it says how the login ended, and confirms a success on its list. */
+	/** Has CPA say how a login it may have the code of ends. */
+	function check(mine: Login, note?: string) {
+		move(mine, 'checking', note ? { note } : {});
+		if (mine.following) return;
+		mine.following = true;
+		void follow(mine).finally(() => (mine.following = false));
+	}
+
+	/** Follows CPA until it says how the login ended, for FOLLOW_MS at most, and confirms a success:
+	 *  the new tokens adopted, and its list with that account logged in. */
 	async function follow(mine: Login): Promise<void> {
-		const session = mine.session!;
-		const deadline = performance.now() + (options.checkMs ?? CHECK_MS);
-		let last: string = LOGIN_REASONS.unsure;
-		do {
-			const { answer, refused } = await send(session, `${STATUS_PATH}?state=${encodeURIComponent(mine.state)}`);
-			if (refused) return fail(mine, refused, answer);
+		const open = () => mine.view.phase === 'checking';
+		const note = (words?: string) => void (mine.view.note !== words && move(mine, 'checking', words ? { note: words } : {}));
+		const began = performance.now();
+		/** When CPA first called it done, and why that is not confirmed yet. */
+		let doneAt: number | null = null;
+		let missing: string = LOGIN_REASONS.unsure;
+		for (; open(); await pause(options.pollMs ?? 1000)) {
+			const { answer, refused } = await send(mine.session!, `${STATUS_PATH}?state=${encodeURIComponent(mine.state)}`);
+			// Given up meanwhile, or being so: CPA's answer to that decides.
+			if (!open()) return;
+			if (mine.stopping) continue;
+			if (refused) {
+				// Asked again with the key file's key, should it be a new one.
+				const list = await readCredentials(settings, cpa.started);
+				if (list.ok) mine.session = list;
+			}
 			const body = answer.ok && answer.status === 200 && isRecord(answer.body) ? answer.body : null;
-			last = answer.ok ? LOGIN_REASONS.unsure : CPA_REASONS.unreachable;
-			if (body?.status === 'error') return fail(mine, endedReason(body.error), answer);
+			if (body?.status === 'error' && !mine.stopping && open()) return fail(mine, doneAt === null ? endedReason(body.error) : missing, answer);
 			if (body?.status === 'ok') {
 				const saved = text(body.auth_id);
 				// Ended without saying what was saved: nothing on the list could prove it.
 				if (saved === null) return fail(mine, LOGIN_REASONS.unsure, answer);
-				const list = await readCredentials(settings, cpa.started);
-				const row = list.ok ? codexRows(list).find((each) => each.id === saved) : undefined;
-				const index = row ? text(row.auth_index) : null;
-				if (row && index !== null && row.requires_sign_in === false) {
-					const kind = mine.targetIndex === null ? (mine.before.has(index) ? 'updated' : 'added') : index === mine.targetIndex ? 'renewed' : 'other';
-					move(mine, 'done', { result: { kind, email: text(row.email) ?? '（沒有 email）' } });
-					mine.endedAt = options.now();
-					record('end', true, { result: 'ok', kind });
-					return options.onLogin(index);
+				doneAt ??= performance.now();
+				missing = LOGIN_REASONS.unsure;
+				if (body.saved === true && body.adopted === true) {
+					const list = await readCredentials(settings, cpa.started);
+					if (!open()) return;
+					if (!list.ok) missing = list.reason;
+					const row = list.ok ? codexRows(list).find((each) => each.id === saved) : undefined;
+					const index = row ? text(row.auth_index) : null;
+					if (row && index !== null && row.requires_sign_in === false && (mine.targetIndex === null || index === mine.targetIndex)) {
+						const kind = mine.targetIndex !== null ? 'renewed' : mine.before.has(index) ? 'updated' : 'added';
+						move(mine, 'done', { result: { kind, email: text(row.email) ?? '（沒有 email）' } });
+						mine.endedAt = options.now();
+						record('end', true, { result: 'ok', kind });
+						return options.onLogin(index);
+					}
 				}
 			}
-			await pause(options.pollMs ?? 1000);
-		} while (performance.now() < deadline);
-		fail(mine, last);
+			if (!open()) return;
+			if (doneAt !== null && performance.now() - doneAt >= (options.confirmMs ?? CONFIRM_MS)) return fail(mine, missing);
+			if (doneAt === null && performance.now() - began >= (options.followMs ?? FOLLOW_MS)) {
+				fail(mine, LOGIN_REASONS.stuck);
+				return void trail(mine);
+			}
+			note(refused ?? (!answer.ok ? CPA_REASONS.unreachable : body ? undefined : CPA_REASONS.garbled));
+		}
+	}
+
+	/** After the page was let go: a login saved late still has its account read again at once. */
+	async function trail(mine: Login) {
+		for (const began = performance.now(); performance.now() - began < SESSION_MS; ) {
+			await pause((options.pollMs ?? 1000) * 5);
+			const { answer } = await send(mine.session!, `${STATUS_PATH}?state=${encodeURIComponent(mine.state)}`);
+			const body = answer.ok && answer.status === 200 && isRecord(answer.body) ? answer.body : null;
+			if (body?.status === 'error') return;
+			if (body?.status !== 'ok') continue;
+			const list = await readCredentials(settings, cpa.started);
+			const row = list.ok ? codexRows(list).find((each) => each.id === text(body.auth_id)) : undefined;
+			record('late', true, { result: 'ok' });
+			return options.onLogin(row ? text(row.auth_index) : null);
+		}
+	}
+
+	/** Gives an open login up. CPA cannot save anything without the code; if it may have it, only its
+	 *  word that nothing will be saved ends the login. */
+	async function stop(mine: Login, reason: string) {
+		if (mine.stopping) return;
+		mine.stopping = true;
+		if (mine.view.phase === 'waiting') move(mine, 'checking');
+		const dropped = await drop(mine);
+		mine.stopping = false;
+		if (mine.view.phase !== 'checking' && mine.view.phase !== 'waiting') return;
+		if (dropped || !mine.sent) fail(mine, reason);
+		else check(mine, mine.view.note);
 	}
 
 	async function submit(id: string, pasted: string): Promise<CodexLoginAnswer> {
@@ -246,42 +326,39 @@ export function createCodexLogin(settings: CpaSettings, options: Options): Codex
 		const { url, expiresAt } = mine.view;
 		move(mine, 'checking');
 		if (callback.code === null) {
-			await send(mine.session!, `${SESSION_PATH}?state=${encodeURIComponent(mine.state)}`, undefined, 'DELETE');
-			fail(mine, LOGIN_REASONS.denied);
+			await stop(mine, LOGIN_REASONS.denied);
 			return answerNow();
 		}
+		const before = mine.sent;
+		// Before it is on its way: a cancel meanwhile must ask CPA.
+		mine.sent = true;
 		const { answer, refused } = await send(mine.session!, CALLBACK_PATH, { provider: 'codex', state: mine.state, code: callback.code });
-		if (refused) return fail(mine, refused, answer), answerNow();
-		if (!answer.ok || answer.status >= 500) {
+		// Cancelled meanwhile.
+		if (mine.view.phase !== 'checking') return answerNow();
+		if (!answer.ok && !refused || answer.ok && answer.status >= 500) {
 			// It may have arrived all the same: pasted again, CPA answers 409 and is then followed.
-			mine.maybeSent = true;
 			const problem = answer.ok ? LOGIN_REASONS.failed : CPA_REASONS.unreachable;
 			record('submit', false, { result: reasonName(problem), ...(answer.ok ? { http_status: answer.status } : {}) });
 			move(mine, 'waiting', { url, expiresAt });
 			return answerNow(problem);
 		}
-		// 404 and 409, a login CPA no longer waits for: its status says why.
-		if (answer.status !== 200 && answer.status !== 404 && answer.status !== 409) return fail(mine, LOGIN_REASONS.failed, answer), answerNow();
-		record('submit', answer.status === 200, { result: answer.status === 200 ? 'ok' : 'over', http_status: answer.status });
-		void follow(mine);
+		const status = answer.ok ? answer.status : undefined;
+		record('submit', status === 200, { result: refused ? reasonName(refused) : status === 200 ? 'ok' : 'over', ...(status === undefined ? {} : { http_status: status }) });
+		// 404 and 409, a login CPA no longer waits for: its status says why. Anything else did not take
+		// the code, but an earlier paste may have.
+		if (status === 200 || status === 404 || status === 409 || before) check(mine, refused);
+		else {
+			mine.sent = false;
+			fail(mine, refused ?? LOGIN_REASONS.failed, answer);
+		}
 		return answerNow();
 	}
 
 	async function cancel(id: string): Promise<CodexLoginAnswer> {
 		const each = settle();
-		if (each?.view.id === id && !isOpenLogin(each.view)) {
-			login = null;
-			return answerNow();
-		}
-		const mine = waiting(id);
-		if (!mine) return answerNow(LOGIN_REASONS.over);
-		move(mine, 'checking');
-		const { answer, refused } = await send(mine.session!, `${SESSION_PATH}?state=${encodeURIComponent(mine.state)}`, undefined, 'DELETE');
-		const cancelled = answer.ok && answer.status === 200 && isRecord(answer.body) && answer.body.cancelled === true;
-		// CPA cannot save anything without the code; if it may have it, only its word counts.
-		if (cancelled || !mine.maybeSent) fail(mine, LOGIN_REASONS.cancelled);
-		else if (refused || !answer.ok) fail(mine, LOGIN_REASONS.unsure);
-		else void follow(mine);
+		if (each?.view.id !== id || each.view.phase === 'starting') return answerNow(LOGIN_REASONS.over);
+		if (isOpenLogin(each.view)) await stop(each, LOGIN_REASONS.cancelled);
+		else login = null;
 		return answerNow();
 	}
 

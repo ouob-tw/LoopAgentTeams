@@ -73,6 +73,10 @@
 			</div>
 		{:else}
 			<p class="busy" role="status"><span class="spinner" aria-hidden="true"></span>{login.phase === 'starting' ? '正在取得登入網址…' : '正在確認登入…'}</p>
+			{#if login.phase === 'checking'}
+				{#if login.note ?? codex.problem}<p class="problem" role="status">⚠ {login.note ?? codex.problem}</p>{/if}
+				<div class="actions"><button type="button" disabled={codex.sending} onclick={codex.cancel}>取消</button></div>
+			{/if}
 		{/if}
 	</div>
 {/if}

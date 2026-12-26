@@ -102,6 +102,9 @@ export interface FakeSession {
 	/** The account a re-login is aimed at, by its index. */
 	target: string | null;
 	error: string | null;
+	/** CPA waits 5 minutes from here for the code; the exchange after it has no such end. */
+	startedAt: number;
+	hasCode: boolean;
 	committing: boolean;
 	/** The file ID of the account saved; set once completed. */
 	authId: string | null;
@@ -147,6 +150,10 @@ export interface FakeCpa {
 	signsInAs: { email: string; plan?: string } | null;
 	/** End the code exchange with this session error instead (CPA's own words). */
 	exchangeError: string | null;
+	/** Whether CPA uses the tokens it saved; false as when its runtime kept the old ones. */
+	adopts: boolean;
+	/** The clock of its 5 minutes' wait for a code. */
+	now: () => number;
 	/** Hold the code exchange (the session stays `wait`) until this is done. */
 	exchangeGate: Promise<void> | null;
 	/** Answer the login start with this address instead of OpenAI's; `{state}` is filled in. */
@@ -276,6 +283,8 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		signsInAs: null,
 		exchangeError: null,
 		exchangeGate: null,
+		adopts: true,
+		now: Date.now,
 		loginUrl: null,
 		oauthAnswer: null,
 		sessions: new Map(),
@@ -443,25 +452,27 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 				const target = aimed ? fake.accounts.find((one) => (asked.name === undefined || entry(one).name === asked.name) && (asked.auth_index === undefined || one.authIndex === asked.auth_index)) : null;
 				if (aimed && !target) return send(404, { error: 'auth file not found' });
 				const state = randomBytes(16).toString('hex');
-				fake.sessions.set(state, { target: target?.authIndex ?? null, error: null, committing: false, authId: null });
+				fake.sessions.set(state, { target: target?.authIndex ?? null, error: null, startedAt: fake.now(), hasCode: false, committing: false, authId: null });
 				const url = (fake.loginUrl ?? 'https://auth.openai.com/oauth/authorize?client_id=app_fake&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state={state}').replace('{state}', state);
 				return send(200, { status: 'ok', url, state, ...(target ? { target_auth_id: entry(target).id } : {}) });
 			}
 			const state = String((on === 'callback' ? asked.state : query.state) ?? '').trim();
 			const session = fake.sessions.get(state);
+			if (session && !session.hasCode && !session.error && fake.now() - session.startedAt > 5 * 60_000) session.error = 'Timeout waiting for OAuth callback';
 			if (request.method === 'POST' && on === 'callback') {
 				if (!state) return send(400, { status: 'error', error: 'state is required' });
 				if (!asked.code && !asked.error) return send(400, { status: 'error', error: 'code or error is required' });
 				if (!session) return send(404, { status: 'error', error: 'unknown or expired state' });
 				if (session.authId) return send(409, { status: 'error', error: 'oauth flow is already completed' });
 				if (session.error) return send(409, { status: 'error', error: session.error });
+				session.hasCode = true;
 				void exchange(state);
 				return send(200, { status: 'ok' });
 			}
 			if (request.method === 'GET' && on === 'status') {
 				if (!state) return send(200, { status: 'ok' });
 				if (!session) return send(200, { status: 'error', error: 'unknown or expired state' });
-				if (session.authId) return send(200, { status: 'ok', auth_id: session.authId, saved: true, adopted: true, requires_sign_in: false });
+				if (session.authId) return send(200, { status: 'ok', auth_id: session.authId, saved: true, adopted: fake.adopts, requires_sign_in: false });
 				return send(200, session.error ? { status: 'error', error: session.error } : { status: 'wait' });
 			}
 			if (request.method === 'DELETE' && on === 'session') {

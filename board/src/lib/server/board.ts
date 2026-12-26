@@ -384,7 +384,7 @@ function createBoard(): Board {
 	const codexLogin = createCodexLogin(config.cpa, {
 		now: config.now,
 		onLogin: (authIndex) => {
-			codexQuota.reread(authIndex);
+			if (authIndex !== null) codexQuota.reread(authIndex);
 			quotaPoller.refresh();
 		}
 	});

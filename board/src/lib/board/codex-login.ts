@@ -7,19 +7,22 @@
 export type CodexLoginPhase = 'starting' | 'waiting' | 'checking' | 'done' | 'failed';
 
 /** `renewed`: the account asked for; `added`: one CPA did not have; `updated`: not asked for by name,
- *  but CPA already had it; `other`: another account than the one asked for. */
-export type CodexLoginKind = 'renewed' | 'added' | 'updated' | 'other';
+ *  but CPA already had it. */
+export type CodexLoginKind = 'renewed' | 'added' | 'updated';
 
 export interface CodexLoginView {
 	/** The board's own name for this login; not CPA's state. */
 	id: string;
-	/** The account to log in again; null for a new one. */
-	target: { resetKey: string; email: string } | null;
+	/** The account to log in again; null for a new one. Its email is null until
+	 *  CPA's list was read. */
+	target: { resetKey: string; email: string | null } | null;
 	phase: CodexLoginPhase;
 	/** While `waiting`: OpenAI's login address. */
 	url?: string;
 	/** While `waiting`: when CPA stops waiting, in milliseconds. */
 	expiresAt?: number;
+	/** While `checking`: why CPA cannot be asked right now. */
+	note?: string;
 	/** With `done`: which account was logged in. */
 	result?: { kind: CodexLoginKind; email: string };
 	/** With `failed`: why. */
@@ -53,14 +56,14 @@ export const LOGIN_REASONS = {
 	badLoginAddress: 'CPA 提供的登入網址不是 OpenAI 的網址，已停止登入',
 	gone: '找不到這個帳號，請等額度更新後再試',
 	failed: 'CPA 未能完成登入',
+	stuck: 'CPA 一直沒有回報結果，請稍後查看這個帳號；仍未登入再重新開始',
 	unsure: '無法確認登入結果，請先查看帳號狀態再決定是否重試'
 } as const;
 
 const DONE_TEXT: Record<CodexLoginKind, string> = {
 	renewed: '已重新登入',
 	added: '已加入帳號',
-	updated: '這個帳號原本就在清單中，已更新登入',
-	other: '登入的是另一個帳號'
+	updated: '這個帳號原本就在清單中，已更新登入'
 };
 export const loginDoneText = ({ kind, email }: NonNullable<CodexLoginView['result']>) => `${DONE_TEXT[kind]}：${email}`;
 

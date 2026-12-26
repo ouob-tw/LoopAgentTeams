@@ -128,6 +128,10 @@ for (const view of VIEWS) {
 			await paste(landed());
 			await phase('checking');
 			await look('checking');
+			fake.oauthAnswer = { on: 'status', status: 503, body: {} };
+			await tab.until(`!!document.querySelector('${PANEL} .problem')`, 'CPA in trouble meanwhile');
+			await look('checking-trouble');
+			fake.oauthAnswer = null;
 			release();
 			await phase('done');
 			expect(await said()).toContain(`已重新登入：${OUT}`);

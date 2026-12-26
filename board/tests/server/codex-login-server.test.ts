@@ -54,6 +54,11 @@ test('a device logs an account in again; every other caller is refused before CP
 		expect([who, [401, 403].includes((await f.fetch(PATH, init)).status)]).toEqual([who, true]);
 	}
 	for (const site of ['cross-site', 'same-site']) expect((await post(start, { cookie, headers: { 'sec-fetch-site': site } })).status).toBe(403);
+	for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { origin: 'https://evil.example' }, { origin: 'null' }] as Record<string, string>[]) {
+		expect((await f.fetch(PATH, { cookie, headers })).status).toBe(403);
+		expect((await post(start, { cookie, headers })).status).toBe(403);
+	}
+	expect((await f.fetch(PATH, { cookie, headers: { origin: f.url } })).status).toBe(200);
 	for (const type of ['text/plain', 'application/x-www-form-urlencoded']) expect([403, 415]).toContain((await post(start, { cookie, headers: { 'content-type': type, origin: 'https://evil.example' } })).status);
 	for (const body of [null, [], {}, { action: 'start' }, { action: 'start', resetKey: 'idx-a' }, { action: 'submit', id: 'x' }, { action: 'cancel' }, { ...start, more: 1 }, { action: 'submit', id: 'x', text: 'y'.repeat(9000) }])
 		expect((await post(body)).status).toBe(400);

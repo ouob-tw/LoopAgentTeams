@@ -723,7 +723,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 					memory = { askedAt: fresh ? now : -Infinity, failed: !read.ok, good, resets: resets.resets, credits, listedAt: now };
 					// Only an answer from this very read counts, never one remembered.
 					const cooldowns = read.ok && read.usage.open ? staleQuotaCooldowns(row, now) : null;
-					if (!options.readOnly && cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
+					if (!options.readOnly && fresh && cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
 				}
 				memory.listedAt = now;
 				usage.set(authIndex, memory);
@@ -734,7 +734,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			if (authIndex) {
 				const key = hashKey('account', authIndex);
 				// Read before a change of it went through, or while the rule changes it: left as it is.
-				const settling = reserving.has(authIndex) || listId < (changedAt.get(authIndex) ?? -1);
+				// So too when its usage was read before a redeem or a new login that has ended since.
+				const settling = reserving.has(authIndex) || memory?.askedAt === -Infinity || listId < (changedAt.get(authIndex) ?? -1);
 				const decision = options.readOnly ? { action: null, record: stored(key), problem: undefined } : decideReserve({
 					record: stored(key),
 					weekly: good ? weeklyWindow(good.windows) : null,

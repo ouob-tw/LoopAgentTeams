@@ -397,3 +397,23 @@ test('N1: a disable CPA answered with an error is still settled from its list: t
 	// Never sent (the key refused before the change went out): the mark goes at once.
 	expect(decideReserve({ record: { percent: 10, holding: true }, weekly: weekly(95), readable: true, on: true, now: NOW })).toEqual({ action: 'disable', record: { percent: 10 } });
 });
+
+test('usage read before the account was logged in again never turns it off (#1109)', async () => {
+	const { fake, read, clock } = await setup([account('a', 92)]);
+	const key = byEmail(await read(), 'a@example.com').resetKey!;
+	await read.setReserve(key, 10);
+	clock.now += 6 * 60_000;
+	let open!: () => void;
+	fake.apiCallGate = new Promise((resolve) => (open = resolve));
+	const asked = fake.usageCalls('a');
+	const stale = read();
+	await until(() => fake.usageCalls('a') > asked, 2_000, 'the usage asked');
+	read.reread('a');
+	open();
+	await stale;
+	fake.accounts[0].usage = usage(20);
+	await read();
+	await Bun.sleep(50);
+	expect(statuses(fake)).toEqual([]);
+	expect(byEmail(await read(), 'a@example.com').reserve?.held).toBe(false);
+});

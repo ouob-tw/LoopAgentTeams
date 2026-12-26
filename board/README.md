@@ -285,12 +285,13 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/codex-login.ts`，畫面是 `CodexLogin.svelte` 與 `src/lib/board/codex-login.svelte.ts`（ouob-tw/LoopAgentTeams-work#1109）。
 
-- **API**：`GET /api/quota/codex-login` 回目前的登入；`POST` 收 `{action:"start", resetKey}`（新帳號 `resetKey` 是 `null`）、`{action:"submit", id, text}`、`{action:"cancel", id}`，都回 `{login, problem?}`。只限已登入裝置，GET 也拒絕測試裝置；POST 只收同源的 JSON。
+- **API**：`GET /api/quota/codex-login` 回目前的登入；`POST` 收 `{action:"start", resetKey}`（新帳號 `resetKey` 是 `null`）、`{action:"submit", id, text}`、`{action:"cancel", id}`，都回 `{login, problem?}`。只限已登入裝置，GET 也拒絕測試裝置；GET 與 POST 都拒絕其他網站的請求，POST 只收 JSON。
 - **CPA 請求**（依 CPA v8.1.38 原始碼 `internal/api/handlers/management/`）：`POST /v8/management/oauth/auth-url`、`POST …/oauth/callback`、`GET …/oauth/status`、`DELETE …/oauth/session`。重新登入帶 `name` 與 `auth_index` 指定帳號，並確認 CPA 回的 `target_auth_id` 是它：CPA 會存回同一個檔案，權重、啟用狀態與 `auth_index`（保留額度的依據）不變；登入成別的帳號時 CPA 拒絕、不存檔，也不說是哪個帳號。
 - **網址**：登入網址只接受 `https://auth.openai.com`，且 `state` 要相同。貼回的網址只當文字解析，取 `code` 與 `state`，看板不連線過去；`state` 不是這次登入的就不送出。
-- **成功的判定**：CPA 沒收到 `state` 時也回 `ok`，所以要有 `auth_id`，並且重讀的帳號清單裡有這個帳號、`requires_sign_in` 是 `false` 才算成功；90 秒內確認不到就寫「無法確認登入結果」。
+- **成功的判定**：CPA 沒收到 `state` 時也回 `ok`，所以要有 `auth_id`，並且重讀的帳號清單裡有這個帳號、`requires_sign_in` 是 `false` 才算成功，CPA 也要回 `saved` 與 `adopted`（已改用新權杖）。CPA 說完成後 30 秒內確認不到，就寫原因或「無法確認登入結果」。
+- **不提早放開**：CPA 的 5 分鐘只算等授權碼，換權杖沒有期限。授權碼送出後（回應遺失也算），要等 CPA 說出結果，或 CPA 接受取消，才能開始下一個登入；這段期間 CPA 連不上或拒絕金鑰會寫在畫面上，繼續詢問。最多等 10 分鐘，之後放開並告訴使用者怎麼做，背景再問到 CPA 忘記這次登入（30 分鐘）為止，晚存成的帳號會立刻重讀。
 - **狀態**：只有一個登入，存在記憶體；結束後留 10 分鐘或到按「關閉」為止。被拒的金鑰與額度讀取共用同一個記錄，不重送。
-- **紀錄**：`board.quota` 的 `cpa_codex_login`，欄位只有 `step`、`result`、`kind`、`http_status`。
+- **紀錄**：`board.quota` 的 `cpa_codex_login`，欄位只有 `step`、`result`、`kind`、`http_status`。這只管看板自己的輸出；CPA 的容器紀錄本來就會寫出含 email 的帳號檔名，和從終端機登入時一樣。
 - **測試**：`tests/unit/codex-login.test.ts`、`tests/server/codex-login-server.test.ts`、`tests/browser/codex-login-page.test.ts`，都用 `tests/fake-cpa.ts`；沒有向真的 CPA 或 OpenAI 登入過。
 
 ## 對話紀錄
