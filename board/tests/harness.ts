@@ -892,7 +892,13 @@ export async function startFixture(
 
 	fixture.list([]);
 	if (options.password !== null) await fixture.setPassword(options.password ?? PASSWORD);
-	if (totpSecret) saveTotp(env.LAT_BOARD_STATE_DIR, totpSecret, Date.now());
+	if (totpSecret) {
+		// Preview tests may copy the original fixture state into a replacement directory.
+		const fixtureState = join(dir, 'board-state');
+		const now = Date.now();
+		saveTotp(fixtureState, totpSecret, now);
+		if (env.LAT_BOARD_STATE_DIR !== fixtureState) saveTotp(env.LAT_BOARD_STATE_DIR, totpSecret, now);
+	}
 	try {
 		await fixture.start();
 	} catch (error) {

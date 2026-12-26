@@ -25,7 +25,7 @@ function pair(agent: HerdrAgent, hcom: HcomAgent[]): HcomAgent | null | undefine
 		const claims = hcom.filter((candidate) => candidate.sessionId === agent.sessionId && candidate.status !== 'inactive');
 		if (!claims.length) return null;
 		const [claim] = claims;
-		if (claims.length !== 1 || !isConnected(claim) || (claim.tool && claim.tool !== 'antigravity') ||
+		if (claims.length !== 1 || (!isConnected(claim) && claim.pane !== agent.pane) || (claim.tool && claim.tool !== 'antigravity') ||
 			(claim.pane !== null && claim.pane !== agent.pane && claim.pane !== agent.agyMovedFrom)) return undefined;
 		return claim;
 	}

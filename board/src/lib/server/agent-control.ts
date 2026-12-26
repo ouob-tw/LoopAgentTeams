@@ -272,6 +272,16 @@ function closeRefusal(board: Board, agent: Agent): string | null {
 	return name !== null && (name === 'all' || name.startsWith('tag:')) ? `HCOM 名稱 ${name} 會被 hcom kill 當成多個 Agent，沒有關閉。` : null;
 }
 
+/** An agy without a verified HCOM target in the current pane takes the native close path. */
+async function closeAgyByProcess(board: Board, agent: Agent): Promise<boolean> {
+	if (agent.hcom !== 'linked') return true;
+	const target = await hcomTarget(board, agent.hcomName!, agent.herdr.pane);
+	return 'reason' in target || !agyCloseLink(agent, target.agent);
+}
+
+const agyCloseLink = (agent: Agent, link: HcomAgent) =>
+	link.sessionId === agent.id && link.pane === agent.herdr.pane && isConnected(link) && (!link.tool || link.tool === 'antigravity');
+
 /** What `closeAgent` with `userClose` and `ownClose` is known to come to, from every source read now, for an agent
  *  asking the board to close it (#1021): why it would not be closed, or the pane it is in (null: a
  *  controller Herdr's list does not have) and whether it is a controller whose card is to go too. */
@@ -283,6 +293,11 @@ export async function closeOutlook(board: Board, agentId: string): Promise<{ ref
 	if (listed.agent?.switch) return { refuse: AGENT_SWITCH_UNFINISHED_REASON };
 	if ('reason' in listed) return listed.reason === AGENT_GONE_REASON && controller ? { pane: null, controller } : { refuse: listed.reason };
 	const { agent } = listed;
+	if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
+		const found = await findHeld(board, { id: agentId, client: agent.client }, CLOSE_ACT);
+		if ('refuse' in found) return { refuse: found.refuse };
+		return { pane: 'gone' in found ? null : found.pane, controller };
+	}
 	const refuse = closeRefusal(board, agent);
 	if (refuse) return { refuse };
 	if (agent.hcom === 'linked') {
@@ -340,6 +355,13 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			return ownClose ? closesAsController(board, agentId) : active.some((binding) => binding.session_id === agentId);
 		};
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
+			if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
+				const controller = userClose && await closesAsController(board, agentId);
+				const { helperError } = await board.sources();
+				if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
+				return queued(HERDR_CLOSES, () => closeUnlisted(board, { id: agentId, client: agent.client, workspace: agent.folder },
+					controller ? finishController : async () => ({ reason: null })));
+			}
 			const pane = agent.herdr.pane;
 			const refusal = closeRefusal(board, agent);
 			if (refusal) return { route: null, reason: refusal };
@@ -348,6 +370,8 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 				// The pane that will close: hcom's for a linked one.
 				const closing = name !== null ? await hcomTarget(board, name, pane) : { pane };
 				if ('reason' in closing) return { route: null, reason: closing.reason };
+				if (agent.client === 'agy' && 'agent' in closing && !agyCloseLink(agent, closing.agent))
+					return { route: null, reason: 'HCOM 的登記已變更，沒有關閉。請重新整理後再按一次關閉。' };
 				if ('agent' in closing && (await pidLook(board, agentId, closing.agent)) === 'none') {
 					const early = await findUntracked(board, { id: agentId, client: agent.client }, closing.agent, CLOSE_ACT);
 					const why = 'refuse' in early ? early.refuse : early.pane !== pane ? paneChanged(pane, early.pane) : null;
@@ -377,6 +401,8 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 					route = 'hcom';
 					const target = await hcomTarget(board, name, pane);
 					if ('reason' in target) return { route: null, reason: target.reason + cmdTabNote };
+					if (agent.client === 'agy' && !agyCloseLink(agent, target.agent))
+						return { route: null, reason: 'HCOM 的登記已變更，沒有關閉。請重新整理後再按一次關閉。' + cmdTabNote };
 					if (target.pane !== closing.pane) return { route: null, reason: `hcom 給 @${name} 的窗格在確認期間變了，沒有關閉。${cmdTabNote}` };
 					const run = await killAgent(board.config, name);
 					if (noTrackedPid(run, target.agent)) {
@@ -431,7 +457,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
  * (`findHeld`), asked again right before its pane is closed. `hcom kill` is not used: it would close
  * the pane hcom knows. `finish` ends its LAT binding, only once no client of it is left.
  */
-async function closeUnlisted(board: Board, controller: Controller, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>): Promise<ActionResult> {
+async function closeUnlisted(board: Board, controller: Pick<Controller, 'id' | 'client' | 'workspace'>, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>): Promise<ActionResult> {
 	const { config } = board;
 	const target = { id: controller.id, client: controller.client };
 	const found = await findHeld(board, target, CLOSE_ACT);
