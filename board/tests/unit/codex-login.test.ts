@@ -139,7 +139,7 @@ test('another account signing in to an aimed login changes nothing', async () =>
 	expect(over).toMatchObject({ reason: LOGIN_REASONS.mismatch, mismatch: true });
 	expect(loginFailedText(over)).toBe('這次登入的不是 a@example.com，a@example.com 沒有變動');
 	expect(fake.accounts).toEqual(before);
-	expect(loggedIn).toEqual([null]);
+	expect(loggedIn).toEqual(['a']);
 });
 
 test('a wrong address or one of another login is held back, nothing is sent, and the right one still works', async () => {
@@ -457,15 +457,41 @@ test('a late save is still read after the key was changed meanwhile', async () =
 });
 
 for (const again of [true, false])
-	test(`a login CPA has already forgotten is confirmed from its list (${again ? 'again' : 'new'})`, async () => {
-		const { fake, login, keyOf, ended } = await setup([signedOut('a'), account('b')]);
+	test(`a login CPA has already forgotten is not credited with what its list shows (${again ? 'again' : 'new'})`, async () => {
+		const { fake, login, keyOf, ended, loggedIn } = await setup([signedOut('a'), account('b')]);
 		const { login: view } = await login.start(again ? await keyOf('a@example.com') : null);
 		const state = stateOf(fake);
 		fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
-		// Saved, and forgotten before CPA could be asked.
+		// Forgotten before CPA could be asked, and an earlier login saved late meanwhile.
 		fake.sessions.delete(state);
 		if (again) Object.assign(fake.accounts[0], account('a'));
 		else fake.accounts.push(account('c'));
 		await login.submit(view!.id, landed(state));
-		expect((await ended()).result).toEqual(again ? { kind: 'renewed', email: 'a@example.com' } : { kind: 'added', email: 'c@example.com' });
+		expect(await ended()).toMatchObject({ phase: 'failed', reason: LOGIN_REASONS.unsure });
+		// What changed is read again all the same.
+		expect(loggedIn).toEqual([again ? 'a' : null]);
 	});
+
+test('a second paste CPA refuses does not let go of the first, which had arrived', async () => {
+	const { fake, login, ended, loggedIn } = await setup([account('a')]);
+	fake.signsInAs = { email: 'first@example.com' };
+	let release!: () => void;
+	fake.exchangeGate = new Promise((resolve) => (release = resolve));
+	const { login: view } = await login.start(null);
+	const state = stateOf(fake);
+	fake.oauthAnswer = { on: 'callback', status: 502, body: {} };
+	await login.submit(view!.id, landed(state));
+	fake.oauthAnswer = null;
+	await fetch(`${fake.url}/v8/management/oauth/callback`, { method: 'POST', headers: { authorization: `Bearer ${FAKE_CPA_KEY}` }, body: JSON.stringify({ state, code: 'c' }) });
+	fake.oauthAnswer = { on: 'callback', status: 400, body: {} };
+	expect(await login.submit(view!.id, landed(state))).toMatchObject({ problem: LOGIN_REASONS.failed, login: { phase: 'checking', again: true } });
+	expect((await login.start(null)).problem).toBe(LOGIN_REASONS.busy);
+	fake.oauthAnswer = null;
+	release();
+	expect((await ended()).result).toEqual({ kind: 'added', email: 'first@example.com' });
+	expect(loggedIn).toEqual(['new-1']);
+});
+
+test('an address whose code is only spaces is no login address', () => {
+	expect(readCallback('http://localhost:1455/auth/callback?code=%20%20&state=abc')).toBeNull();
+});

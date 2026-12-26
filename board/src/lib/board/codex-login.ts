@@ -60,7 +60,7 @@ export const LOGIN_REASONS = {
 	failed: 'CPA 未能完成登入',
 	unanswered: '無法確認 CPA 是否收到網址，可以等待結果或再貼一次',
 	stuck: 'CPA 一直沒有回報結果，請稍後查看這個帳號；仍未登入再重新開始',
-	unsure: '無法確認登入結果，請先查看帳號狀態再決定是否重試'
+	unsure: '無法確認登入結果，請查看清單中的帳號，仍要求登入再重新開始'
 } as const;
 
 const DONE_TEXT: Record<CodexLoginKind, string> = {
