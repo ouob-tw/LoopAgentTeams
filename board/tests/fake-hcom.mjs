@@ -352,7 +352,8 @@ if (args[0] === 'stop') {
 		const stored = JSON.parse(stops.at(-1)?.data.snapshot.launch_args || '[]');
 		const own = args.slice(args.indexOf('--go') + 1);
 		const job = { ...plan.agyClient, board, lists: dir, session: args[1], name: plan.resumed?.name, pane: resumedHerdr.pane_id, prompt: plan.prompt, hcomDir: process.env.HCOM_DIR || join(process.env.HOME ?? dir, '.hcom') };
-		spawn(process.execPath, [new URL('./fake-agy.mjs', import.meta.url).pathname, '--conversation', args[1], ...stored, ...own], { argv0: 'agy', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } }).unref();
+		const cwd = args.indexOf('--dir');
+		spawn(process.execPath, [new URL('./fake-agy.mjs', import.meta.url).pathname, '--conversation', args[1], ...stored, ...own], { argv0: 'agy', ...(cwd >= 0 && { cwd: args[cwd + 1] }), detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } }).unref();
 	}
 	const promptAt = args.indexOf('--hcom-prompt');
 	const up = plan.resumed ? plan.resumed.session_id && !plan.resumedExits : !plan.exit && !plan.sleepMs;

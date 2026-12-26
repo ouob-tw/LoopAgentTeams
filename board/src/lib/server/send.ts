@@ -85,7 +85,7 @@ export async function inject(board: Board, sessionId: string, hcomName: string, 
 /** The same through Herdr, for a client hcom's input does not reach. */
 export async function promptPane(board: Board, sessionId: string, pane: string, text: string): Promise<HerdrAct> {
 	const held = await agyHeld(board, sessionId);
-	return held ? { ok: false, timedOut: false, code: null, reason: held } : agentCommand(board.config, ['prompt', pane, text]);
+	return held ? { ok: false, timedOut: false, code: 'agy_held', reason: held } : agentCommand(board.config, ['prompt', pane, text]);
 }
 
 /** The same, telling a definite failure from one that is not known. */

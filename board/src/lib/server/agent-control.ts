@@ -20,6 +20,7 @@ import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { afterStop, ONE_AGENT_NAME } from './client-exit.ts';
+import { agyAtInput, agyHeld, agyInputPending, findAgy, reserveAgyInput } from './agy-resume.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, stopAgent, type HcomAgent } from './hcom.ts';
@@ -123,6 +124,7 @@ export async function attempt(
 	else {
 		const done = await act(listed.agent);
 		({ route, reason, permission, keys, controllerClosed, typedAt } = done);
+		pane = done.pane ?? pane;
 		// What was typed, when the action itself decided it.
 		text = done.text ?? text;
 		if (route) status = reason ? 502 : 200;
@@ -492,7 +494,7 @@ async function paneGone(board: Board, pane: string): Promise<true | string> {
  *  short turn. Any other client is asked in words too. */
 export function reconnectText(client: string, name: string): string {
 	const command = `hcom start --as ${name}`;
-	return client === 'claude' ? `!${command}` : `Run this shell command exactly and do nothing else: ${command}`;
+	return client === 'claude' || client === 'agy' ? `!${command}` : `Run this shell command exactly and do nothing else: ${command}`;
 }
 
 /**
@@ -515,16 +517,27 @@ export function pauseAgent(board: Board, agentId: string) {
 			}
 			const name = agent.hcomName!;
 			if (!ONE_AGENT_NAME.test(name)) return { route: null, reason: `HCOM 名稱 ${name} 會被 hcom 當成多個 Agent，沒有暫停通訊。` };
+			const hold = agent.client === 'agy' ? await agyHeld(board, agentId) : null;
+			if (hold) return { route: null, reason: hold };
+			const agy = agent.client === 'agy' ? await agyAtInput(board, agentId) : null;
+			if (agy && 'refuse' in agy) return { route: null, reason: `${agy.refuse}，沒有暫停通訊。` };
+			if (agy && agy.name !== name) return { route: null, reason: '它的通訊名稱已變更，請確認看板更新後再暫停。' };
 			const list = await listAgents(config);
 			if (!list.ok) return { route: null, reason: `讀不到 hcom 的 Agent 清單，沒有暫停通訊：${list.reason}` };
 			const target = list.agents.find((candidate) => candidate.name === name);
 			if (!target || target.sessionId !== agent.id) return { route: null, reason: `hcom 的 Agent 清單裡已經沒有這個 Agent 的 @${name}，沒有暫停通訊。` };
 			// hcom's pane for it may not be the one Herdr lists it in; one hcom does not know is not the board's.
 			if (isOwnPane(config, target.pane)) return { route: null, reason: AGENT_OWN_PANE_PAUSE_REASON };
-			const record: PauseRecord = { session_id: agent.id!, hcom_name: name, client: agent.client, pane: agent.herdr.pane, paused_at: new Date().toISOString() };
+			const record: PauseRecord = {
+				session_id: agent.id!, hcom_name: name, client: agent.client, pane: agy?.pane ?? agent.herdr.pane, paused_at: new Date().toISOString(),
+				...(agy && { agy_process: { pid: agy.pid, ticks: agy.ticks } })
+			};
 			// One record per session: a pause's would take the place of its 事件等待 record, closed or
 			// still running, and its event task would no longer bring it back.
 			if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
+			const token = agy && reserveAgyInput(board, agentId, agy, 'pause', name);
+			if (token && 'refuse' in token) return { route: null, reason: token.refuse };
+			let keepToken = false;
 			pausing.add(record.session_id);
 			try {
 				try {
@@ -536,6 +549,10 @@ export function pauseAgent(board: Board, agentId: string) {
 				const after = await afterStop(board, record.session_id, stop);
 				const stopped = stop.failure ? `hcom stop ${stop.timedOut ? stop.failure : `失敗：${stop.failure}`}` : null;
 				if (after === 'stopped') return { route: 'hcom', reason: null };
+				if (agy && (stop.timedOut || after !== 'linked')) {
+					keepToken = true;
+					return { route: 'hcom', reason: '暫停結果不明。請先查看它的通訊狀態。' };
+				}
 				if (after === 'linked') {
 					try {
 						clearPause(config.pausedDir, record.session_id);
@@ -546,6 +563,7 @@ export function pauseAgent(board: Board, agentId: string) {
 				}
 				return { route: 'hcom', reason: `${stopped ? `${stopped}，` : ''}讀不到 hcom 的清單，無法確認是否已暫停通訊：${after.reason}。暫停紀錄先保留，讀到清單後看板會自己判斷。` };
 			} finally {
+				if (!keepToken) token?.release();
 				pausing.delete(record.session_id);
 				await board.refresh();
 			}
@@ -580,6 +598,9 @@ export function unpauseAgent(board: Board, agentId: string) {
 			if (!record) return { route: null, reason: '找不到它的暫停紀錄，沒有送出接回指令。' };
 			const name = record.hcom_name;
 			if (!ONE_AGENT_NAME.test(name)) return { route: null, reason: `暫停紀錄裡的 HCOM 名稱 ${name} 不能打進接回指令，沒有送出。` };
+			const agy = agent.client === 'agy' ? await agyAtInput(board, agentId) : null;
+			if (agy && 'refuse' in agy) return { route: null, reason: `${agy.refuse}，沒有恢復通訊。` };
+			if (agy?.name) return { route: null, reason: '它已連上 HCOM，請查看更新後的通訊名稱。' };
 			if (agent.status === 'working' || agent.status === 'blocked') {
 				const why = agent.status === 'working' ? '它正在工作' : '它停在需要核准的確認畫面';
 				return { route: null, reason: `${why}，接回指令送不進輸入框，沒有送出；等它停下再按「恢復通訊」。` };
@@ -590,12 +611,24 @@ export function unpauseAgent(board: Board, agentId: string) {
 				return { route: null, reason: `@${name} 這個名稱已經被另一個 session 用著，沒有送出接回指令；暫停紀錄保留。` };
 			}
 			const text = reconnectText(agent.client, name);
-			const act = await promptPane(board, agentId, agent.herdr.pane, text);
-			if (!act.ok) return { route: 'herdr', reason: herdrReason(act, 'unpause'), text };
-			const back = await waitForLink(board, record);
-			if (back !== true) return { route: 'herdr', reason: `已送出接回指令，但${back}`, text };
+			const token = agy && reserveAgyInput(board, agentId, agy, 'unpause', String(Date.parse(record.paused_at)));
+			if (token && 'refuse' in token) return { route: null, reason: token.refuse };
+			if (agy && agyInputPending(board, agentId, agy, 'exit')) {
+				token?.release();
+				return { route: null, reason: '重新啟動仍在進行或結果不明。請先到 Herdr 查看。' };
+			}
+			const pane = agy?.pane ?? agent.herdr.pane;
+			const act = await promptPane(board, agentId, pane, text);
+			if (!act.ok && (!agy || (!act.timedOut && act.code !== null))) {
+				token?.release();
+				return { route: 'herdr', reason: herdrReason(act, 'unpause'), text, pane };
+			}
+			const back = await waitForLink(board, record, agy);
+			if (back !== true) return { route: 'herdr', reason: agy ? back : `已送出接回指令，但${back}`, text, pane };
+			token?.release();
 			try {
-				clearPause(config.pausedDir, record.session_id);
+				if (!agy || readPauses(config.pausedDir).get(record.session_id)?.paused_at === record.paused_at)
+					clearPause(config.pausedDir, record.session_id);
 			} catch {
 				// Back on its link, so a later read removes it.
 			}
@@ -607,7 +640,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 
 /** True once hcom's list has the record's session on its link under its name; otherwise what the
  *  last read said when the wait ran out, and what becomes of the record. */
-async function waitForLink(board: Board, record: PauseRecord): Promise<true | string> {
+async function waitForLink(board: Board, record: PauseRecord, agy: { pid: number; ticks: number } | null): Promise<true | string> {
 	const seconds = Math.round(board.config.unpauseWaitMs / 1000);
 	const until = Date.now() + board.config.unpauseWaitMs;
 	let why = '';
@@ -615,10 +648,18 @@ async function waitForLink(board: Board, record: PauseRecord): Promise<true | st
 		if (!first) await sleep(UNPAUSE_CHECK_MS);
 		const list = await listAgents(board.config);
 		if (!list.ok) {
-			why = `讀不到 hcom 的清單，無法確認是否接回：${list.reason}。暫停紀錄保留，讀到清單後看板會自己判斷。`;
+			why = agy ? `恢復通訊結果不明。${list.reason}，請先到 Herdr 查看。` : `讀不到 hcom 的清單，無法確認是否接回：${list.reason}。暫停紀錄保留，讀到清單後看板會自己判斷。`;
 			continue;
 		}
 		const back = linkedAgain(list.agents, record.session_id);
+		if (agy) {
+			if (back) {
+				const found = await findAgy(board, record.session_id, true);
+				if ('pid' in found && found.name !== null && found.pid === agy.pid && found.ticks === agy.ticks) return true;
+			}
+			why = '恢復通訊結果不明。請先到 Herdr 查看，或等看板顯示通訊已連上。';
+			continue;
+		}
 		if (back?.name === record.hcom_name) return true;
 		const other = list.agents.find((agent) => agent.name === record.hcom_name && isConnected(agent));
 		// Its own session back under another name is linked all the same: the next read removes the record.

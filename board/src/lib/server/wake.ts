@@ -40,7 +40,7 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
-import { prepareAgyResume, resumeAgy } from './agy-resume.ts';
+import { prepareAgyResume, resumeAgy, type AgyPlan } from './agy-resume.ts';
 import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
 import { forClient, inject, promptPane, queued, typedText } from './send.ts';
@@ -374,14 +374,14 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
  * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
  */
-async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }): Promise<Omit<Delivery, 'abandon'>> {
+async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }, restart?: { plan: AgyPlan; folder: string }): Promise<Omit<Delivery, 'abandon'>> {
 	const { stateDir } = board.config;
 	entry.herdrWorkspace = workspace.id;
 	entry.herdrWorkspaceLabel = workspace.label;
 	entry.workspaceCreated = workspace.created;
 	entry.outcome = 'pending';
 	if (client && entry.text.trim() && !entry.switchId) entry.messageClient = client;
-	const agy = client === 'agy' ? await prepareAgyResume(board, entry.controllerId) : null;
+	const agy = client === 'agy' ? restart?.plan ?? await prepareAgyResume(board, entry.controllerId) : null;
 	if (agy && 'refuse' in agy) {
 		entry.outcome = 'refused';
 		entry.error = agy.refuse;
@@ -404,7 +404,7 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	}
 	fronting.add(entry.id);
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
-	const resumed = agy ? await resumeAgy(board, agy, how) : await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
+	const resumed = agy ? await resumeAgy(board, agy, { ...how, folder: restart?.folder }) : await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.reason;
 	entry.resumedName = resumed.hcomName;
@@ -434,6 +434,28 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	}
 	if (entry.messageClient) void followMessage(board, entry);
 	return { logged: true, logError: null, ...unsent };
+}
+
+/** A restart has already verified exit and holds the session queue. Use the same resume record as
+ *  wake and closed resume, so either entry point can see a late launch or abandon an unknown one. */
+export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, modelArgs: string[]): Promise<SentWake> {
+	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: modelArgs };
+	const checked = await check(board, plan.sessionId).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+	if ('refuse' in checked || checked.agent) {
+		entry.error = 'refuse' in checked ? checked.refuse : AGENT_RUNNING_WAKE_REASON;
+		return entry;
+	}
+	if (eventRecordNow(board, plan.sessionId)) {
+		entry.error = EVENT_WAIT_REASON;
+		return entry;
+	}
+	entry.route = 'resume';
+	try {
+		await runResume(board, entry, 'agy', { id: workspaceId, label: null, created: false }, { plan, folder });
+		return entry;
+	} finally {
+		fronting.delete(entry.id);
+	}
 }
 
 /**

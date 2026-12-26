@@ -16,6 +16,9 @@ import type { HerdrAgentList } from './agents.ts';
 import type { BoardConfig } from './config.ts';
 import type { AgentList, HcomAgent } from './hcom.ts';
 import { paneExists } from './herdr.ts';
+import { agyAbsent } from './held-conversation.ts';
+import { agyInputPending } from './agy-resume.ts';
+import type { ProcessRun } from './untracked-stop.ts';
 
 export interface PauseRecord {
 	session_id: string;
@@ -29,6 +32,8 @@ export interface PauseRecord {
 	/** Set when the board was ending a client hcom has no PID for (`untracked-stop.ts`): a close of it
 	 *  while paused makes the same checks, instead of closing its pane at once. */
 	untracked?: true;
+	/** The agy run whose communication the board stopped. */
+	agy_process?: ProcessRun;
 }
 
 export const EVENT_TASK_REASON = 'event-task';
@@ -126,9 +131,16 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 		const id = record.session_id;
 		if (isEventWait(record) || pausing.has(id) || !(Date.parse(record.paused_at) < listedAt)) continue;
 		let over = hcom.ok && linkedAgain(hcom.agents, id) !== undefined && !(record.pane && hookless.has(record.pane));
+		if (record.client === 'agy' && over && hcom.ok) {
+			const links = hcom.agents.filter((agent) => agent.sessionId === id && isConnected(agent));
+			const [link] = links;
+			over = links.length === 1 && (!link.tool || link.tool === 'antigravity') && herdr.ok &&
+				herdr.agents.some((agent) => agent.client === 'agy' && agent.sessionId === id && (link.pane === null || agent.pane === link.pane || agent.agyMovedFrom === link.pane));
+			if (over && link.name === record.hcom_name && record.agy_process && agyInputPending({ config }, id, record.agy_process, 'pause', link.name)) over = false;
+		}
 		if (!over && askHerdr && herdr.ok && record.pane && !herdr.agents.some((agent) => agent.sessionId === id || agent.pane === record.pane)) {
 			const pane = await paneExists(config, record.pane);
-			over = 'exists' in pane && !pane.exists;
+			over = 'exists' in pane && !pane.exists && (record.client !== 'agy' || agyAbsent(config, id));
 		}
 		if (!over) continue;
 		// The preview board (#1041) only stops showing it: the live board removes the record.
@@ -137,6 +149,7 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 			continue;
 		}
 		try {
+			if (record.client === 'agy' && readPauses(config.pausedDir).get(id)?.paused_at !== record.paused_at) continue;
 			clearPause(config.pausedDir, id);
 			records.delete(id);
 		} catch {

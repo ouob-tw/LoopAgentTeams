@@ -12,7 +12,9 @@ import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
 import { readAgyAskSession } from './board-asks.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
-import { listAgents } from './hcom.ts';
+import { listAgents, type HcomAgent } from './hcom.ts';
+import { isConnected } from './paused.ts';
+import { agySessionInPane } from './held-conversation.ts';
 import { mainProject } from './git.ts';
 import { exceptionFields, log } from './log.ts';
 
@@ -404,6 +406,8 @@ export async function restoreTabLabel(config: BoardConfig, tabId: string, label:
 export interface HerdrAgent {
 	/** Null while Herdr does not know the client's session yet. */
 	sessionId: string | null;
+	/** An HCOM pane that no longer exists, for a conversation independently found in this pane. */
+	agyMovedFrom?: string;
 	client: string;
 	/** Herdr's own view of what it does: `idle`, `working`, `blocked`, `done` or `unknown`. */
 	status: string;
@@ -437,30 +441,37 @@ const isListedAgent = (value: unknown): value is ListedAgent =>
 
 /** How long the session IDs hcom gave for agy panes are used before hcom's list is read again,
  *  and how soon after one read another may run for a pane it did not cover. */
-const AGY_SESSIONS_MS = 30_000;
+const AGY_SESSIONS_MS = 2_000;
 const AGY_REREAD_MS = 2_000;
-const agySessions = new WeakMap<object, { at: number; byPane: Map<string, string> }>();
+const agySessions = new WeakMap<object, { at: number; byPane: Map<string, string>; links: HcomAgent[] }>();
 
 /** Herdr detects agy but may report no session for it (#944). Use HCOM's binding or the board
  *  hook's session for the pane's live agy process. */
 async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[]): Promise<HerdrAgent[]> {
-	const missing = agents.filter((agent) => agent.client === 'agy' && agent.sessionId === null);
-	if (!missing.length) return agents;
+	const agy = agents.filter((agent) => agent.client === 'agy');
+	if (!agy.length) return agents;
 	const now = Date.now();
 	let known = agySessions.get(config);
-	const fresh = known && now - known.at < AGY_SESSIONS_MS && missing.every((agent) => known!.byPane.has(agent.pane));
+	const fresh = known && now - known.at < AGY_SESSIONS_MS;
 	if (!fresh && !(known && now - known.at < AGY_REREAD_MS)) {
 		const listed = await listAgents(config);
 		if (listed.ok) {
-			known = { at: now, byPane: new Map(listed.agents.flatMap((agent) => (agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))) };
+			known = { at: now, byPane: new Map(listed.agents.flatMap((agent) => (agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
 			agySessions.set(config, known);
 		}
 	}
 	return Promise.all(agents.map(async (agent) => {
-		if (agent.client !== 'agy' || agent.sessionId !== null) return agent;
-		const sessionId = known?.byPane.get(agent.pane);
-		if (sessionId) return { ...agent, sessionId };
+		if (agent.client !== 'agy') return agent;
 		const pane = await paneProcess(config, agent.pane);
+		const native = 'reason' in pane ? null : agySessionInPane(pane.foreground);
+		if (native) {
+			const links = known?.links.filter((link) => link.sessionId === native && isConnected(link)) ?? [];
+			const old = links.length === 1 && links[0].tool === 'antigravity' ? links[0].pane : null;
+			const present = old && old !== agent.pane ? await paneExists(config, old) : null;
+			return { ...agent, sessionId: native, ...(old && present && 'exists' in present && !present.exists && { agyMovedFrom: old }) };
+		}
+		const sessionId = agent.sessionId ?? known?.byPane.get(agent.pane);
+		if (sessionId) return { ...agent, sessionId };
 		if ('reason' in pane) return agent;
 		const links = pane.foreground.map(({ pid }) => readAgyAskSession(config.asksDir, pid)).filter(Boolean);
 		return links.length === 1 ? { ...agent, sessionId: links[0] } : agent;

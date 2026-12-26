@@ -275,7 +275,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 				? plan.agents.map((/** @type {any} */ agent) => (agent.pane_id === args[2] ? { ...agent, agent_status: 'working' } : agent))
 				: plan.agents.filter((/** @type {any} */ agent) => agent.pane_id !== args[2]);
 			const left = plan.exitOnPrompt[args[2]].foreground ?? [{ pid: info.shell_pid, name: 'bash', argv: ['bash'] }];
-			plan.processes[args[2]] = { ...info, foreground_process_group_id: left[0].pid, foreground_processes: left };
+			plan.processes[args[2]] = { ...info, foreground_process_group_id: left[0]?.pid ?? null, foreground_processes: left };
 			write(planFile, JSON.stringify(plan));
 		}
 		if (command === 'agent send-keys' && args[3] === 'shift+tab' && plan.screens?.[args[2]]) {

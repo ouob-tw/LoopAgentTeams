@@ -20,7 +20,15 @@ const asStatus = (value: string | null): AgentStatus =>
 
 /** The hcom agent a Herdr agent is: the one with its session ID, else the one in its pane, unless
  *  hcom has that one under another session: the pane then runs another agent than hcom has there. */
-function pair(agent: HerdrAgent, hcom: HcomAgent[]): HcomAgent | null {
+function pair(agent: HerdrAgent, hcom: HcomAgent[]): HcomAgent | null | undefined {
+	if (agent.client === 'agy' && agent.sessionId) {
+		const claims = hcom.filter((candidate) => candidate.sessionId === agent.sessionId && candidate.status !== 'inactive');
+		if (!claims.length) return null;
+		const [claim] = claims;
+		if (claims.length !== 1 || !isConnected(claim) || (claim.tool && claim.tool !== 'antigravity') ||
+			(claim.pane !== null && claim.pane !== agent.pane && claim.pane !== agent.agyMovedFrom)) return undefined;
+		return claim;
+	}
 	const samePane = (candidate: HcomAgent) =>
 		candidate.pane === agent.pane && !(agent.sessionId && candidate.sessionId && candidate.sessionId !== agent.sessionId);
 	return (agent.sessionId && hcom.find((candidate) => candidate.sessionId === agent.sessionId)) || hcom.find(samePane) || null;
@@ -68,7 +76,7 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 	let lastWorkspaces: HerdrWorkspace[] = [];
 	/** What hcom's last list that could be read made of each Herdr agent then listed: the hcom
 	 *  agent it is, or null when it is not linked. One not in here has not been told since. */
-	let pairings = new Map<string, HcomAgent | null>();
+	let pairings = new Map<string, HcomAgent | null | undefined>();
 	/** Agents hcom says work while Herdr says idle or done: since when and on how many reads in a row.
 	 *  hcom marks a turn over from the client's stop hook, which an Esc interrupt does not run, so hcom
 	 *  can say `active` long after the turn ended; one read of Herdr saying so could be Herdr lagging
@@ -128,7 +136,7 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 				const record = agent.sessionId ? paused.get(agent.sessionId) : undefined;
 				const pausedNow = record !== undefined && (!hcom.ok || !(paired && isConnected(paired)));
 				const linked = pausedNow ? undefined : (paired ?? undefined);
-				const hcomState = pausedNow ? (hcom.ok ? 'paused' : 'unknown') : linked ? 'linked' : paired === null ? 'none' : 'unknown';
+				const hcomState = agent.client === 'agy' && (!hcom.ok || paired === undefined) ? 'unknown' : pausedNow ? (hcom.ok ? 'paused' : 'unknown') : linked ? 'linked' : paired === null ? 'none' : 'unknown';
 				const hcomName = pausedNow ? record.hcom_name : (linked?.name ?? null);
 				// agy's stale launch-time `blocked` (`launchBlocked`) says nothing: Herdr sees its screen.
 				const hcomStatus = !!linked && !(agent.client === 'agy' && linked.launchBlocked);

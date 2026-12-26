@@ -105,21 +105,21 @@ class AgentControl {
 	}
 
 	/** Pause the agent's HCOM link, after the user confirmed it. */
-	pause(agentId: string): Promise<Outcome> {
-		return this.#post('/api/agents/pause', agentId, {});
+	pause(agentId: string, signal?: AbortSignal): Promise<Outcome> {
+		return this.#post('/api/agents/pause', agentId, {}, signal);
 	}
 
 	/** Restart one with no hcom hooks so it links; answers once it is back or that failed. */
-	async relink(agentId: string): Promise<Outcome> {
+	async relink(agentId: string, signal?: AbortSignal): Promise<Outcome> {
 		this.relinking[agentId] = true;
-		const outcome = await this.#post('/api/agents/relink', agentId, {});
+		const outcome = await this.#post('/api/agents/relink', agentId, {}, signal);
 		delete this.relinking[agentId];
 		return outcome;
 	}
 
 	/** Resume its paused HCOM link, after the user confirmed it; answers once it is back or the wait ran out. */
-	unpause(agentId: string): Promise<Outcome> {
-		return this.#post('/api/agents/unpause', agentId, {});
+	unpause(agentId: string, signal?: AbortSignal): Promise<Outcome> {
+		return this.#post('/api/agents/unpause', agentId, {}, signal);
 	}
 
 	/** Move the card's Herdr tab next to the tab `onto`, the one it was dropped on, in its workspace. */
