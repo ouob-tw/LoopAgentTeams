@@ -19,8 +19,9 @@ export const AGY_REASONS = {
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const WINDOWS: Record<string, { label: string; order: number }> = { '5h': { label: '5 小時', order: 0 }, weekly: { label: '7 天', order: 1 } };
-/** A group's short name by its buckets' ID prefix; a group the board does not know keeps agy's name. */
-const GROUP_NAMES: Record<string, string> = { gemini: 'Gemini', '3p': 'Claude/GPT' };
+/** A group's short name by its buckets' ID prefix, Gemini's left out; a group the board does not
+ *  know keeps agy's name. */
+const GROUP_NAMES: Record<string, string> = { gemini: '', '3p': 'Claude' };
 const NAME_MAX = 24;
 
 /** The windows in `agy usage --json` output, each model group's 5 小時 before its 7 天; null when it
@@ -50,7 +51,7 @@ export function parseAgyUsage(stdout: string): QuotaWindow[] | null {
 			// a reset time, which a window with nothing known has not.
 			const left = bucket.remaining_fraction ?? (Number.isFinite(resets) ? 0 : null);
 			found.push({
-				label: `${name} ${known.label}`,
+				label: name ? `${name} ${known.label}` : known.label,
 				used: typeof left === 'number' && left >= 0 && left <= 1 ? (1 - left) * 100 : null,
 				resetsAt: Number.isFinite(resets) ? resets : null,
 				order: known.order

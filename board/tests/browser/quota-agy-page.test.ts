@@ -49,9 +49,9 @@ for (const width of [1280, 390]) {
 		const group = `.quota [data-client="agy"]`;
 		await tab.until(`document.querySelectorAll('${group} .window').length === 4`, 'the Antigravity windows');
 		const rows = await tab.eval<string[]>(`[...document.querySelectorAll('${group} .window')].map((row) => row.innerText.replace(/\\s+/g, ' ').trim())`);
-		expect(rows[0]).toMatch(/^Gemini 5 小時 4% .+重置$/);
-		expect(rows[1]).toMatch(/^Gemini 7 天 93% .+重置$/);
-		expect(rows.slice(2)).toEqual(['Claude/GPT 5 小時 100%', 'Claude/GPT 7 天 100%']);
+		expect(rows[0]).toMatch(/^5 小時 4% .+重置$/);
+		expect(rows[1]).toMatch(/^7 天 93% .+重置$/);
+		expect(rows.slice(2)).toEqual(['Claude 5 小時 100%', 'Claude 7 天 100%']);
 		expect(await tab.eval(`document.querySelector('${group} .percent').classList.contains('danger')`)).toBe(true);
 		expect(await tab.eval(`document.querySelector('${group} .card').innerText`)).toContain('使用中');
 		expect(await tab.eval(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('${group} .windows').scrollWidth <= document.querySelector('${group} .windows').clientWidth + 1`)).toBe(true);
@@ -61,7 +61,7 @@ for (const width of [1280, 390]) {
 		const asked = Bun.spawn([join(ROOT, 'scripts/lat-quota'), '--json'], { env: { ...fixture.serverEnv(), PATH: process.env.PATH ?? '' }, stdout: 'pipe', stderr: 'pipe' });
 		const answer = JSON.parse(await new Response(asked.stdout).text());
 		expect(await asked.exited).toBe(0);
-		expect(answer.agy.accounts[0]).toMatchObject({ email: 'my-antigravity-account@example.com', windows: [{ label: 'Gemini 5 小時', remainingPercent: 4 }, { remainingPercent: 93 }, {}, {}] });
+		expect(answer.agy.accounts[0]).toMatchObject({ email: 'my-antigravity-account@example.com', windows: [{ label: '5 小時', remainingPercent: 4 }, { remainingPercent: 93 }, {}, {}] });
 	}, TEST_MS);
 }
 
