@@ -15,10 +15,11 @@
 // change read back from CPA's list and logged with its time and result. Each account may have a weekly
 // reserve (`setReserve`, ouob-tw/LoopAgentTeams-work#931), kept by the board (codex-reserve.ts): at
 // each read the reserve rule may turn an account off or on again in CPA by that same change, logged
-// the same way with its cause; nothing else here writes a log.
+// the same way with its cause; nothing else here writes a log. Logging a Codex account in through CPA
+// (ouob-tw/LoopAgentTeams-work#1109) is codex-login.ts, on this module's requests to CPA.
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { CHANGE_REASONS, RESERVE_NOTE, RESERVE_REASONS, RESET_REASONS, WEIGHT_MAX, WEIGHT_MIN, weeklyWindow, type AccountChange, type AccountChangeResult, type AccountReserve, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ReserveResult, type ResetCredits } from '../board/quota.ts';
+import { CHANGE_REASONS, RESERVE_NOTE, RESERVE_REASONS, RESET_REASONS, SIGN_IN_NOTE, WEIGHT_MAX, WEIGHT_MIN, weeklyWindow, type AccountChange, type AccountChangeResult, type AccountReserve, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ReserveResult, type ResetCredits } from '../board/quota.ts';
 import { decideReserve, handOn, isReservePercent, memoryReserveStore, type ReserveRecord, type ReserveStore } from './codex-reserve.ts';
 import { runCommand } from './external.ts';
 import { log } from './log.ts';
@@ -26,8 +27,8 @@ import { log } from './log.ts';
 type Env = Record<string, string | undefined>;
 type Json = Record<string, unknown>;
 
-const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
-const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+export const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const time = (value: unknown) => {
 	if (typeof value !== 'string') return null;
@@ -60,7 +61,9 @@ const PLAN_LABELS: Record<string, string> = {
 };
 const planLabel = (value: unknown) => (typeof value === 'string' && Object.hasOwn(PLAN_LABELS, value) ? PLAN_LABELS[value] : null);
 
-// CPA's management API, v8 layout. The host pins CPA v8.1.2, which serves both /v0/management and
+// CPA's management API, v8 layout. The host runs CPA v8.1.38 (what is said of v8.1.2 below was read
+// there; v8.1.38 has the same paths, requests and fields the board uses, compared by source, but its
+// cooldown reset clears quota cooldowns only, ouob-tw/LoopAgentTeams-work#1109), which serves both /v0/management and
 // /v8/management; v8 is the layout its docs build on (v0 is kept for old clients, near deprecation)
 // and the one its config file already uses, and its credentials list has every runtime field the
 // tab reads. Checked against that CPA's real answers (ouob-tw/LoopAgentTeams-work#711): `status` of a healthy credential is
@@ -100,7 +103,7 @@ const TITLE_MAX = 60;
 
 /** Each account's usage is asked of ChatGPT at most this often; between, its last answer stands. */
 export const CODEX_USAGE_INTERVAL_MS = 5 * 60_000;
-const CPA_TIMEOUT_MS = 15_000;
+export const CPA_TIMEOUT_MS = 15_000;
 
 /** How often the board may clear one account's cooldown: tries an hour apart at least, and at most
  *  three in any 24 hours, a failed one counted too. Kept in memory by `auth_index`, so a restarted
@@ -120,7 +123,7 @@ export const CPA_REASONS = {
 } as const;
 
 /** A management request CPA answered 403: remote management off, or the key refused (banned). */
-const forbidden = (body: unknown) => (isRecord(body) && body.error === 'remote management disabled' ? CPA_REASONS.remoteOff : CPA_REASONS.rejected);
+export const forbidden = (body: unknown) => (isRecord(body) && body.error === 'remote management disabled' ? CPA_REASONS.remoteOff : CPA_REASONS.rejected);
 
 /** The `status` values of a credential CPA routes to. */
 export const CPA_READY_STATUSES = new Set(['active', 'ready']);
@@ -134,7 +137,7 @@ export function cpaState(row: Json): QuotaState {
 	if (!cooling) return status !== null && row.disabled === false && row.unavailable === false ? { kind: 'ready' } : { kind: 'unknown' };
 	const note =
 		row.requires_sign_in === true
-			? '需要重新登入'
+			? SIGN_IN_NOTE
 			: row.quota_blocked === true
 				? '額度用完'
 				: status === 'refreshing' || status === 'pending'
@@ -209,7 +212,7 @@ export function parseResetCredits(body: unknown): { count: number; credits: Cred
 }
 
 /** A name the page may hold for an account (CPA's index) or a credit (ChatGPT's ID): a hash, nothing it can be read from. */
-const hashKey = (kind: 'account' | 'credit', value: string) => createHash('sha256').update(`lat-board-reset:${kind}:${value}`).digest('hex').slice(0, 16);
+export const hashKey = (kind: 'account' | 'credit', value: string) => createHash('sha256').update(`lat-board-reset:${kind}:${value}`).digest('hex').slice(0, 16);
 
 interface UsageMemory {
 	/** When ChatGPT was last asked for this account's usage, whatever came of it. */
@@ -239,16 +242,16 @@ type ApiCall = { ok: true; status: number; body: string } | { ok: false; refusal
 /** What a request through api-call needs of CPA's list read: where, the key and its hash. */
 type CpaSession = Pick<Extract<Credentials, { ok: true }>, 'base' | 'key' | 'keyHash'>;
 
-interface CpaSettings {
+export interface CpaSettings {
 	/** The management API's base, as `http://127.0.0.1:8317`; null when not set. */
 	url: string | null;
 	/** The file holding the management key alone; null when not set. */
 	keyFile: string | null;
 }
 
-type Answer = { ok: true; status: number; body: unknown } | { ok: false };
+export type Answer = { ok: true; status: number; body: unknown } | { ok: false };
 
-async function ask(base: string, key: string, path: string, body?: unknown, timeoutMs = CPA_TIMEOUT_MS, method: 'GET' | 'POST' | 'PATCH' = body === undefined ? 'GET' : 'POST'): Promise<Answer> {
+export async function ask(base: string, key: string, path: string, body?: unknown, timeoutMs = CPA_TIMEOUT_MS, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = body === undefined ? 'GET' : 'POST'): Promise<Answer> {
 	try {
 		const response = await fetch(base + path, {
 			method,
@@ -283,18 +286,18 @@ interface CpaMemory {
 	readingId: number;
 }
 const cpaMemories = new WeakMap<CpaSettings, CpaMemory>();
-function cpaMemory(settings: CpaSettings): CpaMemory {
+export function cpaMemory(settings: CpaSettings): CpaMemory {
 	let memory = cpaMemories.get(settings);
 	if (!memory) cpaMemories.set(settings, (memory = { refused: null, reading: null, started: 0, readingId: 0 }));
 	return memory;
 }
 
 /** CPA's credentials list, with what further requests need; or why it cannot be read. */
-type Credentials = { ok: true; base: string; key: string; keyHash: string; files: unknown[] } | { ok: false; reason: string };
+export type Credentials = { ok: true; base: string; key: string; keyHash: string; files: unknown[] } | { ok: false; reason: string };
 
 /** CPA's credentials list, shared with a read already under way. With `after`, a read numbered
  *  `after` or lower is waited out instead: the answer comes from a request started later. */
-async function readCredentials(settings: CpaSettings, after = -1): Promise<Credentials> {
+export async function readCredentials(settings: CpaSettings, after = -1): Promise<Credentials> {
 	const memory = cpaMemory(settings);
 	while (memory.reading && memory.readingId <= after) await memory.reading;
 	if (memory.reading) return memory.reading;
@@ -333,7 +336,7 @@ async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promi
 	return { ok: true, base, key, keyHash, files: list.body.files };
 }
 
-const isCodex = (row: Json) => row.provider === 'codex' || row.type === 'codex';
+export const isCodex = (row: Json) => row.provider === 'codex' || row.type === 'codex';
 
 /** An account's weight as CPA's list has it: none set is CPA's default, 1; null when not a number. */
 export function weightOf(row: Json): number | null {
@@ -456,6 +459,9 @@ export interface CodexQuotaReader {
 	/** Sets the weekly reserve of the account `resetKey` names, 0–100 or null for none; the tab is
 	 *  read again at once, so the rule applies to it from then on. */
 	setReserve(resetKey: string, percent: number | null): Promise<ReserveResult>;
+	/** Has the account's usage asked of ChatGPT again at the next read, whenever it was last asked and
+	 *  whatever a read on its way now brings: it was just logged in again (codex-login.ts). */
+	reread(authIndex: string): void;
 }
 
 /** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
@@ -758,6 +764,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				plan: plan ? { label: plan, source: 'live', observedAt: now } : null,
 				windows: good?.windows ?? [],
 				observedAt: good?.observedAt ?? null,
+				...(row.requires_sign_in === true ? { signIn: true as const } : {}),
 				state: reserve?.held ? { kind: 'disabled', note: RESERVE_NOTE } : state,
 				weight: weightOf(row),
 				...(reserve ? { reserve } : {}),
@@ -960,7 +967,14 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		return { code: 'ok', percent };
 	}
 
-	return Object.assign(readCodex, { redeem, change, setReserve });
+	function reread(authIndex: string) {
+		// As after a redeem: an answer already on its way is from before the login.
+		redeemed.set(authIndex, (redeemed.get(authIndex) ?? 0) + 1);
+		const memory = usage.get(authIndex);
+		if (memory) memory.askedAt = -Infinity;
+	}
+
+	return Object.assign(readCodex, { redeem, change, setReserve, reread });
 }
 
 /** What `cswap list --json --cached-only` printed, for the tab; see claude-swap's schema version 1.

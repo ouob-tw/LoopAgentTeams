@@ -44,6 +44,7 @@ import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, 
 import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
 import type { AccountChange, AccountChangeResult, QuotaSnapshot, RedeemResult, ReserveResult } from '../board/quota.ts';
+import { createCodexLogin, type CodexLogin } from './codex-login.ts';
 import { createQuotaPoller, readClaudeQuota, createCodexQuotaReader } from './quota.ts';
 import { createAgyQuotaReader } from './agy-quota.ts';
 import { writeQuotaFile } from './quota-file.ts';
@@ -153,6 +154,9 @@ export interface Board {
 	/** Set the Codex account `resetKey`'s weekly reserve, 0–100 or null for none, kept in the board's
 	 *  state directory; the tab is read again at once (ouob-tw/LoopAgentTeams-work#931). */
 	setCodexReserve(resetKey: string, percent: number | null): Promise<ReserveResult>;
+	/** Logging a Codex account in to CPA, one at a time; the account and its quota are read again at
+	 *  once after it (ouob-tw/LoopAgentTeams-work#1109). */
+	readonly codexLogin: CodexLogin;
 	/** pd's waiting requests as last read; null until the first reading is done. */
 	pd(): PdSnapshot | null;
 	/** The 自動化 tab's tasks and runs; every change goes to the open pages as an `automation` event. */
@@ -376,6 +380,13 @@ function createBoard(): Board {
 		onChange: () => quotaPoller.refresh(),
 		reserves: preview ? readonlyReserveStore(liveDir) : fileReserveStore(config.stateDir),
 		readOnly: preview
+	});
+	const codexLogin = createCodexLogin(config.cpa, {
+		now: config.now,
+		onLogin: (authIndex) => {
+			codexQuota.reread(authIndex);
+			quotaPoller.refresh();
+		}
 	});
 	// Read on its own timer, not with the board's sources: a slow or failing read leaves the rest alone.
 	const quotaPoller = createQuotaPoller(
@@ -1300,6 +1311,7 @@ function createBoard(): Board {
 		redeemCodexReset: (resetKey, creditKey) => codexQuota.redeem(resetKey, creditKey),
 		changeCodexAccount: (resetKey, change) => codexQuota.change(resetKey, change),
 		setCodexReserve: (resetKey, percent) => codexQuota.setReserve(resetKey, percent),
+		codexLogin,
 		pd: () => pdPoller.current(),
 		automation,
 		taskProposals,

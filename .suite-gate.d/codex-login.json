@@ -1,0 +1,5 @@
+{"map": [
+  {"paths": ["board/src/lib/board/codex-login.ts", "board/src/lib/server/codex-login.ts", "board/src/lib/server/quota.ts", "board/tests/fake-cpa.ts"], "tests": ["board/tests/unit/codex-login.test.ts", "board/tests/server/codex-login-server.test.ts", "board/tests/browser/codex-login-page.test.ts"]},
+  {"paths": ["board/src/lib/board/quota.ts", "board/src/lib/board/codex-login.svelte.ts", "board/src/lib/components/CodexLogin.svelte", "board/src/lib/components/CodexAccountSettings.svelte", "board/src/lib/components/QuotaList.svelte"], "tests": ["board/tests/browser/codex-login-page.test.ts"]},
+  {"paths": ["board/src/routes/api/quota/codex-login/+server.ts"], "tests": ["board/tests/server/codex-login-server.test.ts", "board/tests/browser/codex-login-page.test.ts", "board/tests/server/morari-pass.test.ts", "board/tests/server/line-agent-pass.test.ts", "board/tests/server/test-login.test.ts", "board/tests/server/preview.test.ts"]}
+]}

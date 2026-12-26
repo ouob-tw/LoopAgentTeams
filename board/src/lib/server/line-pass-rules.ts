@@ -124,6 +124,8 @@ export const LINE_PASS_RULES: Record<string, LineRule> = {
 	'DELETE /api/push/subscription': 'no',
 	'PUT /api/push/subscription': 'no',
 	'GET /api/quota': 'no',
+	'GET /api/quota/codex-login': 'no',
+	'POST /api/quota/codex-login': 'no',
 	'GET /api/quota/codex-use': 'no',
 	'POST /api/quota/codex-use': 'no',
 	'POST /api/quota/account': 'no',
