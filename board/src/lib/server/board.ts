@@ -131,7 +131,7 @@ export interface Board {
 	/** Why the other board's actions on this session, or on the agent it is launching under this HCOM
 	 *  name, forbid waking, switching or restarting it now; null when they do not. Its log is read
 	 *  again at each call, so asked right before the action. */
-	peerBusy(sessionId: string, hcomName: string | null): string | null;
+	peerBusy(sessionId: string, hcomName: string | null, agy?: boolean): string | null;
 	/** The other board's log as of now, and its file to watch (null without another board); see `peer-records.ts`. */
 	peerLog: { file: string | null; lines(): readonly Line[] };
 	/** What became of that wake's message: the conversation has it (`arrived`), or it never will, and the
@@ -1091,7 +1091,7 @@ function createBoard(): Board {
 			keepNewest(began, agents, herdrAgents);
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
 			const hookless = await hookWatch.update(limited, herdrAgents, agents);
-			const paused = await settlePauses(config, agents, herdrAgents, began, false, hookless);
+			const paused = await settlePauses(config, agents, herdrAgents, Date.now(), false, hookless, began);
 			// The newest lists as of now: a full read may have read newer ones meanwhile.
 			const useAgents = newer(agents, began, newest.agents);
 			const useHerdr = newer(herdrAgents, began, newest.herdr);
@@ -1277,10 +1277,11 @@ function createBoard(): Board {
 			}, config.statusAfterActionMs);
 		},
 		peerLog: peer,
-		peerBusy: (sessionId, hcomName) => {
+		peerBusy: (sessionId, hcomName, agy = false) => {
 			const there = peer.lines();
-			const closes = there.length ? readLines(config.stateDir, config.now()).filter((line) => line.kind === 'resume-closed') : [];
-			return peerBusyReason([...there, ...closes], sessionId, hcomName, config.now(), config.launchWaitMs);
+			const now = config.now();
+			const lines = agy && there.length ? [...there, ...readLines(config.stateDir, now).filter((line) => line.kind === 'resume-closed')] : there;
+			return peerBusyReason(lines, sessionId, hcomName, now, config.launchWaitMs);
 		},
 		sentTo(controllerId, since, wakeId) {
 			sentWait.add(controllerId, since, wakeId);

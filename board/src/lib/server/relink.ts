@@ -159,7 +159,7 @@ const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.re
 async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string }> {
 	const { config } = board;
 	const refuse = (reason: string) => ({ route: null, reason } as const);
-	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName);
+	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName, true);
 	const blocked = otherBoard() ?? (await agyHeld(board, sessionId));
 	if (blocked) return refuse(blocked);
 	if (await eventWaitRead(board, sessionId)) return refuse('這段對話正在等待事件，沒有重新啟動。');

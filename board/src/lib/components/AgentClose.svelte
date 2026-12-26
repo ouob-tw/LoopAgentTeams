@@ -111,12 +111,12 @@
 			<div class="actions">
 				{@render before?.()}
 				<button type="button" data-action="close" disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{label}</button>
-				{#if agent.noHooks || agyRestart || busy[agent.id] === 'relink'}
-					<button type="button" data-action="relink" aria-busy={agent.client === 'agy' && busy[agent.id] === 'relink'} disabled={(!agyRestart && !closable) || !!busy[agent.id] || closing || locked} onclick={relink}>{busy[agent.id] === 'relink' && agent.client === 'agy' ? '重新啟動中…' : busy[agent.id] && agent.client !== 'agy' ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
+				{#if agent.noHooks || agyRestart || (agent.client === 'agy' && busy[agent.id] === 'relink')}
+					<button type="button" data-action="relink" aria-busy={agent.client === 'agy' ? busy[agent.id] === 'relink' : undefined} disabled={(!agyRestart && !closable) || !!busy[agent.id] || closing || (agent.client === 'agy' && locked)} onclick={relink}>{busy[agent.id] === 'relink' && agent.client === 'agy' ? '重新啟動中…' : busy[agent.id] && agent.client !== 'agy' ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
 				{/if}
 				{#if linkable}
 					{@const action = agent.hcom === 'linked' ? 'pause' : 'unpause'}
-					<button type="button" data-action={action} aria-busy={agent.client === 'agy' && (busy[agent.id] === 'pause' || busy[agent.id] === 'unpause')} disabled={!!busy[agent.id] || closing || locked} onclick={() => link(action)}
+					<button type="button" data-action={action} aria-busy={agent.client === 'agy' ? (busy[agent.id] === 'pause' || busy[agent.id] === 'unpause') : undefined} disabled={!!busy[agent.id] || closing || locked} onclick={() => link(action)}
 						>{busy[agent.id] && agent.client !== 'agy' ? '處理中…' : busy[agent.id] === 'pause' ? '正在暫停…' : busy[agent.id] === 'unpause' ? '正在恢復…' : action === 'pause' ? '暫停通訊' : '恢復通訊'}</button
 					>
 					<button

@@ -125,12 +125,13 @@ export const pausing = new Set<string>();
  * again at the next read. A 事件等待 record is never ended here: its controller is closed on purpose,
  * and is resumed by its event task, which removes it.
  */
-export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<Map<string, PauseRecord>> {
+export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set(), agyListedAt = listedAt): Promise<Map<string, PauseRecord>> {
 	if (!config.preview && askHerdr) settleExitedAgyInputs(config);
 	const records = readPauses(config.pausedDir);
 	for (const record of [...records.values()]) {
 		const id = record.session_id;
-		if (isEventWait(record) || pausing.has(id) || !(Date.parse(record.paused_at) < listedAt)) continue;
+		const observedAt = record.client === 'agy' ? agyListedAt : listedAt;
+		if (isEventWait(record) || pausing.has(id) || !(Date.parse(record.paused_at) < observedAt)) continue;
 		let over = hcom.ok && linkedAgain(hcom.agents, id) !== undefined && !(record.pane && hookless.has(record.pane));
 		if (record.client === 'agy' && over && hcom.ok) {
 			const links = hcom.agents.filter((agent) => agent.sessionId === id && isConnected(agent));
@@ -140,7 +141,7 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 		}
 		if (!config.preview && record.client === 'agy' && record.agy_process && hcom.ok && herdr.ok) {
 			const disconnected = !hcom.agents.some((agent) => agent.sessionId === id && agent.status !== 'inactive');
-			if ((over || disconnected) && !settleAgyInput(config, id, record.agy_process, 'pause', record.hcom_name, listedAt)) over = false;
+			if ((over || disconnected) && !settleAgyInput(config, id, record.agy_process, 'pause', record.hcom_name, observedAt)) over = false;
 			if (over) settleAgyInput(config, id, record.agy_process, 'unpause', String(Date.parse(record.paused_at)));
 		}
 		if (!over && askHerdr && herdr.ok && record.pane && !herdr.agents.some((agent) => agent.sessionId === id || agent.pane === record.pane)) {

@@ -52,7 +52,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = []) {
 		const agy = client === 'agy' ? await prepareAgyResume(board(), sessionId) : null;
 		if (agy && 'refuse' in agy) return { refused: agy.refuse };
-		const busy = board().peerBusy(sessionId, null);
+		const busy = board().peerBusy(sessionId, null, client === 'agy');
 		if (busy) return { refused: busy };
 		let done: () => void;
 		try {

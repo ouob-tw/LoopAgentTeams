@@ -40,7 +40,7 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, inactiveAgy, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
-import { pendingAgyResume, prepareAgyResume, resumeAgy, type AgyPlan } from './agy-resume.ts';
+import { blockingAgyResume, pendingAgyResume, prepareAgyResume, resumeAgy, type AgyPlan } from './agy-resume.ts';
 import { markAgyLaunch } from './agy-plan.ts';
 import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
@@ -73,15 +73,19 @@ export function abandonResume(board: Board, controllerId: string, wakeId: string
 	return queued(controllerId, async () => {
 		const { stateDir, launchWaitMs } = board.config;
 		const now = board.config.now();
+		const lines = readLines(stateDir, now);
+		const open = openResume(lines, controllerId, now, launchWaitMs);
+		const alreadyClosed = { status: 409, body: { ok: false, reason: '這次接回已經結案，不用放棄。', logError: null } };
 		try {
-			const agy = await pendingAgyResume(board, controllerId);
-			if (agy?.id === wakeId && markAgyLaunch(board.config, controllerId, wakeId, 'abandoned')) {
+			if (open?.id === wakeId) {
+				closeResume(appendTo(stateDir), wakeId, 'abandoned', now);
+			} else {
+				if (lines.some((line) => line.kind === 'wake' && line.controllerId === controllerId && line.id === wakeId)) return alreadyClosed;
+				const agy = await pendingAgyResume(board, controllerId).catch(() => 'unreadable' as const);
+				if (agy === 'unreadable') return { status: 409, body: { ok: false, reason: '讀不到接回紀錄，沒有放棄。請先到 Herdr 查看，等看板能讀取紀錄後再試。', logError: null } };
+				if (agy?.id !== wakeId || !markAgyLaunch(board.config, controllerId, wakeId, 'abandoned')) return alreadyClosed;
 				if (agy.wakeId) closeResume(appendTo(stateDir), agy.wakeId, 'abandoned', now);
-				return { status: 200, body: { ok: true, reason: null, logError: null } };
 			}
-			const open = openResume(readLines(stateDir, now), controllerId, now, launchWaitMs);
-			if (agy || open?.id !== wakeId) return { status: 409, body: { ok: false, reason: '這次接回已經結案，不用放棄。', logError: null } };
-			closeResume(appendTo(stateDir), wakeId, 'abandoned', now);
 		} catch (error) {
 			return { status: 500, body: { ok: false, reason: '寫不進送出紀錄，沒有放棄。', logError: (error as Error).message } };
 		}
@@ -126,10 +130,10 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (!controller) return refuse(UNKNOWN_CONTROLLER_REASON);
 	const client = controller.client;
 	if (client === 'agy') {
-		const pending = await pendingAgyResume(board, controller.id);
-		if (pending) return refuse(RESUME_UNCONFIRMED_REASON, pending.id);
+		const blocked = await blockingAgyResume(board, controller.id);
+		if (blocked) return refuse(blocked.refuse, blocked.abandon);
 	}
-	const busy = board.peerBusy(controller.id, controller.hcomName);
+	const busy = board.peerBusy(controller.id, controller.hcomName, client === 'agy');
 	if (busy) return refuse(busy);
 	entry.text = forClient(client, entry.text);
 	if (entry.text.trim()) typing(entry.id, { sessionId: entry.controllerId, text: entry.text, at: Date.parse(entry.time) });
@@ -283,8 +287,8 @@ export async function check(board: Board, controllerId: string, confirm = false,
 	if (!list.ok) return { refuse: `${WAKE_UNKNOWN_REASON}：${list.reason}` };
 	const agy = client === 'agy';
 	if (agy) {
-		const pending = await pendingAgyResume(board, controllerId);
-		if (pending) return { refuse: RESUME_UNCONFIRMED_REASON, abandon: pending.id };
+		const blocked = await blockingAgyResume(board, controllerId);
+		if (blocked) return blocked;
 	}
 	const peerEnds = agy && peerStateDir ? readPeerLines(peerStateDir).filter((line) => line.kind === 'resume-closed') : [];
 	const open = openResume([...readLines(stateDir, now), ...peerEnds], controllerId, now, launchWaitMs);
@@ -404,7 +408,7 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	}
 	if (agy) entry.extraArgs = [...agy.args, ...entry.extraArgs];
 	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
-	const busy = board.peerBusy(entry.controllerId, entry.hcomName);
+	const busy = board.peerBusy(entry.controllerId, entry.hcomName, client === 'agy');
 	if (busy) {
 		entry.outcome = 'refused';
 		entry.error = busy;

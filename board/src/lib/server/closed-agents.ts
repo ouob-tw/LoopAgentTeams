@@ -26,8 +26,8 @@ import { TIME_ZONE } from '../board/automation.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
-import { MESSAGE_TEXT, RESUME_UNCONFIRMED_REASON, type SentWake, type WakeRequest } from '../board/wake.ts';
-import { pendingAgyResume } from './agy-resume.ts';
+import { MESSAGE_TEXT, type SentWake, type WakeRequest } from '../board/wake.ts';
+import { blockingAgyResume } from './agy-resume.ts';
 import { waitToAppear } from './appear.ts';
 import { agyExits } from './agy-plan.ts';
 import type { Board } from './board.ts';
@@ -372,11 +372,11 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		return { value: { status: 409, body: { ok: false, reason, logError, abandon } } };
 	};
 	if (row?.client === 'agy') {
-		const pending = await pendingAgyResume(board, sessionId);
-		if (pending) return refuse(RESUME_UNCONFIRMED_REASON, pending.id);
+		const blocked = await blockingAgyResume(board, sessionId);
+		if (blocked) return refuse(blocked.refuse, blocked.abandon);
 	}
 	// Before the row is looked for: what the other board is switching is not listed.
-	const busy = board.peerBusy(sessionId, row?.hcomName ?? null);
+	const busy = board.peerBusy(sessionId, row?.hcomName ?? null, row?.client === 'agy');
 	if (busy) return refuse(busy);
 	// Before the list too: one this board never saw is not on it, and is still refused for what it waits.
 	if (await eventWaitRead(board, sessionId)) return refuse(EVENT_WAIT_REASON);

@@ -14,6 +14,7 @@
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
+import { RESUME_UNCONFIRMED_REASON } from '../board/wake.ts';
 import { endPlans, markAgyLaunch, openPlan, plansOf, type AgyLimits, type AgyPlanLine } from './agy-plan.ts';
 import { closeResume } from './resume-record.ts';
 import { appendTo } from './sent-log.ts';
@@ -22,7 +23,7 @@ import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startedAt, whyNotEmpty } from './client-exit.ts';
 import { inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
-import { listHerdrAgents } from './herdr.ts';
+import { listHerdrAgents, paneExists } from './herdr.ts';
 import { findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
 import { isConnected } from './paused.ts';
@@ -161,12 +162,17 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	const claims = list.agents.filter((agent) => agent.sessionId === sessionId);
 	const [claim] = claims;
 	const link = claim && isConnected(claim) ? claim : null;
+	const inactive = allowUnlinked && claims.length === 1 && uniqueInactiveAgy(claim, list.agents);
+	// Use the fresh claim and pane list for a disconnected client. A stale link alone
+	// cannot prove a move, and a pane ID that still exists may belong to somebody else.
+	const oldPane = inactive && claim.pane && claim.pane !== running.pane ? await paneExists(board.config, claim.pane) : null;
+	const vanished = oldPane && 'exists' in oldPane && !oldPane.exists;
 	const matches = claim && (!claim.tool || claim.tool === 'antigravity') && (
 		claim.pane === running.pane || (claim.pane === null && claim.tool === 'antigravity') ||
-		(allowUnlinked && claim.tool === 'antigravity' && claim.pane === shown?.agyMovedFrom)
+		(inactive && vanished) || (link && allowUnlinked && claim.tool === 'antigravity' && claim.pane === shown?.agyMovedFrom)
 	);
 	if (!shown || running.processes.length !== 1 || claims.length > 1 || (claim && !matches) ||
-		(!link && (!allowUnlinked || (claim && !uniqueInactiveAgy(claim, list.agents)))) ||
+		(!link && (!allowUnlinked || (claim && !inactive))) ||
 		list.agents.some((entry) => entry.pane === running.pane && entry.sessionId !== sessionId && isConnected(entry)))
 		return { unsure: 'agy 的程序、窗格與 hcom 的紀錄對不起來', runs: true };
 	return { ...running.processes[0], pane: running.pane, workspace: shown.workspace, name: link?.name ?? null };
@@ -183,6 +189,15 @@ export async function pendingAgyResume(board: Board, sessionId: string): Promise
 			closeResume(appendTo(config.stateDir), pending.wakeId, 'succeeded', config.now());
 	}
 	return plansOf(config, sessionId).pending.at(-1) ?? null;
+}
+
+export async function blockingAgyResume(board: Board, sessionId: string): Promise<{ refuse: string; abandon?: string } | null> {
+	try {
+		const pending = await pendingAgyResume(board, sessionId);
+		return pending ? { refuse: RESUME_UNCONFIRMED_REASON, abandon: pending.id } : null;
+	} catch {
+		return { refuse: '讀不到接回紀錄，無法確認前一次接回的結果。請先到 Herdr 查看，等看板能讀取紀錄後再試。' };
+	}
 }
 
 /** A control action must reach the idle, empty agy input in the pane identified by its process. */
@@ -374,8 +389,8 @@ function settle(config: BoardConfig, sessionId: string, by: 'checked' | 'failed'
  */
 export async function agyHeld(board: Board, sessionId: string): Promise<string | null> {
 	const { config } = board;
-	const peer = board.peerBusy(sessionId, null);
-	if (peer && readAgyState(config, sessionId)) return peer;
+	const peer = readAgyState(config, sessionId) ? board.peerBusy(sessionId, null, true) : null;
+	if (peer) return peer;
 	let plan;
 	try {
 		plan = plansOf(config, sessionId).open.at(-1);

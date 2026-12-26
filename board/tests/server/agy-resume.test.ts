@@ -705,3 +705,44 @@ test.each(['live', 'preview'])('R2 both boards hold an overdue restart until the
 		await peer.cleanup();
 	}
 }, 40_000);
+
+test.each([['vanished', false], ['reused', true]] as const)('R3 inactive agy restart: %s old pane', async (_state, oldPanePresent) => {
+	const old = await pausable('idle', { exitDelayMs: 500 });
+	const oldPane = 'wOld:p-gone';
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	if (oldPanePresent) herdrChanges({ panes: [...herdr.panes, { pane_id: oldPane, workspace_id: 'wOld', tab_id: 'wOld:t1' }] });
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({
+		agents: [{ name: 'lead', session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: oldPane } }],
+		agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } }
+	});
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'none', status: 'idle' });
+	expect(await linkAction('relink')).toMatchObject({ ok: !oldPanePresent });
+	expect(calls('stop')).toHaveLength(oldPanePresent ? 0 : 1);
+	expect(calls('r')).toHaveLength(oldPanePresent ? 0 : 1);
+	if (oldPanePresent) expect(old.exitCode).toBeNull();
+});
+
+test('R3 an unreadable peer log refuses agy wake and closed resume with retry guidance', async () => {
+	await closed([], { mode: 'plan' });
+	const log = join(peerDir, 'sent-log.jsonl');
+	rmSync(log, { force: true });
+	mkdirSync(log);
+	try {
+		const result = await wake();
+		expect(result.status).toBe(409);
+		expect(result.reason).toContain('讀不到');
+		expect(result.reason).toContain('再試');
+		const closedReply = await fixture.fetch('/api/agents/closed/resume', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '' }), cookie
+		});
+		expect(closedReply.status).toBe(409);
+		expect((await closedReply.json()).reason).toContain('讀不到');
+		expect(calls('r')).toHaveLength(0);
+	} finally {
+		rmSync(log, { recursive: true, force: true });
+	}
+});
