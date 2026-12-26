@@ -49,7 +49,7 @@ const command = (name: string, schedule: object, time: string, line: string, che
 });
 
 beforeAll(async () => {
-	fixture = await startFixture();
+	fixture = await startFixture({ env: { LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1' } });
 	// Friday 2026-11-20 01:00 in Taipei: outside every window these tasks have and before the daily
 	// one's time, so the scheduler starts none of them whatever day the tests run on.
 	fixture.setClock(Date.UTC(2026, 10, 19, 17));
@@ -415,3 +415,94 @@ test.skipIf(!CHROME)('a task file that cannot be read is a red error in the list
 	expect(await fits()).toBe(true);
 	await frame(390, '11-broken');
 });
+
+for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: a counted task moves to the folded completed area while its detail stays open`, async () => {
+		const first = Date.UTC(2026, 10, 20, 17);
+		const day = 86_400_000;
+		fixture.setClock(first);
+		cookie = await fixture.login();
+		// The date comes from the test's clock in Taipei; each window starts two days apart.
+		const settings = { ...command('備份驗證', { type: 'daily', everyDays: 2, startDate: '2026-11-21' }, '01:30', 'exit 2'), maxRuns: 24 };
+		const task = await create(settings);
+		const finishFile = `finish-${width}`;
+		const held = { ...settings, command: { ...settings.command, command: `until [ -f ${finishFile} ]; do sleep 0.05; done; exit 2` } };
+		const capture = async (name: string, box: string) => {
+			for (const theme of ['light', 'dark']) {
+				await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+				await tab.until(`document.documentElement.dataset.theme === '${theme}'`, `the ${theme} theme`);
+				await shot(tab, `${width}-max-runs-${name}${theme === 'dark' ? '-dark' : ''}`, { box });
+			}
+		};
+		try {
+			for (let count = 1; count <= 3; count++) {
+				fixture.setClock(first + (count - 1) * 2 * day + 1_800_000);
+				cookie = await fixture.login();
+				const deadline = Date.now() + 5000;
+				for (;;) {
+					const view = (await snapshot()).tasks.find((row) => row.task.id === task.id);
+					if (view?.runs.length === count && view.runs[0]?.status === 'failed') break;
+					if (Date.now() > deadline) throw new Error(`scheduled run ${count} did not finish`);
+					await Bun.sleep(50);
+				}
+			}
+			await visit(width);
+			const cardSelector = `.automation [data-task="${task.id}"]`;
+			await tab.until(`document.querySelector('${cardSelector}')?.innerText.includes('已跑 3／24 次')`, 'the counted card');
+			expect(await fits()).toBe(true);
+			await capture('card', cardSelector);
+			await click(cardSelector);
+			const detail = `.detail .task[data-task="${task.id}"]`;
+			await tab.until(`document.querySelector('${detail}')?.innerText.includes('已跑 3／24 次')`, 'the counted task detail');
+
+			await tab.eval(`[...document.querySelectorAll('${detail} button')].find((b) => b.textContent.trim() === '編輯').click()`);
+			await tab.until(`document.querySelector('input[name="maxRuns"]')?.value === '24'`, 'the current limit in the edit form');
+			expect(await fits()).toBe(true);
+			await capture('form', 'input[name="maxRuns"]');
+			await type('input[name="maxRuns"]', '10000');
+			await click('.detail form button[type="submit"]');
+			await tab.until(`document.querySelector('[data-error="maxRuns"]')?.textContent.includes('9999')`, 'the field-specific error');
+			const tree = await tab.send('Accessibility.getFullAXTree', {}) as { nodes: { role?: { value: string }; name?: { value: string }; description?: { value: string } }[] };
+			const field = tree.nodes.find((node) => node.role?.value === 'textbox' && node.name?.value === '最大次數');
+			expect(field?.description?.value).toContain('1 到 9999');
+			expect(await tab.eval<number>(`document.querySelector('input[name="maxRuns"]').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(44);
+			await capture('form-error', 'input[name="maxRuns"]');
+			await type('input[name="maxRuns"]', '24');
+			await type('input[name="command"]', held.command.command);
+			await click('.detail form button[type="submit"]');
+			await tab.until(`document.querySelector('${detail}')?.innerText.includes('已跑 3／24 次')`, 'the saved detail');
+
+			expect((await send(`/api/automation/${task.id}/run`, 'POST')).status).toBe(202);
+			expect((await send(`/api/automation/${task.id}`, 'PUT', { ...held, maxRuns: 3 })).status).toBe(200);
+			await tab.until(`document.querySelector('${detail} header [data-state="running"]') && document.querySelector('${detail}')?.innerText.includes('已跑 3／3 次')`, 'the exhausted task still running', 5000);
+			expect(await tab.eval(`!document.querySelector('#automation-completed')`)).toBe(true);
+			writeFileSync(join(work, finishFile), '');
+			await tab.until(`!!document.querySelector('${detail} [data-state="completed"]')`, 'the open detail to update by itself', 5000);
+			expect(await text(detail)).toContain('次數已用完');
+			expect(await text(detail)).toContain('已跑 3／3 次');
+			expect(await fits()).toBe(true);
+			await capture('detail', `${detail} header`);
+			if (width < 761) {
+				await click('.detail .topbar button[aria-label="返回"]');
+				await tab.until(`getComputedStyle(document.querySelector('.inbox')).display !== 'none'`, 'back to the list');
+			}
+			const toggle = '.automation button[aria-controls="automation-completed"]';
+			await tab.until(`document.querySelector('${toggle}')?.getAttribute('aria-expanded') === 'false'`, 'the folded completed area');
+			expect(await text(toggle)).toContain('已完成 1');
+			expect(await card(task.id)).toBe('');
+			expect(await tab.eval<number>(`document.querySelector('${toggle}').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(44);
+			await capture('completed-closed', toggle);
+			await tab.eval(`document.querySelector('${toggle}').focus()`);
+			for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+			await tab.until(`document.querySelector('${cardSelector}')?.innerText.includes('次數已用完')`, 'the completed card');
+			expect(await card(task.id)).toContain('失敗：結束碼 2');
+			expect(await fits()).toBe(true);
+			await capture('completed-open', cardSelector);
+			expect((await send(`/api/automation/${task.id}`, 'PUT', settings)).status).toBe(200);
+			await tab.until(`!document.querySelector('${toggle}') && document.querySelector('${cardSelector}')?.innerText.includes('已跑 3／24 次')`, 'the resumed card', 5000);
+		} finally {
+			writeFileSync(join(work, finishFile), '');
+			await send(`/api/automation/${task.id}`, 'DELETE');
+		}
+	}, 45_000);
+}

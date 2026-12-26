@@ -33,6 +33,7 @@ uv run --no-project python <本技能資料夾>/scripts/task-proposal.py
   "name": "每週依賴檢查",
   "schedule": { "type": "weekly", "fromWeekday": 1, "toWeekday": 3 },
   "time": "09:00",
+  "maxRuns": 24,
   "limitMinutes": 30,
   "kind": "agent",
   "agent": { "client": "claude", "model": "<Claude 模型>", "effort": "medium", "folder": "~/project", "brief": "automation/deps.md" },
@@ -41,6 +42,7 @@ uv run --no-project python <本技能資料夾>/scripts/task-proposal.py
 ```
 
 - `name`：最多 80 字。`limitMinutes`：1–1440。
+- `maxRuns`：選填 1–9999 的整數，省略表示不限。上限只計排程自動執行的次數，核准畫面會列出上限。
 - `schedule` 三選一；每期成功一次後不再跑：
   - `{"type":"daily"}`；每 N 天加 `"everyDays": N`（1–365），N ≥ 2 時要 `"startDate": "YYYY-MM-DD"`。
   - `{"type":"weekly","fromWeekday":1,"toWeekday":7}`（1 是星期一，不能跨過星期日）。

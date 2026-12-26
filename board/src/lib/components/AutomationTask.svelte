@@ -11,6 +11,7 @@
 	import {
 		clientName,
 		EFFORT_TEXT,
+		exhausted,
 		grantHours,
 		isOpen,
 		kindText,
@@ -18,6 +19,7 @@
 		reviewFailed,
 		MISSED_NAMED,
 		runReason,
+		runLimitText,
 		scheduleText,
 		TRIGGER_TEXT,
 		timeFormat,
@@ -139,6 +141,9 @@
 			詳細資料<span class="chevron" class:open={details}><ChevronDown size="1em" /></span>
 		</button>
 	</header>
+	{#if task.maxRuns !== undefined}
+		<p class="hint">{runLimitText(task)}{#if exhausted(task)} · 下次：次數已用完{/if}</p>
+	{/if}
 	{#if task.source}
 		<!-- An agent's 任務提案 the user approved with the board's passkey: where the task came from. -->
 		<p class="source" data-source>由 {task.source.proposer.name} 提出、{at.full(Date.parse(task.source.approvedAt))} 以 passkey 核准</p>
@@ -169,7 +174,7 @@
 			<button type="button" class="primary" disabled={busy} onclick={() => act(() => runTask(task.id))}>立即執行</button>
 		{/if}
 		<button type="button" disabled={busy} onclick={() => act(() => pauseTask(task.id, !task.paused))}>{task.paused ? '恢復' : '暫停'}</button>
-		{#if !running}
+		{#if !running || task.maxRuns !== undefined || runningRun?.runCharge}
 			<button type="button" onclick={onedit}>編輯</button>
 		{/if}
 	</div>
@@ -236,8 +241,10 @@
 			<dd>{task.review.enabled ? `開，用 ${clientName(task.review.client)} ${task.review.model} · 強度${EFFORT_TEXT[task.review.effort]}` : '關'}</dd>
 			<dt>最久跑多久</dt>
 			<dd>{task.limitMinutes} 分鐘</dd>
-			<dt>下次</dt>
-			<dd>{view.nextAt === null ? (task.paused ? '暫停中不會自動跑' : '—') : `${at.full(view.nextAt)}${view.nextAt <= clock.now ? '（已到時間）' : ''}`}</dd>
+			{#if !exhausted(task)}
+				<dt>下次</dt>
+				<dd>{view.nextAt === null ? (task.paused ? '暫停中不會自動跑' : '—') : `${at.full(view.nextAt)}${view.nextAt <= clock.now ? '（已到時間）' : ''}`}</dd>
+			{/if}
 		</dl>
 
 		{#if task.review.checklist.length}

@@ -121,6 +121,7 @@ async function propose(agents: AgentDouble[]) {
 		name: '每天早上整理過夜的錯誤紀錄',
 		schedule: { type: 'daily' },
 		time: '08:30',
+		maxRuns: 24,
 		limitMinutes: 45,
 		agent: { ...agent.agent, client: 'claude', model: 'claude-sonnet-5-5', unattended: { goal: '修掉過夜出現的錯誤', done: ['測試通過並寫好回報'], scope: { ticket_confirmation: true } } },
 		review: { enabled: true, checklist: ['每個錯誤都有原因與處理結果'], client: 'codex', model: 'gpt-6.1-sol', effort: 'high' }
@@ -186,6 +187,8 @@ for (const size of SIZES) {
 			'每個錯誤都有原因與處理結果',
 			'Agent 任務',
 			'每天 08:30（Asia/Taipei）',
+			'最大次數',
+			'24 次',
 			'45 分鐘',
 			'claude-sonnet-5-5',
 			'brief.md',
@@ -227,6 +230,7 @@ for (const size of SIZES) {
 		expect(await tab.eval(`document.title`)).toBe('(2) LAT 看板');
 		const tasks = (await (await fixture!.fetch('/api/automation', { cookie })).json()).tasks as { task: { id: string; name: string } }[];
 		expect(tasks.map((view) => view.task.id)).toEqual([`proposal-${grantId}`]);
+		expect(tasks[0].task).toMatchObject({ maxRuns: 24, runLimit: { used: 0 } });
 		expect(await tab.eval(LAYOUT)).toEqual([]);
 		await frames(`${size.width}-3-approved`);
 

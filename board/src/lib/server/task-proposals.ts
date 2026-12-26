@@ -108,7 +108,11 @@ export type Decided =
 export const DAMAGED_APPROVAL = '核准紀錄損壞，請 Agent 重新提案';
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
-export const approvalHashOf = (approval: Approval) => sha256(JSON.stringify(approval));
+export const approvalHashOf = (approval: Approval) => {
+	const hash = sha256(JSON.stringify(approval));
+	// An older board cannot recover this approval into a task that lost its run limit.
+	return approval.task?.maxRuns === undefined ? hash : `v2:${hash}`;
+};
 
 /** The folder alone, with no acceptor: what the acceptor's requests and the API read and write.
  *  `createTask` makes an approved proposal's task (the automation's `createApproved`); `taskExists`
@@ -161,7 +165,8 @@ export function createProposalStore(options: {
 			return null;
 		}
 		try {
-			const file = JSON.parse(raw.toString('utf8')) as ProposalFile;
+			const saved = JSON.parse(raw.toString('utf8')) as ProposalFile | { version: 2; proposal: ProposalFile };
+			const file = saved?.version === 2 ? saved.proposal : saved;
 			if (file?.id !== id || !isProposer(file.proposer)) throw new Error('not a proposal file');
 			return { file, hash: createHash('sha256').update(raw).digest('hex') };
 		} catch (error) {
@@ -423,7 +428,8 @@ export function createProposalStore(options: {
 			// Invalid: the result goes first, so the proposal is never seen waiting.
 			const invalid: ResultFile | null = valid ? null : { version: 1, id, status: 'invalid', at: file.createdAt, errors };
 			if (invalid) takeResult(invalid);
-			writeJson(proposalPath(id), file, '\t');
+			// Older boards cannot display and approve a waiting proposal whose cap they do not show.
+			writeJson(proposalPath(id), file.task?.maxRuns === undefined ? file : { version: 2, proposal: file }, '\t');
 			if (invalid) ended(id, invalid);
 			log('INFO', 'board.proposals', valid ? 'task_proposal_received' : 'task_proposal_invalid', {
 				proposal_id: id,

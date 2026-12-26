@@ -3,7 +3,10 @@
 // in Asia/Taipei (UTC+8), whatever zone the host runs in.
 import { expect, test } from 'bun:test';
 import {
+	accountedRuns,
+	chargeForStart,
 	endedWindows,
+	dueToday,
 	inWindow,
 	lastRunText,
 	missedNames,
@@ -47,6 +50,40 @@ function task(overrides: Partial<AutomationTask> = {}): AutomationTask {
 	};
 }
 const run = (overrides: Partial<AutomationRun>): AutomationRun => ({ id: `r${Math.random()}`, taskId: 't1', trigger: 'manual', period: '2026-11', startedAt: at(2026, 11, 2), status: 'success', ...overrides });
+
+test('a capped task stops scheduling immediately but stays active through its last review, fix and question', () => {
+	const now = at(2026, 11, 4);
+	const capped = task({ maxRuns: 2, runLimit: { cycle: 'a', since: now - 1, used: 2 }, paused: true });
+	expect(taskState(capped, [], now)).toBe('completed');
+	expect(dueToday({ ...capped, paused: false }, [], now)).toBeNull();
+	expect(nextAutoAt({ ...capped, paused: false }, [], now)).toBeNull();
+	const review = { startedAt: now, client: 'codex', model: 'model', effort: 'medium' } as const;
+	expect(taskState(capped, [run({ review: { ...review, status: 'checking' } })], now)).toBe('running');
+	expect(taskState(capped, [run({ fix: { status: 'fixing', startedAt: now, limitMinutes: 30 } })], now)).toBe('running');
+	expect(taskState(capped, [run({ status: 'running', asks: [{ askedAt: now, question: '可繼續嗎？' }] })], now)).toBe('asking');
+});
+
+test('a reactivated task uses the same eligibility boundary for next time and restart catch-up', () => {
+	const resumed = task({ schedule: { type: 'daily' }, eligibleAt: at(2026, 11, 4, 10, 35) });
+	expect(dueToday(resumed, [], at(2026, 11, 4, 10, 36))).toBeNull();
+	expect(nextAutoAt(resumed, [], at(2026, 11, 4, 10, 36))).toBe(at(2026, 11, 5, 10));
+	expect(dueToday(resumed, [], at(2026, 11, 5, 10, 36))).toBe(at(2026, 11, 5, 10));
+});
+
+test('only a committed automatic start in this allowance can advance its checkpoint', () => {
+	const now = at(2026, 11, 4);
+	const limit = { cycle: 'current', since: now, used: 3 };
+	const capped = task({ maxRuns: 6, runLimit: limit });
+	for (const trigger of ['manual', 'preview', 'carried', 'event'] as const) {
+		expect(chargeForStart(capped, trigger)).toBeUndefined();
+	}
+	const charged = run({ trigger: 'auto', status: 'timeout', runCharge: chargeForStart(capped, 'auto') });
+	const skipped = run({ trigger: 'auto', status: 'skipped' });
+	const wrongCycle = run({ trigger: 'auto', status: 'failed', runCharge: { cycle: 'old', ordinal: 9 } });
+	const precheck = run({ trigger: 'auto', precheck: { of: 'failed', by: 'review' } });
+	expect(accountedRuns(limit, [charged, skipped, wrongCycle, precheck, charged])).toBe(4);
+	expect(accountedRuns(limit, [])).toBe(3);
+});
 
 test('the run window reads as the list shows it, for each type', () => {
 	expect(scheduleText({ type: 'monthly', fromDay: 1, toDay: 5 }, '10:00')).toBe('每月 1–5 日 10:00');

@@ -44,6 +44,7 @@
 	/** The start date box shows while N reads as 2 or more, or as anything that is not 1. */
 	const showStartDate = $derived(everyDays.trim() !== '1');
 	let time = $state(from?.time ?? '09:00');
+	let maxRuns = $state(from?.maxRuns === undefined ? '' : String(from.maxRuns));
 	let limitMinutes = $state(String(from?.limitMinutes ?? 60));
 	let kind = $state<'command' | 'agent'>(from?.kind ?? 'command');
 	let command = $state(from?.command?.command ?? '');
@@ -125,10 +126,12 @@
 		saving = true;
 		failure = null;
 		const schedule = type === 'monthly' ? { type, fromDay, toDay } : type === 'weekly' ? { type, fromWeekday, toWeekday } : { type, everyDays, ...(showStartDate ? { startDate } : {}) };
+		const limit = maxRuns.trim();
 		const body = {
 			name,
 			schedule,
 			time,
+			...(limit ? { maxRuns: /^\d+$/.test(limit) ? Number(limit) : limit } : {}),
 			limitMinutes,
 			kind,
 			...(kind === 'command' ? { command: { command, folder, checks } } : { agent: { client, model, effort, folder, brief, report, unattended: unattended ? { goal, done: doneText.split('\n'), scope } : null } }),
@@ -221,6 +224,10 @@
 	{@render error('schedule')}
 	{@render error('time')}
 	<p class="fixed">這期成功後就不再跑。</p>
+
+	<label for="automation-max-runs">最大次數</label>
+	<input id="automation-max-runs" name="maxRuns" type="text" inputmode="numeric" autocomplete="off" placeholder="不限次數" bind:value={maxRuns} aria-invalid={!!errors.maxRuns} aria-describedby={errors.maxRuns ? 'automation-max-runs-error' : undefined} />
+	{#if errors.maxRuns}<p class="error" id="automation-max-runs-error" data-error="maxRuns">{errors.maxRuns}</p>{/if}
 
 	<span class="label" id="automation-kind">這個任務是</span>
 	<div class="seg" role="group" aria-labelledby="automation-kind">

@@ -77,3 +77,49 @@ test('a DONE written before the run was judged failed settles nothing', async ()
 	const { view } = await slowRead({ type: 'monthly', fromDay: 1, toDay: 1 }, { text: 'DONE', time: tpe(11, 1, 23, 0) + 30_000 });
 	expect(view.runs.filter((run) => run.precheck)).toEqual([]);
 });
+
+test('a rejected scheduled launch uses the allowance at start; clearing and setting again cannot charge the new allowance', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'automation-count-'));
+	writeFileSync(join(root, 'brief.md'), '# 任務\n');
+	const dir = join(root, 'automation');
+	const at = tpe(11, 1, 10, 1);
+	let clock = at;
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let launching!: () => void;
+	const began = new Promise<void>((resolve) => (launching = resolve));
+	const agents = {
+		async launch() {
+			launching();
+			await held;
+			return { ok: false, reason: '無法開啟 Agent' };
+		}
+	} as unknown as AgentHost;
+	const options = { dir, home: root, now: () => clock, publish: () => {}, tickMs: 30, agents };
+	const automation = createAutomation(options);
+	const input = {
+		name: '計次測試', schedule: { type: 'daily' }, time: '10:00', limitMinutes: 30, kind: 'agent',
+		agent: { client: 'claude', model: 'claude-haiku-5-5', effort: 'low', folder: root, brief: 'brief.md' },
+		review: { enabled: false, checklist: [] }
+	};
+	try {
+		const made = automation.create({ ...input, maxRuns: 1 });
+		if (!made.ok) throw new Error(JSON.stringify(made));
+		const id = made.task.id;
+		const view = () => automation.snapshot().tasks.find((entry) => entry.task.id === id)!;
+		await began;
+		expect(view()).toMatchObject({ state: 'running', task: { maxRuns: 1, runLimit: { used: 1 } } });
+		expect(automation.update(id, input).ok).toBeTrue();
+		expect(automation.update(id, { ...input, maxRuns: 1 }).ok).toBeTrue();
+		release();
+		for (let tries = 0; tries < 50 && view().runs[0]?.status !== 'failed'; tries++) await sleep(10);
+		expect(view()).toMatchObject({ state: 'failed', task: { runLimit: { used: 0 } }, runs: [{ status: 'failed' }] });
+		clock = tpe(11, 2, 10, 1);
+		for (let tries = 0; tries < 50 && view().state !== 'completed'; tries++) await sleep(10);
+		expect(view()).toMatchObject({ state: 'completed', task: { runLimit: { used: 1 }, completedAt: clock } });
+	} finally {
+		release();
+		automation.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
