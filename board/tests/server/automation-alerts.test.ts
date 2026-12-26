@@ -6,7 +6,7 @@
 // a card leaves the runs alone; a subscription the service calls gone is removed and the card stays;
 // one device turning pushes off leaves the other; the key and the subscriptions outlive a restart.
 import { createPublicKey, verify } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, type Fixture } from '../harness.ts';
@@ -292,7 +292,7 @@ test('an hourly task pushes once across failures, success and a restart, then ag
 	expect((await changeCommand('exit 3')).ok).toBe(true);
 	const failed = await run();
 	await eventually(async () => (await openCards()).find((alert) => alert.runId === failed.id), 'the card updated after success and restart');
-	rmSync(folder);
+	rmdirSync(folder);
 	const wrong = await run();
 	expect(wrong.status).toBe('config-error');
 	expect(await openCards()).toMatchObject([{ id: first.id, kind: 'config-error', runId: wrong.id }]);
