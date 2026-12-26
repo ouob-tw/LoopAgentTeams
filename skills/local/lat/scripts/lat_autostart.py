@@ -37,6 +37,7 @@ ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想
 FILES, LINES, NEAR_LINES = 3, 100, 80  # What a conversation may change without LAT, and when to say so.
 START_LAT, SKIP_LAT = '啟動 LAT', '不用 LAT，直接改'
 LAT_QUESTION = '要為這次修改啟動 LAT 嗎？'
+BOARD_LATE_HEADER = '這是你先前用選單問的問題的回答：那時等看板作答等太久已逾時，使用者後來在看板上作答了。'
 QUESTION_TOOLS = {'claude': 'AskUserQuestion', 'codex': 'request_user_input', 'agy': 'ask_question'}
 EDIT_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'}
 CHANGE_TOOLS = EDIT_TOOLS | {'Agent', 'Task'}
@@ -398,9 +399,6 @@ def question_answer(client, payload, session_file):
 
 def codex_async_opt_out(text):
     """Return None for ordinary messages and otherwise check only the selected LAT card answer."""
-    text = text.strip()
-    if text.startswith('# Context from my IDE setup:\n'):
-        text = text.rpartition('\n## My request for Codex:\n')[2].strip()
     opening = '<send_user_message_question_reply>'
     closing = '</send_user_message_question_reply>'
     if not text.startswith('<send_user_message_question_reply'):
@@ -418,6 +416,19 @@ def codex_async_opt_out(text):
     reply = replies[0]
     return (reply.get('question') == LAT_QUESTION and reply.get('answer') == SKIP_LAT
             and isinstance(reply.get('questionItemId'), str) and bool(reply['questionItemId']))
+
+
+def board_late_opt_out(text):
+    """Read the choice from lateAnswerMessage, including when the board resends it."""
+    if not text.startswith(BOARD_LATE_HEADER):
+        return None
+    body = text[len(BOARD_LATE_HEADER):]
+    if not body.startswith('\n問題：'):
+        return False
+    # Multiline values from the board have indented continuations, so only labels at
+    # the start of a line delimit fields. Match the entire question and answer.
+    questions = body.split('\n問題：')[1:]
+    return f'{LAT_QUESTION}\n回答：{SKIP_LAT}' in questions
 
 
 def ask_to_start(client, workspace):
@@ -700,7 +711,13 @@ def prompt(client, payload, session_file):
         return
     if (folder / 'autostart-off').exists():
         return save(session_file, pending=False, bases={}) if load(session_file) else None
-    if client == 'codex' and (skip := codex_async_opt_out(text)) is not None:
+    message = text.strip()
+    if client == 'codex':
+        if message.startswith('# Context from my IDE setup:\n'):
+            message = message.rpartition('\n## My request for Codex:\n')[2].strip()
+        if (skip := codex_async_opt_out(message)) is not None:
+            return context(opt_out(session_file)) if skip else None
+    if (skip := board_late_opt_out(message)) is not None:
         return context(opt_out(session_file)) if skip else None
     if OPT_OUT.search(unicodedata.normalize('NFKC', text)):
         return context(opt_out(session_file))
