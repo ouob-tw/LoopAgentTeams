@@ -8,7 +8,7 @@
 	const label = $derived(run ? runLabel(run) : null);
 	const tone = $derived.by(() => {
 		const key = state ?? label!.key;
-		if (key === 'done' || key === 'success') return 'ok';
+		if (key === 'done' || key === 'success' || key === 'completed') return 'ok';
 		if (key === 'running') return 'going';
 		if (key === 'asking') return 'ask';
 		if (key === 'missed') return 'miss';

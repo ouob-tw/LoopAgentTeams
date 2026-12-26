@@ -363,6 +363,7 @@
 								{:else}
 									{@render field('種類', task.kind === 'agent' ? 'Agent 任務' : '指令任務')}
 									{@render field('排程', `${scheduleText(task.schedule, task.time)}（Asia/Taipei）`)}
+									{#if task.maxRuns !== undefined}{@render field('最大次數', `${task.maxRuns} 次`)}{/if}
 									{#if task.schedule.type === 'daily' && task.schedule.startDate}
 										{@render field('起算日', task.schedule.startDate)}
 									{/if}

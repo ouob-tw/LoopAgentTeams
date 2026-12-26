@@ -26,6 +26,7 @@ export interface DailySchedule {
 }
 
 export const MAX_EVERY_DAYS = 365;
+export const MAX_RUN_LIMIT = 9999;
 /** A daily schedule's N: 1 when not set. */
 export const everyDaysOf = (schedule: DailySchedule) => schedule.everyDays ?? 1;
 
@@ -108,6 +109,7 @@ export interface AutomationTaskInput {
 	schedule: AutomationSchedule;
 	/** HH:MM in Asia/Taipei. */
 	time: string;
+	maxRuns?: number;
 	limitMinutes: number;
 	kind: 'command' | 'agent';
 	command?: CommandSpec;
@@ -145,6 +147,10 @@ export interface AutomationTask extends AutomationTaskInput {
 	createdAt: string;
 	updatedAt: string;
 	source?: TaskSource;
+	runLimit?: { cycle: string; since: number; used: number };
+	/** No scheduled time before this instant is eligible after reactivation. */
+	eligibleAt?: number;
+	completedAt?: number;
 }
 
 /** 自動、手動、預覽、沿用原紀錄、事件: `event` is an event task's handoff, whatever caused it (its
@@ -172,6 +178,8 @@ export interface AutomationRun {
 	startedAt: number;
 	endedAt?: number;
 	status: RunStatus;
+	/** The allowance and ordinal committed with a scheduled start, before dispatch. */
+	runCharge?: { cycle: string; ordinal: number };
 	/** A command's exit code; null when it was ended by a signal. */
 	exitCode?: number | null;
 	/** The command's process. */
@@ -341,7 +349,7 @@ export interface MissedPeriod extends RunWindow {
 
 /** A task's state this period, as the list's pill shows it. */
 /** `asking`: the run's agent asked the user something (ASK:) and waits for the answer. */
-export type TaskState = 'running' | 'asking' | 'paused' | 'done' | 'failed' | 'check-failed' | 'missed' | 'waiting';
+export type TaskState = 'running' | 'asking' | 'paused' | 'done' | 'completed' | 'failed' | 'check-failed' | 'missed' | 'waiting';
 
 export interface AutomationTaskView {
 	task: AutomationTask;
@@ -520,6 +528,30 @@ export const sameDay = (a: number, b: number) => startOf(dayOf(a)) === startOf(d
 export const succeeded = (run: AutomationRun) => run.trigger !== 'preview' && run.status === 'success' && (!run.review || run.review.status === 'pass');
 /** The run is still going: running, or its checking agent is still at it. Either way the task is busy. */
 export const isOpen = (run: Pick<AutomationRun, 'status' | 'review' | 'fix'>) => run.status === 'running' || run.review?.status === 'checking' || run.fix?.status === 'fixing';
+
+export const exhausted = (task: AutomationTask) => task.maxRuns !== undefined && (task.runLimit?.used ?? 0) >= task.maxRuns;
+
+export const isCompleted = (task: AutomationTask, runs: readonly AutomationRun[], prechecking = false) =>
+	exhausted(task) && !prechecking && !runs.some(isOpen);
+
+export const runLimitText = (task: AutomationTask) => `已跑 ${task.runLimit?.used ?? 0}／${task.maxRuns} 次`;
+
+export function chargeForStart(task: AutomationTask, trigger: RunTrigger): AutomationRun['runCharge'] {
+	if (trigger !== 'auto' || !task.runLimit) return undefined;
+	return { cycle: task.runLimit.cycle, ordinal: task.runLimit.used + 1 };
+}
+
+/** Recover a start written just before a restart. The checkpoint also survives log retention. */
+export function accountedRuns(limit: NonNullable<AutomationTask['runLimit']>, runs: readonly AutomationRun[]): number {
+	let used = limit.used;
+	for (const run of runs) {
+		const charge = run.runCharge;
+		if (charge?.cycle === limit.cycle && Number.isSafeInteger(charge.ordinal) && run.trigger === 'auto' && !run.precheck) {
+			used = Math.max(used, charge.ordinal);
+		}
+	}
+	return used;
+}
 /** The question a running run's agent waits on: its last one, while unanswered. */
 export function openAsk(run: Pick<AutomationRun, 'status' | 'asks'>): RunAsk | undefined {
 	const last = run.status === 'running' ? run.asks?.at(-1) : undefined;
@@ -598,16 +630,21 @@ export function precheckDue(task: AutomationTask, runs: readonly AutomationRun[]
  *  restart catches up). Null when no try is due today: paused, outside the window, tried already, the period
  *  done. Whether the task is running now is the caller's to see. */
 export function dueToday(task: AutomationTask, runs: readonly AutomationRun[], now: number): number | null {
-	if (task.paused || !inWindow(task.schedule, now) || triedOn(runs, now)) return null;
+	if (task.paused || exhausted(task) || !inWindow(task.schedule, now) || triedOn(runs, now)) return null;
 	const period = periodOf(task.schedule, now);
 	if (runs.some((run) => run.period === period && succeeded(run))) return null;
-	return atTime(now, task.time);
+	const due = atTime(now, task.time);
+	return eligibleForSchedule(task, due) ? due : null;
 }
+
+const eligibleForSchedule = (task: AutomationTask, due: number) => task.eligibleAt === undefined || due >= task.eligibleAt;
+
+export const hasEligibleTime = (task: AutomationTask, window: RunWindow) => eligibleForSchedule(task, atTime(window.to - 1, task.time));
 
 /** The next automatic try: the first day from today inside the window whose period has not
  *  succeeded, at the set time; today only while no automatic try was made today. */
 export function nextAutoAt(task: AutomationTask, runs: readonly AutomationRun[], now: number): number | null {
-	if (task.paused) return null;
+	if (task.paused || exhausted(task)) return null;
 	const done = new Set(runs.filter(succeeded).map((run) => run.period));
 	const triedToday = triedOn(runs, now);
 	const today = startOf(dayOf(now));
@@ -620,7 +657,8 @@ export function nextAutoAt(task: AutomationTask, runs: readonly AutomationRun[],
 		const noon = from + offset * DAY_MS + DAY_MS / 2;
 		if (!inWindow(task.schedule, noon) || done.has(periodOf(task.schedule, noon))) continue;
 		if (from === today && offset === 0 && triedToday) continue;
-		return atTime(noon, task.time);
+		const due = atTime(noon, task.time);
+		if (eligibleForSchedule(task, due)) return due;
 	}
 	return null;
 }
@@ -637,9 +675,10 @@ export function openMissed(missed: readonly MissedPeriod[], runs: readonly Autom
 /** The task's state this period: running first, then paused; else done once a run of this period
  *  succeeded (a later failure does not undo it), missed while a missed period is still open,
  *  failed when this period's latest run failed. */
-export function taskState(task: AutomationTask, runs: readonly AutomationRun[], now: number, missed: readonly MissedPeriod[] = []): TaskState {
+export function taskState(task: AutomationTask, runs: readonly AutomationRun[], now: number, missed: readonly MissedPeriod[] = [], prechecking = false): TaskState {
 	if (runs.some((run) => openAsk(run))) return 'asking';
-	if (runs.some(isOpen)) return 'running';
+	if (runs.some(isOpen) || (prechecking && exhausted(task))) return 'running';
+	if (exhausted(task)) return 'completed';
 	if (task.paused) return 'paused';
 	// Before an every-N-days start date no period of it has begun: runs made before (under an
 	// earlier schedule) are not its own, whatever their period is called (#692 QA).
@@ -688,6 +727,7 @@ export const STATE_TEXT: Record<TaskState, string> = {
 	asking: '? 等你回覆',
 	paused: '‖ 已暫停',
 	done: '✓ 本期已完成',
+	completed: '✓ 已完成',
 	failed: '✕ 失敗',
 	'check-failed': '✕ 檢查未過',
 	missed: '! 本期錯過',
