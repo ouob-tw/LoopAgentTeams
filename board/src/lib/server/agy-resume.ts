@@ -153,7 +153,11 @@ export function findAgy(board: Board, sessionId: string, allowUnlinked: true, co
 export async function findAgy(board: Board, sessionId: string, allowUnlinked = false, control?: ControlCheck): Promise<RunningAgy | AgyMissing> {
 	const running = await findRunning(board, { id: sessionId, client: 'agy' });
 	if (!('pane' in running)) return running;
-	const [list, herdr] = await Promise.all([listAgents(board.config), listHerdrAgents(board.config)]);
+	// Identify a moved pane against the same HCOM registration we are checking. The
+	// roster's cached registrations may still predate a just-completed reconnect.
+	const began = Date.now();
+	const listed = listAgents(board.config);
+	const [list, herdr] = await Promise.all([listed, listHerdrAgents(board.config, { began, list: listed })]);
 	if (!list.ok) return { unsure: list.reason };
 	if (!herdr.ok) return { unsure: herdr.reason };
 	if (control?.reclaimName && list.agents.some((agent) => agent.name === control.reclaimName && agent.sessionId !== sessionId && isConnected(agent)))

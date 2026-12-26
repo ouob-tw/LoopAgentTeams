@@ -12,7 +12,7 @@ import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
 import { readAgyAskSession } from './board-asks.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
-import { listAgents, type HcomAgent } from './hcom.ts';
+import { listAgents, type AgentList, type HcomAgent } from './hcom.ts';
 import { isConnected } from './paused.ts';
 import { agySessionInPane } from './held-conversation.ts';
 import { mainProject } from './git.ts';
@@ -444,20 +444,23 @@ const isListedAgent = (value: unknown): value is ListedAgent =>
 const AGY_SESSIONS_MS = 2_000;
 const AGY_REREAD_MS = 2_000;
 const agySessions = new WeakMap<object, { at: number; byPane: Map<string, string>; links: HcomAgent[] }>();
+type HcomListRead = { began: number; list: Promise<AgentList> };
 
 /** Herdr detects agy but may report no session for it (#944). Use HCOM's binding or the board
  *  hook's session for the pane's live agy process. */
-async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[]): Promise<HerdrAgent[]> {
+async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[], hcomRead?: HcomListRead): Promise<HerdrAgent[]> {
 	const agy = agents.filter((agent) => agent.client === 'agy');
 	if (!agy.length) return agents;
 	const now = Date.now();
 	let known = agySessions.get(config);
 	const fresh = known && now - known.at < AGY_SESSIONS_MS;
-	if (!fresh && !(known && now - known.at < AGY_REREAD_MS)) {
-		const listed = await listAgents(config);
+	if (hcomRead || (!fresh && !(known && now - known.at < AGY_REREAD_MS))) {
+		const at = hcomRead?.began ?? now;
+		const listed = await (hcomRead?.list ?? listAgents(config));
 		if (listed.ok) {
-			known = { at: now, byPane: new Map(listed.agents.flatMap((agent) => (agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
-			agySessions.set(config, known);
+			known = { at, byPane: new Map(listed.agents.flatMap((agent) => (agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
+			const cached = agySessions.get(config);
+			if (!cached || at >= cached.at) agySessions.set(config, known);
 		}
 	}
 	return Promise.all(agents.map(async (agent) => {
@@ -482,7 +485,8 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[]): Promi
  *  list` and `tab list`, and every workspace in Herdr's order; or why they cannot be told. An agy
  *  agent without a Herdr session can be identified by HCOM or the board hook. */
 export async function listHerdrAgents(
-	config: BoardConfig
+	config: BoardConfig,
+	hcomRead?: HcomListRead
 ): Promise<{ ok: true; agents: HerdrAgent[]; workspaces: HerdrWorkspace[]; places: Record<string, HerdrPlace> } | { ok: false; reason: string }> {
 	const [agents, workspaces, tabs] = await Promise.all([
 		socketRequest(config, 'agent.list', {}),
@@ -534,7 +538,7 @@ export async function listHerdrAgents(
 				workspaceLabel: workspace?.label ?? null,
 				workspaceNumber: workspace?.number ?? null
 			};
-		}))
+		}), hcomRead)
 	};
 }
 
