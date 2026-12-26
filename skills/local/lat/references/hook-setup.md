@@ -34,26 +34,17 @@ On Stop the router also holds a reply to the user that names tickets (`#N`) with
 
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
-## Restart a watcher after upgrading
+## Watcher recovery and upgrades
 
-An existing watcher keeps running the code it loaded at startup. This also applies to other clients: only a restarted watcher keeps the Herdr binding on a controller's pane after the pane moves and follows a controller resumed under another HCOM name. After installing the update, set `workspace` to the active controller's workspace and `owner` to the `agent` in its session record, which stays the same when the HCOM name changes. Use the lock to identify the old watcher even when its first poll failed before it could save its PID.
+A running watcher restarts itself when the installed scripts change, once they have stopped changing and the new ones start. A round fails when it breaks as a whole or every agent check in it fails. After 4 failed rounds in a row it restarts once; after 4 more it tells the controller, once, with the error. `watch wait` and `watch alarm` replace a watcher whose last good round is 5 minutes old or missing, and refuse with the reason when that fails. Waits and alarms are kept; an alarm that fell due while the watcher was down rings within ten minutes of its time, and later than that reaches the controller as expired.
 
-```sh
-lat="$HOME/.agents/skills/lat/scripts/lat.py"
-workspace=$(realpath -- "$workspace")
-lock="$workspace/.lat/v2/watch/$owner/run.lock"
-uv run --no-project python "$lat" watch status --workspace "$workspace" --orchestrator "$owner"
-lslocks --json --notruncate --output PID,TYPE,MODE,PATH |
-  jq --arg lock "$lock" '.locks[]? | select(.type == "FLOCK" and .mode == "WRITE" and .path == $lock) | .pid'
-```
-
-For the PID returned by the lock query, use `ps -ww -p <PID> -o args=` to verify that it runs `lat.py watch run` with the exact workspace and orchestrator. Send `kill -TERM <PID>` only after that check. Wait for it to exit and confirm `flock -n "$lock" true` succeeds before you start the replacement. If the query returns no PID, check that the lock is free before starting. If the lock is still held and you cannot verify its owner, investigate the holder before proceeding.
+Watchers started before the version with this behaviour run the old code and need one restart. After that install, run this once for each active controller, with `workspace` its workspace and `owner` the `agent` in its session record (it stays the same when the HCOM name changes):
 
 ```sh
-nohup uv run --no-project python "$lat" watch run --workspace "$workspace" --orchestrator "$owner" </dev/null >/dev/null 2>&1 &
+uv run --no-project python "$HOME/.agents/skills/lat/scripts/lat.py" watch restart --workspace "$workspace" --orchestrator "$owner"
 ```
 
-Repeat the lock query and `watch status` after startup. Confirm the new lock holder matches the status PID, `running` is `true`, and `failure` is absent. Check again after the next poll to confirm `checked` advances.
+It stops only the process that holds this controller's run lock and is its `watch run`, keeps that process's environment, and starts the installed code. `watch status` then shows `running: true`, no `failure`, and an advancing `checked`.
 
 ## DECIDE, NO REPLY, and DONE
 
