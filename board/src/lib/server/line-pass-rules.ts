@@ -16,6 +16,7 @@ export type LineRule = 'read' | 'act' | 'no';
 export const LINE_PASS_RULES: Record<string, LineRule> = {
 	'GET /': 'no',
 	'GET /api/agents': 'read',
+	'POST /api/agents/agy-confirm': 'no',
 	'POST /api/agents/close': 'no',
 	'POST /api/agents/closed/resume': 'no',
 	'POST /api/agents/interrupt': 'no',

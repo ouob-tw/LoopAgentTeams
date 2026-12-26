@@ -87,6 +87,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 
 	// --- Agents (#874) ---------------------------------------------------------------------------
 	// Done as the user does them on the board; the sent log marks each one the pass made Morari 助理.
+	'POST /api/agents/agy-confirm': ['device', '確認接回的 agy 權限模式'],
 	'POST /api/agents/send': ['pass', '傳話給 Agent'],
 	'POST /api/agents/keys': ['pass', '對 Agent 按鍵'],
 	'POST /api/agents/interrupt': ['pass', '中斷 Agent'],

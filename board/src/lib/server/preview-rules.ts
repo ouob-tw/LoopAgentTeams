@@ -18,6 +18,7 @@ export const PREVIEW_RULES: Record<string, PreviewRule> = {
 	'POST /api/answers/notify': 'shared',
 	'POST /api/asks/answer': 'shared',
 	'POST /api/asks/resend': 'shared',
+	'POST /api/agents/agy-confirm': 'shared',
 	'POST /api/agents/send': 'shared',
 	'POST /api/agents/interrupt': 'shared',
 	'POST /api/agents/close': 'shared',

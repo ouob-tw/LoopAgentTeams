@@ -51,6 +51,7 @@
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT, NO_CHOICE, wakeChoice } from '#lib/board/models.ts';
 	import { needsWake, type Agent, type Controller, type KnownAgent } from '#lib/board/types.ts';
+	import { AGY_CONFIRM_LABEL, AGY_CONFIRM_TEXT } from '#lib/board/agy-confirm.ts';
 	import { ABANDON_CONFIRM_TEXT, MESSAGE_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
@@ -275,6 +276,19 @@
 	let effort = $state<Record<string, string>>({});
 	/** The resume attempt that stopped the last wake and may be given up, by controller ID. */
 	let abandonable = $state<Record<string, string>>({});
+	/** Resumed agys whose mode the board could not check, by ID: why, and whether the user is being asked. */
+	let unchecked = $state<Record<string, { reason: string; asking: boolean }>>({});
+	/** Say why a message did not go: for such an agy beside the way out, which a notice would cover. */
+	function notSent(to: string, reason: string | null) {
+		if (reason?.includes(AGY_CONFIRM_LABEL)) {
+			unchecked[to] = { reason, asking: false };
+			if (to === uncheckable) {
+				optionsOpen = true;
+				return;
+			}
+		}
+		toasts.show('failed', `${reason}（文字還在輸入框裡）`);
+	}
 	/** Controllers whose abandon confirmation is open. */
 	let confirming = $state<Record<string, boolean>>({});
 
@@ -297,10 +311,11 @@
 	});
 	// A wake's only option left to show is giving up the previous resume.
 	const wakeOptions = $derived((waking || toClosed) && !!abandonable[id]);
+	const uncheckable = $derived(toAgent && agent ? agent.id : id);
 	const combos = $derived(screenView.agentId !== null && !screenView.phone);
 	/** The page's controller, while the line goes to it, with an unattended mode the board read. */
 	const unattendedOf = $derived(!toAgent && recipient && recipient.id === target?.id && recipient.unattended.state !== 'unknown' ? recipient : undefined);
-	const hasOptions = $derived(wakeOptions || permissionAgent !== undefined || combos || unattendedOf !== undefined);
+	const hasOptions = $derived(wakeOptions || uncheckable in unchecked || permissionAgent !== undefined || combos || unattendedOf !== undefined);
 	const optionsTitle = $derived([permissionAgent && '權限', unattendedOf && '無人模式', wakeOptions && '放棄前一次接回', combos && '組合鍵'].filter(Boolean).join('、') || '目前沒有可用的選項');
 	const status = $derived(waking ? switching.status[id] : undefined);
 
@@ -357,6 +372,7 @@
 			delete model[to.id];
 			delete effort[to.id];
 			delete abandonable[to.id];
+			delete unchecked[to.id];
 			optionsOpen = false;
 			// The button shows it went through; the sent log has the wake's state and any log error.
 			sent++;
@@ -366,7 +382,7 @@
 			abandonable[to.id] = result.abandon;
 			optionsOpen = true;
 		}
-		toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
+		notSent(to.id, result.reason ?? null);
 		if (!result.entryId) {
 			if (wake && !result.abandon && from === null) lostFor = { id: to.id, text: sentText };
 			return;
@@ -384,10 +400,11 @@
 		if (result.ok) attaching.sent(files, paths);
 		if (result.ok) {
 			sent++;
+			delete unchecked[id];
 			if (result.reason) toasts.show('failed', result.reason);
 			return;
 		}
-		toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
+		notSent(id, result.reason ?? null);
 	}
 
 	/** Bring the closed agent back with the message as its first one. */
@@ -505,6 +522,13 @@
 		const result = await agentControl.interrupt(id);
 		interrupting[id] = false;
 		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已對 ${name} 送出 Esc。${result.reason ?? ''}` : (result.reason ?? '中斷失敗'));
+	}
+
+	async function confirmAgy() {
+		const target = uncheckable;
+		const result = await agentControl.confirmAgy(target);
+		if (result.ok) delete unchecked[target];
+		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? '已確認，可以再送出。' : (result.reason ?? '確認失敗'));
 	}
 
 	async function abandon() {
@@ -690,7 +714,22 @@
 					{/if}
 				</div>
 			{/if}
-			{#if combos && (permissionAgent || unattendedOf || wakeOptions)}<hr />{/if}
+			{#if uncheckable in unchecked}
+				{#if permissionAgent || unattendedOf || wakeOptions}<hr />{/if}
+				<div class="wake" role="group" aria-label={AGY_CONFIRM_LABEL}>
+					{#if unchecked[uncheckable].asking}
+						<p class="warn">{AGY_CONFIRM_TEXT}</p>
+						<div class="actions">
+							<button type="button" class="danger" data-action="agy-confirm" onclick={confirmAgy}>確認</button>
+							<button type="button" onclick={() => (unchecked[uncheckable].asking = false)}>取消</button>
+						</div>
+					{:else}
+						<p class="warn" role="alert">{unchecked[uncheckable].reason}</p>
+						<button type="button" onclick={() => (unchecked[uncheckable].asking = true)}>{AGY_CONFIRM_LABEL}</button>
+					{/if}
+				</div>
+			{/if}
+			{#if combos && (permissionAgent || unattendedOf || wakeOptions || uncheckable in unchecked)}<hr />{/if}
 			{#if combos}<ComboKeys />{/if}
 		</div>
 	{/if}

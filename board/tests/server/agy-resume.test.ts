@@ -3,15 +3,17 @@
 // agy (`fake-agy.mjs`) are fakes; what they show of agy was seen with agy 1.6.4 in Herdr.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
-import { agySaid, guardAgy } from '../agy-fixture.ts';
+import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
 import { jsonLines, NODE, startFixture, until, type Fixture } from '../harness.ts';
 
 const SKIP = '--dangerously-skip-permissions';
 const ASKS = ['--settings', '{"agentMode":""}'];
 
+const peerDir = mkdtempSync(join(tmpdir(), 'lat-agy-peer-'));
 let fixture: Fixture;
 let cookie: string;
 let session: string;
@@ -22,11 +24,14 @@ let home: string;
 let held: ReturnType<typeof Bun.spawn> | null = null;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1' } });
+	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_PEER_STATE_DIR: peerDir } });
 	cookie = await fixture.login();
 	home = join(fixture.dir, 'home');
 }, 30_000);
-afterAll(() => fixture?.cleanup());
+afterAll(() => {
+	rmSync(peerDir, { recursive: true, force: true });
+	return fixture?.cleanup();
+});
 beforeEach(() => {
 	for (const name of ['hcom.json', 'herdr.json', 'hcom-added.json', 'hcom-events.jsonl', 'hcom-calls.jsonl', 'inject-typed.jsonl', 'inject-calls.jsonl', 'inject.json', 'usage', 'transcripts']) rmSync(join(fixture.dir, name), { recursive: true, force: true });
 	for (const link of readdirSync(join(fixture.dir, 'processes'))) rmSync(join(fixture.dir, 'processes', link));
@@ -209,12 +214,165 @@ for (const exit of [0, 2]) {
 		expect(again.status).toBe(409);
 		expect(calls('r')).toHaveLength(1);
 
-		// It comes up after all: it is found running, and is what the next message goes to.
-		fixture.setHcom({ agents: [{ name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } }] });
-		await fixture.refresh(cookie);
+		// It comes up after all, as it was left: checked now, it is what the next message goes to.
+		await late(['--mode', 'plan']);
 		expect((await wake('再一次')).status).toBe(200);
 		expect(calls('r')).toHaveLength(1);
 		expect(typed()).toEqual(['再一次']);
+	}, 20_000);
+}
+
+/** The client of a resume that was given up on comes up: listed, in its pane, its process running. */
+async function late(args: string[], says: object = {}, status = 'idle'): Promise<number> {
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args, says, status });
+	await fixture.refresh(cookie);
+	return held.pid;
+}
+const post = async (path: string, body: object): Promise<{ status: number; reason: string | null }> => {
+	const response = await fixture.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie });
+	return { status: response.status, reason: (await response.json()).reason ?? null };
+};
+const confirm = () => post('/api/agents/agy-confirm', { session });
+/** A resume whose client did not show in time. */
+async function unseen(args: string[], said: Parameters<typeof agySaid>[2]): Promise<void> {
+	await closed(args, said);
+	fixture.setHcom({ agents: [], exit: 2, names: ['lead'] });
+	await wake('第一次');
+}
+
+test('a client that comes up late in another mode gets nothing on any route, until the user puts it back', async () => {
+	await unseen([], { mode: 'plan' });
+	const pid = await late([]);
+	for (const sent of [await wake('第二次'), await post('/api/messages', { controllerId: session, text: '第三次' }), await post('/api/agents/send', { session, text: '第四次' })]) {
+		expect(sent.status).toBe(502);
+		expect(sent.reason).toContain('接回後的權限模式是「自動」，原本是「計畫」');
+		expect(sent.reason).toContain('確認權限模式');
+	}
+	expect(typed()).toEqual([]);
+
+	// Shift+Tab in the terminal, as its status line then tells.
+	agySaid(fixture.dir, session, { pid, mode: 'plan' });
+	expect((await wake('第五次')).status).toBe(200);
+	// Checked once: what the user makes of it from here on is theirs.
+	agySaid(fixture.dir, session, { pid, mode: 'auto' });
+	expect((await post('/api/messages', { controllerId: session, text: '第六次' })).status).toBe(200);
+	expect(typed()).toEqual(['第五次', '第六次']);
+}, 40_000);
+
+test('a client that comes up late skipping approvals without host-guard gets nothing, and cannot be confirmed', async () => {
+	await unseen([], { mode: 'plan', skip: false });
+	guardAgy(home, false);
+	await late([SKIP, '--mode', 'plan']);
+	expect((await wake('第二次')).reason).toContain('會跳過權限確認');
+	const refused = await confirm();
+	expect(refused.status).toBe(409);
+	expect(refused.reason).toContain('host-guard');
+	expect((await wake('第三次')).status).toBe(502);
+	expect(typed()).toEqual([]);
+}, 40_000);
+
+test('one that never told its mode gets nothing after a first refusal either, until the user confirms it', async () => {
+	await closed([], { mode: 'plan' });
+	back({ silent: true });
+	expect((await wake('第一次')).status).toBe(502);
+	const again = await wake('第二次');
+	expect(again.status).toBe(502);
+	expect(again.reason).toContain('確認權限模式');
+	expect(typed()).toEqual([]);
+	expect(await confirm()).toEqual({ status: 200, reason: null });
+	expect((await wake('第三次')).status).toBe(200);
+	expect(typed()).toEqual(['第三次']);
+}, 40_000);
+
+test('one that told a wider state only after the first refusal gets nothing', async () => {
+	await closed([], { mode: 'plan' });
+	back({ silent: true });
+	await wake('第一次');
+	guardAgy(home, false);
+	const pid = Number(readdirSync(join(fixture.dir, 'processes'))[0]);
+	agySaid(fixture.dir, session, { pid, mode: 'auto', skip: true });
+	expect((await wake('第二次')).status).toBe(502);
+	expect(typed()).toEqual([]);
+}, 40_000);
+
+test('a wrong one that could not be closed gets nothing', async () => {
+	await closed([], { mode: 'plan' });
+	fixture.setHcom({ agents: [], agyClient: { mode: 'auto' }, kill: { exit: 1 }, killExit: 1, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } } });
+	expect((await wake('第一次')).status).toBe(502);
+	expect((await wake('第二次')).status).toBe(502);
+	expect(typed()).toEqual([]);
+}, 60_000);
+
+test('a wrong one that was closed does not become what the conversation was left in', async () => {
+	await closed([], { mode: 'plan' });
+	back({ mode: 'auto' });
+	expect((await wake('第一次')).status).toBe(502);
+	expect(calls('kill')).toHaveLength(1);
+	back();
+	expect(await wake('第二次')).toEqual({ status: 200, reason: null });
+	expect(given().at(-1)).toEqual(['--mode', 'plan']);
+	expect(typed()).toEqual(['第二次']);
+}, 40_000);
+
+test("a word from before the client began, under the same PID, is not the client's", async () => {
+	await unseen([], { mode: 'plan' });
+	const pid = await late([], { silent: true });
+	agySaid(fixture.dir, session, { pid, mode: 'plan' }, Date.now() - 86_400_000);
+	expect((await wake('第二次')).status).toBe(502);
+	expect(typed()).toEqual([]);
+}, 40_000);
+
+test('one that stops at a dialog, as for a folder no longer trusted, is given nothing to answer it with', async () => {
+	await unseen([], { mode: 'plan' });
+	await late(['--mode', 'plan'], {}, 'blocked');
+	const held = await wake('第二次');
+	expect(held.status).toBe(502);
+	expect(held.reason).toContain('停在需要你回答的畫面');
+	expect(typed()).toEqual([]);
+	const file = join(fixture.dir, 'herdr.json');
+	writeFileSync(file, readFileSync(file, 'utf8').replace('"blocked"', '"idle"'));
+	expect((await wake('第三次')).status).toBe(200);
+	expect(typed()).toEqual(['第三次']);
+}, 40_000);
+
+test('nothing is confirmed while no client runs', async () => {
+	await unseen([], { mode: 'plan' });
+	expect((await confirm()).status).toBe(409);
+	await late([]);
+	expect((await wake('第二次')).status).toBe(502);
+	expect(typed()).toEqual([]);
+}, 40_000);
+
+test("the other board's unchecked resume holds a message here too, and its check lets it go", async () => {
+	await closed([], { mode: 'plan' });
+	mkdirSync(peerDir, { recursive: true });
+	const line = (fields: object) => appendFileSync(join(peerDir, 'sent-log.jsonl'), JSON.stringify({ time: new Date().toISOString(), id: `peer-${session}`, sessionId: session, ...fields }) + '\n');
+	line({ kind: 'agy-plan', mode: 'plan', skip: false, sandbox: false, settings: false });
+	await late([]);
+	expect((await post('/api/messages', { controllerId: session, text: '一' })).status).toBe(502);
+	expect(typed()).toEqual([]);
+	line({ kind: 'agy-plan-end', by: 'checked' });
+	expect((await post('/api/messages', { controllerId: session, text: '二' })).status).toBe(200);
+	expect(typed()).toEqual(['二']);
+}, 40_000);
+
+test('an agy the board never resumed gets its messages whatever its mode', async () => {
+	await closed([], { mode: 'plan' });
+	await late([SKIP]);
+	expect((await post('/api/messages', { controllerId: session, text: '一' })).status).toBe(200);
+	expect(typed()).toEqual(['一']);
+}, 20_000);
+
+for (const [limit, args] of [['sandbox', ['--sandbox']], ['settings', ['--settings', '{"a":1}']]] as ['sandbox' | 'settings', string[]][]) {
+	test(`a ${limit} given in a terminal, which hcom would not repeat, is not dropped: refused, unlike one hcom has`, async () => {
+		await closed([], { mode: 'plan', [limit]: true });
+		const refused = await wake();
+		expect(refused.status).toBe(409);
+		expect(refused.reason).toContain(`--${limit}`);
+		expect(calls('r')).toEqual([]);
+
+		await closed([...args, '--mode', 'plan'], { mode: 'plan', [limit]: true });
+		expect(await wake()).toEqual({ status: 200, reason: null });
 	}, 20_000);
 }
 

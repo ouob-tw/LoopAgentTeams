@@ -41,9 +41,9 @@ import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
 import { prepareAgyResume, resumeAgy } from './agy-resume.ts';
-import { agentCommand, chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
+import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
-import { forClient, inject, queued, typedText } from './send.ts';
+import { forClient, inject, promptPane, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines } from './sent-log.ts';
@@ -109,7 +109,7 @@ interface Delivery {
 /** Type the entry's text into a client hcom does not list, filling in how it went. */
 async function typeThroughHerdr(board: Board, pane: string, entry: SentWake): Promise<Delivery> {
 	const typedAt = Date.now();
-	const typed = await agentCommand(board.config, ['prompt', pane, entry.text]);
+	const typed = await promptPane(board, entry.controllerId, pane, entry.text);
 	entry.route = 'inject';
 	entry.outcome = typed.ok ? 'sent' : 'failed';
 	entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
@@ -192,7 +192,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (!typedText(request.text).trim()) return refuse('主控已經在執行，沒有接回。');
 	entry.route = 'inject';
 	const typedAt = Date.now();
-	entry.error = await inject(board.config, plan.agent.name, entry.text);
+	entry.error = await inject(board, entry.controllerId, plan.agent.name, entry.text);
 	entry.outcome = entry.error ? 'failed' : 'sent';
 	return { abandon: null, logged: false, logError: null, typedAt };
 }

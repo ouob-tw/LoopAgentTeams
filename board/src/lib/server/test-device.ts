@@ -37,6 +37,7 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/wake/abandon': 'controllerId',
 	'POST /api/delegated/seen': 'controllerId',
 
+	'POST /api/agents/agy-confirm': 'deny',
 	'POST /api/agents/permission': 'deny',
 	'POST /api/agents/relink': 'deny',
 	'POST /api/agents/closed/resume': 'deny',

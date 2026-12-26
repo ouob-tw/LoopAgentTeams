@@ -42,7 +42,7 @@ if (!says.silent) {
 	replace(join(board, 'usage', `${session}.json`), {
 		session_id: session,
 		observed_at: Math.floor(Date.now() / 1000),
-		agy: { pid: process.pid, skip: says.skip ?? skips, mode: says.mode ?? mode }
+		agy: { pid: process.pid, skip: says.skip ?? skips, sandbox: args.includes('--sandbox'), settings: args.some((arg, at) => args[at - 1] === '--settings' && arg !== '{"agentMode":""}'), mode: says.mode ?? mode }
 	});
 }
 

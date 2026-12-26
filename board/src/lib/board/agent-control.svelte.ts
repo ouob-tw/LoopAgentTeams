@@ -82,6 +82,11 @@ class AgentControl {
 		return { ok: answer.ok, reason: answer.ok ? logNote || null : answer.reason + logNote, abandon, ...(restarted && { restarted }) };
 	}
 
+	/** The user's word that a resumed agy may be given messages as it is. */
+	confirmAgy(agentId: string): Promise<Outcome> {
+		return this.#post('/api/agents/agy-confirm', agentId, {});
+	}
+
 	/** One attempt; the caller keeps the text when it fails. */
 	send(agentId: string, text: string): Promise<Outcome> {
 		return this.#post('/api/agents/send', agentId, { text });

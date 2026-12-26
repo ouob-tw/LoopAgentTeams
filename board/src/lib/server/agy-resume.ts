@@ -9,17 +9,21 @@
 // under the conversation's ID with the PID of the agy that said so.
 //
 // The resume goes without the user's text: that is typed in only after the new process was seen to hold
-// the conversation, in one pane, with the same mode and the same skip as before.
+// the conversation, in one pane, with the same mode and the same skip as before. Until that was seen,
+// however late, nothing the board types reaches it (`agyHeld`), from this board or the other.
 import { readFileSync } from 'node:fs';
+import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
+import { endPlans, openPlan, plansOf, type AgyLimits } from './agy-plan.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
-import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS } from './client-exit.ts';
+import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startedAt } from './client-exit.ts';
 import { killAgent, listAgents, resumeAgent, storedLaunchArgs, type LaunchResult } from './hcom.ts';
+import { listHerdrAgents } from './herdr.ts';
 import { findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
 import { isConnected } from './paused.ts';
-import { tryInject } from './send.ts';
+import { queued, tryInject } from './send.ts';
 import { argvOf } from './untracked-stop.ts';
 import { usagePath } from './usage.ts';
 
@@ -43,6 +47,8 @@ export const AGY_UNGUARDED_RESUME_REASON = '這段對話會跳過權限確認，
 interface AgyState {
 	mode: AgyMode | null;
 	skip: boolean | null;
+	sandbox: boolean | null;
+	settings: boolean | null;
 	pid: number | null;
 	/** Milliseconds. */
 	at: number;
@@ -55,6 +61,8 @@ export function readAgyState(config: Pick<BoardConfig, 'usageDir'>, sessionId: s
 		return {
 			mode: Object.hasOwn(MODES, agy.mode) ? agy.mode : null,
 			skip: typeof agy.skip === 'boolean' ? agy.skip : null,
+			sandbox: typeof agy.sandbox === 'boolean' ? agy.sandbox : null,
+			settings: typeof agy.settings === 'boolean' ? agy.settings : null,
 			pid: typeof agy.pid === 'number' ? agy.pid : null,
 			at: observed_at * 1000
 		};
@@ -63,25 +71,43 @@ export function readAgyState(config: Pick<BoardConfig, 'usageDir'>, sessionId: s
 	}
 }
 
-/** Whether these arguments skip approvals, as agy reads them: one or two dashes, the last one counts;
- *  null for a value that is neither true nor false. */
-export function agySkips(args: readonly string[]): boolean | null {
-	const last = args.findLast((arg) => /^--?dangerously-skip-permissions(?:=|$)/.test(arg));
-	if (last === undefined) return false;
-	const value = last.includes('=') ? last.slice(last.indexOf('=') + 1) : 'true';
+/** agy's flags that take no value of their own (1.6.4): every other one takes the next argument, even one
+ *  that looks like a flag. */
+const BOOLEANS: ReadonlySet<string> = new Set(['c', 'continue', 'dangerously-skip-permissions', 'disable-slash-commands', 'h', 'help', 'hub', 'new-project', 'no-server', 'remote-agent', 'remote-control', 'sandbox', 'server', 'version']);
+
+/** The flags as agy reads them: one or two dashes, the last of each counts, and nothing after `--` or a
+ *  plain word (agy does not start with one). `scripts/usage-recorder.sh` reads them the same way. */
+function flagsOf(args: readonly string[]): Map<string, string> {
+	const flags = new Map<string, string>();
+	for (let at = 0; at < args.length; at++) {
+		const [, name, value] = /^--?([^-=][^=]*)(?:=([^]*))?$/.exec(args[at]) ?? [];
+		if (name === undefined) break;
+		flags.set(name, value ?? (BOOLEANS.has(name) ? 'true' : (args[++at] ?? '')));
+	}
+	return flags;
+}
+
+/** A switch's value; null for one that is neither true nor false. */
+function isOn(flags: Map<string, string>, name: string): boolean | null {
+	const value = flags.get(name) ?? 'false';
 	if (/^(?:1|t|T|true|TRUE|True)$/.test(value)) return true;
 	return /^(?:0|f|F|false|FALSE|False)$/.test(value) ? false : null;
 }
 
-function lastValue(args: readonly string[], name: string): string | null {
-	let value: string | null = null;
-	args.forEach((arg, index) => {
-		const bare = arg.replace(/^--?/, '');
-		if (bare === arg) return;
-		if (bare === name) value = args[index + 1] ?? null;
-		else if (bare.startsWith(`${name}=`)) value = bare.slice(name.length + 1);
-	});
-	return value;
+/** A running agy's own arguments, after the program and, for one an interpreter runs, its script: agy
+ *  itself takes no path there. */
+function argsOf(pid: number): string[] {
+	const argv = argvOf(pid);
+	return argv.slice(argv[1]?.startsWith('/') ? 2 : 1);
+}
+
+/** Whether these arguments skip approvals; null when that cannot be told. */
+export const agySkips = (args: readonly string[]) => isOn(flagsOf(args), 'dangerously-skip-permissions');
+
+/** What these arguments limit besides the mode; the board's own `--settings` for the mode are not told. */
+function limitsOf(args: readonly string[]) {
+	const flags = flagsOf(args);
+	return { skip: isOn(flags, 'dangerously-skip-permissions'), sandbox: isOn(flags, 'sandbox'), settings: flags.has('settings') && flags.get('settings') !== ASKS_SETTINGS };
 }
 
 /** Only an empty agent mode in the settings starts agy asking before every change: `--mode` has no name
@@ -91,9 +117,10 @@ const ASKS_SETTINGS = '{"agentMode":""}';
 /** What to add to the stored arguments so agy starts in `mode`; null when stored settings would be lost
  *  by it, as agy takes the last `--settings` alone. */
 export function agyModeArgs(stored: readonly string[], mode: AgyMode): string[] | null {
-	const given = lastValue(stored, 'mode');
+	const flags = flagsOf(stored);
+	const given = flags.get('mode') ?? null;
 	if (mode !== 'request-review') return given === mode ? [] : ['--mode', mode];
-	const settings = lastValue(stored, 'settings');
+	const settings = flags.get('settings') ?? null;
 	if (settings !== null && settings !== ASKS_SETTINGS) return null;
 	return [...(given ? ['--mode='] : []), ...(settings === null ? ['--settings', ASKS_SETTINGS] : [])];
 }
@@ -131,10 +158,8 @@ export async function agyGone(board: Board, sessionId: string): Promise<string |
 }
 
 /** What a resume must come back as, and the arguments that do it. */
-export interface AgyPlan {
+export interface AgyPlan extends AgyLimits {
 	sessionId: string;
-	mode: AgyMode;
-	skip: boolean;
 	args: string[];
 }
 
@@ -145,47 +170,137 @@ async function outdated(config: BoardConfig, sessionId: string, at: number): Pro
 	return read.page.items.some((item) => item.time !== null && Date.parse(item.time) > at + 60_000);
 }
 
+/** What the conversation was left in: its client's last word, except that of a client the board resumed
+ *  and never saw to be right. One that was closed as wrong leaves the plan standing; after one that was
+ *  never settled, a word that differs from the plan may be its own or the user's, which nobody can tell. */
+function leftIn(config: BoardConfig, sessionId: string): Omit<AgyState, 'pid'> | null | { refuse: string } {
+	const state = readAgyState(config, sessionId);
+	let plans: ReturnType<typeof plansOf>;
+	try {
+		plans = plansOf(config, sessionId);
+	} catch (error) {
+		return { refuse: `讀不到送出紀錄，沒有接回：${(error as Error).message}` };
+	}
+	const { open, last, end } = plans;
+	if (last && end?.by === 'closed' && (!state || state.at <= Date.parse(end.time))) return { ...last, at: Date.parse(end.time) };
+	if (!last || !open.length || !state || state.at < Date.parse(last.time) - 1_000) return state;
+	if (state.mode === last.mode && state.skip === last.skip && state.sandbox === last.sandbox && state.settings === last.settings) return state;
+	return { refuse: `上次接回沒有確認成功，之後的權限模式又和原本不同，沒有接回；請${byHand(sessionId)}，看過權限模式後在看板按「${AGY_CONFIRM_LABEL}」。` };
+}
+
 /** Everything that must hold before hcom resumes an agy conversation. Nothing is started or ended here. */
 export async function prepareAgyResume(board: Board, sessionId: string): Promise<AgyPlan | { refuse: string }> {
 	const { config } = board;
 	const runs = await agyGone(board, sessionId);
 	if (runs) return { refuse: runs };
-	const state = readAgyState(config, sessionId);
-	if (!state || state.mode === null || state.skip === null || (await outdated(config, sessionId, state.at))) return { refuse: unread(sessionId) };
+	const state = leftIn(config, sessionId);
+	if (state && 'refuse' in state) return state;
+	if (!state || state.mode === null || state.skip === null || state.sandbox === null || state.settings === null || (await outdated(config, sessionId, state.at))) return { refuse: unread(sessionId) };
 	const stored = await storedLaunchArgs(config, sessionId);
-	const told = stored && agySkips(stored);
+	const told = stored && limitsOf(stored);
 	// Without any stored argument hcom repeats none, and the client's own word stands.
-	if (stored === null || told === null || (stored.length > 0 && told !== state.skip)) return { refuse: conflicting(sessionId) };
+	if (stored === null || told === null || told.skip === null || told.sandbox === null || (stored.length > 0 && told.skip !== state.skip)) return { refuse: conflicting(sessionId) };
+	const lost = (['sandbox', 'settings'] as const).filter((limit) => told[limit] !== state[limit]);
+	if (lost.length) return { refuse: `這段對話上次的 ${lost.map((limit) => `--${limit}`).join('、')} 和 hcom 會重複的啟動參數不同，接回會改變它的限制，沒有接回；請在終端機用原本的參數執行 command agy --conversation ${sessionId} 接回。` };
 	if (state.skip && !agyGuarded(config.agyHooksFile)) return { refuse: AGY_UNGUARDED_RESUME_REASON };
 	const mode = agyModeArgs(stored, state.mode);
 	if (mode === null) return { refuse: `看板無法還原這段對話的權限模式（啟動時另外給了 --settings），沒有接回；請${byHand(sessionId)}。` };
-	return { sessionId, mode: state.mode, skip: state.skip, args: [...(state.skip && !told ? ['--dangerously-skip-permissions'] : []), ...mode] };
+	return { sessionId, mode: state.mode, skip: state.skip, sandbox: state.sandbox, settings: state.settings, args: [...(state.skip && !told.skip ? ['--dangerously-skip-permissions'] : []), ...mode] };
 }
 
 /** Whether the resumed agy is what the plan says: its client, how it differs, or what is still not told;
  *  `runs` once its process was seen all the same. */
-async function look(board: Board, plan: AgyPlan): Promise<{ client: AgyClient } | { client: AgyClient; wrong: string } | { unsure: string; runs?: true }> {
+async function look(board: Board, plan: AgyLimits & { sessionId: string }): Promise<{ client: AgyClient } | { client: AgyClient; wrong: string } | { unsure: string; runs?: true }> {
 	const found = await findAgy(board, plan.sessionId);
 	if ('gone' in found) return { unsure: '找不到它的程序' };
 	if ('unsure' in found) return found;
 	const state = readAgyState(board.config, plan.sessionId);
-	if (state?.pid !== found.pid || state.mode === null || state.skip === null) return { unsure: '讀不到它的權限模式', runs: true };
-	let skips: boolean | null;
+	let live: ReturnType<typeof limitsOf>;
 	try {
-		skips = agySkips(argvOf(found.pid));
+		live = limitsOf(argsOf(found.pid));
+		// A word from before this process began is another's under the same PID; the record keeps whole seconds.
+		if (state?.pid !== found.pid || state.at + 1_000 < startedAt(found.pid) || state.mode === null || state.skip === null) return { unsure: '讀不到它的權限模式', runs: true };
 	} catch {
 		return { unsure: '讀不到它的啟動參數', runs: true };
 	}
-	if (skips !== plan.skip || state.skip !== plan.skip) return { client: found, wrong: `接回後${skips || state.skip ? '會' : '不會'}跳過權限確認，和原本不同` };
+	if (live.sandbox !== plan.sandbox || live.settings !== plan.settings) return { client: found, wrong: '接回後的 --sandbox 或 --settings 和原本不同' };
+	if (live.skip !== plan.skip || state.skip !== plan.skip) return { client: found, wrong: `接回後${live.skip || state.skip ? '會' : '不會'}跳過權限確認，和原本不同` };
 	if (state.mode !== plan.mode) return { client: found, wrong: `接回後的權限模式是「${MODES[state.mode]}」，原本是「${MODES[plan.mode]}」` };
 	if (plan.skip && !agyGuarded(board.config.agyHooksFile)) return { client: found, wrong: '危險指令防護（host-guard）剛剛失效' };
+	// It tells its mode behind a dialog too, such as the folder trust's, which typed text would answer.
+	const herdr = await listHerdrAgents(board.config);
+	const shown = herdr.ok ? herdr.agents.find((agent) => agent.pane === found.pane)?.status : undefined;
+	if (!shown || shown === 'blocked') return { unsure: shown ? '它停在需要你回答的畫面' : 'Herdr 看不到它的狀態', runs: true };
 	return { client: found };
 }
 
 /** End the client this resume started, which has been given no work; what to say of it. */
 async function takeBack(board: Board, { sessionId }: AgyPlan, name: string): Promise<string> {
 	if (ONE_AGENT_NAME.test(name)) await killAgent(board.config, name);
-	return (await agyGone(board, sessionId)) === null ? `已關閉它，訊息沒有送出；請${byHand(sessionId)}。` : '訊息沒有送出；請到 Herdr 分頁關閉它。';
+	if ((await agyGone(board, sessionId)) !== null) return '訊息沒有送出；請到 Herdr 分頁關閉它。';
+	try {
+		endPlans(board.config, sessionId, 'closed');
+	} catch {
+		// Left open: the next resume then finds what it said and refuses.
+	}
+	return `已關閉它，訊息沒有送出；請${byHand(sessionId)}。`;
+}
+
+/** End the plans; one that cannot be ended only means a check more. */
+function settle(config: BoardConfig, sessionId: string, by: 'checked' | 'failed', only?: string): void {
+	try {
+		endPlans(config, sessionId, by, only);
+	} catch {
+		// Asked again at the next message.
+	}
+}
+
+/**
+ * Why nothing may be typed into this conversation now, or null: the board, or the other one, resumed it
+ * and its client was not yet seen to be what it was. Looked at again here, for as long as an answer may
+ * take to settle. Null at once for every conversation no board resumed, another client's included.
+ */
+export async function agyHeld(board: Board, sessionId: string): Promise<string | null> {
+	const { config } = board;
+	let plan;
+	try {
+		plan = plansOf(config, sessionId).open.at(-1);
+	} catch (error) {
+		// Only an agy's has such a record: for any other client a log that cannot be read says nothing.
+		return readAgyState(config, sessionId) ? `讀不到送出紀錄，無法確認它接回後的權限模式，沒有送出：${(error as Error).message}` : null;
+	}
+	if (!plan) return null;
+	const deadline = Date.now() + UNSURE_MS;
+	for (;;) {
+		const seen = await look(board, plan);
+		if ('client' in seen && !('wrong' in seen)) {
+			settle(config, sessionId, 'checked');
+			return null;
+		}
+		if (Date.now() >= deadline) {
+			const [why, first] = 'wrong' in seen ? [seen.wrong, '在終端機改回原本的模式再送一次，或'] : [`無法確認它接回後的權限模式（${seen.unsure}）`, ''];
+			return `${why}，沒有送出；請${first}看過它的 Herdr 分頁後按「${AGY_CONFIRM_LABEL}」。`;
+		}
+		await sleep(POLL_MS);
+	}
+}
+
+/** The user lets a resumed agy be given messages as it is now. Only for one client that runs, so a
+ *  later one is not let through with it, and never one that skips approvals unguarded. Why not, or null. */
+export function confirmAgy(board: Board, sessionId: string): Promise<string | null> {
+	return queued(sessionId, async () => {
+		const { config } = board;
+		try {
+			if (!plansOf(config, sessionId).open.length) return null;
+			const running = await findRunning(board, { id: sessionId, client: 'agy' });
+			if (!('pane' in running) || running.processes.length !== 1) return `找不到唯一一個開著這段對話的 agy，沒有確認${'unsure' in running ? `：${running.unsure}` : '；請先到 Herdr 查看'}。`;
+			if (agySkips(argsOf(running.processes[0].pid)) !== false && !agyGuarded(config.agyHooksFile)) return '它會跳過權限確認，但危險指令防護（host-guard）沒有啟用，不能確認；請關閉它，重新安裝 agy 的防護後再接回。';
+			endPlans(config, sessionId, 'user');
+			return null;
+		} catch (error) {
+			return `沒有確認：${(error as Error).message}`;
+		}
+	});
 }
 
 /**
@@ -200,8 +315,17 @@ export async function resumeAgy(
 	resume: { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string }
 ): Promise<LaunchResult> {
 	const { config } = board;
+	let id: string;
+	try {
+		id = openPlan(config, plan.sessionId, plan);
+	} catch (error) {
+		return { outcome: 'failed', hcomName: null, reason: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
+	}
 	const resumed = await resumeAgent(config, { ...resume, client: 'agy', sessionId: plan.sessionId, prompt: '', agyChecked: true });
-	if (resumed.outcome === 'failed') return resumed;
+	if (resumed.outcome === 'failed') {
+		settle(config, plan.sessionId, 'failed', id);
+		return resumed;
+	}
 	const failed = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: resumed.hcomName, reason });
 	const deadline = Date.now() + Math.min(CONFIRM_MS, config.launchWaitMs);
 	let wrongs = 0;
@@ -209,6 +333,7 @@ export async function resumeAgy(
 	for (;;) {
 		const seen = await look(board, plan);
 		if ('client' in seen && !('wrong' in seen)) {
+			settle(config, plan.sessionId, 'checked');
 			const typed = resume.prompt.trim() ? await tryInject(config, seen.client.name, resume.prompt) : null;
 			if (typed && !typed.unsure) return failed(`已接回，但訊息沒有送出：${typed.reason}`);
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };
@@ -223,7 +348,7 @@ export async function resumeAgy(
 		}
 		if (Date.now() >= deadline) {
 			const why = 'wrong' in seen ? seen.wrong : seen.unsure;
-			return failed(`已接回，但無法確認它的權限模式（${why}），訊息沒有送出；請到 Herdr 分頁確認後再送一次。`);
+			return failed(`已接回，但無法確認它的權限模式（${why}），訊息沒有送出；請到 Herdr 分頁看過它的權限模式，再送一次。`);
 		}
 		await sleep(POLL_MS);
 	}

@@ -1681,7 +1681,7 @@ export function createAutomation(options: {
 			const own = listed.agents.filter((agent) => agent.sessionId === sessionId);
 			const running = own.find((agent) => isConnected(agent));
 			if (running) {
-				const sent = await host.message(running.name, text);
+				const sent = await host.message(running.name, text, sessionId);
 				if (sent.ok) return handed({ ...(sent.messageId ? { messageId: sent.messageId } : {}), to: running.name });
 				return sent.unsure ? unsure(`HCOM 訊息可能已經送到：${sent.reason}`) : fail(`HCOM 訊息沒有送到 @${running.name}：${sent.reason}`);
 			}

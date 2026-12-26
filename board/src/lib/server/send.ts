@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON, type SendResponse, type SentMessage } from '../board/messages.ts';
+import { agyHeld } from './agy-resume.ts';
 import type { Board } from './board.ts';
 import { closedNow } from './closed-now.ts';
 import type { BoardConfig } from './config.ts';
@@ -13,7 +14,7 @@ import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
-import { agentCommand } from './herdr.ts';
+import { agentCommand, type HerdrAct } from './herdr.ts';
 import { isPaused, runsWithoutHooks } from './model.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
@@ -73,8 +74,18 @@ async function runInject(config: BoardConfig, hcomName: string, args: string[]):
 
 /** Types the text into the controller's input box and submits it. One attempt per call, and no
  *  call after one that failed. Resolves with why it failed, or null when it succeeded. */
-export async function inject(config: BoardConfig, hcomName: string, text: string): Promise<string | null> {
-	return (await tryInject(config, hcomName, text))?.reason ?? null;
+/*
+ * `inject` and `promptPane` are the only ways the board types a message into a running client. Both ask
+ * first whether it is an agy the board resumed and has not checked yet (`agyHeld`).
+ */
+export async function inject(board: Board, sessionId: string, hcomName: string, text: string): Promise<string | null> {
+	return (await agyHeld(board, sessionId)) ?? (await tryInject(board.config, hcomName, text))?.reason ?? null;
+}
+
+/** The same through Herdr, for a client hcom's input does not reach. */
+export async function promptPane(board: Board, sessionId: string, pane: string, text: string): Promise<HerdrAct> {
+	const held = await agyHeld(board, sessionId);
+	return held ? { ok: false, timedOut: false, code: null, reason: held } : agentCommand(board.config, ['prompt', pane, text]);
 }
 
 /** The same, telling a definite failure from one that is not known. */
@@ -148,7 +159,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 		const pane = listed?.herdr.pane || binding.herdr_pane;
 		typedAt = Date.now();
 		typing(id, { sessionId: controllerId, text, at: typedAt });
-		const act = await agentCommand(board.config, ['prompt', pane, text]);
+		const act = await promptPane(board, controllerId, pane, text);
 		reason = act.ok ? null : `${listed?.noHooks ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
 		status = reason ? 502 : 200;
 	} else {
@@ -172,7 +183,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 			hcomName = known || hcomName;
 			typedAt = Date.now();
 			typing(id, { sessionId: controllerId, text, at: typedAt });
-			reason = await inject(board.config, hcomName, text);
+			reason = await inject(board, controllerId, hcomName, text);
 			status = reason ? 502 : 200;
 		}
 	}

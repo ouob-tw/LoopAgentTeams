@@ -7,30 +7,47 @@
 # Writes <dir>/<session_id>.json, where <dir> is LAT_USAGE_DIR or $XDG_STATE_HOME/lat/usage
 # (~/.local/state/lat/usage), with only those fields and the time it was written: no message text,
 # no path, no credential. For Antigravity also the mode it is in, whether it was started with its
-# approvals off, and its PID: what the board needs to bring the conversation back the same way
+# approvals off, in a sandbox or with settings of its own (whether, not which), and its PID: what the board needs to bring the conversation back the same way
 # (`src/lib/server/agy-resume.ts`). Any failure to record is ignored, so the status line always shows.
 
 input=$(cat; printf x)
 input=${input%x}
 
-# The agy this status line runs under, as {pid, skip}; nothing when it cannot be told. Of its arguments
-# only the one that turns approvals off is looked at.
+# The agy this status line runs under, as {pid, skip, sandbox, settings}; nothing when it cannot be told.
+# Its arguments are read as agy does (`flagsOf` in agy-resume.ts), and no value is kept: `settings` says
+# whether it was given any but the board's own for the mode.
+as_bool() {
+	case $1 in
+		1 | t | T | true | TRUE | True) echo true ;;
+		0 | f | F | false | FALSE | False) echo false ;;
+		*) echo null ;;
+	esac
+}
 agy_process() {
-	local pid=$PPID name key value arg skip=false args=()
+	local pid=$PPID name key value flag at skip=false sandbox=false settings=false args=()
 	for _ in 1 2 3 4 5 6; do
 		read -r name <"/proc/$pid/comm" || return
 		if [ "$name" = agy ]; then
 			mapfile -d '' -t args <"/proc/$pid/cmdline" && [ ${#args[@]} -gt 0 ] || return
-			for arg in "${args[@]:1}"; do
-				[[ $arg =~ ^--?dangerously-skip-permissions(=(.*))?$ ]] || continue
-				[ -n "${BASH_REMATCH[1]}" ] || { skip=true; continue; }
-				case ${BASH_REMATCH[2]} in
-					1 | t | T | true | TRUE | True) skip=true ;;
-					0 | f | F | false | FALSE | False) skip=false ;;
-					*) skip=null ;;
+			# After the program and, for one an interpreter runs, its script.
+			at=1
+			[[ ${args[1]} == /* ]] && at=2
+			for (( ; at < ${#args[@]}; at++)); do
+				[[ ${args[at]} =~ ^--?([^-=][^=]*)(=(.*))?$ ]] || break
+				flag=${BASH_REMATCH[1]} value=${BASH_REMATCH[3]}
+				if [ -z "${BASH_REMATCH[2]}" ]; then
+					case $flag in
+						c | continue | dangerously-skip-permissions | disable-slash-commands | h | help | hub | new-project | no-server | remote-agent | remote-control | sandbox | server | version) value=true ;;
+						*) value=${args[++at]} ;;
+					esac
+				fi
+				case $flag in
+					dangerously-skip-permissions) skip=$(as_bool "$value") ;;
+					sandbox) sandbox=$(as_bool "$value") ;;
+					settings) [ "$value" = '{"agentMode":""}' ] && settings=false || settings=true ;;
 				esac
 			done
-			printf '{"pid":%d,"skip":%s}' "$pid" "$skip"
+			printf '{"pid":%d,"skip":%s,"sandbox":%s,"settings":%s}' "$pid" "$skip" "$sandbox" "$settings"
 			return
 		fi
 		while read -r key value; do [ "$key" = PPid: ] && break; done <"/proc/$pid/status"
@@ -56,7 +73,7 @@ record() {
 			})),
 			prompt_cache: (.prompt_cache | obj({caching_observed, warm, hit_ratio, expires_at}))
 		} + if .product == "antigravity" then {
-			agy: (($process // {pid: null, skip: null}) + {
+			agy: (($process // {pid: null, skip: null, sandbox: null, settings: null}) + {
 				# agy names every mode but the one that asks before each change. While it starts it names none
 				# either, until it knows the account: one that starts in `auto` looks the same till then (1.6.4).
 				mode: (if has("cycle_mode") then .cycle_mode elif has("plan_tier") then "request-review" else null end)

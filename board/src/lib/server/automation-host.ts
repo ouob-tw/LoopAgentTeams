@@ -4,7 +4,7 @@
 // (CPA or not, #710), through the helper. It never touches a Codex account.
 import { readFile } from 'node:fs/promises';
 import { isAssistantReply } from '../board/transcript.ts';
-import { prepareAgyResume, resumeAgy } from './agy-resume.ts';
+import { agyHeld, prepareAgyResume, resumeAgy } from './agy-resume.ts';
 import { closeAgent, sendToAgent } from './agent-control.ts';
 import type { AgentHost, Cut } from './automation-agent.ts';
 import type { Board } from './board.ts';
@@ -165,7 +165,9 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			if ('refused' in resumed) return { outcome: 'failed', name: null, reason: resumed.refused };
 			return { outcome: resumed.outcome === 'started' ? 'started' : resumed.outcome === 'failed' ? 'failed' : 'pending', name: resumed.hcomName, reason: resumed.reason };
 		},
-		async message(name, text) {
+		async message(name, text, sessionId) {
+			const held = sessionId ? await agyHeld(board(), sessionId) : null;
+			if (held) return { ok: false, reason: held, unsure: false };
 			const sent = await sendMessage(config, name, text, EVENT_SENDER);
 			return sent.ok ? sent : { ok: false, reason: sent.reason, unsure: sent.timedOut };
 		},

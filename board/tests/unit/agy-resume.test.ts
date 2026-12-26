@@ -20,7 +20,13 @@ test.each([
 	[[SKIP, `${SKIP}=false`], false],
 	[[`${SKIP}=0`, SKIP], true],
 	[[`${SKIP}=maybe`], null],
-	[[`${SKIP}-not`], false]
+	[[`${SKIP}-not`], false],
+	// Taken as the value of the flag before it, as agy does.
+	[['--project', SKIP], false],
+	[['--project', SKIP, SKIP], true],
+	// agy refuses to start with these: nothing after them counts.
+	[['--', SKIP], false],
+	[['word', SKIP], false]
 ] as [string[], boolean | null][])('%j skips approvals: %p', (args, expected) => expect(agySkips(args)).toBe(expected));
 
 test.each([
@@ -50,7 +56,7 @@ const state = () => readAgyState({ usageDir: join(dir, 'usage') }, 's-1');
 
 test('the recorder keeps the mode, the skip and the PID of the agy it runs under, and nothing else of it', () => {
 	const { pid, kept } = recorded({ ...AGY, cycle_mode: 'plan' }, [SKIP, '--prompt-interactive', '祕密的第一句話']);
-	expect(kept.agy).toEqual({ pid: pid ?? expect.any(Number), skip: true, mode: 'plan' });
+	expect(kept.agy).toEqual({ pid: pid ?? expect.any(Number), skip: true, sandbox: false, settings: false, mode: 'plan' });
 	expect(JSON.stringify(kept)).not.toMatch(/祕密|someone@example/);
 	expect(state()).toMatchObject({ mode: 'plan', skip: true });
 	expect(readAgyState({ usageDir: join(dir, 'usage') }, 's-2')).toBeNull();
@@ -69,6 +75,14 @@ test('the recorder reads the skip as agy does', () => {
 	expect(state()?.skip).toBe(false);
 	recorded(AGY, [`${SKIP}=maybe`]);
 	expect(state()?.skip).toBeNull();
+});
+
+test('the recorder tells whether there was a sandbox or settings, never which, and takes values as agy does', () => {
+	const { kept } = recorded(AGY, ['-sandbox=true', '--settings={"secret":"x1y2"}', '--project', SKIP]);
+	expect(kept.agy).toMatchObject({ sandbox: true, settings: true, skip: false });
+	expect(JSON.stringify(kept)).not.toContain('x1y2');
+	expect(recorded(AGY, ['--sandbox', '--settings', ASKS, '--sandbox=false']).kept.agy).toMatchObject({ sandbox: false, settings: false });
+	expect(recorded(AGY, ['--', '--sandbox']).kept.agy).toMatchObject({ sandbox: false });
 });
 
 test('without an agy above it nothing is told of the skip; a Claude has no such record', () => {

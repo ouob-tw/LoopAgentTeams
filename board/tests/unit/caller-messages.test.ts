@@ -15,7 +15,7 @@ import {
 } from '../../src/lib/server/helper.ts';
 import { chooseWorkspace, closePane } from '../../src/lib/server/herdr.ts';
 import { readClaudeQuota } from '../../src/lib/server/quota.ts';
-import { inject } from '../../src/lib/server/send.ts';
+import { tryInject } from '../../src/lib/server/send.ts';
 import { NODE } from '../harness.ts';
 
 const node = (script: string) => [NODE, '-e', script];
@@ -120,7 +120,7 @@ test('claude-swap', async () => {
 });
 
 test('the input command', async () => {
-	const typing = (injectCommand: string[]) => inject(config({ injectCommand }), 'rufe', 'hello');
+	const typing = (injectCommand: string[]) => tryInject(config({ injectCommand }), 'rufe', 'hello').then((failure) => failure?.reason);
 	expect(await typing(FAILS)).toBe('輸入到 @rufe 的分頁失敗：out one');
 	expect(await typing(node(`process.stderr.write('notice\\nboom\\n'); process.exit(1)`))).toBe('輸入到 @rufe 的分頁失敗：boom');
 	expect(await typing(HANGS)).toBe('輸入到 @rufe 的分頁逾時（0.3 秒），文字可能已經打進輸入框但沒有送出。');

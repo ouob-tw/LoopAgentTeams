@@ -447,6 +447,15 @@ test("a fix round's agy: input that ran out of time is not sent again nor a fail
 	}
 }, 15_000);
 
+test("an event task's message waits for the check of an agy a board resumed, and goes to one no board did (#1096)", async () => {
+	const host = boardAgentHost(loadConfig(), () => board);
+	const unchecked = '3e8a4b2d-9f6c-4d5b-8c37-b2e5f9a7d463';
+	appendSent(peerDir, { kind: 'agy-plan', id: 'plan-1', time: now(), sessionId: unchecked, mode: 'plan', skip: false, sandbox: false, settings: false });
+	expect(await host.message('slow', '接手', unchecked)).toMatchObject({ ok: false, unsure: false, reason: expect.stringContaining('無法確認它接回後的權限模式') });
+	appendSent(peerDir, { kind: 'agy-plan-end', id: 'plan-1', time: now(), sessionId: unchecked, by: 'user' });
+	expect(((await host.message('slow', '接手', unchecked)) as { reason?: string }).reason ?? '').not.toContain('權限模式');
+}, 15_000);
+
 test('an event task brings its controller back in the permission mode it had, not the one it was launched with', async () => {
 	const sessionId = 'session-narrowed';
 	const event = { data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { name: 'narrowed', session_id: sessionId, tool: 'claude', launch_args: JSON.stringify(['--dangerously-skip-permissions']) } }, id: 90, instance: 'narrowed', ts: now(), type: 'life' };

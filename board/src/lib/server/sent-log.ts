@@ -18,6 +18,7 @@ import type { WakeLine } from './wake-record.ts';
 import type { SwitchLine } from './switch-record.ts';
 import type { LaunchLine } from './launch-record.ts';
 import type { ResumeLine } from './resume-record.ts';
+import type { AgyPlanEnd, AgyPlanLine } from './agy-plan.ts';
 import { actingTestDevice, actingVia, actingWithConsent } from './acting.ts';
 import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
@@ -108,6 +109,8 @@ export interface RestartMark {
 
 export type Line =
 	| RestartMark
+	| AgyPlanLine
+	| AgyPlanEnd
 	| AutomationTaskSave
 	| UnattendedTaskRun
 	| UnattendedRequest
@@ -271,9 +274,11 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 		for (const other of rest) if (other !== first) parent.set(other, first);
 	}
 	const latest = new Map<string, number>();
+	const ended = new Set(cached.lines.flatMap((line) => (line.kind === 'agy-plan-end' ? [line.id] : [])));
 	for (const line of cached.lines) {
 		const group = root(keysOf(line)[0]);
-		const time = Date.parse(line.time);
+		// A resumed agy not checked yet stays so, however old.
+		const time = line.kind === 'agy-plan' && !ended.has(line.id) ? Infinity : Date.parse(line.time);
 		latest.set(group, Math.max(latest.get(group) ?? -Infinity, Number.isNaN(time) ? Infinity : time));
 	}
 	const kept = cached.rows.filter(({ line }) => !line || !(now - latest.get(root(keysOf(line)[0]))! > RETENTION_MS));
