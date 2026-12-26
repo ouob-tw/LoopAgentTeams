@@ -629,10 +629,11 @@ async function paneGone(board: Board, pane: string): Promise<true | string> {
 /** The line that has the client run `hcom start --as <name>` in its own pane. Claude Code runs a `!`
  *  line as a shell command itself. Codex runs one without a turn, so none of its hooks binds the
  *  agent again and hcom soon marks it failed; asked in words instead, it runs the command in one
- *  short turn. In agy the text sent with a leading ! is also a model prompt, even in auto mode. */
+ *  short turn. Agy gets the same request: a pasted ! line still goes to the model, and using agy's
+ *  interactive shell mode runs hcom start without binding the agent's hooks. */
 export function reconnectText(client: string, name: string): string {
 	const command = `hcom start --as ${name}`;
-	return client === 'claude' || client === 'agy' ? `!${command}` : `Run this shell command exactly and do nothing else: ${command}`;
+	return client === 'claude' ? `!${command}` : `Run this shell command exactly and do nothing else: ${command}`;
 }
 
 /**
@@ -814,8 +815,10 @@ async function waitForLink(board: Board, record: PauseRecord, agy: { pid: number
 	const until = Date.now() + board.config.unpauseWaitMs;
 	let why = '';
 	for (let first = true; first || Date.now() < until; first = false) {
-		if (!first) await sleep(UNPAUSE_CHECK_MS);
-		const list = await listAgents(board.config);
+		if (!first) await sleep(agy ? Math.min(UNPAUSE_CHECK_MS, Math.max(0, until - Date.now())) : UNPAUSE_CHECK_MS);
+		const remaining = until - Date.now();
+		if (agy && remaining <= 0) return why || '恢復通訊結果不明。請先到 Herdr 查看。';
+		const list = await listAgents(agy ? { ...board.config, hcomListTimeoutMs: Math.min(board.config.hcomListTimeoutMs, remaining) } : board.config);
 		if (!list.ok) {
 			why = agy ? `恢復通訊結果不明。${list.reason}，請先到 Herdr 查看。` : `讀不到 hcom 的清單，無法確認是否接回：${list.reason}。暫停紀錄保留，讀到清單後看板會自己判斷。`;
 			continue;
@@ -826,7 +829,7 @@ async function waitForLink(board: Board, record: PauseRecord, agy: { pid: number
 				const found = await findAgy(board, record.session_id, true);
 				if ('pid' in found && found.name !== null && found.pid === agy.pid && found.ticks === agy.ticks) return true;
 			}
-			why = '恢復通訊結果不明。請先到 Herdr 查看，或等看板顯示通訊已連上。';
+			why = '恢復通訊結果不明。請先到 Herdr 查看是否在詢問權限，或等看板顯示通訊已連上。';
 			continue;
 		}
 		if (back?.name === record.hcom_name) return true;

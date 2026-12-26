@@ -466,18 +466,21 @@ test('a paused agy stays visible without its HCOM record and accepts a new name 
 	});
 	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'paused', herdr: { pane: moved } });
 	expect(await linkAction('unpause')).toMatchObject({ ok: true });
-	expect(prompts()).toEqual([['agent', 'prompt', moved, '!hcom start --as lead']]);
+	expect(prompts()).toEqual([['agent', 'prompt', moved, 'Run this shell command exactly and do nothing else: hcom start --as lead']]);
+	expect(jsonLines(join(fixture.dir, 'agy-model-input.jsonl'))).toContainEqual([moved, '/plan Run this shell command exactly and do nothing else: hcom start --as lead']);
 	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'linked', hcomName: 'newname' });
 	expect(old.exitCode).toBeNull();
 	expect(existsSync(pauseFile())).toBe(false);
 });
 
-test('a reconnect with no receipt is typed once, and its late registration ends the pause', async () => {
+test('a reconnect waiting for permission is typed once, and its late registration ends the pause', async () => {
 	await pausable();
 	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	herdrChanges({ agyReconnectPermission: [pane] });
 	const results = await Promise.all([linkAction('unpause'), linkAction('unpause')]);
 	expect(results.every((result) => result.ok === false && result.reason.includes('結果不明'))).toBe(true);
-	expect(prompts()).toHaveLength(1);
+	expect(results[0].reason).toContain('詢問權限');
+	expect(prompts()).toEqual([['agent', 'prompt', pane, 'Run this shell command exactly and do nothing else: hcom start --as lead']]);
 	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('結果不明') });
 	writeFileSync(join(fixture.dir, 'hcom-added.json'), JSON.stringify([{ name: 'late', session_id: session, status: 'listening', tool: 'antigravity' }]));
 	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'linked', hcomName: 'late' });

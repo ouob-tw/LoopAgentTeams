@@ -110,6 +110,9 @@
 				</div>
 			</div>
 		{:else}
+			{#if agent.client === 'agy' && agent.hcom === 'paused' && linkable}
+				<p class="note">恢復通訊會使用 agy 的一個短回合，視權限模式而定，可能會在終端機詢問許可。重新啟動會接回同一段對話，無需模型回合。</p>
+			{/if}
 			<div class="actions">
 				{@render before?.()}
 				<button type="button" data-action="close" disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{label}</button>
