@@ -21,13 +21,13 @@ export function guardAgy(home: string, on: boolean): void {
 }
 
 /** An agy that runs without this board's resume having shown it: listed, in its pane, its process up. */
-export async function lateAgy(fixture: Fixture, { session, pane, name, args, says = {}, status = 'idle' }: { session: string; pane: string; name: string; args: string[]; says?: object; status?: string }) {
+export async function lateAgy(fixture: Fixture, { session, pane, name, args, says = {}, status = 'idle', cwd = process.cwd() }: { session: string; pane: string; name: string; args: string[]; says?: object; status?: string; cwd?: string }) {
 	fixture.setHcom({ agents: [] });
-	writeFileSync(join(fixture.dir, 'hcom-added.json'), JSON.stringify([{ name, session_id: session, status: 'listening', launch_context: { pane_id: pane } }]));
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), JSON.stringify([{ name, tool: 'antigravity', session_id: session, status: 'listening', launch_context: { pane_id: pane } }]));
 	const place = { pane_id: pane, tab_id: `${pane}-t`, workspace_id: 'wA', cwd: '/' };
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ agents: [{ ...place, agent: 'agy', agent_status: status }], panes: [place], tabs: [{ tab_id: place.tab_id, workspace_id: 'wA', label: 'x' }], workspaces: [{ workspace_id: 'wA', number: 1, label: 'proj' }] }));
 	const job = { ...says, board: fixture.dir, lists: fixture.dir, session, name, pane, hcomDir: join(fixture.dir, 'home/.hcom') };
-	const agy = Bun.spawn([NODE, join(import.meta.dir, 'fake-agy.mjs'), '--conversation', session, ...args], { argv0: 'agy', stdio: ['ignore', 'ignore', 'ignore'], env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } });
+	const agy = Bun.spawn([NODE, join(import.meta.dir, 'fake-agy.mjs'), '--conversation', session, ...args], { argv0: 'agy', cwd, stdio: ['ignore', 'ignore', 'ignore'], env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } });
 	await until(() => existsSync(join(fixture.dir, 'processes', String(agy.pid))), 5_000, 'the agy');
 	// Its first word comes right after.
 	await Bun.sleep(150);

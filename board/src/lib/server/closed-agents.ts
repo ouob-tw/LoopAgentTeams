@@ -27,11 +27,15 @@ import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, t
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
 import { MESSAGE_TEXT, type SentWake, type WakeRequest } from '../board/wake.ts';
+import { blockingAgyResume } from './agy-resume.ts';
+import { retireEndedAgyPause } from './agent-control.ts';
 import { waitToAppear } from './appear.ts';
+import { agyExits } from './agy-plan.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { eventWaitRead } from './event-wait.ts';
 import { listStops, type HcomLaunch, type HcomStop, type StopList } from './hcom.ts';
+import type { PauseRecord } from './paused.ts';
 import { LAUNCH_AFTER_MS, launcherOf } from './launched-by.ts';
 import { readTranscript } from './helper.ts';
 import { chooseWorkspace, restoreTabLabel } from './herdr.ts';
@@ -48,7 +52,12 @@ const HERDR_LOOK_MS = 500;
 /** Who may have stopped an agent for it to be listed. */
 const LISTED_BY = new Set(['cli', 'pty', 'session', 'system']);
 /** A stop that closes an agent for the list: by the host, or by the agent itself. */
-const closesAgent = (stop: HcomStop) => LISTED_BY.has(stop.by) || stop.by === stop.name;
+const closesAgent = (stop: HcomStop) => LISTED_BY.has(stop.by) || stop.by === stop.name || (stop.by === 'board' && stop.reason === 'agy-exit');
+const withAgyExits = (config: BoardConfig, stops: HcomStop[], now: number) => {
+	const exits = agyExits(config, now - CLOSED_KEEP_MS, stops);
+	const sessions = new Set(exits.map((stop) => stop.sessionId));
+	return [...stops.filter((stop) => !sessions.has(stop.sessionId)), ...exits];
+};
 
 const SEEN_FILE = 'seen-agents.json';
 /** How stale the time an agent was last seen may get before the record is written again. */
@@ -110,7 +119,7 @@ export function closedRow(agent: SeenAgent, stop: HcomStop, controller: boolean,
 		hcomName: stop.name,
 		tab: agent.tab,
 		client: agent.client,
-		folder: agent.folder,
+		folder: stop.by === 'board' ? stop.folder ?? agent.folder : agent.folder,
 		workspace: agent.workspace,
 		workspaceLabel: agent.workspaceLabel,
 		stoppedAt: new Date(stop.time).toISOString(),
@@ -167,6 +176,7 @@ interface ClosedRoster {
 		running: Set<string> | null;
 		stops: StopList;
 		switching: Set<string>;
+		endedAgyPauses?: Map<string, PauseRecord>;
 		now: number;
 	}): Promise<Omit<ClosedList, 'agents'> & { agents: Omit<ClosedAgent, 'controller'>[] }>;
 }
@@ -189,6 +199,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	let unsaved = false;
 	/** Whether a session has a saved conversation, by session and stop; `untold` until a time. */
 	const saved = new Map<string, boolean | { untold: number }>();
+	const inferredStops = new Map<string, { pausedAt: string; observedAt: number }>();
 
 	function save(): void {
 		try {
@@ -263,7 +274,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			return agent && config.now() - (stop?.time ?? agent.seenAt) < CLOSED_KEEP_MS ? agent : null;
 		},
 		readStops: (timeoutMs = config.hcomListTimeoutMs) => listStops({ ...config, hcomListTimeoutMs: timeoutMs }, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
-		async update({ agents, controllers = [], running, stops, switching, now }) {
+		async update({ agents, controllers = [], running, stops, switching, endedAgyPauses = new Map(), now }) {
 			if (agents && remember(agents, now)) unsaved = true;
 			learn(stops);
 			if (!agents || !running || !lastStopList) {
@@ -272,7 +283,26 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			}
 
 			const present: Present = { inHerdr: new Set(agents.flatMap((agent) => (agent.inHerdr && agent.id ? [agent.id] : []))), running, switching };
-			const last = lastStops(lastStopList);
+			let observedStops = withAgyExits(config, lastStopList, now);
+			const actualStops = lastStops(observedStops);
+			for (const id of inferredStops.keys()) if (!endedAgyPauses.has(id)) inferredStops.delete(id);
+			for (const [id, pause] of endedAgyPauses) {
+				const actual = actualStops.get(id);
+				if (actual && closesAgent(actual) && actual.time >= Date.parse(pause.paused_at)) continue;
+				const agent = seen.get(id);
+				if (!agent) continue;
+				let inferred = inferredStops.get(id);
+				if (!inferred || inferred.pausedAt !== pause.paused_at) {
+					inferred = { pausedAt: pause.paused_at, observedAt: now };
+					inferredStops.set(id, inferred);
+				}
+				const time = inferred.observedAt;
+				observedStops = [...observedStops.filter((stop) => stop.sessionId !== id), {
+					id: -time, time, sessionId: id, name: pause.hcom_name, folder: agent.folder, by: 'board',
+					reason: 'agy-exit', client: 'agy', createdAt: null
+				}];
+			}
+			const last = lastStops(observedStops);
 			lastStopList = lastStopList.filter((stop) => now - stop.time < CLOSED_KEEP_MS);
 			lastLaunchList = lastLaunchList.filter((launch) => now - launch.time < CLOSED_KEEP_MS + LAUNCH_AFTER_MS);
 			for (const agent of [...seen.values()]) {
@@ -293,13 +323,13 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			// lists a resumed client before then, also one that never comes up.
 			const held: Present = { ...present, running: new Set([...running].filter((id) => !resumes.has(id))) };
 			const unseen = controllers.filter((controller) => !seen.has(controller.sessionId));
-			const candidates = closedCandidates([...seen.values(), ...unseen], lastStopList, held, now);
+			const candidates = closedCandidates([...seen.values(), ...unseen], observedStops, held, now);
 			const told = await Promise.all(candidates.map(({ agent, stop }) => savedFor(agent, stop, now)));
 			const rows = candidates
 				.filter((_, index) => told[index])
 				.map(({ agent, stop }) => {
 					const { controller: _, ...row } = closedRow(agent, stop, false, resumes.get(agent.sessionId) ?? null, launcherOf(stop, lastLaunchList, lastStopList!));
-					return row;
+					return endedAgyPauses.has(agent.sessionId) ? { ...row, endedWhilePaused: true as const } : row;
 				})
 				.sort((a, b) => Date.parse(b.stoppedAt) - Date.parse(a.stoppedAt));
 			return { agents: rows, error: errorText(stops), timeZone: TIME_ZONE };
@@ -359,12 +389,16 @@ export function resumeClosed(board: Board, sessionId: string, wake: ClosedWake):
 async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promise<{ value: Result; follow?: Promise<unknown> }> {
 	const { config } = board;
 	const row = (await board.refresh()).closed.agents.find((agent) => agent.id === sessionId);
-	const refuse = (reason: string) => {
+	const refuse = (reason: string, abandon: string | null = null) => {
 		const { logError } = logResume(board, { id: sessionId, hcomName: row?.hcomName ?? '' }, null, null, reason);
-		return { value: { status: 409, body: { ok: false, reason, logError, abandon: null } } };
+		return { value: { status: 409, body: { ok: false, reason, logError, abandon } } };
 	};
+	if (row?.client === 'agy') {
+		const blocked = await blockingAgyResume(board, sessionId);
+		if (blocked) return refuse(blocked.refuse, blocked.abandon);
+	}
 	// Before the row is looked for: what the other board is switching is not listed.
-	const busy = board.peerBusy(sessionId, row?.hcomName ?? null);
+	const busy = board.peerBusy(sessionId, row?.hcomName ?? null, row?.client === 'agy');
 	if (busy) return refuse(busy);
 	// Before the list too: one this board never saw is not on it, and is still refused for what it waits.
 	if (await eventWaitRead(board, sessionId)) return refuse(EVENT_WAIT_REASON);
@@ -375,13 +409,17 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const stops = await listStops(config, config.now() - CLOSED_KEEP_MS);
 	const unread = hcomError ?? herdrError ?? (stops.ok ? null : stops.reason);
 	if (unread) return refuse(`無法確認它仍可接回，沒有接回：${unread}`);
-	const last = lastStops(stops.ok ? stops.stops : []).get(sessionId);
-	if (`${last && new Date(last.time).toISOString()}` !== row.stoppedAt || !closesAgent(last!)) return refuse(CLOSED_GONE_REASON);
+	const last = lastStops(withAgyExits(config, stops.ok ? stops.stops : [], config.now())).get(sessionId);
+	if (!row.endedWhilePaused && (`${last && new Date(last.time).toISOString()}` !== row.stoppedAt || !closesAgent(last!))) return refuse(CLOSED_GONE_REASON);
 	if (row.resume?.state === 'resuming') return refuse(CLOSED_BUSY_REASON);
 	// The same request again: its attempt was made.
 	if (wake.id && readLines(config.stateDir, config.now()).some((line) => line.kind === 'wake' && line.id === wake.id)) return refuse(CLOSED_BUSY_REASON);
 	// Kept on its row after a 接回 that hcom still lists: running, or stuck starting.
 	if ((await board.sources()).running?.has(sessionId)) return refuse(CLOSED_LISTED_REASON);
+	if (row.endedWhilePaused) {
+		const reason = await retireEndedAgyPause(board, sessionId, row.folder);
+		if (reason) return refuse(reason);
+	}
 
 	const started = config.now();
 	resumes.set(sessionId, { state: 'resuming', time: new Date(started).toISOString() });
@@ -454,7 +492,8 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	if (!workspace.ok) return { value: fail(`沒有接回：${workspace.reason}`) };
 	const extraArgs = await keepPermission(config, row.client, sessionId);
 	const front = frontTab(config, workspace.id, await tabsBefore(config, workspace.id));
-	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake, workspace, extraArgs);
+	const folder = row.endedWhilePaused ? row.folder : last?.by === 'board' ? last.folder ?? undefined : undefined;
+	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake, workspace, extraArgs, folder);
 	// hcom's command waits until the client is ready; its tab goes first before that.
 	const early = frontWhileLaunching(config, () => ({ sessionId }), front, resuming);
 	const { entry, abandon, logError, settled } = await resuming;

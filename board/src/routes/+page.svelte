@@ -36,7 +36,7 @@
 	import { FOCUS_GONE, FOCUS_WAIT_MS, focusIn, focusOf, pdFocusId, type PushFocus } from '#lib/board/push-focus.ts';
 	import { onWorkerMessages } from '#lib/board/worker-messages.ts';
 	import { RELINKING_TEXT } from '#lib/board/agent-actions.ts';
-	import { agentControl } from '#lib/board/agent-control.svelte.ts';
+	import { agentControl, AGY_CONTROL_WAIT } from '#lib/board/agent-control.svelte.ts';
 	import { everyController, type InboxItem, type KnownAgent } from '#lib/board/types.ts';
 	import AgentInfo from '#lib/components/AgentInfo.svelte';
 	import AgentList from '#lib/components/AgentList.svelte';
@@ -97,6 +97,8 @@
 	import { TEST_DEVICE_RULE } from '#lib/board/test-device.ts';
 
 	let { data } = $props();
+	// svelte-ignore state_referenced_locally
+	setContext(AGY_CONTROL_WAIT, data.agyControlWait);
 
 	// Set before anything below reads it, on the server too (each render sets its own).
 	// svelte-ignore state_referenced_locally

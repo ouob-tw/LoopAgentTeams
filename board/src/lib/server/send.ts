@@ -13,7 +13,7 @@ import type { BoardConfig } from './config.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
-import { findAgent } from './hcom.ts';
+import { findAgent, inactiveAgy } from './hcom.ts';
 import { agentCommand, listHerdrAgents, type HerdrAct } from './herdr.ts';
 import { isPaused } from './model.ts';
 import { readPauses } from './paused.ts';
@@ -84,9 +84,9 @@ export async function inject(board: Board, sessionId: string, hcomName: string, 
 }
 
 /** The same through Herdr, for a client hcom's input does not reach. */
-export async function promptPane(board: Board, sessionId: string, pane: string, text: string): Promise<HerdrAct> {
-	const held = await agyHeld(board, sessionId);
-	return held ? { ok: false, timedOut: false, code: null, reason: held } : agentCommand(board.config, ['prompt', pane, text]);
+export async function promptPane(board: Board, sessionId: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>): Promise<HerdrAct> {
+	const held = (await agyHeld(board, sessionId)) ?? (beforeTyping ? await beforeTyping() : null);
+	return held ? { ok: false, timedOut: false, code: 'agy_held', reason: held } : agentCommand(board.config, ['prompt', pane, text]);
 }
 
 /** The same, telling a definite failure from one that is not known. */
@@ -135,7 +135,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 	const text = forClient(binding?.client ?? '', typedText(rawText));
 	// A delivered controller hcom does not list: the board's last read may still have it running, so
 	// read again, or it would not be told closed (and brought back).
-	if (binding?.session_status === 'inactive' && list.ok && !findAgent(list.agents, binding.client, controllerId, [binding.hcom_name])) await board.refresh();
+	if (binding?.session_status === 'inactive' && list.ok && !findAgent(list.agents.filter((agent) => !inactiveAgy(agent)), binding.client, controllerId, [binding.hcom_name])) await board.refresh();
 
 	let status = 409;
 	let typedAt = 0;
@@ -175,7 +175,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 			const waits = eventRecordNow(board, controllerId) !== null;
 			const now = waits ? await board.listHcomForSend() : list;
 			const agents = now.ok ? now.agents : board.lastReadableHcomAgents();
-			const known = findAgent(agents, binding.client, binding.session_id, [binding.hcom_name])?.name;
+			const known = findAgent(agents.filter((agent) => !inactiveAgy(agent)), binding.client, binding.session_id, [binding.hcom_name])?.name;
 			if (waits && now.ok && !known) reason = EVENT_WAIT_REASON;
 			else if (!known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.ok ? 'hcom 的清單上找不到符合客戶端和對話編號的唯一項目' : now.reason}`;
 			else {

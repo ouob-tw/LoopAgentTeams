@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reconnectText } from '../../src/lib/server/agent-control.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
-import { clearOrdinaryPause, clearPause, linkedAgain, readPauses, settlePauses, writePause } from '../../src/lib/server/paused.ts';
+import { agyRecoveryList, clearOrdinaryPause, clearPause, linkedAgain, readPauses, settlePauses, writePause } from '../../src/lib/server/paused.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -110,6 +110,7 @@ test('only a session back on its link ends a pause: listed while starting or fai
 test('Claude runs the reconnect as a `!` line; Codex and others are asked in words', () => {
 	expect(reconnectText('claude', 'lino')).toBe('!hcom start --as lino');
 	expect(reconnectText('codex', 'coda')).toBe('Run this shell command exactly and do nothing else: hcom start --as coda');
+	expect(reconnectText('agy', 'lino')).toBe('Run this shell command exactly and do nothing else: hcom start --as lino');
 });
 
 test('the folder is LAT_HCOM_PAUSED_DIR when absolute, else under the XDG state home', () => {
@@ -117,3 +118,24 @@ test('the folder is LAT_HCOM_PAUSED_DIR when absolute, else under the XDG state 
 	expect(loadConfig({ LAT_HCOM_PAUSED_DIR: 'relative', XDG_STATE_HOME: '/s' }).pausedDir).toBe('/s/lat/hcom-paused');
 	expect(loadConfig({ XDG_STATE_HOME: 'relative', HOME: '/h' }).pausedDir).toMatch(/\/\.local\/state\/lat\/hcom-paused$/);
 });
+
+for (const paused of [false, true]) {
+	for (const process of ['alive', 'gone', 'unknown'] as const) {
+		for (const attempt of ['none', 'here', 'peer'] as const) {
+			for (const controller of [false, true]) {
+				const row = { paused, process, attempt, controller };
+				test('R7 pause recovery placement ' + JSON.stringify(row), () => {
+					const place = agyRecoveryList(row);
+					const when = process === 'alive' ? 0 : process === 'gone' ? 1 : 2;
+					const expected: ReturnType<typeof agyRecoveryList>[] = controller
+						? (paused ? ['controller', 'controller', 'controller'] : ['controller', 'closed', 'controller'])
+						: paused
+							? ['paused', attempt === 'none' ? 'closed' : 'paused', 'paused']
+							: ['agent', 'closed', 'agent'];
+					expect(place).toBe(expected[when]);
+					if (process !== 'gone') expect(place).not.toBe('closed');
+				});
+			}
+		}
+	}
+}

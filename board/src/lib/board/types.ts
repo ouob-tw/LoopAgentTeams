@@ -359,6 +359,8 @@ export interface Agent {
 	/** Whether Herdr's list has it. One it does not is listed only while a model switch of it is
 	 *  open, from what the switch kept; nothing but continuing or giving up that switch is done to it. */
 	inHerdr: boolean;
+	/** Agy has a pause record but its process or an operation is still unconfirmed. */
+	pausedUnconfirmed?: true;
 	/** Its open model switch, to continue or give up; null when it has none. */
 	switch: AgentSwitch | null;
 	/** A board ask of its waits for the user: its status shows 等你回答, whatever hcom or Herdr says. */

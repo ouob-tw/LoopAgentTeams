@@ -281,14 +281,24 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 				? plan.agents.map((/** @type {any} */ agent) => (agent.pane_id === args[2] ? { ...agent, agent_status: 'working' } : agent))
 				: plan.agents.filter((/** @type {any} */ agent) => agent.pane_id !== args[2]);
 			const left = plan.exitOnPrompt[args[2]].foreground ?? [{ pid: info.shell_pid, name: 'bash', argv: ['bash'] }];
-			plan.processes[args[2]] = { ...info, foreground_process_group_id: left[0].pid, foreground_processes: left };
+			plan.processes[args[2]] = { ...info, foreground_process_group_id: left[0]?.pid ?? null, foreground_processes: left };
 			write(planFile, JSON.stringify(plan));
 		}
 		if (command === 'agent send-keys' && args[3] === 'shift+tab' && plan.screens?.[args[2]]) {
 			plan.screenAt = { ...plan.screenAt, [args[2]]: (plan.screenAt?.[args[2]] ?? 0) + 1 };
 			write(planFile, JSON.stringify(plan));
 		}
-		const back = command === 'agent prompt' ? plan.reconnect?.[args[2]] : undefined;
+		const pane = args[2];
+		const agyReconnect = command === 'agent prompt' &&
+			/^(?:!|Run this shell command exactly and do nothing else: )hcom start --as /.test(args[3]) &&
+			(plan.agents ?? []).some((/** @type {any} */ agent) => agent.pane_id === pane && agent.agent === 'agy');
+		if (agyReconnect) {
+			const argv = plan.processes?.[pane]?.foreground_processes?.[0]?.argv ?? [];
+			const prefix = argv[argv.indexOf('--mode') + 1] === 'plan' ? '/plan ' : '';
+			appendFileSync(join(dir, 'agy-model-input.jsonl'), JSON.stringify([pane, prefix + args[3]]) + '\n');
+		}
+		const needsPermission = agyReconnect && plan.agyReconnectPermission?.includes(pane);
+		const back = command === 'agent prompt' && !needsPermission ? plan.reconnect?.[pane] : undefined;
 		if (back) {
 			const addedFile = join(dir, 'hcom-added.json');
 			const added = existsSync(addedFile) ? JSON.parse(readFileSync(addedFile, 'utf8')) : [];

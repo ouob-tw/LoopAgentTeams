@@ -55,6 +55,7 @@ for (const state of ['idle', 'closed'] as const) {
 			symlinkSync(`/proc/${pid}`, join(fixture.dir, 'processes', String(pid)));
 			herdr.agents.push({ agent: 'agy', agent_status: 'idle', cwd: workspace, pane_id: 'wB:p2', tab_id: 't-wB:p2', workspace_id: 'wB' });
 			Object.assign(herdr, { processes: { 'wB:p2': { pane_id: 'wB:p2', shell_pid: 1, foreground_process_group_id: pid, foreground_processes: [{ pid, name: 'agy', argv: ['agy'] }] } }, endOnClose: { 'wB:p2': pid } });
+			Object.assign(herdr, { screens: { 'wB:p2': [['─'.repeat(45), '>', '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n')] } });
 			fixture.setHcom({ agents: [{ name: 'vabo', session_id: id, status: 'listening', launch_context: { pane_id: 'wA:p1' } }] });
 		} else fixture.setHcom({ agents: [] });
 		writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(herdr));

@@ -127,6 +127,7 @@
 		closingInactive = false;
 		confirmInactive = null;
 		if (!result.ok) toasts.show('failed', result.reason ?? '關閉主控失敗');
+		else if (result.reason) toasts.show('ok', result.reason);
 	}
 	$effect(() => {
 		if (!folded) unfolded = false;
@@ -205,7 +206,7 @@
 {#if closableHere}
 	<section class="controls" aria-label="操作">
 		{#if confirmInactive === controller.id}
-			<button type="button" class="danger" data-action="confirm-close" disabled={closingInactive} onclick={closeInactiveController}>確認關閉</button>
+			<button type="button" class="danger" data-action="confirm-close" aria-busy={controller.client === 'agy' ? closingInactive : undefined} disabled={closingInactive} onclick={closeInactiveController}>{controller.client === 'agy' && closingInactive ? '關閉中…' : '確認關閉'}</button>
 			<button type="button" disabled={closingInactive} onclick={() => (confirmInactive = null)}>取消</button>
 		{:else}
 			<button type="button" data-action="close" disabled={testDevice.locks(controller.id)} onclick={() => (confirmInactive = controller.id)}>關閉</button>

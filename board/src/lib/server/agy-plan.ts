@@ -4,7 +4,11 @@
 import { randomUUID } from 'node:crypto';
 import type { AgyMode } from './agy-resume.ts';
 import type { BoardConfig } from './config.ts';
-import { appendSent, readLines, readPeerLines } from './sent-log.ts';
+import type { HcomStop } from './hcom.ts';
+import { appendSent, readLines, readPeerLines, type Line } from './sent-log.ts';
+import { marked } from './peer-records.ts';
+import { openResume } from './resume-record.ts';
+import { withLock } from './state-file.ts';
 
 /** What of an agy's launch and mode decides what it may do. */
 export interface AgyLimits {
@@ -20,6 +24,7 @@ export interface AgyPlanLine extends AgyLimits {
 	id: string;
 	time: string;
 	sessionId: string;
+	wakeId?: string;
 }
 
 /** `failed`: hcom started nothing. `closed`: its client was wrong, and is gone. */
@@ -31,28 +36,120 @@ export interface AgyPlanEnd {
 	by: 'checked' | 'user' | 'failed' | 'closed';
 }
 
+/** A client seen or an explicit abandonment resolves the launch, while its permission gate
+ *  can still be needed for a client that showed up without the expected mode. */
+export interface AgyLaunchMark {
+	kind: 'agy-launch-mark';
+	id: string;
+	time: string;
+	sessionId: string;
+	by: 'seen' | 'abandoned';
+}
+
+/** A board restart verified the old client gone. A client without HCOM has no stopped event. */
+export interface AgyExit {
+	kind: 'agy-exit';
+	id: string;
+	time: string;
+	sessionId: string;
+	name: string;
+	folder: string;
+}
+
 type Stores = Pick<BoardConfig, 'stateDir' | 'peerStateDir' | 'now'>;
+
+export function recordAgyExit(config: Stores, sessionId: string, name: string, folder: string): void {
+	appendSent(config.stateDir, { kind: 'agy-exit', id: randomUUID(), time: new Date(config.now()).toISOString(), sessionId, name, folder });
+}
+
+/** For the closed-agent list only. Use the native HCOM stop when it is at least as recent. */
+export function agyExits(config: Stores, since: number, stops: readonly HcomStop[]): HcomStop[] {
+	try {
+		const recent = new Map<string, number>();
+		for (const stop of stops) if (stop.sessionId) recent.set(stop.sessionId, Math.max(stop.time, recent.get(stop.sessionId) ?? 0));
+		const exited = new Map<string, HcomStop>();
+		const lines = [...readLines(config.stateDir, config.now()), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+		for (const line of lines) {
+			if (line.kind !== 'agy-exit') continue;
+			const time = Date.parse(line.time);
+			if (!Number.isFinite(time) || time < since || time <= (recent.get(line.sessionId) ?? 0)) continue;
+			if (time <= (exited.get(line.sessionId)?.time ?? 0)) continue;
+			exited.set(line.sessionId, { id: -time, time, sessionId: line.sessionId, name: line.name, folder: line.folder, by: 'board', reason: 'agy-exit', client: 'agy', createdAt: null });
+		}
+		return [...exited.values()];
+	} catch {
+		return [];
+	}
+}
 
 /** This conversation's plans in both boards' logs: those not ended, and the latest with its end.
  *  Throws when a log cannot be read. */
-export function plansOf(config: Stores, sessionId: string): { open: AgyPlanLine[]; last: AgyPlanLine | null; end: AgyPlanEnd | null } {
+export function plansOf(config: Stores, sessionId: string) {
 	const lines = [...readLines(config.stateDir, config.now()), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+	return sessionPlans(lines, sessionId);
+}
+
+function sessionPlans(lines: readonly Line[], sessionId: string) {
 	const plans: AgyPlanLine[] = [];
 	const ends = new Map<string, AgyPlanEnd>();
+	const launched = new Set<string>();
+	const abandoned = new Set<string>();
 	for (const line of lines) {
 		if (line.kind === 'agy-plan' && line.sessionId === sessionId) plans.push(line);
 		if (line.kind === 'agy-plan-end' && line.sessionId === sessionId) ends.set(line.id, line);
+		if (line.kind === 'agy-launch-mark' && line.sessionId === sessionId) {
+			launched.add(line.id);
+			if (line.by === 'abandoned') abandoned.add(line.id);
+		}
 	}
 	plans.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
 	// One that started nothing says nothing of what runs, or ran.
 	const last = plans.findLast((plan) => ends.get(plan.id)?.by !== 'failed') ?? null;
-	return { open: plans.filter((plan) => !ends.has(plan.id)), last, end: (last && ends.get(last.id)) ?? null };
+	const open = plans.filter((plan) => !ends.has(plan.id));
+	return { open, pending: open.filter((plan) => !launched.has(plan.id)), abandoned, last, end: (last && ends.get(last.id)) ?? null };
 }
 
-export function openPlan(config: Stores, sessionId: string, { mode, skip, sandbox, settings }: AgyLimits): string {
-	const id = randomUUID();
-	appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date().toISOString(), sessionId, mode, skip, sandbox, settings });
-	return id;
+type OperationStores = Stores & Pick<BoardConfig, 'launchWaitMs'>;
+type SharedStores = OperationStores & Pick<BoardConfig, 'pausedDir'>;
+type OwnAttempt = { wakeId?: string; markId?: string };
+
+/** The launch, stop and recovery routes ask the same logs before acting on an agy session. */
+export function agyOperation(config: OperationStores, sessionId: string, own: OwnAttempt = {}):
+	{ refuse: string; pending?: string; wake?: true } | null {
+	try {
+		const now = config.now();
+		const lines = [...readLines(config.stateDir, now), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+		const mark = marked(lines.filter((line) => !(line.kind === 'restart-mark' && line.id === own.markId)), sessionId, now, config.launchWaitMs);
+		if (mark) return { refuse: `這段 agy 對話有正在進行的操作（${mark.op === 'restart' ? '重新啟動' : '接回'}）。請等操作完成，或到 Herdr 查看。` };
+		const pending = sessionPlans(lines, sessionId).pending.at(-1);
+		if (pending) return { refuse: '前一次接回 agy 還在進行，或結果不明。請先到 Herdr 查看，再從接回頁面處理。', pending: pending.id };
+		const wake = openResume(lines.filter((line) => !(line.kind === 'wake' && line.id === own.wakeId)), sessionId, now, config.launchWaitMs);
+		if (wake) return { refuse: '這段 agy 對話正在接回，或結果仍不明。請先到 Herdr 查看。', wake: true };
+		return null;
+	} catch {
+		return { refuse: '讀不到接回紀錄，無法確認前一次接回的結果。請先到 Herdr 查看，等看板能讀取紀錄後再試。' };
+	}
+}
+
+/** Read both logs and reserve before dispatch, under the boards' shared state directory lock. */
+export function openPlan(config: SharedStores, sessionId: string, { mode, skip, sandbox, settings }: AgyLimits, own: OwnAttempt = {}): { id: string } | { refuse: string; pending?: string } {
+	return withLock(config.pausedDir, () => {
+		const blocked = agyOperation(config, sessionId, own);
+		if (blocked) return blocked;
+		const { wakeId } = own;
+		const id = randomUUID();
+		appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date(config.now()).toISOString(), sessionId, mode, skip, sandbox, settings, ...(wakeId && { wakeId }) });
+		return { id };
+	});
+}
+
+export function markAgyLaunch(config: Stores & Pick<BoardConfig, 'pausedDir'>, sessionId: string, id: string, by: AgyLaunchMark['by']): boolean {
+	return withLock(config.pausedDir, () => {
+		if (!plansOf(config, sessionId).pending.some((plan) => plan.id === id)) return false;
+		const time = new Date(config.now()).toISOString();
+		appendSent(config.stateDir, { kind: 'agy-launch-mark', id, time, sessionId, by });
+		return true;
+	});
 }
 
 /** End every open plan of the conversation, the other board's too, or the `only` one. */

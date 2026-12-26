@@ -16,6 +16,9 @@ import type { HerdrAgentList } from './agents.ts';
 import type { BoardConfig } from './config.ts';
 import type { AgentList, HcomAgent } from './hcom.ts';
 import { paneExists } from './herdr.ts';
+import { agyOperation } from './agy-plan.ts';
+import { agyAbsent } from './held-conversation.ts';
+import { settleAgyInput, settleExitedAgyInputs } from './agy-input.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
 export interface PauseRecord {
@@ -33,6 +36,8 @@ export interface PauseRecord {
 	/** Set when the board was ending a client hcom has no PID for (`untracked-stop.ts`): a close of it
 	 *  while paused makes the same checks, instead of closing its pane at once. */
 	untracked?: true;
+	/** The agy run whose communication the board stopped. */
+	agy_process?: ProcessRun;
 }
 
 export const EVENT_TASK_REASON = 'event-task';
@@ -120,8 +125,9 @@ export function finishPauseCheck(dir: string, record: PauseRecord): void {
 }
 
 /** Remove an ordinary pause record; a 事件等待 one stays. */
-export function clearOrdinaryPause(dir: string, sessionId: string): void {
-	if (!isEventWait(readPauses(dir).get(sessionId))) clearPause(dir, sessionId);
+export function clearOrdinaryPause(dir: string, sessionId: string, expected?: PauseRecord): void {
+	const current = readPause(dir, sessionId);
+	if (!isEventWait(current) && (!expected || samePause(current, expected))) clearPause(dir, sessionId);
 }
 
 /** hcom's statuses of an agent whose link works; `launching` and `inactive` are not one yet, or no
@@ -142,6 +148,32 @@ export function pausedSessions(records: Map<string, PauseRecord>, hcom: AgentLis
 		typeof record.stop_check === 'string' || !(hcom.ok && linkedAgain(hcom.agents, id)) ? [id] : []));
 }
 
+/** A controller with its pause still on disk keeps its Close action on its own page. */
+export function agyRecoveryList({ paused, process, attempt, controller }: {
+	paused: boolean;
+	process: 'alive' | 'gone' | 'unknown';
+	attempt: 'none' | 'here' | 'peer';
+	controller: boolean;
+}): 'controller' | 'closed' | 'agent' | 'paused' {
+	if (controller && (paused || process !== 'gone')) return 'controller';
+	if (process === 'gone' && (!paused || attempt === 'none')) return 'closed';
+	return paused ? 'paused' : 'agent';
+}
+
+/** A stale ordinary pause can be offered for recovery only with native and HCOM absence. */
+export function pausedAgyEnded(config: BoardConfig, pause: PauseRecord, hcom: AgentList): boolean {
+	if (pause.client !== 'agy' || isEventWait(pause) || !hcom.ok || typeof pause.stop_check === 'object') return false;
+	if (pause.agy_process && stillRuns(pause.agy_process)) return false;
+	if (hcom.agents.some((agent) => agent.sessionId === pause.session_id && agent.status !== 'inactive')) return false;
+	return agyAbsent(config, pause.session_id);
+}
+
+export function pausedAgyRecovery(config: BoardConfig, pause: PauseRecord, hcom: AgentList): 'closed' | 'paused' {
+	const gone = pausedAgyEnded(config, pause, hcom);
+	const busy = gone && agyOperation(config, pause.session_id);
+	return agyRecoveryList({ paused: true, process: gone ? 'gone' : 'unknown', attempt: busy ? 'here' : 'none', controller: false }) === 'closed' ? 'closed' : 'paused';
+}
+
 /** Sessions with a pause under way: the board's reads leave their records alone meanwhile, since a
  *  record is written before `hcom stop`, while hcom still lists the agent on its link. */
 export const pausing = new Set<string>();
@@ -158,6 +190,7 @@ export const pausing = new Set<string>();
  * and is resumed by its event task, which removes it.
  */
 export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<() => Map<string, PauseRecord>> {
+	if (!config.preview && askHerdr) settleExitedAgyInputs(config);
 	const dismissed = new Map<string, PauseRecord>();
 	for (const record of readPauses(config.pausedDir).values()) {
 		const id = record.session_id;
@@ -177,9 +210,20 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 		}
 		if (!(Date.parse(check ?? record.paused_at) < listedAt)) continue;
 		let over = hcom.ok && linkedAgain(hcom.agents, id) !== undefined && !(record.pane && hookless.has(record.pane));
+		if (record.client === 'agy' && over && hcom.ok) {
+			const links = hcom.agents.filter((agent) => agent.sessionId === id && isConnected(agent));
+			const [link] = links;
+			over = links.length === 1 && (!link.tool || link.tool === 'antigravity') && herdr.ok &&
+				herdr.agents.some((agent) => agent.client === 'agy' && agent.sessionId === id && (link.pane === null || agent.pane === link.pane || agent.agyMovedFrom === link.pane));
+		}
+		if (!config.preview && record.client === 'agy' && record.agy_process && hcom.ok && herdr.ok) {
+			const disconnected = !hcom.agents.some((agent) => agent.sessionId === id && agent.status !== 'inactive');
+			if ((over || disconnected) && !settleAgyInput(config, id, record.agy_process, 'pause', record.hcom_name, listedAt)) over = false;
+			if (over) settleAgyInput(config, id, record.agy_process, 'unpause', String(Date.parse(record.paused_at)));
+		}
 		if (!over && askHerdr && herdr.ok && record.pane && !herdr.agents.some((agent) => agent.sessionId === id || agent.pane === record.pane)) {
 			const pane = await paneExists(config, record.pane);
-			over = 'exists' in pane && !pane.exists;
+			over = 'exists' in pane && !pane.exists && (record.client !== 'agy' || agyAbsent(config, id));
 		}
 		if (!over) continue;
 		// The preview board (#1041) only stops showing it: the live board removes the record.

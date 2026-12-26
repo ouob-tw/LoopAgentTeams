@@ -19,6 +19,7 @@ import {
 import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, linePass, morariPass, named, NODE, sleep, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-wake-'));
+const peerDir = join(commandDir, 'peer-state');
 const commandEnv = {
 	LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), commandDir]),
 	LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), commandDir]),
@@ -31,7 +32,7 @@ let cookie: string;
 
 beforeAll(async () => {
 	// Started as from inside an agent's shell, the way QA starts a test board.
-	fixture = await startFixture({ env: { ...AGENT_SHELL_ENV, ...commandEnv } });
+	fixture = await startFixture({ env: { ...AGENT_SHELL_ENV, ...commandEnv, LAT_BOARD_PEER_STATE_DIR: peerDir } });
 	cookie = await fixture.login();
 });
 afterAll(async () => {
@@ -801,5 +802,27 @@ for (const client of ['claude', 'codex', 'agy']) for (const hooks of ['unknown',
 		expect(resumes()).toEqual([]);
 		expect(readLog<string[]>('herdr-calls.jsonl').filter((call) => call[0] === 'agent' && call[1] === 'prompt')).toEqual([['agent', 'prompt', pane, '再改一下']]);
 		own?.kill();
+	});
+}
+
+for (const client of ['claude', 'codex']) {
+	test.each(['missing', 'unreadable', 'corrupt'])('R3 ' + client + ' abandons its local wake with a %s peer log', async (fault) => {
+		const target = await ended(client);
+		hcomPlan({});
+		const first = await wake(target.id, 'first');
+		const again = await wake(target.id, 'again');
+		expect(first.status).toBe(200);
+		expect(typeof first.body.entry?.id).toBe('string');
+		expect(again.body.abandon).toBe(first.body.entry!.id);
+		if (fault !== 'missing') mkdirSync(peerDir, { recursive: true });
+		if (fault === 'unreadable') mkdirSync(join(peerDir, 'sent-log.jsonl'));
+		if (fault === 'corrupt') writeFileSync(join(peerDir, 'sent-log.jsonl'), '{broken json\n');
+		try {
+			expect(await abandon(target.id, again.body.abandon!)).toEqual({ status: 200, body: { ok: true, reason: null, logError: null } });
+			expect((await abandon(target.id, again.body.abandon!)).status).toBe(409);
+			expect((await wake(target.id, 'retry')).status).toBe(200);
+		} finally {
+			rmSync(peerDir, { recursive: true, force: true });
+		}
 	});
 }
