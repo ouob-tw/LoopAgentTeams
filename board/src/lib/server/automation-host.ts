@@ -173,7 +173,8 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			if (!workspace) return '不知道它原本開在哪個 Herdr 工作區';
 			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt);
 			if ('refused' in resumed) return resumed.refused;
-			return resumed.outcome === 'failed' ? (resumed.reason ?? '接回失敗') : null;
+			// Without its message the round has nothing to wait for, though its client may still come up.
+			return resumed.outcome === 'failed' || resumed.unsent ? (resumed.reason ?? '接回失敗') : null;
 		}
 	};
 }

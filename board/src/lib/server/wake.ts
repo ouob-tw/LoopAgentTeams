@@ -48,7 +48,7 @@ import { modelLock, readCurrent } from './helper.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
-import { appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
+import { appendMessage, appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
 import { followMessage, messageAwaited } from './wake-message.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
@@ -100,6 +100,8 @@ interface Delivery {
 	abandon: string | null;
 	logged: boolean;
 	logError: string | null;
+	/** Why the text of a resume that may still come up was held back: it is not awaited. */
+	unsent?: string;
 	/** Just before the text was typed into the running client. */
 	typedAt?: number;
 }
@@ -224,7 +226,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		choice: { model: request.model, effort: request.effort }
 	};
 
-	const { abandon, logged, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry).catch((error) => {
+	const { abandon, logged, unsent, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry).catch((error) => {
 		typingOver(entry.id);
 		throw error;
 	});
@@ -246,7 +248,8 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		open: logged && (ok || logError !== null),
 		closed: null,
 		closedAt: null,
-		message: !entry.messageClient ? null : ok ? 'waiting' : 'lost',
+		message: !entry.messageClient ? null : ok && !unsent ? 'waiting' : 'lost',
+		...(unsent && { messageReason: unsent }),
 		overdue: false
 	};
 	return {
@@ -420,15 +423,17 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 		pane: entry.pane,
 		time: new Date(board.config.now()).toISOString()
 	};
+	const unsent = resumed.unsent && entry.messageClient ? { unsent: resumed.reason! } : {};
 	try {
+		if (unsent.unsent) appendMessage(appendTo(stateDir), entry.id, 'lost', board.config.now(), unsent.unsent);
 		appendResult(appendTo(stateDir), result);
 	} catch (error) {
 		// The attempt stays open as logged; the next wake checks it like any other open one.
 		if (entry.messageClient) void followMessage(board, entry);
-		return { logged: true, logError: (error as Error).message };
+		return { logged: true, logError: (error as Error).message, ...unsent };
 	}
 	if (entry.messageClient) void followMessage(board, entry);
-	return { logged: true, logError: null };
+	return { logged: true, logError: null, ...unsent };
 }
 
 /**

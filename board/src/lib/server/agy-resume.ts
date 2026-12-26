@@ -19,7 +19,7 @@ import { killAgent, listAgents, resumeAgent, storedLaunchArgs, type LaunchResult
 import { findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
 import { isConnected } from './paused.ts';
-import { inject } from './send.ts';
+import { tryInject } from './send.ts';
 import { argvOf } from './untracked-stop.ts';
 import { usagePath } from './usage.ts';
 
@@ -107,13 +107,13 @@ export interface AgyClient {
 
 /** That client; `gone` when none runs it; or why it cannot be told. What a stop must ask first: nothing
  *  may be ended on an `unsure`. */
-export async function findAgy(board: Board, sessionId: string): Promise<AgyClient | { gone: true } | { unsure: string }> {
+export async function findAgy(board: Board, sessionId: string): Promise<AgyClient | { gone: true } | { unsure: string; runs?: true }> {
 	const running = await findRunning(board, { id: sessionId, client: 'agy' });
 	if (!('pane' in running)) return running;
 	const list = await listAgents(board.config);
 	if (!list.ok) return { unsure: list.reason };
 	const linked = list.agents.filter((agent) => agent.sessionId === sessionId && isConnected(agent));
-	if (running.processes.length !== 1 || linked.length !== 1 || linked[0].pane !== running.pane) return { unsure: 'agy 的程序、窗格與 hcom 的紀錄對不起來' };
+	if (running.processes.length !== 1 || linked.length !== 1 || linked[0].pane !== running.pane) return { unsure: 'agy 的程序、窗格與 hcom 的紀錄對不起來', runs: true };
 	return { pane: running.pane, pid: running.processes[0].pid, name: linked[0].name };
 }
 
@@ -162,18 +162,19 @@ export async function prepareAgyResume(board: Board, sessionId: string): Promise
 	return { sessionId, mode: state.mode, skip: state.skip, args: [...(state.skip && !told ? ['--dangerously-skip-permissions'] : []), ...mode] };
 }
 
-/** Whether the resumed agy is what the plan says: its client, how it differs, or what is still not told. */
-async function look(board: Board, plan: AgyPlan): Promise<{ client: AgyClient } | { client: AgyClient; wrong: string } | { unsure: string }> {
+/** Whether the resumed agy is what the plan says: its client, how it differs, or what is still not told;
+ *  `runs` once its process was seen all the same. */
+async function look(board: Board, plan: AgyPlan): Promise<{ client: AgyClient } | { client: AgyClient; wrong: string } | { unsure: string; runs?: true }> {
 	const found = await findAgy(board, plan.sessionId);
 	if ('gone' in found) return { unsure: '找不到它的程序' };
 	if ('unsure' in found) return found;
 	const state = readAgyState(board.config, plan.sessionId);
-	if (state?.pid !== found.pid || state.mode === null || state.skip === null) return { unsure: '讀不到它的權限模式' };
+	if (state?.pid !== found.pid || state.mode === null || state.skip === null) return { unsure: '讀不到它的權限模式', runs: true };
 	let skips: boolean | null;
 	try {
 		skips = agySkips(argvOf(found.pid));
 	} catch {
-		return { unsure: '讀不到它的啟動參數' };
+		return { unsure: '讀不到它的啟動參數', runs: true };
 	}
 	if (skips !== plan.skip || state.skip !== plan.skip) return { client: found, wrong: `接回後${skips || state.skip ? '會' : '不會'}跳過權限確認，和原本不同` };
 	if (state.mode !== plan.mode) return { client: found, wrong: `接回後的權限模式是「${MODES[state.mode]}」，原本是「${MODES[plan.mode]}」` };
@@ -187,7 +188,12 @@ async function takeBack(board: Board, { sessionId }: AgyPlan, name: string): Pro
 	return (await agyGone(board, sessionId)) === null ? `已關閉它，訊息沒有送出；請${byHand(sessionId)}。` : '訊息沒有送出；請到 Herdr 分頁關閉它。';
 }
 
-/** Resume the conversation as planned, and type `prompt` in once it is confirmed. */
+/**
+ * Resume the conversation as planned, and type `prompt` in once it is confirmed. One whose process was
+ * not seen in time is `pending`, whatever hcom said, as it may still come up: the attempt stays open, so
+ * no second one is started beside it. Input that ran out of time counts as started: only the
+ * conversation tells whether it arrived (`wake-message.ts`), and it is never typed again.
+ */
 export async function resumeAgy(
 	board: Board,
 	plan: AgyPlan,
@@ -199,16 +205,22 @@ export async function resumeAgy(
 	const failed = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: resumed.hcomName, reason });
 	const deadline = Date.now() + Math.min(CONFIRM_MS, config.launchWaitMs);
 	let wrongs = 0;
+	let ran = false;
 	for (;;) {
 		const seen = await look(board, plan);
 		if ('client' in seen && !('wrong' in seen)) {
-			const typed = resume.prompt.trim() ? await inject(config, seen.client.name, resume.prompt) : null;
-			if (typed) return failed(`已接回，但訊息沒有送出：${typed}`);
+			const typed = resume.prompt.trim() ? await tryInject(config, seen.client.name, resume.prompt) : null;
+			if (typed && !typed.unsure) return failed(`已接回，但訊息沒有送出：${typed.reason}`);
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };
 		}
 		// Seen twice in a row: its first words may be from before it was ready.
 		wrongs = 'wrong' in seen ? wrongs + 1 : 0;
 		if ('wrong' in seen && wrongs > 1) return failed(`${seen.wrong}；${await takeBack(board, plan, seen.client.name)}`);
+		ran ||= 'client' in seen || seen.runs === true;
+		if (Date.now() >= deadline && !ran) {
+			const reason = `無法確認 agy 是否已啟動，${resume.prompt.trim() ? '訊息沒有送出；' : ''}請到 Herdr 查看有沒有新分頁`;
+			return { outcome: 'pending', hcomName: resumed.hcomName, reason, unsent: true };
+		}
 		if (Date.now() >= deadline) {
 			const why = 'wrong' in seen ? seen.wrong : seen.unsure;
 			return failed(`已接回，但無法確認它的權限模式（${why}），訊息沒有送出；請到 Herdr 分頁確認後再送一次。`);

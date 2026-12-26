@@ -422,6 +422,31 @@ test("a task agent's fix round brings an agy back by the same check as a wake: i
 	}
 });
 
+test("a fix round's agy: input that ran out of time is not sent again nor a failure; one never seen to start fails the round, unsent (#1096)", async () => {
+	const host = boardAgentHost({ ...loadConfig(), injectTimeoutMs: 500, launchWaitMs: 2_000 }, () => ({ ...board, config: { ...board.config, injectTimeoutMs: 500, launchWaitMs: 2_000 } }));
+	const typedLines = () => readFileSync(join(dir, 'inject-typed.jsonl'), 'utf8').split('\n').filter((line) => line.includes('逾時的修正'));
+	const herdr = () => writeFileSync(join(dir, 'herdr.json'), JSON.stringify({ agents: [], panes: [], tabs: [], workspaces: [{ workspace_id: 'wA', number: 1, label: 'A' }] }));
+	try {
+		const slow = '1c6e2f0b-7d4a-4b39-8a15-90c3d7e5b241';
+		agySaid(dir, slow);
+		herdr();
+		writeFileSync(join(dir, 'inject.json'), JSON.stringify({ slow: { sleepMs: 1_500 } }));
+		writeFileSync(join(dir, 'hcom.json'), JSON.stringify({ agents: [], agyClient: {}, resumed: { name: 'slow', session_id: slow, status: 'listening', launch_context: { pane_id: 'wA:p-slow' } } }));
+		expect(await host.resume(slow, 'agy', 'wA', '逾時的修正')).toBeNull();
+		expect(typedLines()).toHaveLength(1);
+
+		const absent = '2d7f3a1c-8e5b-4c4a-9b26-a1d4e8f6c352';
+		agySaid(dir, absent);
+		rmSync(join(dir, 'hcom-added.json'), { force: true });
+		herdr();
+		writeFileSync(join(dir, 'hcom.json'), JSON.stringify({ agents: [], exit: 2 }));
+		expect(await host.resume(absent, 'agy', 'wA', '逾時的修正')).toContain('無法確認 agy 是否已啟動');
+		expect(typedLines()).toHaveLength(1);
+	} finally {
+		for (const file of ['herdr.json', 'hcom.json', 'hcom-added.json', 'inject.json']) rmSync(join(dir, file), { force: true });
+	}
+}, 15_000);
+
 test('an event task brings its controller back in the permission mode it had, not the one it was launched with', async () => {
 	const sessionId = 'session-narrowed';
 	const event = { data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { name: 'narrowed', session_id: sessionId, tool: 'claude', launch_args: JSON.stringify(['--dangerously-skip-permissions']) } }, id: 90, instance: 'narrowed', ts: now(), type: 'life' };

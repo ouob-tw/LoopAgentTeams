@@ -34,12 +34,15 @@ let mode = 'auto';
 if (args.some((arg, at) => args[at - 1] === '--settings' && JSON.parse(arg).agentMode === '')) mode = 'request-review';
 const flag = args.findLast((arg, at) => args[at - 1] === '--mode' || arg.startsWith('--mode='))?.replace('--mode=', '');
 if (flag && ['accept-edits', 'auto', 'plan'].includes(flag)) mode = flag;
+// The last one counts, as agy reads it.
+const skipFlag = args.findLast((arg) => /^--?dangerously-skip-permissions(=|$)/.test(arg));
+const skips = skipFlag !== undefined && !/=(0|f|false)$/i.test(skipFlag);
 if (!says.silent) {
 	mkdirSync(join(board, 'usage'), { recursive: true });
 	replace(join(board, 'usage', `${session}.json`), {
 		session_id: session,
 		observed_at: Math.floor(Date.now() / 1000),
-		agy: { pid: process.pid, skip: says.skip ?? args.includes('--dangerously-skip-permissions'), mode: says.mode ?? mode }
+		agy: { pid: process.pid, skip: says.skip ?? skips, mode: says.mode ?? mode }
 	});
 }
 

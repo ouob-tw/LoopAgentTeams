@@ -22,13 +22,13 @@ let home: string;
 let held: ReturnType<typeof Bun.spawn> | null = null;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4' } });
+	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1' } });
 	cookie = await fixture.login();
 	home = join(fixture.dir, 'home');
 }, 30_000);
 afterAll(() => fixture?.cleanup());
 beforeEach(() => {
-	for (const name of ['hcom.json', 'herdr.json', 'hcom-added.json', 'hcom-events.jsonl', 'hcom-calls.jsonl', 'inject-typed.jsonl', 'usage', 'transcripts']) rmSync(join(fixture.dir, name), { recursive: true, force: true });
+	for (const name of ['hcom.json', 'herdr.json', 'hcom-added.json', 'hcom-events.jsonl', 'hcom-calls.jsonl', 'inject-typed.jsonl', 'inject-calls.jsonl', 'inject.json', 'usage', 'transcripts']) rmSync(join(fixture.dir, name), { recursive: true, force: true });
 	for (const link of readdirSync(join(fixture.dir, 'processes'))) rmSync(join(fixture.dir, 'processes', link));
 	session = randomUUID();
 	pane = `wA:p-new${++panes}`;
@@ -165,6 +165,58 @@ test('one that hcom lists in another pane than its process runs in is not told a
 	expect(calls('kill')).toEqual([]);
 	expect(typed()).toEqual([]);
 }, 15_000);
+
+const wakes = async (): Promise<any[]> => (await (await fixture.fetch(`/api/messages?controller=${session}`, { cookie })).json()).entries.filter((entry: any) => entry.kind === 'wake');
+const slowInput = () => writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { sleepMs: 2_500 } }));
+
+test('a message whose input ran out of time is not called unsent: the conversation tells that it arrived, and it is typed once', async () => {
+	await closed([], {});
+	slowInput();
+	expect(await wake()).toEqual({ status: 200, reason: null });
+	await until(async () => (await wakes())[0].message === 'delivered', 5_000, 'the message seen in the conversation');
+	expect(typed()).toEqual(['繼續']);
+});
+
+test('one the conversation never shows after its input ran out of time is unknown, with nothing sent again', async () => {
+	await closed([], {});
+	fixture.setHcom({ agents: [], agyClient: {}, prompt: { silent: true }, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } } });
+	slowInput();
+	expect((await wake()).status).toBe(200);
+	await until(async () => (await wakes())[0].message === 'unknown', 10_000, 'the wait to run out');
+	expect(typed()).toEqual(['繼續']);
+}, 20_000);
+
+test('input that is refused outright is a failure', async () => {
+	await closed([], {});
+	writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { exit: 1, stdout: 'no such agent' } }));
+	const { status, reason } = await wake();
+	expect(status).toBe(502);
+	expect(reason).toContain('訊息沒有送出');
+});
+
+for (const exit of [0, 2]) {
+	test(`hcom ends with ${exit} but no agy is seen: not called back, the message said unsent, and no second one started though the first comes late`, async () => {
+		await closed([], {});
+		fixture.setHcom({ agents: [], exit, names: ['lead'] });
+		const response = await fixture.fetch('/api/wake', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: session, text: '繼續' }), cookie });
+		const { entry } = await response.json();
+		expect(entry).toMatchObject({ outcome: 'pending', open: true, message: 'lost' });
+		expect(entry.messageReason).toContain('無法確認 agy 是否已啟動');
+		expect(entry.messageReason).toContain('訊息沒有送出');
+		expect(entry.messageReason).not.toContain('已接回');
+		expect((await wakes())[0]).toMatchObject({ outcome: 'pending', open: true, message: 'lost' });
+		const again = await wake('再一次');
+		expect(again.status).toBe(409);
+		expect(calls('r')).toHaveLength(1);
+
+		// It comes up after all: it is found running, and is what the next message goes to.
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } }] });
+		await fixture.refresh(cookie);
+		expect((await wake('再一次')).status).toBe(200);
+		expect(calls('r')).toHaveLength(1);
+		expect(typed()).toEqual(['再一次']);
+	}, 20_000);
+}
 
 test('the same check holds for 接回 of a closed agent', async () => {
 	await closed([], null);

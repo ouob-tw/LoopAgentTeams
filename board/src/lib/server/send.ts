@@ -55,22 +55,33 @@ export function injectCalls(text: string): string[][] {
 	return [[text.slice(0, 1)], [text.slice(1), '--enter']];
 }
 
+/** Why text was not typed in; `unsure` when the command ran out of time: the text may be in, even sent. */
+interface InputFailure {
+	reason: string;
+	unsure: boolean;
+}
+
 /** Runs one call of the input command; resolves with why it failed, or null when it succeeded. */
-async function runInject(config: BoardConfig, hcomName: string, args: string[]): Promise<string | null> {
+async function runInject(config: BoardConfig, hcomName: string, args: string[]): Promise<InputFailure | null> {
 	const timeout = config.injectTimeoutMs;
 	// The command prints its reason on standard output; standard error may only hold notices.
 	const run = await runCommand(config.injectCommand, [hcomName, ...args], { timeoutMs: timeout, failureFrom: 'stdout-first' });
 	if (run.failure === null) return null;
-	if (run.timedOut) return `輸入到 @${hcomName} 的分頁逾時（${timeout / 1000} 秒），文字可能已經打進輸入框但沒有送出。`;
-	return `輸入到 @${hcomName} 的分頁失敗：${run.failure}`;
+	if (run.timedOut) return { reason: `輸入到 @${hcomName} 的分頁逾時（${timeout / 1000} 秒），文字可能已經打進輸入框但沒有送出。`, unsure: true };
+	return { reason: `輸入到 @${hcomName} 的分頁失敗：${run.failure}`, unsure: false };
 }
 
 /** Types the text into the controller's input box and submits it. One attempt per call, and no
  *  call after one that failed. Resolves with why it failed, or null when it succeeded. */
 export async function inject(config: BoardConfig, hcomName: string, text: string): Promise<string | null> {
+	return (await tryInject(config, hcomName, text))?.reason ?? null;
+}
+
+/** The same, telling a definite failure from one that is not known. */
+export async function tryInject(config: BoardConfig, hcomName: string, text: string): Promise<InputFailure | null> {
 	for (const args of injectCalls(text)) {
-		const reason = await runInject(config, hcomName, args);
-		if (reason) return reason;
+		const failure = await runInject(config, hcomName, args);
+		if (failure) return failure;
 	}
 	return null;
 }

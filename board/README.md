@@ -461,7 +461,7 @@ Agent 用 `skills/local/task-proposal/scripts/task-proposal.py` 提出新的自�
 - agy 的安全接回（`agy-resume.ts`，#1096）：喚醒、「已關閉」的接回與自動化的修正回合都先過 `prepareAgyResume`，再由 `resumeAgy` 執行；`resumeAgent` 不收沒檢查過的 agy。之後會停止 agy 的功能先用 `findAgy` 確認程序、窗格與 hcom 紀錄是同一個，再用 `agyGone` 等它結束。
   - 模式與跳過確認分開記：`usage-recorder.sh` 從狀態列輸入的 `cycle_mode` 記模式，從上層 agy 程序的啟動參數記 `--dangerously-skip-permissions`。agy 1.6.4 一般模式不寫 `cycle_mode`，剛啟動還沒讀到帳號（沒有 `plan_tier`）時也不寫，所以後者記成不明。畫面底部的模式文字打過字就消失，不拿來判斷。
   - agy 接回時不會恢復 Shift+Tab 選的模式。看板補 `--mode`；一般模式沒有對應的值，不認得的值又會變成設定檔的預設，所以改用 `--settings '{"agentMode":""}'`，並以 `--mode=` 蓋掉 hcom 重複的舊值。
-  - 接回時不帶訊息。最多等 30 秒，新程序持有同一段對話，而且模式、跳過確認與 host-guard 都符合，才用輸入框送出。連續兩次讀到不同就 `hcom kill` 它；讀不出來則留著，不送訊息。
+  - 接回時不帶訊息。最多等 30 秒，新程序持有同一段對話，而且模式、跳過確認與 host-guard 都符合，才用輸入框送出。連續兩次讀到不同就 `hcom kill` 它；讀不出來則留著，不送訊息。一直沒看到程序時記為 `pending` 並保持未結案，晚到也不會再開第二個；輸入逾時不算失敗，由 `wake-message.ts` 看對話紀錄有沒有收到，不重送。
 - 接回前先寫一行 `wake`（`pending`，未結案），寫不進去就不執行 hcom；hcom 結束後再追加一行 `resume-result` 記結果。看板在 hcom 執行中停掉，或結果那行寫不進去，這筆接回就維持未結案，由下一次喚醒查證。
 - 接回結果：結束碼 0 記 `started`、結束碼 2 或逾時記 `pending`，兩者都是「未結案」；其他結束碼記 `failed`，直接結案。接回後看板再讀一次 hcom 清單，記下同 session 或同名 Agent 的 `launch_context.pane_id`。
 - 接回開出的新分頁會移到該工作區的最前面（喚醒與切換模型都一樣）：窗格一查到（接回當下，或之後補記 `resume-pane` 時；切換模型的接回只補記，窗格取 Herdr 執行這個 session 的窗格，因為停止後 hcom 清單可能還列著已關閉的舊窗格），看板從 `herdr pane list` 找出它的分頁，再經 Herdr 的連線介面送 `tab.move`（`insert_index: 0`；Herdr 0.9.3 的 CLI 沒有移動分頁的指令）。連線介面預設是 `~/.config/herdr/herdr.sock`，可用 `HERDR_SOCKET_PATH` 指定。移動在結果寫進紀錄之後才做、不等它完成，失敗也不影響接回。

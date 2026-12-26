@@ -10,6 +10,8 @@ export interface LaunchResult {
 	hcomName: string | null;
 	/** Why it failed, or what is not known about a launch that did not report ready. */
 	reason: string | null;
+	/** The first message was held back and never went out, though the client may still come up. */
+	unsent?: true;
 }
 
 /** The one agent name the launch output's `Names:` line gives, or null. */
