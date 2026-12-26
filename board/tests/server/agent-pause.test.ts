@@ -20,7 +20,7 @@ beforeAll(async () => {
 		env: {
 			// The board runs in this pane; the agent listed in it must never be paused from the board.
 			HERDR_PANE_ID: 'wA:p-s-board',
-			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2',
+			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '8',
 			LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2'
 		}
@@ -117,15 +117,17 @@ test('pausing stops the agent with hcom stop, keeps its pane, writes its record 
 	expect(hcomCalls()).toEqual([['stop', 'lino']]);
 });
 
+const startPreview = () => startFixture({ env: {
+	LAT_BOARD_PREVIEW: '1',
+	LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+	LAT_HCOM_PAUSED_DIR: pausedDir,
+	LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '8',
+	LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+	LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+} });
+
 test.each(['requested before the pause', 'judged during stop', 'judged after stop'])('the live full read keeps the preview pause with a stale list %s', async (when) => {
-	const peer = await startFixture({ env: {
-		LAT_BOARD_PREVIEW: '1',
-		LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
-		LAT_HCOM_PAUSED_DIR: pausedDir,
-		LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '8',
-		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
-		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
-	} });
+	const peer = await startPreview();
 	const list = { ready: join(peer.dir, 'list-ready'), release: join(peer.dir, 'list-release') };
 	const stop = { ready: join(peer.dir, 'stop-ready'), release: join(peer.dir, 'stop-release') };
 	let action: ReturnType<typeof act> | undefined;
@@ -173,6 +175,56 @@ test.each(['requested before the pause', 'judged during stop', 'judged after sto
 		writeFileSync(list.release, '');
 		await Promise.allSettled([action, full]);
 		await peer.cleanup();
+	}
+}, 30_000);
+
+test.each(['the same board', 'the preview board'])('a full read waiting on a pane shows the pause completed by %s in that snapshot', async (who) => {
+	const peer = who === 'the preview board' ? await startPreview() : undefined;
+	const preflight = { ready: join(fixture.dir, 'pause-list-ready'), release: join(fixture.dir, 'pause-list-release') };
+	const lookup = { ready: join(fixture.dir, 'pause-lookup-ready'), release: join(fixture.dir, 'pause-lookup-release') };
+	for (const file of [preflight.ready, preflight.release, lookup.ready, lookup.release]) rmSync(file, { force: true });
+	let action: ReturnType<typeof act> | undefined;
+	let full: ReturnType<Fixture['refresh']> | undefined;
+	let finished = false;
+	let page: ReturnType<Fixture['watch']> | undefined;
+	try {
+		fixture.list([fixture.bound('alpha', 'lino', { session_id: 's-linked', herdr_pane: pane('s-linked') })]);
+		await fixture.refresh(cookie);
+		const login = peer ? await peer.login() : cookie;
+		const plan = hcomPlan();
+		fixture.setHcom({ ...plan, listSeries: [plan.agents, { agents: plan.agents, barrier: preflight }] });
+		action = act('pause', 's-linked', peer ?? fixture, login);
+		await until(() => existsSync(preflight.ready), 5_000, 'the action checking its target before writing the pause');
+		expect(records()).not.toContain('s-linked.json');
+
+		// This unrelated record makes the full read wait after loading the pause directory.
+		paused('s-gone', 'gone');
+		writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdrPlan(), barriers: { 'pane list': lookup } }));
+		full = fixture.refresh(cookie).then((snapshot) => {
+			finished = true;
+			return snapshot;
+		});
+		await until(() => existsSync(lookup.ready), 5_000, 'the full read waiting on the pane list');
+		page = fixture.watch(cookie);
+		writeFileSync(preflight.release, '');
+		await until(() => records().includes('s-linked.json') && typeof record('s-linked').stop_check === 'string' &&
+			named(page?.latest(), 'lino')?.paused === true &&
+			page?.latest()?.agents.some(({ id, hcom }) => id === 's-linked' && hcom === 'paused'), 5_000, 'a poll showing the completed pause');
+		expect(finished).toBe(false);
+
+		writeFileSync(lookup.release, '');
+		const late = await full;
+		expect(late.agents.find(({ id }) => id === 's-linked')).toMatchObject({ hcom: 'paused', hcomName: 'lino' });
+		expect(named(late, 'lino')).toMatchObject({ running: true, paused: true });
+		expect(late.closed.agents.some(({ id }) => id === 's-linked')).toBe(false);
+		expect(records()).toEqual(['s-linked.json']);
+		expect((await action).status).toBe(200);
+	} finally {
+		writeFileSync(preflight.release, '');
+		writeFileSync(lookup.release, '');
+		await Promise.allSettled([action, full]);
+		page?.close();
+		await peer?.cleanup();
 	}
 }, 30_000);
 

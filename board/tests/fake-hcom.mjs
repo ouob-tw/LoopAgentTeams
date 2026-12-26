@@ -42,7 +42,8 @@
 // `list --json` is logged to <dir>/hcom-list-calls.jsonl instead and prints `agents` plus those
 // resumes added; `listFail: { exit, stderr }` acts out a failure. `listSeries` gives the agents of
 // the next lists after it was written in turn, before `agents` takes over; an entry
-// `{ fail: { exit, stderr } }` in it acts out a failure of that one list. Without either, <dir>/hcom-running.json is listed: the
+// `{ fail: { exit, stderr } }` acts out a failure, and `{ agents, barrier }` holds that one list at a barrier.
+// Without either, <dir>/hcom-running.json is listed: the
 // test fixture keeps every controller it ever bound there, so none is closed unless a test says so.
 // `acceptorListKill: <pid>`: the next list the board's task-proposal acceptor asks for (its parent
 // runs task-proposal-acceptor.py) first kills that process (one the test started) and waits for it
@@ -152,9 +153,9 @@ if (args[0] === 'list') {
 		}
 	}
 	if (plan.listDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.listDelayMs));
-	await waitAt(plan.listBarrier);
+	await waitAt(listed.barrier ?? plan.listBarrier);
 	process.stdout.write(JSON.stringify(
-			[...listed, ...added()].map(({ untracked: _, givesUp, ...agent }) =>
+			[...(listed.agents ?? listed), ...added()].map(({ untracked: _, givesUp, ...agent }) =>
 				givesUp && Date.now() >= givesUp.at ? { ...agent, status: 'inactive', status_context: 'launch_failed', status_detail: givesUp.detail } : agent
 			)
 		));

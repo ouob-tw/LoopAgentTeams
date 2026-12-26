@@ -760,8 +760,6 @@ function createBoard(): Board {
 		if (ledgers.ok) ledgerPaths = [...ledgers.ledgers.values()].flatMap((read) => read.path ?? []);
 		// The settings and grant files each controller's mode comes from, so a change to one is read in.
 		if (unattended.ok) unattendedPaths = [...unattended.views.values()].flatMap((read) => read.files);
-		// A list that cannot be read must not close every controller: the last one read stands in.
-		if (agents.ok) lastRunning = new Set(agents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
 		if (helper.ok) {
 			lastActive = answered.ok ? withRecorded(helper.controllers, answered.files) : helper.controllers;
 			try {
@@ -793,20 +791,26 @@ function createBoard(): Board {
 			// The last ones read stand in; the sent log's own views say why it cannot be read.
 		}
 		const hookless = await hookWatch.update(config, herdrAgents, agents);
-		const paused = await settlePauses(config, agents, herdrAgents, listedAt, true, hookless);
-		// Pausing and the sent log took time too: the newest lists as of now go into the roster.
-		const rosterNow = () => agentRoster.update(newer(herdrAgents, listedAt, newest.herdr), newer(agents, listedAt, newest.agents), new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
+		const pausesNow = await settlePauses(config, agents, herdrAgents, listedAt, true, hookless);
+		const rosterNow = () => {
+			const hcom = newer(agents, listedAt, newest.agents);
+			const herdr = newer(herdrAgents, listedAt, newest.herdr);
+			const pauses = ordinaryPauses(pausesNow());
+			// An unreadable hcom list leaves the last known running sessions standing.
+			if (hcom.ok) lastRunning = new Set(hcom.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
+			const roster = agentRoster.update(herdr, hcom, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, pauses, hookless);
+			return { ...roster, paused: pausedSessions(pauses, hcom), hcom, herdr };
+		};
 		const allAgents = rosterNow();
 		// Those gone by now are in this read's 已關閉 section: no poll reads again for them. One that goes
 		// while the section is worked out below is left to the poll that sees it.
-		const herdrNow = newer(herdrAgents, listedAt, newest.herdr);
-		if (herdrNow.ok) departures(allAgents.agents, herdrNow.agents);
+		if (allAgents.herdr.ok) departures(allAgents.agents, allAgents.herdr.agents);
 		if (!preview) settleAsks(config, allAgents.agents);
 		lastAsks = readAsks(config.asksDir, { executionWaitMs: config.askExecutionWaitMs });
 		lastShareRequests = openRequests({ ...config, stateDir: liveDir });
 		// Telling Codex an allowed tool ran goes through the relay, which reads the lists again.
 		if (!preview && lastAsks.some((ask) => ask.state === 'executed')) void notifyExecuted(board);
-		herdrRead ||= herdrAgents.ok;
+		herdrRead ||= allAgents.herdr.ok;
 		const closedAgents = await closedRoster.update({
 			agents: herdrRead ? allAgents.agents : null,
 			controllers: reports.files.flatMap((file) => {
@@ -821,7 +825,8 @@ function createBoard(): Board {
 			switching: new Set([...[...lastSwitches, ...switchingThere].map((view) => view.controllerId), ...relinking]),
 			now: config.now()
 		});
-		// Closing took time too: the statuses as of now, with no await before they are published.
+		// A pause can complete during settlement or the closed roster read. Use the current
+		// records and lists together, with no await before publishing them.
 		const finalAgents = rosterNow();
 		// Those there when the lists were asked for too: one gone since is a controller the lists may not have back yet.
 		const aways = new Map([...awaysBefore, ...automation.aways()]);
@@ -836,9 +841,8 @@ function createBoard(): Board {
 			duties: reports.duties,
 			reportsError: reports.error,
 			running: lastRunning,
-			// Listed but not on its link (a half-done reconnect) is still paused; without a list a record says so.
-			paused: pausedSessions(ordinaryPauses(paused), agents),
-			hcomError: agents.ok ? null : agents.reason,
+			paused: finalAgents.paused,
+			hcomError: finalAgents.hcom.ok ? null : finalAgents.hcom.reason,
 			agents: finalAgents.agents,
 			herdrError: finalAgents.herdrError,
 			workspaces: finalAgents.workspaces,
@@ -1091,14 +1095,14 @@ function createBoard(): Board {
 			keepNewest(began, agents, herdrAgents);
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
 			const hookless = await hookWatch.update(limited, herdrAgents, agents);
-			const paused = await settlePauses(config, agents, herdrAgents, began, false, hookless);
+			const pausesNow = await settlePauses(config, agents, herdrAgents, began, false, hookless);
 			// The newest lists as of now: a full read may have read newer ones meanwhile.
 			const useAgents = newer(agents, began, newest.agents);
 			const useHerdr = newer(herdrAgents, began, newest.herdr);
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
-			const records = ordinaryPauses(paused);
+			const records = ordinaryPauses(pausesNow());
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, records, hookless);
 			// A pause from the other board can first arrive on a light poll. Keep its controller
 			// running even when the new hcom list no longer includes it.

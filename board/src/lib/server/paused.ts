@@ -147,7 +147,8 @@ export function pausedSessions(records: Map<string, PauseRecord>, hcom: AgentLis
 export const pausing = new Set<string>();
 
 /**
- * The records left once this read's lists have had their say: one whose session hcom lists on its
+ * Settle the records against this read's lists, then return a view that can pick up later writes
+ * without bringing back a record dismissed locally by preview. A session hcom lists on its
  * link again (resumed, from the board or by hand; not by `hcom start` in a process with no hooks,
  * `hookless` panes, which only listens by hand) is over, and so is one whose Herdr pane is gone
  * (asked of Herdr's pane list only when its agent list no longer has it). A list that cannot be read
@@ -156,9 +157,9 @@ export const pausing = new Set<string>();
  * again at the next read. A 事件等待 record is never ended here: its controller is closed on purpose,
  * and is resumed by its event task, which removes it.
  */
-export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<Map<string, PauseRecord>> {
-	const records = readPauses(config.pausedDir);
-	for (const record of [...records.values()]) {
+export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<() => Map<string, PauseRecord>> {
+	const dismissed = new Map<string, PauseRecord>();
+	for (const record of readPauses(config.pausedDir).values()) {
 		const id = record.session_id;
 		if (isEventWait(record) || pausing.has(id)) continue;
 		const check = record.stop_check;
@@ -183,21 +184,20 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 		if (!over) continue;
 		// The preview board (#1041) only stops showing it: the live board removes the record.
 		if (config.preview) {
-			records.delete(id);
+			dismissed.set(id, record);
 			continue;
 		}
 		try {
-			const current = readPause(config.pausedDir, id);
-			if (!samePause(current, record)) {
-				if (current) records.set(id, current);
-				else records.delete(id);
-				continue;
-			}
-			clearPause(config.pausedDir, id);
-			records.delete(id);
+			if (samePause(readPause(config.pausedDir, id), record)) clearPause(config.pausedDir, id);
 		} catch {
 			// Still paused as far as anyone reading the folder knows; the next read tries again.
 		}
 	}
-	return records;
+	return () => {
+		const current = readPauses(config.pausedDir);
+		for (const [id, record] of dismissed) {
+			if (samePause(current.get(id), record)) current.delete(id);
+		}
+		return current;
+	};
 }
