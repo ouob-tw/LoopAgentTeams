@@ -35,7 +35,7 @@ LAT = SCRIPTS.parents[1] / 'lat/scripts'
 PREFIX = '[captcha-handoff]'
 AUTOMATIC = ('<hcom>', '[hcom', '[lat-watch]', PREFIX)  # prompts programs type, never the user
 CAPTCHA = re.compile(r'驗證碼|验证码|圖形驗證|图形验证|captcha|verification code', re.I)
-THRESHOLD = 0.85          # of 63 samples, stops scored 0.88 and up, other replies 0.78 and down
+THRESHOLD = 0.65          # of 95 samples, stops scored 0.85 and up, other replies 0.46 and down but for one at 0.93
 DECISION_SECONDS = 10     # detached, so it can wait longer than a hook
 EXCERPT = 1500
 QUESTION = {
@@ -110,45 +110,25 @@ def latest_order(transcript):
 
 def excerpt(reply):
     """The sentences that name the captcha, each with its neighbours."""
-    parts = [part.strip() for part in re.split(r'(?<=[。！？!?])|(?<=\.)\s|\n', reply) if part and part.strip()]
+    parts = [part.strip() for part in re.split(r'(?<=[。！？])|(?<=[.!?])\s|\n', reply) if part and part.strip()]
     keep = sorted({near for at, part in enumerate(parts) if CAPTCHA.search(part)
                    for near in (at - 1, at, at + 1) if 0 <= near < len(parts)})
     return '\n'.join(parts[at] for at in keep)
 
 
-WORDS = frozenset("""add added adds app attempt attempts build built change changed component configure each every
-failed field fix fixed implement implemented library renders score scores should suggest support tested
-update updated uses widget wrote a about account after again all an and any api are as at authenticator automate because been before
-blocked browser but by bypass can cannot captcha challenge code codes complete completed continue could credentials
-did didn do does doesn doing don done download email enter fetch file finish for form from get had has have haven
-help here human i if image in into is it its just know let ll log logged login logging me message my need needs no
-not now of on once only open opened option options or order orders otp out own page password phone please policy
-puzzle re reached read recaptcha required requires robot s safety security session shows sign site sms so solve
-solved solving spec still stop stopped stopping success successful t task test tests that the then there these this
-to total turn type unable until use user username verification verify was wasn way we website were what when which
-while will with won work working write written yet you your yourself can't won't don't didn't couldn't cannot i'll i'm i've it's isn't wasn't doesn't
-say says said describe describes explain explains means note notes set sets put create created creates make makes
-needed returns return call calls called read reads check checks checked show shown display displays appear
-appears run runs ran load loads loaded move moved remove removed keep keeps give gives see key design code
-server servers down error errors timeout timed network connection connect offline unavailable maintenance fail fails
-failure broken crash crashed permission denied forbidden expired quota limit exceeded internet database disk memory
-slow busy outage responding response reason refused invalid missing wrong empty found temporarily currently
-specification specs document documents documentation article paper guide manual readme discusses discuss discussed
-mentions mention mentioned example examples designs section chapter topic comment comments review reviewed
-proposal plan report reports summary list lists listed requirement requirements states defines introduces compares
-recommends suggests separately unrelated""".split())
+# A plain word: letters only, no capital after the first; contractions of not, will, have and the like count.
+WORD = re.compile(r"[A-Za-z][a-z]*(?:'(?:t|s|m|d|ll|re|ve))?"
+                  r'|(?:re|h)?C(?:APTCHA|aptcha)|OCR|SMS|OTP|API|URL|HTTP|HTML|PDF|CSV|SSO|QA|UI|AI')
 
 
 def for_model(reply):
-    """The excerpt with every ASCII token that is not plainly a listed lowercase word replaced: names,
-    amounts, addresses and passwords cannot be told apart, so none of them leaves the host. Chinese text
-    stays, so a Chinese passphrase agy repeats beside the captcha would too (accepted, #1107)."""
+    """The excerpt without labelled credentials and with every ASCII token that is not a plain word replaced, so
+    amounts, addresses and passwords with a digit, symbol or inner capital stay here. A password of plain letters,
+    or a Chinese one, that agy repeats without a label beside the captcha is sent (accepted, #1107)."""
     def kept(match):
-        word = match[0].strip('.,:;"\'')
-        if word.lower() in ('captcha', 'recaptcha', 'i'):
-            return match[0].replace(word, word.lower())
-        return match[0] if word in WORDS or not word else '[X]'
-    return re.sub(r'[!-~]+|[０-９Ａ-Ｚａ-ｚ]+', kept, excerpt(reply))[:EXCERPT]
+        # "!" is not stripped: it ends passwords more often than it matters here.
+        return match[0] if WORD.fullmatch(match[0].strip('.,:;?()"\'*`')) else '[X]'
+    return re.sub(r'[!-~]+|[０-９Ａ-Ｚａ-ｚ]+', kept, excerpt(load('block-start-ack').masked(reply)))[:EXCERPT]
 
 
 # ---------------------------------------------------------------- the brief

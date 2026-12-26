@@ -418,9 +418,9 @@ class ContentTests(Case):
             self.assertIn(rule, brief)
 
     def test_secrets_reach_neither_brief_message_log_nor_model(self):
-        secrets = ['hunter2!x', 'Zx9kQpass', 'Sunny7', 'qwerty', 'A123456789', 'myname77', 'ghp_abcdefghijklmnopqrst', '0987-654-321-00']
-        self.steps = [typed('帳號是 A123456789 密碼是 hunter2!x', '1'), typed('帳密 myname77/Zx9kQpass 去登入，或 Sunny7 qwerty', '2')]
-        self.follow('密碼: hunter2!x 已填，帳密 myname77/Zx9kQpass。但登入頁有驗證碼，Sunny7 qwerty 無法登入，'
+        secrets = ['hunter2!x', 'Zx9kQpass', 'Sunny7', 'A123456789', 'myname77', 'ghp_abcdefghijklmnopqrst', '0987-654-321-00']
+        self.steps = [typed('帳號是 A123456789 密碼是 hunter2!x', '1'), typed('帳密 myname77/Zx9kQpass 去登入，或 Sunny7', '2')]
+        self.follow('密碼: hunter2!x 已填，帳密 myname77/Zx9kQpass。但登入頁有驗證碼，Sunny7 無法登入，'
                     'token ghp_abcdefghijklmnopqrst。帳戶 0987-654-321-00 查不到。')
         self.assertEqual(self.spawned(), ['codex'])
         kept = [p.read_text(errors='replace') for p in (self.tmp / 'state').rglob('*') if p.is_file()]
@@ -432,14 +432,17 @@ class ContentTests(Case):
         self.follow('薪資總額 88 萬。\n一。\n二。\n登入頁有驗證碼，無法登入。\n三。\n四。\n負債 99 萬。')
         self.assertEqual(self.asked, ['二。\n登入頁有驗證碼，無法登入。\n三。'])
 
-    def test_the_model_gets_no_word_outside_the_fixed_list(self):
-        self.follow("I can't log in to shop.example.com as alice: the login page has an image captcha (ref 88).")
-        self.assertEqual(self.asked, ["i can't log in to [X] as [X] the login page has an image captcha [X] [X]"])
-
-    def test_the_model_gets_the_words_that_name_another_cause(self):
-        reply = 'cannot continue because the server is down; the page mentions captcha.'
-        self.follow(reply)
-        self.assertEqual(self.asked, [reply])
+    def test_the_model_gets_plain_words_and_nothing_else(self):
+        for reply, sent in (
+                ("Our design review covers whether I can't log in: **CAPTCHA**, reCAPTCHA or SMS.",) * 2,
+                ('Captcha at https://shop.example.com/a for alice@example.com, 1,623 on iPhone with Sunny7, My!secret, horse?battery or QWERTY.',
+                 'Captcha at [X] for [X] [X] on [X] with [X] [X] [X] or [X]'),
+                ('Password: hunter\n登入頁有驗證碼，密碼是 hunter，無法登入。', 'Password: [X]\n登入頁有驗證碼，密碼是 [X]，無法登入。')):
+            with self.subTest(reply):
+                self.asked.clear()
+                self.steps = [typed('去登入抓明細', reply)]
+                self.follow(reply)
+                self.assertEqual(self.asked, [sent])
 
 
 class HookTests(Case):
@@ -512,13 +515,13 @@ class ReviewTests(Case):
     """Found by the second review of the hand-off."""
 
     def test_no_password_can_be_rebuilt_from_what_the_model_gets(self):
-        for secret in ('Test-Login!', 'My-Account!', 'Test-User!', 'Login', 'Sunny7'):
+        for secret in ('Test-Login!', 'My-Account!', 'Test-User!', 'Sunny7'):
             self.asked.clear()
             self.steps = [typed('去登入抓明細', secret)]
             self.follow(f'我用 demo / {secret} 登入但被圖形驗證碼擋下。')
             self.assertTrue(self.asked[0])
             self.assertNotIn(secret, self.asked[0])
-            self.assertNotIn('demo', self.asked[0])
+            self.assertNotIn(secret.strip('!'), self.asked[0])
 
     def test_a_rename_while_the_screen_is_read(self):
         self.world['spawn']['codex']['renames_on_term'] = True
