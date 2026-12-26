@@ -4,7 +4,7 @@
 // the tries whose set time has passed (#701), missed periods (one by one after a long stop, one notice per task, dismissed, not while
 // paused), the limit counted from the start, runs kept in the period they started in, 沿用原紀錄,
 // and a try that comes due while the task still runs.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmdirSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { logged, sleep, startFixture, type Fixture } from '../harness.ts';
@@ -453,3 +453,84 @@ test('a run that ends past a week’s end or a month’s end belongs to the peri
 	expect(month.state).toBe('waiting');
 	expect(month.nextAt).toBe(tpe(2026, 12, 1, 23, 45));
 }, 60_000);
+
+test('monthly, weekly and every-N-days allowances stop exactly at the cap, even after restart', async () => {
+	await open(tpe(2026, 11, 2, 9));
+	const schedules = [
+		{ type: 'monthly', fromDay: 1, toDay: 3 },
+		{ type: 'weekly', fromWeekday: 1, toWeekday: 2 },
+		{ type: 'daily', everyDays: 2, startDate: '2026-11-02' }
+	];
+	const tasks = await Promise.all(schedules.map((schedule) => create(commandTask(schedule, 'exit 2', { maxRuns: 1 }))));
+	await at(tpe(2026, 11, 2, 10));
+	for (const task of tasks) {
+		await ended(task.id, 1);
+		expect(await viewOf(task.id)).toMatchObject({ state: 'completed', nextAt: null, task: { runLimit: { used: 1 }, completedAt: tpe(2026, 11, 2, 10) } });
+	}
+	await restartAt(tpe(2026, 12, 7, 11));
+	await sleep(SETTLE_MS);
+	for (const task of tasks) {
+		expect(await viewOf(task.id)).toMatchObject({ state: 'completed', missed: [], task: { runLimit: { used: 1 }, completedAt: tpe(2026, 11, 2, 10) } });
+		expect(await autoRuns(task.id)).toHaveLength(1);
+	}
+}, 30_000);
+
+test('five starts survive pruning, restart and edits from 5 to 2 to 4 to 6; resuming after the time waits until tomorrow', async () => {
+	await open(tpe(2026, 11, 2, 9));
+	const settings = commandTask({ type: 'daily' }, 'exit 2');
+	const task = await create({ ...settings, maxRuns: 5 });
+	for (let i = 0; i < 5; i++) {
+		await at(tpe(2026, 11, 2 + i, 10));
+		await ended(task.id, i + 1);
+	}
+	const completedAt = (await viewOf(task.id)).task.completedAt;
+	expect(completedAt).toBe(tpe(2026, 11, 6, 10));
+	await fixture!.stop();
+	truncateSync(join(fixture!.dir, 'board-state', 'automation', 'runs', `${task.id}.jsonl`));
+	fixture!.setClock(tpe(2026, 11, 7, 11));
+	await fixture!.start();
+	for (const maxRuns of [2, 4]) {
+		expect((await send(`/api/automation/${task.id}`, 'PUT', { ...settings, maxRuns })).status).toBe(200);
+		expect(await viewOf(task.id)).toMatchObject({ state: 'completed', runs: [], task: { completedAt, runLimit: { used: 5 } } });
+	}
+	expect((await send(`/api/automation/${task.id}/pause`, 'POST', { paused: true })).status).toBe(200);
+	expect((await viewOf(task.id)).state).toBe('completed');
+	expect((await send(`/api/automation/${task.id}`, 'PUT', { ...settings, maxRuns: 6 })).status).toBe(200);
+	expect(await viewOf(task.id)).toMatchObject({ state: 'paused', nextAt: null, task: { runLimit: { used: 5 } } });
+	expect((await viewOf(task.id)).task.completedAt).toBeUndefined();
+	expect((await send(`/api/automation/${task.id}/pause`, 'POST', { paused: false })).status).toBe(200);
+	await restartAt(tpe(2026, 11, 7, 12));
+	await sleep(SETTLE_MS);
+	expect(await viewOf(task.id)).toMatchObject({ runs: [], nextAt: tpe(2026, 11, 8, 10) });
+	await at(tpe(2026, 11, 8, 10));
+	await ended(task.id, 1);
+	expect(await viewOf(task.id)).toMatchObject({ state: 'completed', task: { runLimit: { used: 6 }, completedAt: tpe(2026, 11, 8, 10) } });
+	expect((await send(`/api/automation/${task.id}/run`, 'POST')).status).toBe(202);
+	await ended(task.id, 2);
+	expect((await viewOf(task.id)).task.runLimit?.used).toBe(6);
+	await at(tpe(2026, 11, 9, 11));
+	expect(await autoRuns(task.id)).toHaveLength(1);
+}, 30_000);
+
+test('timeout charges the automatic start, while a skipped day and a pre-start error do not', async () => {
+	await open(tpe(2026, 11, 2, 9));
+	const folder = join(work, 'goes-away');
+	mkdirSync(folder);
+	const running = await create(commandTask({ type: 'daily' }, 'exec sleep 60', { maxRuns: 1, limitMinutes: 120 }));
+	const missing = await create({ ...commandTask({ type: 'daily' }, 'exit 2', { maxRuns: 1 }), command: { command: 'exit 2', folder, checks: [] } });
+	rmdirSync(folder);
+	expect((await send(`/api/automation/${running.id}/run`, 'POST')).status).toBe(202);
+	await at(tpe(2026, 11, 2, 10));
+	expect(await viewOf(running.id)).toMatchObject({ state: 'running', task: { runLimit: { used: 0 } } });
+	expect(await autoRuns(running.id)).toMatchObject([{ status: 'skipped' }]);
+	expect(await viewOf(missing.id)).toMatchObject({ state: 'failed', task: { runLimit: { used: 0 } }, runs: [{ status: 'config-error' }] });
+	await at(tpe(2026, 11, 2, 11, 1));
+	await ended(running.id, 2);
+	const revised = commandTask({ type: 'daily' }, 'exec sleep 60', { maxRuns: 1, limitMinutes: 1 });
+	expect((await send(`/api/automation/${running.id}`, 'PUT', revised)).status).toBe(200);
+	await at(tpe(2026, 11, 3, 10));
+	expect(await viewOf(running.id)).toMatchObject({ state: 'running', nextAt: null, task: { runLimit: { used: 1 } } });
+	await at(tpe(2026, 11, 3, 10, 2));
+	expect((await ended(running.id, 3))[0]).toMatchObject({ trigger: 'auto', status: 'timeout' });
+	expect(await viewOf(running.id)).toMatchObject({ state: 'completed', task: { runLimit: { used: 1 }, completedAt: tpe(2026, 11, 3, 10, 2) } });
+}, 30_000);

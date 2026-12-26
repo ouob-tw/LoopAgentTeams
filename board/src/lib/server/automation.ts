@@ -22,9 +22,15 @@ import {
 	type ReviewModels,
 	FIX_LIMIT_MINUTES,
 	MAX_EVERY_DAYS,
+	MAX_RUN_LIMIT,
+	accountedRuns,
+	chargeForStart,
 	dueToday,
 	endedWindows,
+	exhausted,
+	hasEligibleTime,
 	ASK_SOURCE,
+	isCompleted,
 	isOpen,
 	nextAutoAt,
 	openAsk,
@@ -290,7 +296,10 @@ export interface CheckMode {
 export function validateTask(input: unknown, home = homedir(), mode: CheckMode = {}): { task: AutomationTaskInput } | { errors: FieldErrors } {
 	const { paths = true } = mode;
 	const body = (input && typeof input === 'object' ? input : {}) as Record<string, any>;
-	if (body.trigger === 'event') return validateEventTask(body, home, mode);
+	if (body.trigger === 'event') {
+		if (body.maxRuns !== undefined) return { errors: { maxRuns: '最大次數只適用於週期任務' } };
+		return validateEventTask(body, home, mode);
+	}
 	if (body.trigger !== undefined) return { errors: { trigger: '觸發方式要是週期（不填）或 event' } };
 	const errors: FieldErrors = {};
 
@@ -328,6 +337,11 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 	const time = /^(\d{1,2}):(\d{2})$/.exec(text(body.time));
 	const timeText = time ? `${time[1].padStart(2, '0')}:${time[2]}` : '';
 	if (!time || Number(time[1]) > 23 || Number(time[2]) > 59) errors.time = '時間請寫成 00:00 到 23:59，例如 09:30';
+
+	const maxRuns = body.maxRuns as number | undefined;
+	if (maxRuns !== undefined && (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > MAX_RUN_LIMIT)) {
+		errors.maxRuns = `最大次數請填 1 到 ${MAX_RUN_LIMIT} 的整數`;
+	}
 
 	const limitMinutes = integer(body.limitMinutes);
 	if (!(limitMinutes >= 1 && limitMinutes <= 1440)) errors.limitMinutes = '上限請填 1 到 1440 分鐘';
@@ -400,7 +414,7 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 
 	if (Object.keys(errors).length) return { errors };
 	return {
-		task: { name, schedule, time: timeText, limitMinutes, kind: body.kind, ...(command ? { command } : { agent }), review }
+		task: { name, schedule, time: timeText, ...(maxRuns === undefined ? {} : { maxRuns }), limitMinutes, kind: body.kind, ...(command ? { command } : { agent }), review }
 	};
 }
 
@@ -486,11 +500,27 @@ function parseTask(raw: string, file: string, home: string): AutomationTask | st
 		return `不是完整的 JSON：${(error as Error).message}`;
 	}
 	if (!value || typeof value !== 'object') return '內容不是一個任務';
+	const versioned = value.version !== undefined;
+	if (versioned) {
+		if (value.version !== 2 || !value.task || typeof value.task !== 'object') return '不支援這個任務檔版本';
+		value = value.task;
+	}
 	if (value.id !== file.replace(/\.json$/, '')) return '檔名和裡面的任務編號不一致';
 	for (const key of ['createdAt', 'updatedAt']) if (typeof value[key] !== 'string') return `少了 ${key}`;
 	const checked = validateTask(asProposed(value), home, { paths: false });
 	if ('errors' in checked) return `欄位不對：${Object.keys(checked.errors).join('、')}`;
-	return { ...checked.task, id: value.id, paused: value.paused === true, createdAt: value.createdAt, updatedAt: value.updatedAt, ...(isSource(value.source) ? { source: value.source } : {}) };
+	const { runLimit, eligibleAt, completedAt } = value;
+	if (versioned !== (checked.task.maxRuns !== undefined) ||
+		(versioned && (!runLimit || typeof runLimit.cycle !== 'string' || !Number.isFinite(runLimit.since) || !Number.isSafeInteger(runLimit.used) || runLimit.used < 0)) ||
+		(eligibleAt !== undefined && !Number.isFinite(eligibleAt)) ||
+		(completedAt !== undefined && (!versioned || !Number.isFinite(completedAt)))) return '最大次數的任務紀錄無法讀取';
+	return {
+		...checked.task, id: value.id, paused: value.paused === true, createdAt: value.createdAt, updatedAt: value.updatedAt,
+		...(isSource(value.source) ? { source: value.source } : {}),
+		...(versioned ? { runLimit } : {}),
+		...(eligibleAt === undefined ? {} : { eligibleAt }),
+		...(completedAt === undefined ? {} : { completedAt })
+	};
 }
 
 const isSource = (value: any): value is TaskSource =>
@@ -729,8 +759,17 @@ export function createAutomation(options: {
 			const task = parseTask(raw, file, home);
 			if (typeof task === 'string') broken.push({ file, error: task });
 			else {
+				const own = readRuns(runsFile(task.id));
 				tasks.set(task.id, task);
-				runs.set(task.id, readRuns(runsFile(task.id)));
+				runs.set(task.id, own);
+				if (task.runLimit) {
+					const used = accountedRuns(task.runLimit, own);
+					if (used !== task.runLimit.used) {
+						const recovered = { ...task, runLimit: { ...task.runLimit, used } };
+						if (options.readOnly) tasks.set(task.id, recovered);
+						else save(recovered);
+					}
+				}
 				missed.set(task.id, readMissed(missedFile(task.id)));
 				if (task.event) waits.set(task.id, readWait(task));
 			}
@@ -805,6 +844,13 @@ export function createAutomation(options: {
 		else list.unshift(merged);
 		list.sort((a, b) => b.startedAt - a.startedAt);
 		runs.set(run.taskId, list);
+		const task = tasks.get(run.taskId);
+		if (task?.runLimit) {
+			const used = accountedRuns(task.runLimit, [merged]);
+			const counted = used === task.runLimit.used ? task : { ...task, runLimit: { ...task.runLimit, used } };
+			const next = withCompletion(counted, now());
+			if (next !== task) save(next);
+		}
 		return merged;
 	}
 
@@ -837,7 +883,7 @@ export function createAutomation(options: {
 					const untrusted = folderUntrusted(task);
 					const event = eventView(task, own);
 					if (event) return { task, state: EVENT_TASK_STATE[event.state], nextAt: null, runs: own.slice(0, RUNS_SHOWN), missed: [], event, ...(untrusted ? { folderUntrusted: untrusted } : {}) };
-					return { task, state: taskState(task, own, at, recorded), nextAt: nextAutoAt(task, own, at), runs: own.slice(0, RUNS_SHOWN), missed: openMissed(recorded, own), ...(untrusted ? { folderUntrusted: untrusted } : {}) };
+					return { task, state: taskState(task, own, at, recorded, prechecking.has(task.id)), nextAt: nextAutoAt(task, own, at), runs: own.slice(0, RUNS_SHOWN), missed: openMissed(recorded, own), ...(untrusted ? { folderUntrusted: untrusted } : {}) };
 				}),
 			broken
 		};
@@ -926,6 +972,15 @@ export function createAutomation(options: {
 			options.notify?.({ type: 'run-ended', task, run: cut });
 		}
 	}
+	if (!options.readOnly) {
+		for (const task of tasks.values()) {
+			if (!task.runLimit) continue;
+			// A restart between the final record line and the task write recovers the transition time.
+			const at = (runs.get(task.id) ?? []).reduce((latest, run) => Math.max(latest, run.endedAt ?? 0, run.review?.endedAt ?? 0, run.fix?.endedAt ?? 0), Date.parse(task.updatedAt) || now());
+			const next = withCompletion(task, at);
+			if (next !== task) save(next);
+		}
+	}
 	if (!options.readOnly) rebuildAways();
 	lastSent = JSON.stringify({ ...snapshot(), revision: 0 });
 
@@ -1009,11 +1064,23 @@ export function createAutomation(options: {
 		return saved;
 	}
 
+	function withCompletion(task: AutomationTask, at: number): AutomationTask {
+		if (isCompleted(task, runs.get(task.id) ?? [], prechecking.has(task.id))) {
+			return task.completedAt === undefined ? { ...task, completedAt: at } : task;
+		}
+		if (task.completedAt === undefined) return task;
+		const { completedAt, ...active } = task;
+		return active;
+	}
+
 	function save(task: AutomationTask): void {
-		writeJson(taskFile(task.id), task, '\t');
+		// Older boards require top-level task fields. A versioned task must appear broken there.
+		writeJson(taskFile(task.id), task.runLimit ? { version: 2, task } : task, '\t');
 		tasks.set(task.id, task);
 		if (!runs.has(task.id)) runs.set(task.id, []);
 	}
+
+	const freshRunLimit = (at: number) => ({ cycle: randomUUID(), since: at, used: 0 });
 
 	function execute(task: AutomationTask, run: AutomationRun, spec: CommandSpec): Promise<void> {
 		const folder = expandHome(spec.folder, home);
@@ -1138,15 +1205,16 @@ export function createAutomation(options: {
 		};
 		const folder = expandHome((task.command ?? task.agent)!.folder, home);
 		if (!isDirectory(folder)) return configError(`找不到工作資料夾：${(task.command ?? task.agent)!.folder}`);
+		const brief = task.agent ? resolve(folder, expandHome(task.agent.brief, home)) : '';
+		if (task.agent && !isFile(brief)) return configError(`資料夾裡找不到任務說明檔：${task.agent.brief}`);
+		// The run log commits the ordinal, and record checkpoints it in the task before dispatch.
+		const charge = chargeForStart(task, trigger);
+		if (charge) base.runCharge = charge;
+		const run = record(base);
 		let job: Promise<void>;
-		let run: AutomationRun;
 		if (task.command) {
-			run = record(base);
 			job = execute(task, run, task.command);
 		} else {
-			const brief = resolve(folder, expandHome(task.agent!.brief, home));
-			if (!isFile(brief)) return configError(`資料夾裡找不到任務說明檔：${task.agent!.brief}`);
-			run = record(base);
 			job = runAgent(task, run, folder, brief, handoff && handoffNote(task, handoff.event));
 		}
 		children.set(task.id, job.then(() => review(task, run, false)).finally(() => children.delete(task.id)));
@@ -1579,7 +1647,16 @@ export function createAutomation(options: {
 				if (closed || !tasks.has(task.id)) return;
 				const repliedAt = reply?.ok && reply.text !== null && typeof reply.time === 'number' && reply.time > endedAt && verdictOf(reply.text)?.status === 'success' ? reply.time : null;
 				// Not settled: the next check starts the rerun if it is still due then.
-				if (repliedAt === null) return void probed.add(failed.id);
+				if (repliedAt === null) {
+					probed.add(failed.id);
+					const current = tasks.get(task.id)!;
+					const next = withCompletion(current, now());
+					if (next !== current) {
+						save(next);
+						publish();
+					}
+					return;
+				}
 				const passed = record({ ...newRun(task, 'auto', at), period: failed.period, endedAt: now(), status: 'success', sessionId, precheck: { of: failed.id, by: 'reply', repliedAt } });
 				publish();
 				options.notify?.({ type: 'run-ended', task, run: passed });
@@ -1805,7 +1882,7 @@ export function createAutomation(options: {
 		const created = Date.parse(task.createdAt) || after;
 		for (const window of endedWindows(task.schedule, after, at)) {
 			// A window the task was added part way through is not counted against it.
-			if (known.has(window.period) || window.from < created) continue;
+			if (known.has(window.period) || window.from < created || !hasEligibleTime(task, window)) continue;
 			// Any run of the period, whatever it ended in, means the board was there for it.
 			if (own.some((run) => run.period === window.period && (run.trigger === 'auto' || run.trigger === 'manual' || succeeded(run)))) continue;
 			const entry: MissedPeriod = { ...window, recordedAt: at };
@@ -1831,7 +1908,7 @@ export function createAutomation(options: {
 		const checked = readChecked();
 		if (checked !== null && checked < at) {
 			for (const task of tasks.values()) {
-				if (task.paused || !runnable(task) || !scheduled(task)) continue;
+				if (task.paused || exhausted(task) || !runnable(task) || !scheduled(task)) continue;
 				const found = findMissed(task, checked, at);
 				if (!found.length) continue;
 				changed = true;
@@ -1894,10 +1971,11 @@ export function createAutomation(options: {
 			if ((input as { trigger?: unknown } | null)?.trigger === 'event') return { ok: false, status: 400, errors: { trigger: '事件任務只能由 LAT 主控提案、在看板核准後建立' } };
 			const checked = validateTask(input, home, { reviewModels: models });
 			if ('errors' in checked) return { ok: false, status: 400, errors: checked.errors };
-			const at = new Date(now()).toISOString();
+			const time = now();
+			const at = new Date(time).toISOString();
 			let id = newId();
 			while (tasks.has(id)) id = newId();
-			const task: AutomationTask = { id, ...checked.task, paused: false, createdAt: at, updatedAt: at };
+			const task: AutomationTask = { id, ...checked.task, paused: false, createdAt: at, updatedAt: at, ...(checked.task.maxRuns === undefined ? {} : { runLimit: freshRunLimit(time) }) };
 			const unlogged = logSave(task, by);
 			if (unlogged) return unlogged;
 			save(task);
@@ -1911,7 +1989,16 @@ export function createAutomation(options: {
 			const checked = validateTask(input, home, { reviewModels: models });
 			if ('errors' in checked) return { ok: false, status: 400, errors: checked.errors };
 			const { source, dropped } = keptSource(before.source, checked.task);
-			const task: AutomationTask = { id, ...checked.task, paused: before.paused, createdAt: before.createdAt, updatedAt: new Date(now()).toISOString(), ...(source ? { source } : {}) };
+			const at = now();
+			const runLimit = checked.task.maxRuns === undefined ? undefined : before.runLimit ?? freshRunLimit(at);
+			let task: AutomationTask = {
+				id, ...checked.task, paused: before.paused, createdAt: before.createdAt, updatedAt: new Date(at).toISOString(),
+				...(source ? { source } : {}), ...(runLimit ? { runLimit } : {}),
+				...(before.eligibleAt === undefined ? {} : { eligibleAt: before.eligibleAt }),
+				...(before.completedAt === undefined ? {} : { completedAt: before.completedAt })
+			};
+			if (before.completedAt !== undefined && !exhausted(task)) task.eligibleAt = at;
+			task = withCompletion(task, at);
 			const unlogged = logSave(task, by);
 			if (unlogged) return unlogged;
 			save(task);
@@ -1944,8 +2031,13 @@ export function createAutomation(options: {
 				dropCopy();
 				return { ok: false, status: 400, errors: checked.errors };
 			}
-			const at = new Date(now()).toISOString();
-			const task: AutomationTask = { id, ...checked.task, paused: false, createdAt: at, updatedAt: at, source: { ...approval.source, ...(brief ? { brief } : {}) } };
+			const time = now();
+			const at = new Date(time).toISOString();
+			const task: AutomationTask = {
+				id, ...checked.task, paused: false, createdAt: at, updatedAt: at,
+				source: { ...approval.source, ...(brief ? { brief } : {}) },
+				...(checked.task.maxRuns === undefined ? {} : { runLimit: freshRunLimit(time) })
+			};
 			const unlogged = logSave(task, { deviceId: approval.source.deviceId, proposalId: approval.source.proposalId });
 			if (unlogged && !unlogged.ok) {
 				dropCopy();
