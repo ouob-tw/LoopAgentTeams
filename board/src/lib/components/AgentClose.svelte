@@ -115,7 +115,7 @@
 			{/if}
 			<div class="actions">
 				{@render before?.()}
-				<button type="button" data-action="close" disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{label}</button>
+				<button type="button" data-action="close" aria-busy={agent.client === 'agy' ? closing : undefined} disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{agent.client === 'agy' && closing ? '關閉中…' : label}</button>
 				{#if agent.noHooks || agyRestart || (agent.client === 'agy' && busy[agent.id] === 'relink')}
 					<button type="button" data-action="relink" aria-busy={agent.client === 'agy' ? busy[agent.id] === 'relink' : undefined} disabled={(!agyRestart && !closable) || !!busy[agent.id] || closing || (agent.client === 'agy' && locked)} onclick={relink}>{busy[agent.id] === 'relink' && agent.client === 'agy' ? '重新啟動中…' : busy[agent.id] && agent.client !== 'agy' ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
 				{/if}

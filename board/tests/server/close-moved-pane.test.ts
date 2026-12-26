@@ -35,7 +35,12 @@ beforeAll(async () => {
 	mkdirSync(join(fixture.dir, 'bin'));
 	// Named as the real programs; each keeps the files in HOLD open, when given.
 	for (const client of CLIENTS) {
-		writeFileSync(join(fixture.dir, 'bin', client), `for (const file of (process.env.HOLD ?? '').split(':').filter(Boolean)) require('node:fs').openSync(file, 'a'); console.log(process.pid); setInterval(() => {}, 1e6);`);
+		writeFileSync(join(fixture.dir, 'bin', client), `
+			for (const file of (process.env.HOLD ?? '').split(':').filter(Boolean)) require('node:fs').openSync(file, 'a');
+			if (+process.env.EXIT_DELAY_MS) process.once('SIGTERM', () => setTimeout(() => process.exit(), +process.env.EXIT_DELAY_MS));
+			console.log(process.pid);
+			setInterval(() => {}, 1e6);
+		`);
 	}
 	// As Codex's own: a Node program whose one child is the native program, with the same arguments
 	// (EXTRA: one more). The agy one stands for an agy with another under it.
@@ -93,9 +98,9 @@ function claudeRecord(pid: number, fields: object) {
 }
 /** A client under `hcom pty`, started with `args` and running `conversation` (null: nothing tells
  *  which), with `files` open too; `hidden`: the board does not see it yet. */
-async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false } = {}): Promise<{ pty: number; client: number }> {
+async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false, exitDelayMs = 0 } = {}): Promise<{ pty: number; client: number }> {
 	const held = [conversation && heldFile(client, conversation), ...files].filter(Boolean).join(':');
-	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held }, stdio: ['ignore', 'pipe', 'ignore'] });
+	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held, EXIT_DELAY_MS: String(exitDelayMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
 	ptys.push(pty);
 	let printed = '';
 	pty.stdout!.on('data', (chunk) => (printed += chunk));
@@ -266,7 +271,22 @@ test('a client that outlives its closed pane is told, and its card stays', async
 	expect(body.entry).toMatchObject({ route: 'herdr', pane: PANE, ok: false });
 	expect(closes()).toEqual([['pane', 'close', PANE]]);
 	expect(await onRoster()).toBe(true);
-}, 15_000);
+}, 30_000);
+
+test('a moved agy closes successfully when it takes three seconds to leave its closed pane', async () => {
+	await delivered('agy');
+	const own = await startClient('agy', [], controller.session_id, { exitDelayMs: 3_000 });
+	setHerdr([{ pane: PANE, client: 'agy', pty: own.pty }]);
+	const pending = close();
+	await until(() => closes().some((call) => call[2] === PANE), 8_000, 'the pane close request');
+	expect(alive(own.client)).toBe(true);
+	expect(fixture.listed().some((binding) => binding.session_id === controller.session_id)).toBe(true);
+	const result = await pending;
+	expect(result.status).toBe(200);
+	expect(result.body.entry).toMatchObject({ route: 'herdr', pane: PANE, ok: true, controllerClosed: true });
+	expect(alive(own.client)).toBe(false);
+	expect(fixture.listed().some((binding) => binding.session_id === controller.session_id)).toBe(false);
+}, 25_000);
 
 test('once closed, the conversation is on the 已關閉 list and can be brought back', async () => {
 	await delivered('agy');

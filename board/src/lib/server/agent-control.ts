@@ -19,7 +19,7 @@ import {
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
-import { afterStop, busyNow, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
+import { afterStop, busyNow, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
@@ -589,9 +589,15 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	if (!act.ok) return failed(herdrReason(act, 'close'));
 	const closed = await paneGone(board, pane);
 	if (closed !== true) return failed(`已送出關閉指令，但無法確認已關閉：${closed}；請到 Herdr 查看。`);
+	// Agy can outlive its closed terminal pane while it shuts down.
+	const agyDeadline = target.client === 'agy' ? performance.now() + EXIT_WAIT_MS : null;
 	let left = runsLeft(now.processes);
-	for (let check = 1; left.length && check < CLOSE_CHECKS; check++) {
-		await sleep(CLOSE_CHECK_MS);
+	for (let check = 1; left.length; check++) {
+		const delay = agyDeadline === null
+			? (check < CLOSE_CHECKS ? CLOSE_CHECK_MS : 0)
+			: Math.min(CLOSE_CHECK_MS, agyDeadline - performance.now());
+		if (delay <= 0) break;
+		await sleep(delay);
 		left = runsLeft(now.processes);
 	}
 	if (left.length) return failed(`它的窗格已經關掉，但程序還在執行（PID ${left.map(({ pid }) => pid).join('、')}）；請稍後再關閉一次，還是一樣就自己結束這個程序。`);
