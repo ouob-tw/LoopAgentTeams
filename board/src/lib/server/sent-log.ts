@@ -104,6 +104,7 @@ export interface RestartMark {
 	time: string;
 	sessionId: string;
 	op: 'restart' | 'resume';
+	owner?: { pid: number; ticks: number };
 	done?: true;
 }
 

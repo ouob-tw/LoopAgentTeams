@@ -280,14 +280,14 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
  * run the client (`runningIn`): hcom lists a resumed client for a while that has already exited.
  * Such a resume is closed as failed once `switchResumeVerdict` says so.
  */
-export async function check(board: Board, controllerId: string, confirm = false, client?: string): Promise<Plan> {
+export async function check(board: Board, controllerId: string, confirm = false, client?: string, markId?: string): Promise<Plan> {
 	const { stateDir, peerStateDir, launchWaitMs } = board.config;
 	const now = board.config.now();
 	const list = await listAgents(board.config);
 	if (!list.ok) return { refuse: `${WAKE_UNKNOWN_REASON}：${list.reason}` };
 	const agy = client === 'agy';
 	if (agy) {
-		const blocked = await blockingAgyResume(board, controllerId);
+		const blocked = await blockingAgyResume(board, controllerId, markId);
 		if (blocked) return blocked;
 	}
 	const peerEnds = agy && peerStateDir ? readPeerLines(peerStateDir).filter((line) => line.kind === 'resume-closed') : [];
@@ -393,7 +393,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
  * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
  */
-async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }, restart?: { plan?: AgyPlan; folder: string }): Promise<Delivery> {
+async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }, restart?: { plan?: AgyPlan; folder: string; markId?: string }): Promise<Delivery> {
 	const { stateDir } = board.config;
 	entry.herdrWorkspace = workspace.id;
 	entry.herdrWorkspaceLabel = workspace.label;
@@ -423,7 +423,7 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	}
 	fronting.add(entry.id);
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
-	const resumed = agy ? await resumeAgy(board, agy, { ...how, folder: restart?.folder, wakeId: entry.id }) : await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
+	const resumed = agy ? await resumeAgy(board, agy, { ...how, folder: restart?.folder, wakeId: entry.id, markId: restart?.markId }) : await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
 	entry.resumedName = resumed.hcomName;
@@ -457,9 +457,9 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 
 /** A restart has already verified exit and holds the session queue. Use the same resume record as
  *  wake and closed resume, so either entry point can see a late launch or abandon an unknown one. */
-export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, modelArgs: string[]): Promise<SentWake> {
+export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, modelArgs: string[], markId?: string): Promise<SentWake> {
 	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: modelArgs };
-	const checked = await check(board, plan.sessionId, false, 'agy').catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+	const checked = await check(board, plan.sessionId, false, 'agy', markId).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
 	if ('refuse' in checked || checked.agent) {
 		entry.error = 'refuse' in checked ? ('abandon' in checked && checked.abandon ? RESUME_BUSY_REASON : checked.refuse) : AGENT_RUNNING_WAKE_REASON;
 		return entry;
@@ -470,7 +470,7 @@ export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: stri
 	}
 	entry.route = 'resume';
 	try {
-		await runResume(board, entry, 'agy', { id: workspaceId, label: null, created: false }, { plan, folder });
+		await runResume(board, entry, 'agy', { id: workspaceId, label: null, created: false }, { plan, folder, markId });
 		return entry;
 	} finally {
 		fronting.delete(entry.id);

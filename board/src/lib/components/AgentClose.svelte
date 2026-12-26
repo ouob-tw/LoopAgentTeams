@@ -86,7 +86,9 @@
 </script>
 
 <section class="controls" aria-label="操作">
-	{#if !agent.inHerdr}
+	{#if agent.pausedUnconfirmed}
+		<p class="note">通訊仍暫停。請到 Herdr 確認 agy 的程序，或等正在進行的操作完成後再查看。</p>
+	{:else if !agent.inHerdr}
 		<p class="note">這個 Agent 已不在 Herdr 的清單上，因為模型切換未完成而保留在清單上；只能按下方輸入列模型旁的 ⚠ 繼續切換或放棄切換。</p>
 	{:else if agent.switch}
 		<p class="note">{AGENT_SWITCH_UNFINISHED_TEXT}：按下方輸入列模型旁的 ⚠ 處理。</p>

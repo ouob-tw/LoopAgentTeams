@@ -15,7 +15,7 @@ import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
 import { RESUME_UNCONFIRMED_REASON } from '../board/wake.ts';
-import { endPlans, markAgyLaunch, openPlan, plansOf, type AgyLimits, type AgyPlanLine } from './agy-plan.ts';
+import { agyOperation, endPlans, markAgyLaunch, openPlan, plansOf, type AgyLimits, type AgyPlanLine } from './agy-plan.ts';
 import { closeResume } from './resume-record.ts';
 import { appendTo } from './sent-log.ts';
 import type { Board } from './board.ts';
@@ -191,10 +191,16 @@ export async function pendingAgyResume(board: Board, sessionId: string): Promise
 	return plansOf(config, sessionId).pending.at(-1) ?? null;
 }
 
-export async function blockingAgyResume(board: Board, sessionId: string): Promise<{ refuse: string; abandon?: string } | null> {
+export async function blockingAgyResume(board: Board, sessionId: string, markId?: string): Promise<{ refuse: string; abandon?: string } | null> {
 	try {
-		const pending = await pendingAgyResume(board, sessionId);
-		return pending ? { refuse: RESUME_UNCONFIRMED_REASON, abandon: pending.id } : null;
+		let blocked = agyOperation(board.config, sessionId, { markId });
+		if (blocked?.pending) {
+			await pendingAgyResume(board, sessionId);
+			blocked = agyOperation(board.config, sessionId, { markId });
+		}
+		// The wake route can reconcile its own old wake record and offer its abandon action.
+		if (!blocked || blocked.wake) return null;
+		return blocked.pending ? { refuse: RESUME_UNCONFIRMED_REASON, abandon: blocked.pending } : { refuse: blocked.refuse };
 	} catch {
 		return { refuse: '讀不到接回紀錄，無法確認前一次接回的結果。請先到 Herdr 查看，等看板能讀取紀錄後再試。' };
 	}
@@ -441,7 +447,7 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
 export async function resumeAgy(
 	board: Board,
 	plan: AgyPlan,
-	resume: { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string }
+	resume: { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string }
 ): Promise<LaunchResult> {
 	const { config } = board;
 	const refuse = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: null, reason });
@@ -450,8 +456,8 @@ export async function resumeAgy(
 	if (resume.folder && !insideHome(resume.folder, config.trustFiles.home)) return refuse(AGY_OUTSIDE_HOME_REASON);
 	let id: string;
 	try {
-		const claimed = openPlan(config, plan.sessionId, plan, resume.wakeId);
-		if ('pending' in claimed) return { ...refuse('前一次接回的結果不明，請先到 Herdr 查看。'), abandon: claimed.pending };
+		const claimed = openPlan(config, plan.sessionId, plan, resume);
+		if ('refuse' in claimed) return { ...refuse(claimed.refuse), abandon: claimed.pending };
 		id = claimed.id;
 	} catch (error) {
 		return { outcome: 'failed', hcomName: null, reason: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };

@@ -183,9 +183,9 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 	if (!transcript.ok) return refuse(transcript.missing ? '它還沒有可接回的對話紀錄，沒有重新啟動。' : `讀不到對話紀錄，沒有重新啟動：${transcript.reason}`);
 	const before = await prepareAgyResume(board, sessionId, old);
 	if ('refuse' in before) return refuse(before.refuse);
-	let announced: () => void;
+	let announced: ReturnType<typeof markUnderWay>;
 	try {
-		announced = markUnderWay(config, sessionId, 'restart');
+		announced = markUnderWay(config, sessionId, 'restart', true);
 	} catch {
 		return refuse('無法留下操作紀錄，沒有重新啟動。');
 	}
@@ -239,7 +239,7 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		if (competing) return byHerdr(ended(competing));
 		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
 		const modelArgs = before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
-		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? '', modelArgs);
+		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? '', modelArgs, announced.id);
 		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'
 			? '原本的 agy 已結束，對話仍在。重新啟動結果不明，請先到 Herdr 查看。'
 			: closed(resumed.error ?? '重新啟動失敗。');

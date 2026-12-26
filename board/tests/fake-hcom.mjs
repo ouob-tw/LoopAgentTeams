@@ -331,6 +331,7 @@ if (args[0] === 'stop') {
 	process.stderr.write(`herdr-reuse: no pane ${process.env.HCOM_REUSE_PANE ?? '(HCOM_REUSE_PANE not set)'}\n`);
 	process.exitCode = 1;
 } else {
+	if (args[0] === 'r') await waitAt(plan.resumeBarrier);
 	if (args[0] === 'r' && plan.resumeDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.resumeDelayMs));
 	const call = readFileSync(log, 'utf8').trim().split('\n').length;
 	if (args[0] === 'r' && plan.resumed) write(addedFile, JSON.stringify([...added(), plan.resumed]));

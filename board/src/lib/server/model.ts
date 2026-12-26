@@ -47,6 +47,7 @@ export interface Sources {
 	/** Session IDs with an ordinary pause record whose session hcom's list does not have on its link: a
 	 *  controller among them is still running, though hcom does not reach it. */
 	paused: Set<string>;
+	endedAgyPauses?: ReadonlySet<string>;
 	/** Set when `running` is not from this read: why hcom's list could not be read. */
 	hcomError: string | null;
 	/** Every agent Herdr lists, for the Herdr 分頁: the last list that could be read. */
@@ -656,12 +657,15 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		processedCount: (state ? processedItems(sources, state, now) : answeredItems(sources, now)).length,
 		// A controller on the roster or off it is one on the Herdr tab too: bound, as the agent list
 		// already tells, or ended with a report not yet archived.
-		agents: sources.agents.map((agent) =>
+		agents: sources.agents.filter((agent) => !agent.pausedUnconfirmed || !agent.id ||
+			(!isController(agent.id) && !(sources.endedAgyPauses?.has(agent.id) &&
+				sources.closed.agents.some((closed) => closed.id === agent.id && closed.endedWhilePaused)))).map((agent) =>
 			agent.controller || !agent.id || !isController(agent.id) ? agent : { ...agent, controller: true }
 		),
 		workspaces: sources.workspaces,
 		// A stop event may have disconnected a paused agent while Herdr omitted its pane's agent.
-		closed: { ...sources.closed, agents: sources.closed.agents.filter((agent) => !sources.paused.has(agent.id)).map((agent) => {
+		closed: { ...sources.closed, agents: sources.closed.agents.filter((agent) => !sources.paused.has(agent.id) ||
+			(agent.endedWhilePaused && sources.endedAgyPauses?.has(agent.id) && !isController(agent.id))).map((agent) => {
 				const eventWait = eventWaitOf(sources, agent.id);
 				return { ...agent, controller: isController(agent.id), ...(eventWait && { eventWait }) };
 			}) },

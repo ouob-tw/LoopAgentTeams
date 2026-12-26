@@ -20,7 +20,7 @@ import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { afterStop, busyNow, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
-import { plansOf, recordAgyExit } from './agy-plan.ts';
+import { agyOperation, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
@@ -32,12 +32,10 @@ import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgen
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
 import { clearOrdinaryPause, clearPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
-import { peerBusyReason } from './peer-records.ts';
-import { judgeHooks, relinkable, relinking } from './process-hooks.ts';
+import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
-import { openResume } from './resume-record.ts';
-import { appendSent, readLines, readPeerLines } from './sent-log.ts';
+import { appendSent } from './sent-log.ts';
 import { withLock } from './state-file.ts';
 import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, stillRuns, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
 
@@ -348,7 +346,9 @@ export async function endedPauseReason(board: Board, sessionId: string, client: 
 	if (!pause || !pausedProcessGone(board, pause, agyAbsent)) return null;
 	const list = await listAgents(board.config);
 	if (!list.ok || stillRegistered(list.agents, sessionId) || !pausedProcessGone(board, pause, agyAbsent)) return null;
-	return { route: null, reason: 'agy 已結束。請在看板按「關閉」清除暫停紀錄，再從「已關閉」接回。', status: 409 };
+	const controller = everyController(await board.current()).some((known) => known.id === sessionId);
+	const reason = controller ? 'agy 已結束。請在看板按「關閉」清除暫停紀錄，再從「已關閉」接回。' : 'agy 已結束。請從「已關閉」按「接回」。';
+	return { route: null, reason, status: 409 };
 }
 
 /** Clear an ended session's pause without closing the remaining terminal pane. */
@@ -365,16 +365,9 @@ async function closeEndedPause(board: Board, pause: PauseRecord, folder: string 
 	if (!list.ok || stillRegistered(list.agents, id)) return refuse(unknown);
 	try {
 		return withLock(config.pausedDir, () => {
-			const now = config.now();
-			const here = readLines(config.stateDir, now);
-			const there = config.peerStateDir ? readPeerLines(config.peerStateDir) : [];
-			const lines = [...here, ...there];
-			const busy = peerBusyReason(lines, id, pause.hcom_name, now, config.launchWaitMs);
-			if (busy || pausing.has(id) || relinking.has(id) || openResume(lines, id, now, config.launchWaitMs) ||
-				plansOf(config, id).pending.length ||
-				(pause.agy_process && agyInputPending(config, id, pause.agy_process, 'exit'))) {
-				return refuse('這段對話有重新啟動或接回正在進行，或結果不明，沒有關閉。請先到 Herdr 查看。');
-			}
+			const blocked = agyOperation(config, id);
+			if (blocked) return refuse(blocked.refuse);
+			if (pausing.has(id)) return refuse('暫停通訊正在進行，請等操作完成後再關閉。');
 			const current = ordinaryPauseOf(board, id, pause.client);
 			if (current?.paused_at !== pause.paused_at || typeof current.stop_check === 'object' ||
 				current.stop_check !== pause.stop_check || !pausedProcessGone(board, current, agyAbsent))
@@ -387,6 +380,12 @@ async function closeEndedPause(board: Board, pause: PauseRecord, folder: string 
 	} catch {
 		return refuse('無法讀寫接回或暫停紀錄，沒有關閉。請先到 Herdr 查看，等看板能讀寫紀錄後再試。');
 	}
+}
+
+export async function retireEndedAgyPause(board: Board, sessionId: string, folder: string): Promise<string | null> {
+	const pause = ordinaryPauseOf(board, sessionId, 'agy');
+	if (!pause) return '暫停紀錄已變更，請重新整理後再接回。';
+	return (await closeEndedPause(board, pause, folder)).reason;
 }
 
 /** The pane `hcom kill` would close for this name, as hcom's list read now has it, or why it is
@@ -418,7 +417,9 @@ async function hcomTarget(board: Board, name: string, pane: string): Promise<{ p
  */
 export function closeAgent(board: Board, agentId: string, { userClose = false, ownClose = false } = {}) {
 	return queued(agentId, async () => {
-		const finishController = async (): Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>> => {
+		const finishController = async (client: string): Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>> => {
+			const opening = client === 'agy' ? agyOperation(board.config, agentId) : null;
+			if (opening) return { reason: opening.refuse };
 			const result = await closeLatController(board.config, agentId);
 			return result.status === 'error'
 				? { reason: `LAT 主控關閉失敗：${result.reason ?? '未知錯誤'}` }
@@ -432,11 +433,13 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 		const closePause = async (pause: PauseRecord, folder: string | null, controller: boolean): Promise<ActionResult> => {
 			const result = await closeEndedPause(board, pause, folder);
 			if (result.reason) return result;
-			if (controller) return { ...result, ...(await finishController()) };
+			if (controller) return { ...result, ...(await finishController(pause.client)) };
 			await board.refresh();
 			return result;
 		};
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
+			const opening = agent.client === 'agy' ? agyOperation(board.config, agentId) : null;
+			if (opening) return { route: null, reason: opening.refuse };
 			if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
 				const controller = userClose && await closesAsController(board, agentId);
 				const { helperError } = await board.sources();
@@ -444,7 +447,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 				const pause = userClose ? ordinaryPauseOf(board, agentId, agent.client) : undefined;
 				if (pause && pausedProcessGone(board, pause, agyAbsent)) return closePause(pause, agent.folder, controller);
 				return queued(HERDR_CLOSES, () => closeByProcess(board, { id: agentId, client: agent.client, workspace: agent.folder },
-					controller ? finishController : async () => ({ reason: null }), true));
+					controller ? () => finishController(agent.client) : async () => ({ reason: null }), true));
 			}
 			const pane = agent.herdr.pane;
 			const refusal = closeRefusal(board, agent);
@@ -488,6 +491,8 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 					if (agent.client === 'agy' && !agyCloseLink(agent, target.agent))
 						return { route: null, reason: 'HCOM 的登記已變更，沒有關閉。請重新整理後再按一次關閉。' + cmdTabNote };
 					if (target.pane !== closing.pane) return { route: null, reason: `hcom 給 @${name} 的窗格在確認期間變了，沒有關閉。${cmdTabNote}` };
+					const opening = agent.client === 'agy' ? agyOperation(board.config, agentId) : null;
+					if (opening) return { route: null, reason: opening.refuse + cmdTabNote };
 					const run = await killAgent(board.config, name);
 					if (noTrackedPid(run, target.agent)) {
 						const failed = await endHere(target.agent);
@@ -507,12 +512,14 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 					if (failed) return failed;
 				} else {
 					route = 'herdr';
+					const opening = agent.client === 'agy' ? agyOperation(board.config, agentId) : null;
+					if (opening) return { route: null, reason: opening.refuse + cmdTabNote };
 					const act = await closePane(board.config, pane);
 					if (!act.ok) return { route, reason: herdrReason(act, 'close') + cmdTabNote };
 				}
 				const closed = await paneGone(board, pane);
 				if (closed !== true) return { route, reason: `已送出關閉指令，但無法確認已關閉：${closed}；請到 Herdr 查看。${cmdTabNote}` };
-				const controller = userClose && (await endsController()) ? await finishController() : { reason: null };
+				const controller = userClose && (await endsController()) ? await finishController(agent.client) : { reason: null };
 				if (controller.reason) return { route, reason: controller.reason + cmdTabNote };
 				// A paused one is over: nothing is left to resume. One that cannot be removed now goes at a read, its pane gone.
 				// A 事件等待 record stays: its controller is closed to wait for its event task (#764).
@@ -526,11 +533,13 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			const controller = everyController(await board.current()).find((known) => known.id === agentId);
 			if (eventRecordNow(board, agentId)) return null;
 			const pause = ordinaryPauseOf(board, agentId, 'agy');
+			const opening = pause || controller?.client === 'agy' ? agyOperation(board.config, agentId) : null;
+			if (opening) return { route: null, reason: opening.refuse, status: 409 };
 			if (!controller && !pause) return null;
 			const { helperError } = await board.sources();
 			if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
 			if (pause) return closePause(pause, controller?.workspace ?? null, !!controller);
-			return controller ? queued(HERDR_CLOSES, () => closeByProcess(board, controller, finishController)) : null;
+			return controller ? queued(HERDR_CLOSES, () => closeByProcess(board, controller, () => finishController(controller.client))) : null;
 		} : undefined);
 		if (result.body.entry.controllerClosed) await board.refresh();
 		return result;
@@ -547,7 +556,11 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	const target = { id: controller.id, client: controller.client };
 	const found = await findHeld(board, target, CLOSE_ACT);
 	if ('refuse' in found) return { route: null, reason: found.refuse };
-	if ('gone' in found) return { route: null, ...(guardAgyInput ? { reason: tell('它的程序剛剛結束了', CLOSE_ACT, RETRY) } : await finish()) };
+	if ('gone' in found) {
+		const opening = target.client === 'agy' ? agyOperation(config, target.id) : null;
+		if (opening) return { route: null, reason: opening.refuse, status: 409 };
+		return { route: null, ...(guardAgyInput ? { reason: tell('它的程序剛剛結束了', CLOSE_ACT, RETRY) } : await finish()) };
+	}
 	const { pane } = found;
 	if (guardAgyInput) {
 		const reason = await agyCloseInputRefusal(board, target.id, pane);
@@ -569,6 +582,8 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 		if (reason) return refused(reason);
 	}
 	if (runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
+	const opening = target.client === 'agy' ? agyOperation(config, target.id) : null;
+	if (opening) return refused(opening.refuse);
 	const failed = (reason: string): ActionResult => ({ route: 'herdr', pane, reason: reason + cmdTabNote });
 	const act = await closePane(config, pane);
 	if (!act.ok) return failed(herdrReason(act, 'close'));
@@ -583,6 +598,8 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	// Someone may have resumed it elsewhere meanwhile: its LAT binding is that one's then.
 	const again = await whyNotOver(board, target, now);
 	if (again) return failed(`它的窗格已經關掉，但${again}，所以主控沒有標成已關閉；請重新整理後看它的狀態，要關再關閉一次。`);
+	const resumed = target.client === 'agy' ? agyOperation(config, target.id) : null;
+	if (resumed) return failed(resumed.refuse);
 	const done = await finish();
 	if (done.reason) return failed(done.reason);
 	try {
@@ -612,7 +629,7 @@ async function paneGone(board: Board, pane: string): Promise<true | string> {
 /** The line that has the client run `hcom start --as <name>` in its own pane. Claude Code runs a `!`
  *  line as a shell command itself. Codex runs one without a turn, so none of its hooks binds the
  *  agent again and hcom soon marks it failed; asked in words instead, it runs the command in one
- *  short turn. Any other client is asked in words too. */
+ *  short turn. In agy the text sent with a leading ! is also a model prompt, even in auto mode. */
 export function reconnectText(client: string, name: string): string {
 	const command = `hcom start --as ${name}`;
 	return client === 'claude' || client === 'agy' ? `!${command}` : `Run this shell command exactly and do nothing else: ${command}`;

@@ -28,6 +28,8 @@ export interface ClosedAgent {
 	stoppedAt: string;
 	/** On the controller roster: 接回 wakes it like a controller. */
 	controller: boolean;
+	/** Its native process is gone, but its pause is retired only on explicit recovery. */
+	endedWhilePaused?: true;
 	/** The event task it is closed for: only that brings it back. */
 	eventWait?: EventWaiting | null;
 	resume: ClosedResume | null;

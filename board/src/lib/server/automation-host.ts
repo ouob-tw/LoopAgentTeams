@@ -54,14 +54,14 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		if (agy && 'refuse' in agy) return { refused: agy.refuse };
 		const busy = board().peerBusy(sessionId, null, client === 'agy');
 		if (busy) return { refused: busy };
-		let done: () => void;
+		let done: ReturnType<typeof markUnderWay>;
 		try {
-			done = markUnderWay(config, sessionId, 'resume');
+			done = markUnderWay(config, sessionId, 'resume', client === 'agy');
 		} catch (error) {
 			return { refused: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
 		}
 		const resumed = agy
-			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs] })
+			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs], markId: done.id })
 			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs });
 		// One that may still come up is left announced, for the launch wait.
 		if (agy || resumed.outcome === 'started' || resumed.outcome === 'failed') done();

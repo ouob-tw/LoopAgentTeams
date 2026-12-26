@@ -845,3 +845,98 @@ test.each(['clear', 'peer restart', 'overdue peer resume', 'unknown process'])('
 		expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(false);
 	}
 }, 25000);
+
+for (const unknown of [false, true]) {
+	test.each(['live', 'preview'])('R7 close during a restart from %s preserves the binding (unknown = ' + unknown + ')', async (starter) => {
+		const old = await pausable();
+		const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+		fixture.list([lead]);
+		fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+		expect(await linkAction('pause')).toMatchObject({ ok: true });
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+		const peer = await startFixture({ env: {
+			LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATE_DIR: peerDir, LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+			LAT_BOARD_LAUNCH_WAIT_SECONDS: '8', HOME: home, LAT_USAGE_DIR: join(fixture.dir, 'usage'),
+			LAT_BOARD_CLOCK_FILE: join(fixture.dir, 'clock'),
+			LAT_REPORTS_DIR: fixture.reportsDir, LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), fixture.dir]),
+			LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'), LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+			LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+			LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+		} });
+		try {
+			const peerCookie = await peer.login();
+			await peer.refresh(peerCookie);
+			const send = async (to: Fixture, login: string, action: string) => (await to.fetch('/api/agents/' + action, {
+				method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie: login
+			})).json();
+			const live = [fixture, cookie] as const;
+			const preview = [peer, peerCookie] as const;
+			const source = starter === 'live' ? live : preview;
+			const other = starter === 'live' ? preview : live;
+			const resumeBarrier = { ready: join(fixture.dir, session + '.ready'), release: join(fixture.dir, session + '.release') };
+			fixture.setHcom(unknown ? { agents: [], exit: 2 } : {
+				agents: [], resumeBarrier, agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } }
+			});
+			const restart = send(...source, 'relink');
+			try {
+				await until(() => calls('r').length === 1, 12_000, 'resume dispatched');
+				if (!unknown) await until(() => existsSync(resumeBarrier.ready), 3_000, 'resume waits at the launch barrier');
+				expect(existsSync(pauseFile())).toBe(false);
+				if (unknown) {
+					expect(await restart).toMatchObject({ ok: false, reason: expect.stringContaining('重新啟動結果不明') });
+					expect(await send(...source, 'close')).toMatchObject({ ok: false });
+				}
+				expect(await send(...other, 'close')).toMatchObject({ ok: false });
+			} finally {
+				writeFileSync(resumeBarrier.release, '');
+				const result = await restart;
+				if (!unknown) expect(result).toMatchObject({ ok: true });
+			}
+			expect(fixture.listed().some((entry) => entry.session_id === session)).toBe(true);
+			expect(calls('r')).toHaveLength(1);
+		} finally {
+			await peer.cleanup();
+		}
+	}, 45_000);
+}
+
+test.each(['ended', 'ended without stop event', 'unlisted live process', 'unknown process'])('R7 ordinary paused agy list: %s', async (state) => {
+	const old = await pausable();
+	const place = { pane_id: pane, tab_id: `${pane}-t`, workspace_id: 'wA', cwd: homeProject };
+	herdrChanges({ agents: [{ ...place, agent: 'agy', agent_status: 'idle' }], panes: [place] });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	if (state !== 'unlisted live process') {
+		old.kill();
+		await old.exited;
+	}
+	herdrChanges({ agents: [], processes: {} });
+	if (state === 'unknown process') {
+		const bin = join(fixture.dir, 'bin');
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, 'agy'), 'setInterval(() => {}, 1000);');
+		held = Bun.spawn([NODE, join(bin, 'agy')], { stdout: 'ignore', stderr: 'ignore' });
+		symlinkSync(`/proc/${held.pid}`, join(fixture.dir, 'processes', String(held.pid)));
+	}
+	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+	if (state !== 'ended without stop event') appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	const snapshot = await fixture.refresh(cookie);
+	const listed = snapshot.agents.find((agent) => agent.id === session);
+	const closed = snapshot.closed.agents.find((agent) => agent.id === session);
+	expect(Number(!!listed) + Number(!!closed)).toBe(1);
+	expect(existsSync(pauseFile())).toBe(true);
+	if (state === 'unlisted live process' || state === 'unknown process') {
+		expect(listed?.hcom).toBe('paused');
+		expect(closed).toBeUndefined();
+		return;
+	}
+	expect(closed?.controller).toBe(false);
+	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+	const reply = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+	expect(await reply.json()).toMatchObject({ ok: true });
+	expect(existsSync(pauseFile())).toBe(false);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);

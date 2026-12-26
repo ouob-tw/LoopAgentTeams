@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto';
 import type { AgyMode } from './agy-resume.ts';
 import type { BoardConfig } from './config.ts';
 import type { HcomStop } from './hcom.ts';
-import { appendSent, readLines, readPeerLines } from './sent-log.ts';
+import { appendSent, readLines, readPeerLines, type Line } from './sent-log.ts';
+import { marked } from './peer-records.ts';
+import { openResume } from './resume-record.ts';
 import { withLock } from './state-file.ts';
 
 /** What of an agy's launch and mode decides what it may do. */
@@ -84,6 +86,10 @@ export function agyExits(config: Stores, since: number, stops: readonly HcomStop
  *  Throws when a log cannot be read. */
 export function plansOf(config: Stores, sessionId: string) {
 	const lines = [...readLines(config.stateDir, config.now()), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+	return sessionPlans(lines, sessionId);
+}
+
+function sessionPlans(lines: readonly Line[], sessionId: string) {
 	const plans: AgyPlanLine[] = [];
 	const ends = new Map<string, AgyPlanEnd>();
 	const launched = new Set<string>();
@@ -103,20 +109,41 @@ export function plansOf(config: Stores, sessionId: string) {
 	return { open, pending: open.filter((plan) => !launched.has(plan.id)), abandoned, last, end: (last && ends.get(last.id)) ?? null };
 }
 
-type SharedStores = Stores & Pick<BoardConfig, 'pausedDir'>;
+type OperationStores = Stores & Pick<BoardConfig, 'launchWaitMs'>;
+type SharedStores = OperationStores & Pick<BoardConfig, 'pausedDir'>;
+type OwnAttempt = { wakeId?: string; markId?: string };
+
+/** The launch, stop and recovery routes ask the same logs before acting on an agy session. */
+export function agyOperation(config: OperationStores, sessionId: string, own: OwnAttempt = {}):
+	{ refuse: string; pending?: string; wake?: true } | null {
+	try {
+		const now = config.now();
+		const lines = [...readLines(config.stateDir, now), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+		const mark = marked(lines.filter((line) => !(line.kind === 'restart-mark' && line.id === own.markId)), sessionId, now, config.launchWaitMs);
+		if (mark) return { refuse: `這段 agy 對話有正在進行的操作（${mark.op === 'restart' ? '重新啟動' : '接回'}）。請等操作完成，或到 Herdr 查看。` };
+		const pending = sessionPlans(lines, sessionId).pending.at(-1);
+		if (pending) return { refuse: '前一次接回 agy 還在進行，或結果不明。請先到 Herdr 查看，再從接回頁面處理。', pending: pending.id };
+		const wake = openResume(lines.filter((line) => !(line.kind === 'wake' && line.id === own.wakeId)), sessionId, now, config.launchWaitMs);
+		if (wake) return { refuse: '這段 agy 對話正在接回，或結果仍不明。請先到 Herdr 查看。', wake: true };
+		return null;
+	} catch {
+		return { refuse: '讀不到接回紀錄，無法確認前一次接回的結果。請先到 Herdr 查看，等看板能讀取紀錄後再試。' };
+	}
+}
 
 /** Read both logs and reserve before dispatch, under the boards' shared state directory lock. */
-export function openPlan(config: SharedStores, sessionId: string, { mode, skip, sandbox, settings }: AgyLimits, wakeId?: string): { id: string } | { pending: string } {
+export function openPlan(config: SharedStores, sessionId: string, { mode, skip, sandbox, settings }: AgyLimits, own: OwnAttempt = {}): { id: string } | { refuse: string; pending?: string } {
 	return withLock(config.pausedDir, () => {
-		const pending = plansOf(config, sessionId).pending.at(-1);
-		if (pending) return { pending: pending.id };
+		const blocked = agyOperation(config, sessionId, own);
+		if (blocked) return blocked;
+		const { wakeId } = own;
 		const id = randomUUID();
 		appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date(config.now()).toISOString(), sessionId, mode, skip, sandbox, settings, ...(wakeId && { wakeId }) });
 		return { id };
 	});
 }
 
-export function markAgyLaunch(config: SharedStores, sessionId: string, id: string, by: AgyLaunchMark['by']): boolean {
+export function markAgyLaunch(config: Stores & Pick<BoardConfig, 'pausedDir'>, sessionId: string, id: string, by: AgyLaunchMark['by']): boolean {
 	return withLock(config.pausedDir, () => {
 		if (!plansOf(config, sessionId).pending.some((plan) => plan.id === id)) return false;
 		const time = new Date(config.now()).toISOString();

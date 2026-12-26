@@ -6,12 +6,14 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { SwitchView } from '../board/models.ts';
 import type { BoardConfig } from './config.ts';
+import { startTicks } from './client-exit.ts';
 import { readLaunches } from './launch-record.ts';
 import { exceptionFields, log } from './log.ts';
 import { openResumes } from './resume-record.ts';
 import { appendSent, readPeerLines, SENT_LOG_FILE, type Line, type RestartMark } from './sent-log.ts';
 import { openSwitches } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
+import { stillRuns } from './untracked-stop.ts';
 
 export function createPeerRecords(peerStateDir: string | null) {
 	let last: readonly Line[] = [];
@@ -79,11 +81,12 @@ const busy = (doing: string) => `另一個看板正在${doing}，這裡沒有執
 /** Tell the other board, in this board's own log, that a restart or an automation's resume is under
  *  way; call what is returned once it can start no further client. Nothing is written without
  *  another board. Throws when the start cannot be written: the action must not go on then. */
-export function markUnderWay(config: BoardConfig, sessionId: string, op: RestartMark['op']): () => void {
-	if (!config.peerStateDir) return () => {};
-	const mark = { kind: 'restart-mark' as const, id: randomUUID(), sessionId, op };
+export function markUnderWay(config: BoardConfig, sessionId: string, op: RestartMark['op'], trackOwner = false): (() => void) & { id?: string } {
+	if (!config.peerStateDir && !trackOwner) return () => {};
+	const owner = trackOwner ? { pid: process.pid, ticks: startTicks(process.pid).ticks } : undefined;
+	const mark = { kind: 'restart-mark' as const, id: randomUUID(), sessionId, op, ...(owner && { owner }) };
 	appendSent(config.stateDir, { ...mark, time: new Date(config.now()).toISOString() });
-	return () => {
+	const finish = () => {
 		try {
 			appendSent(config.stateDir, { ...mark, time: new Date(config.now()).toISOString(), done: true });
 		} catch (error) {
@@ -91,13 +94,16 @@ export function markUnderWay(config: BoardConfig, sessionId: string, op: Restart
 			log('WARNING', 'board.peer', 'restart_mark_unwritten', exceptionFields(error));
 		}
 	};
+	return Object.assign(finish, { id: mark.id });
 }
 
 /** What the other board is restarting or resuming outside its wakes and switches. */
-function marked(lines: readonly Line[], sessionId: string, now: number, waitMs: number): RestartMark | null {
+export function marked(lines: readonly Line[], sessionId: string, now: number, waitMs: number): RestartMark | null {
 	const marks = lines.filter((line) => line.kind === 'restart-mark' && line.sessionId === sessionId) as RestartMark[];
 	const done = new Set(marks.filter((mark) => mark.done).map((mark) => mark.id));
-	return marks.find((mark) => !done.has(mark.id) && now - Date.parse(mark.time) < waitMs) ?? null;
+	return marks.find((mark) => !done.has(mark.id) && (
+		now - Date.parse(mark.time) < waitMs || (mark.owner && stillRuns(mark.owner))
+	)) ?? null;
 }
 
 /** Why nothing may wake, switch or restart this conversation now: what the other board is doing to
