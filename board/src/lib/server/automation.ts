@@ -1997,7 +1997,7 @@ export function createAutomation(options: {
 				...(before.eligibleAt === undefined ? {} : { eligibleAt: before.eligibleAt }),
 				...(before.completedAt === undefined ? {} : { completedAt: before.completedAt })
 			};
-			if (before.completedAt !== undefined && !exhausted(task)) task.eligibleAt = at;
+			if (exhausted(before) && !exhausted(task)) task.eligibleAt = at;
 			task = withCompletion(task, at);
 			const unlogged = logSave(task, by);
 			if (unlogged) return unlogged;

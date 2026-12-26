@@ -24,8 +24,8 @@ afterEach(async () => {
 	fixture = undefined;
 });
 
-async function open(time: number): Promise<Fixture> {
-	fixture = await startFixture({ env: { TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1' } });
+async function open(time: number, tickSeconds = '0.1'): Promise<Fixture> {
+	fixture = await startFixture({ env: { TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: tickSeconds } });
 	fixture.setClock(time);
 	// The board's first check ran on the real time; let one run on the test's, so periods are looked
 	// at from here.
@@ -534,3 +534,39 @@ test('timeout charges the automatic start, while a skipped day and a pre-start e
 	expect((await ended(running.id, 3))[0]).toMatchObject({ trigger: 'auto', status: 'timeout' });
 	expect(await viewOf(running.id)).toMatchObject({ state: 'completed', task: { runLimit: { used: 1 }, completedAt: tpe(2026, 11, 3, 10, 2) } });
 }, 30_000);
+
+for (const change of [
+	{ label: 'raising', fields: { maxRuns: 2 } },
+	{ label: 'clearing', fields: {} }
+]) {
+	test(`${change.label} a spent cap during a manual run keeps today's elapsed slot ineligible after restart`, async () => {
+		// Use startup checks so a periodic check cannot record today's slot as skipped while the manual run is still active.
+		await open(tpe(2026, 11, 2, 9), '3600');
+		const hold = join(work, 'hold-manual');
+		const settings = commandTask({ type: 'daily' }, 'if [ -d hold-manual ]; then exec sleep 60; fi; exit 2');
+		const task = await create({ ...settings, maxRuns: 1 });
+
+		await restartAt(tpe(2026, 11, 2, 10));
+		await ended(task.id, 1);
+		expect((await viewOf(task.id)).state).toBe('completed');
+
+		const now = tpe(2026, 11, 3, 14);
+		await restartAt(now);
+		mkdirSync(hold);
+		expect((await send(`/api/automation/${task.id}/run`, 'POST')).status).toBe(202);
+		expect(await viewOf(task.id)).toMatchObject({ state: 'running', task: { runLimit: { used: 1 } } });
+		expect((await send(`/api/automation/${task.id}`, 'PUT', { ...settings, ...change.fields })).status).toBe(200);
+		expect((await send(`/api/automation/${task.id}/stop`, 'POST')).status).toBe(202);
+		expect((await ended(task.id, 2))[0]).toMatchObject({ trigger: 'manual', status: 'stopped' });
+		rmdirSync(hold);
+
+		const tomorrow = tpe(2026, 11, 4, 10);
+		await restartAt(now + 60_000);
+		await sleep(SETTLE_MS);
+		expect(await autoRuns(task.id)).toMatchObject([{ startedAt: tpe(2026, 11, 2, 10) }]);
+		expect((await viewOf(task.id)).nextAt).toBe(tomorrow);
+
+		await restartAt(tomorrow);
+		expect((await ended(task.id, 3))[0]).toMatchObject({ trigger: 'auto', startedAt: tomorrow });
+	}, 30_000);
+}
