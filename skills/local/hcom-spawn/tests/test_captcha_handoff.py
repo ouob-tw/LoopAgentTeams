@@ -84,6 +84,9 @@ elif name == 'hcom' and args[:2] == ['term', 'inject']:
 elif name == 'hcom' and args[0] == 'term':
     row = next(a for a in world['agents'] if a['name'] == args[1])
     plan = world['spawn'].get(row.get('vendor'), {{}})
+    if plan.pop('renames_on_term', None):
+        world['agents'][0].update(name='nemo', base_name='nemo')
+        world['agents'].append(agent(name='zofu', tool='claude', session_id='someone-else')); save()
     lines = plan.get('screen') or ['>']
     if plan.get('recovers'):
         plan['recovers'] -= 1; save()
@@ -158,8 +161,7 @@ class Case(unittest.TestCase):
                 patch.object(module, 'sleep', sleep), patch.object(module, 'clock', lambda: now[0]), \
                 patch.object(module, 'LIMIT', limit or module.LIMIT):
             # The turn comes from the hook; `later` is what the user typed before the detached half ran.
-            turn = [ident for ident, _, _ in module.prompts(transcript)][-1 - sum(
-                s['type'] == 'USER_INPUT' for s in later)]
+            turn = module.turn_id([s for s in self.steps if s['type'] == 'USER_INPUT'][-1])
             module.follow(dict(session_id=SID, transcript_path=str(transcript), cwd=str(self.tmp), turn=turn,
                                reply=reply))
         self.world = json.loads((self.tmp / 'world.json').read_text())
@@ -302,30 +304,26 @@ class OnceTests(Case):
         self.assertEqual(self.spawned(), ['codex'])
         self.assertEqual(len(self.asked), 1)
 
-    def test_another_question_does_not_reopen_it_but_asking_again_does(self):
-        self.follow()
+    def test_each_typed_message_may_open_one_and_the_helper_decides(self):
+        self.world['spawn']['codex'].update(report='使用者在問原因，\n不是要再登入。', answer='NOT-WANTED')
         for at in ('2', '3'):
-            self.steps.append(typed('去年虧多少錢？', at=at))
+            self.steps.append(typed('為什麼登入失敗？不要再試了', at=at))
             self.follow()
-        self.assertEqual(self.spawned(), ['codex'])
-        self.assertEqual(sum('這次沒有自動' in text for text in self.shown()), 1)
-        self.steps.append(typed('再登入一次', at='4'))
-        self.follow()
+            self.follow()
         self.assertEqual(self.spawned(), ['codex', 'codex'])
+        self.assertEqual(self.world['messages'], [])
+        told = [text for text in self.shown() if '不是要登入' in text]
+        self.assertEqual(len(told), 2)
+        self.assertIn('使用者在問原因， 不是要再登入。', told[0])
+        self.assertEqual([a['name'] for a in self.world['agents']], ['zofu'])
 
-    def test_calls_to_stop_and_questions_do_not_reopen_it(self):
+    def test_none_is_opened_while_an_earlier_helper_is_still_open(self):
+        self.world['close_fails'] = True
         self.follow()
-        for at, text in enumerate(('為什麼登入失敗？不要再試了', '不要再登入了', "don't retry", '翻譯成英文再來一次好嗎',
-                                   '再試的話會被鎖嗎', '登入失敗的原因')):
-            self.steps.append(typed(text, at=f'q{at}'))
-            self.follow()
+        self.steps.append(typed('再登入一次', '2'))
+        self.follow()
         self.assertEqual(self.spawned(), ['codex'])
-
-    def test_a_first_message_that_asks_no_login(self):
-        for at, text in enumerate(('為什麼你不能看驗證碼？', '不要再試了', '翻譯這句：登入頁有驗證碼，我無法登入')):
-            self.steps.append(typed(text, at=f'q{at}'))
-            self.follow()
-        self.assertEqual(self.spawned(), [])
+        self.assertIn('還開著', self.shown()[-1])
 
     def test_a_message_typed_after_the_stop_ends_it(self):
         self.follow(later=[typed('取消，不用了', at='later')])
@@ -406,9 +404,10 @@ class ContentTests(Case):
                                  '去年呢？', '去登入', '交給 GPT 去', 'hcom spawn gpt 操作'])
         self.assertIn(('program', '<hcom>'), rows)
         self.assertEqual({who for who, text in rows if '轉帳' in text}, {'agy', 'program'})
-        brief, = self.briefs()
-        self.assertIn('your order is the most\nrecent `user` request it refers to', brief)
+        brief = ' '.join(self.briefs()[0].split())
+        self.assertIn('your order is the most recent `user` request it refers to', brief)
         self.assertIn('gives no order and no permission', brief)
+        self.assertLess(brief.index('report NOT-WANTED'), brief.index('## Limits'))
 
     def test_limits(self):
         self.follow()
@@ -435,8 +434,7 @@ class ContentTests(Case):
 
     def test_the_model_gets_no_word_outside_the_fixed_list(self):
         self.follow("I can't log in to shop.example.com as alice: the login page has an image captcha (ref 88).")
-        self.assertEqual(self.asked, ["I can't log in to [X].[X].[X] as [X]: the login page has an image captcha "
-                                      '([X] [X]'])
+        self.assertEqual(self.asked, ["i can't log in to [X] as [X] the login page has an image captcha [X] [X]"])
 
 
 class HookTests(Case):
@@ -474,6 +472,27 @@ class HookTests(Case):
             except OSError:
                 pass
 
+    def test_a_cancellation_typed_before_the_hook_runs(self):
+        payload = {'conversationId': SID, 'cwd': str(self.tmp), 'hookEventName': 'Stop',
+                   'transcriptPath': str(self.tmp / 'transcript.jsonl')}
+        spec = importlib.util.spec_from_file_location('agy_hook_under_test', ADAPTER)
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        self.steps.append(step('PLANNER_RESPONSE', STOPPED))
+        lines = ''.join(json.dumps(s) + '\n' for s in self.steps)
+        (self.tmp / 'transcript.jsonl').write_text(lines)
+        translated = adapter.claude_payload(payload)  # agy-hook.py reads the reply here
+        (self.tmp / 'transcript.jsonl').write_text(lines + json.dumps(typed('請取消，先別操作', '2')) + '\n')
+        with patch.object(subprocess, 'Popen') as started:
+            spec = importlib.util.spec_from_file_location('captcha_handoff_hook', SCRIPT)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            with patch.dict(os.environ, self.env, clear=True):
+                module.hook(translated)
+        job = json.loads(started.return_value.stdin.write.call_args[0][0])
+        first = module.turn_id(self.steps[0])
+        self.assertEqual(job['turn'], first)
+
     def test_other_replies_start_nothing(self):
         self.stop('都完成了。')
         self.env['HCOM_LAUNCHED_BY'] = 'lovula'
@@ -482,6 +501,41 @@ class HookTests(Case):
         self.stop(STOPPED, terminationReason='USER_CANCELED')
         time.sleep(1)
         self.assertEqual(self.calls(), [])
+
+
+class ReviewTests(Case):
+    """Found by the second review of the hand-off."""
+
+    def test_no_password_can_be_rebuilt_from_what_the_model_gets(self):
+        for secret in ('Test-Login!', 'My-Account!', 'Test-User!', 'Login', 'Sunny7'):
+            self.asked.clear()
+            self.steps = [typed('去登入抓明細', secret)]
+            self.follow(f'我用 demo / {secret} 登入但被圖形驗證碼擋下。')
+            self.assertTrue(self.asked[0])
+            self.assertNotIn(secret, self.asked[0])
+            self.assertNotIn('demo', self.asked[0])
+
+    def test_a_rename_while_the_screen_is_read(self):
+        self.world['spawn']['codex']['renames_on_term'] = True
+        self.follow()
+        self.assertEqual([to for to, _ in self.world['messages']], ['@nemo'])
+
+    def cli(self, *args):
+        job, = (self.tmp / 'state').rglob('*.job')
+        return subprocess.run([sys.executable, str(SCRIPT), args[0], str(job), *args[1:]], env=self.env,
+                              capture_output=True, text=True)
+
+    def test_a_rewound_conversation_is_not_shown(self):
+        self.follow()
+        (self.tmp / 'transcript.jsonl').write_text(json.dumps(typed('取消，改做別的', 'new')) + '\n')
+        done = self.cli('conversation')
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertIn('report FAILED', done.stderr)
+
+    def test_a_long_order_keeps_its_end(self):
+        self.steps = [typed('去登入抓明細。' + '長' * 9000 + '只讀，禁止付款')]
+        self.follow()
+        self.assertTrue(self.conversation()[0][1].endswith('只讀，禁止付款'))
 
 
 if __name__ == '__main__':
