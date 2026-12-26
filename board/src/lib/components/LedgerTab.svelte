@@ -39,15 +39,17 @@
 		problem = null;
 	}
 
+	// The ID as a value: each list the board reads hands over a new `controller`, for the same one too.
+	const controllerId = $derived(controller.id);
 	// Another controller's page starts with nothing of this one's.
 	$effect.pre(() => {
-		void controller.id;
+		void controllerId;
 		rounds = null;
 		problem = null;
 	});
 	// Each opening of the tab, and another controller's page, reads them.
 	$effect(() => {
-		if (active) void load(controller.id);
+		if (active) void load(controllerId);
 	});
 	const changed = $derived(controller.ledger.state === 'ok' ? controller.ledger.updatedAt : controller.ledger.state);
 	$effect(() => {

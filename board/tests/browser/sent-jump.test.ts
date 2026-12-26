@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
-import { startFixture, type Fixture } from '../harness.ts';
+import { sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 
 const SCREEN = `({ search: location.search, sent: document.querySelector('#panel-sent')?.innerText.slice(0, 400) ?? '' })`;
@@ -64,9 +64,28 @@ afterAll(async () => {
 	await fixture?.cleanup();
 });
 
+/** Holds each read of an earlier part while `window.holding`, until `release()`; `window.earlier`
+ *  counts those asked for, `window.marked` names every message ever marked. */
+const HOLD = `(() => {
+	const real = window.fetch.bind(window);
+	const held = [];
+	window.earlier = 0;
+	window.marked = [];
+	window.release = () => { window.holding = false; for (const go of held.splice(0)) go(); };
+	window.fetch = async (url, init) => {
+		if (!String(url).includes('before=')) return real(url, init);
+		window.earlier += 1;
+		if (window.holding) await new Promise((go) => held.push(go));
+		return real(url, init);
+	};
+	new MutationObserver(() => {
+		for (const li of document.querySelectorAll('li.said.flashed')) if (!marked.includes(li.dataset.seq)) marked.push(li.dataset.seq);
+	}).observe(document, { subtree: true, childList: true, attributes: true });
+})()`;
+
 /** A new Chrome, logged in, on luna's 送出紀錄 tab `width` wide. */
-async function visit(width: number, height: number) {
-	browser = await launchChrome({ screen: SCREEN });
+async function visit(width: number, height: number, scripts: string[] = []) {
+	browser = await launchChrome({ screen: SCREEN, scripts });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
@@ -137,6 +156,49 @@ for (const [width, height] of [
 		// The notice is read whole: nothing of it cut off.
 		expect(await tab.eval(`[...document.querySelectorAll('.toast')].every((toast) => toast.scrollWidth <= toast.clientWidth + 1 && toast.getBoundingClientRect().right <= innerWidth)`)).toBe(true);
 		await shot(tab, `sent-jump-${width}-missing`);
+		expect(tab.errors).toEqual([]);
+	}, 60_000);
+}
+
+// Last: they add controllers to the board the tests above read.
+for (const [width, height] of [
+	[1280, 800],
+	[390, 844]
+] as const) {
+	/** Ask for the old message and stop at the read of the first earlier part. */
+	async function jumpHeld() {
+		await visit(width, height, [HOLD]);
+		await tab.eval(`window.holding = true`);
+		await tab.eval(`document.querySelector(${JSON.stringify(jump('old'))}).click()`);
+		await tab.until(`window.earlier === 1`, 'the first earlier part asked for');
+	}
+
+	test.skipIf(!CHROME)(`${width}px: a list read while earlier parts load keeps the jump`, async () => {
+		await jumpHeld();
+		// Another controller joins the list: the page gets new data for luna too.
+		const joined = fixture.bound('alpha', `joined-${width}`);
+		fixture.list([luna, joined]);
+		await fixture.refresh(cookie);
+		await tab.until(`!!document.querySelector('button.person[data-controller="${joined.hcom_name}"]')`, 'the new list on the page');
+		await tab.eval(`window.release()`);
+		await tab.until(`window.marked.includes('${seqOf(2)}')`, 'the old message marked');
+		expect(await tab.eval(inView(seqOf(2)))).toBe(true);
+		expect(tab.errors).toEqual([]);
+	}, 60_000);
+
+	test.skipIf(!CHROME)(`${width}px: opening another controller drops the jump`, async () => {
+		// Sun's conversation holds the same text at the same time: a jump kept would mark it there.
+		const sun = fixture.bound('alpha', 'sun');
+		writeFileSync(join(fixture.dir, 'transcripts', `${sun.session_id}.jsonl`), conversation(130));
+		fixture.list([luna, sun]);
+		await fixture.refresh(cookie);
+		await jumpHeld();
+		await tab.eval(`document.querySelector('button.person[data-controller="sun"]').click()`);
+		await tab.until(`location.search.includes(${JSON.stringify(sun.session_id)}) && !!${said(seqOf(129))}`, 'the other conversation');
+		await tab.eval(`window.release()`);
+		// A kept jump would read on from here by itself and mark the text.
+		await sleep(1_500);
+		expect(await tab.eval(`({ marked: window.marked, loaded: !!${said(seqOf(2))} })`)).toEqual({ marked: [], loaded: false });
 		expect(tab.errors).toEqual([]);
 	}, 60_000);
 }

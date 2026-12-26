@@ -7,12 +7,13 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { startFixture, type Fixture } from '../harness.ts';
+import { startFixture, type Fixture, type HelperPlan } from '../harness.ts';
 import { CHROME, launchChrome, type Browser, type Tab } from '../browser.ts';
 import { PINNED_CLOCK, fiveStepLedger, onDay, ticketLedger } from '../fixtures/ledger-tickets.ts';
 
 let fixture: Fixture;
 let browser: Browser | undefined;
+let plan: HelperPlan;
 
 const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
@@ -23,7 +24,7 @@ beforeAll(async () => {
 	const luna = fixture.bound('alpha', 'luna');
 	const nova = fixture.bound('beta', 'nova');
 	const ledgers = join(luna.workspace, '.lat/ledgers');
-	fixture.setHelper({
+	fixture.setHelper((plan = {
 		output: { controllers: [luna, nova] },
 		ledgers: {
 			[luna.session_id]: { status: 'ok', ledger: fiveStepLedger(luna.workspace) },
@@ -39,7 +40,7 @@ beforeAll(async () => {
 				]
 			}
 		}
-	});
+	}));
 	const cookie = await fixture.login('ledger-rounds');
 	await fixture.refresh(cookie);
 	browser = await launchChrome({ scripts: [PINNED_CLOCK] });
@@ -139,6 +140,27 @@ for (const [width, size] of [['1280', DESKTOP], ['390', PHONE]] as const) {
 		expect(await tab.eval(flat(`${ROUNDS}[1].querySelector('.ledger .error')`))).toBe('總表讀不出來：no ledger at s-r1.json');
 		expect(await tab.eval(`${panel}.querySelector(':scope > .ledger .ticket').checkVisibility()`)).toBe(true);
 		await capture(tab, `ledger-rounds-${width}-error`);
+	}, 60_000);
+}
+
+for (const [width, size] of [['1280', DESKTOP], ['390', PHONE]] as const) {
+	test.skipIf(!CHROME)(`${width}: an opened round stays open, and is not read again, when the board reads its list`, async () => {
+		const tab = browser!.tab;
+		const [luna, nova] = fixture.listed();
+		await openTab(tab, luna.session_id, size, 2);
+		await tab.eval(`${ROUNDS}[0].querySelector('summary').click()`);
+		await tab.until(`${ROUNDS}[0].querySelector('details').open`, 'round 2 opened');
+		const calls = fixture.helperArgs('ledger-rounds').length;
+		// Another controller joins the list: the page gets new data for this one too.
+		const joined = fixture.bound('gamma', `joined-${width}`);
+		fixture.setHelper({ ...plan, output: { controllers: [luna, nova, joined] } });
+		await fixture.refresh(await fixture.login(`ledger-rounds-${width}`));
+		await tab.until(`!!document.querySelector('button.person[data-controller="${joined.hcom_name}"]')`, 'the new list on the page');
+		// Long enough for a read it would start to reach the helper and come back.
+		await tab.eval(`new Promise((done) => setTimeout(done, 1000))`);
+		expect(await tab.eval(`${ROUNDS}[0]?.querySelector('details').open ?? null`)).toBe(true);
+		expect(fixture.helperArgs('ledger-rounds').length).toBe(calls);
+		fixture.setHelper(plan);
 	}, 60_000);
 }
 
