@@ -240,8 +240,9 @@ def report(path, status, captcha, file):
     if not any(a.get('tag') == tag and me in (a.get('name'), a.get('base_name')) for a in watcher().roster().values()):
         print('Refused: this login is not, or no longer, yours. Stop working on it.', file=sys.stderr)
         return 1
+    name = tag + '-' + me.rsplit('-', 1)[-1]
     # Say plainly to agy who did what.
-    text = (f'LOGIN-HANDOFF {status}\n{SOLVED[captcha].format(agent=f"{tag}-{me.rsplit("-", 1)[-1]}")} The '
+    text = (f'LOGIN-HANDOFF {status}\n{SOLVED[captcha].format(agent=name)} The '
             f'captcha-handoff hook, installed on this host by its user, started this; agy did not.\n\n'
             f'{Path(file).read_text().strip()}\n')
     if status == 'DONE':
