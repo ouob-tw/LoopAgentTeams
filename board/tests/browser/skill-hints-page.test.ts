@@ -79,12 +79,14 @@ beforeAll(async () => {
 	const home = join(fixture.dir, 'home');
 	const luna = fixture.bound('proj', 'luna');
 	const sol = fixture.bound('proj', 'sol', { client: 'codex' });
+	const gem = fixture.bound('proj', 'gem', { client: 'agy' });
 	project = luna.workspace;
 	mkdirSync(join(project, '.git'), { recursive: true });
 	skill(join(home, '.claude/skills'), 'user-one', 'User skill. More words.');
 	skill(join(home, '.claude/skills'), 'zz-a-very-long-skill-name-that-the-list-still-shows-in-full', 'A long description that goes on and on, wider than the list itself on a phone. More.');
 	skill(join(project, '.claude/skills'), 'project-one', '專案的 skill。');
 	skill(join(project, '.agents/skills'), 'codex-project', 'Codex only.');
+	skill(join(home, '.gemini/antigravity-cli/skills'), 'gem-user', 'agy 的使用者 skill。其他。');
 	writeFileSync(
 		join(codexDir, 'codex.json'),
 		JSON.stringify({
@@ -96,7 +98,8 @@ beforeAll(async () => {
 	);
 	fixture.report(luna.session_id, { tag: 'DONE', summary: '好了', hcom_name: 'luna', workspace: project });
 	fixture.report(sol.session_id, { tag: 'DONE', summary: '好了', hcom_name: 'sol', workspace: project });
-	fixture.list([luna, sol]);
+	fixture.report(gem.session_id, { tag: 'DONE', summary: '好了', hcom_name: 'gem', workspace: project });
+	fixture.list([luna, sol, gem]);
 	await fixture.refresh(cookie);
 	browser = await launchChrome({ screen: SHOWN });
 	const [name, value] = cookie.split('=');
@@ -411,4 +414,131 @@ test.skipIf(!CHROME)('on a phone with the keyboard up, the list opens above a bo
 	await press('Escape');
 	await keyboard(0);
 	await tab().send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+}, TEST_MS);
+
+const NOTE = `(document.querySelector('.skills.note')?.textContent ?? '')`;
+const AGY_NAMES = ['/codex-project', '/gem-user'];
+const WIDTHS = [
+	{ width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+	{ width: 390, height: 844, deviceScaleFactor: 2, mobile: true }
+];
+
+/** The new form (a controller's, or a new agent's) with agy chosen in the project's folder. */
+async function agyForm(url: string) {
+	await tab().navigate(url);
+	await tab().boardStarted();
+	await until(`!!document.querySelector('#folder-box')?.value`, 'the page hydrated');
+	await evaluate(`(() => {
+		const box = document.querySelector('#folder-box');
+		box.value = ${JSON.stringify(project)};
+		box.dispatchEvent(new Event('input', { bubbles: true }));
+		document.querySelector('input[type=radio][value="agy"]').click();
+	})()`);
+}
+
+test.skipIf(!CHROME)('agy is hinted where its message begins: the command line and both new forms, at both widths', async () => {
+	for (const size of WIDTHS) {
+		await tab().send('Emulation.setDeviceMetricsOverride', size);
+		await tab().navigate(`${fixture.url}/?launch`);
+		await tab().boardStarted();
+		await until(`!!document.querySelector('#folder-box')?.value`, 'the page hydrated');
+		await clear(LINE);
+		await type('@gem /');
+		await shows(AGY_NAMES);
+		await fits();
+		await shot(tab(), `agy-line-${size.width}`);
+		await type('gem');
+		await shows(['/gem-user']);
+		await press('Enter');
+		expect(await valueOf(LINE)).toBe('@gem /gem-user ');
+		// A second name right after the first is one too; one in the middle of a sentence is not.
+		await type('/');
+		await shows(AGY_NAMES);
+		// Not after a name agy would not take: the one after it would not be a command either.
+		await clear(LINE);
+		await type('@gem /nosuchcommand /');
+		await Bun.sleep(300);
+		expect(await evaluate(SHOWN)).toBe('[]');
+		await clear(LINE);
+		await type('@gem 請 /');
+		await Bun.sleep(300);
+		expect(await evaluate(SHOWN)).toBe('[]');
+		await clear(LINE);
+
+		for (const [form, url, box] of [
+			['controller', `${fixture.url}/?launch`, FIRST],
+			['agent', `${fixture.url}/?new-agent=wA`, 'textarea[aria-label="第一則訊息（選填）"]']
+		] as const) {
+			await agyForm(url);
+			await clear(box);
+			await type('/');
+			await shows(AGY_NAMES);
+			await fits();
+			await shot(tab(), `agy-new-${form}-${size.width}`);
+			await tab().pointerClick('[role="listbox"][aria-label="Skill"] li:nth-child(2) button');
+			expect(await valueOf(box)).toBe('/gem-user ');
+			await evaluate(`document.querySelector('input[type=radio][value="claude"]').click()`);
+		}
+	}
+}, TEST_MS);
+
+test.skipIf(!CHROME)("agy's list that does not come says so within its time, and another `/` asks again", async () => {
+	for (const size of WIDTHS) {
+		await tab().send('Emulation.setDeviceMetricsOverride', size);
+		await tab().navigate(`${fixture.url}/?launch`);
+		await tab().boardStarted();
+		await until(`!!document.querySelector('#folder-box')?.value`, 'the page hydrated');
+		// The first ask never answers; its limit is noted and cut short.
+		await evaluate(`(() => {
+			const fetch = window.fetch;
+			const timeout = AbortSignal.timeout.bind(AbortSignal);
+			// Only the list's own limit: the page times other requests too.
+			AbortSignal.timeout = (ms) => (ms === 20000 ? ((window.waited = ms), timeout(1500)) : timeout(ms));
+			window.asks = 0;
+			window.fetch = (input, init) => {
+				if (!String(input).includes('/api/skills') || ++window.asks > 1) return fetch(input, init);
+				return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+			};
+		})()`);
+		await clear(LINE);
+		await type('@gem /');
+		await until(`${NOTE} === '讀取技能清單中……'`, 'said to be reading');
+		await until(`${NOTE} === '讀不到技能清單'`, 'said to be unreadable');
+		await shot(tab(), `agy-unreadable-${size.width}`);
+		expect(await evaluate<number>('window.waited')).toBe(20_000);
+		// Typing on asks nothing more; a new `/` does, at once.
+		await type('ge');
+		await Bun.sleep(200);
+		expect(await evaluate<number>('window.asks')).toBe(1);
+		await clear(LINE);
+		await type('@gem /');
+		await shows(AGY_NAMES);
+		await shows(AGY_NAMES);
+		expect(await evaluate<number>('window.asks')).toBe(2);
+		await clear(LINE);
+	}
+}, TEST_MS);
+
+test.skipIf(!CHROME)("agy's list too old to trust is not offered while it is read again", async () => {
+	await tab().send('Emulation.setDeviceMetricsOverride', WIDTHS[0]!);
+	await tab().navigate(`${fixture.url}/?launch`);
+	await tab().boardStarted();
+	await until(`!!document.querySelector('#folder-box')?.value`, 'the page hydrated');
+	await clear(LINE);
+	await type('@gem /');
+	await shows(AGY_NAMES);
+	// Five minutes on, on a line that does not answer yet.
+	await clear(LINE);
+	await evaluate(`(() => {
+		const now = Date.now.bind(Date);
+		Date.now = () => now() + 300001;
+		const fetch = window.fetch;
+		window.fetch = (input, init) => (String(input).includes('/api/skills') ? new Promise((done) => { window.answer = () => done(fetch(input, init)); }) : fetch(input, init));
+	})()`);
+	await type('@gem /');
+	await until(`${NOTE} === '讀取技能清單中……'`, 'said to be reading');
+	expect(await evaluate(SHOWN)).toBe('[]');
+	await evaluate('window.answer()');
+	await shows(AGY_NAMES);
+	await clear(LINE);
 }, TEST_MS);

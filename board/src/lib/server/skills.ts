@@ -12,6 +12,14 @@
 // Codex is asked itself (`skills/list` of its app server): which of its plugins count, and which
 // skills its settings turn off, depends on its own state. Its `system` skills are files it
 // installs itself (`~/.codex/skills/.system`), so they are listed too.
+//
+// agy, as agy 1.6.4 was seen to take `/name`: `.agents/skills` of the folder's Git project root,
+// then of each folder down to the folder (only the folder's own outside Git), then `skills` under
+// `~/.gemini/antigravity-cli`, `~/.gemini/config`, `~/.gemini` and `~/.agents`; the first of these
+// wins a name. A skill is called by its front matter's `name`, else by its folder's; a SKILL.md
+// without front matter is none, and `disable-slash-command: true` takes its name out of `/`, lower
+// copies of the name included. The skills
+// built into agy and those of its plugins are not listed.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -24,10 +32,10 @@ import { ownEnv } from './hcom.ts';
 /** How long a Codex answer is used again for the same folder. */
 const CODEX_KEEP_MS = 60_000;
 
-/** The `description` of a SKILL.md's front matter; empty when it has none. */
-export function skillDescription(text: string): string {
+/** The fields of a SKILL.md's front matter; null without one. */
+function frontMatter(text: string): Record<string, string> | null {
 	const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-	if (!match) return '';
+	if (!match) return null;
 	const fields: Record<string, string> = {};
 	const lines = match[1]!.split(/\r?\n/);
 	for (let at = 0; at < lines.length; at++) {
@@ -43,7 +51,12 @@ export function skillDescription(text: string): string {
 		if (/^(['"]).*\1$/s.test(value)) value = value.slice(1, -1).replace(value[0] === "'" ? /''/g : /\\"/g, value[0]!);
 		fields[field[1]!] = value;
 	}
-	return fields.description ?? '';
+	return fields;
+}
+
+/** The `description` of a SKILL.md's front matter; empty when it has none. */
+export function skillDescription(text: string): string {
+	return frontMatter(text)?.description ?? '';
 }
 
 const isDir = (path: string) => {
@@ -119,7 +132,7 @@ function ignoredMarketplace(market: string, home: string): boolean {
 }
 
 /** Each skill once, the first one found kept. */
-function once(skills: Skill[]): Skill[] {
+function once<T extends Skill>(skills: T[]): T[] {
 	const seen = new Set<string>();
 	return skills.filter((skill) => !seen.has(skill.name) && !!seen.add(skill.name));
 }
@@ -143,6 +156,55 @@ export function claudeSkills(folder: string | null, home = homedir()): Skill[] {
 		if (isTable(copy) && typeof copy.installPath === 'string') skills.push(...skillsIn(join(copy.installPath, 'skills'), `${key.split('@')[0]}:`));
 	}
 	return once(skills);
+}
+
+/** A name one of agy's folders holds; `off`: agy does not call it with `/`. */
+type AgySkill = Skill & { off: boolean };
+
+/** The skills one of agy's folders holds. A name two of its folders take gets no description, and is
+ *  off when either turns it off: which one agy takes is not known. Throws when the skills folder is
+ *  there and cannot be read. */
+function agySkillsIn(folder: string): AgySkill[] {
+	let entries: string[];
+	try {
+		entries = readdirSync(folder);
+	} catch (error) {
+		if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+		throw error;
+	}
+	const skills = new Map<string, AgySkill>();
+	for (const entry of entries.sort()) {
+		let text: string;
+		try {
+			text = readFileSync(join(folder, entry, 'SKILL.md'), 'utf8');
+		} catch {
+			continue;
+		}
+		const fields = frontMatter(text);
+		if (!fields) continue;
+		const name = fields.name || entry;
+		// A name with a space cannot be typed after `/`.
+		if (/\s/.test(name)) continue;
+		const twin = skills.get(name);
+		const off = fields['disable-slash-command'] === 'true' || !!twin?.off;
+		skills.set(name, { name, summary: twin ? '' : firstSentence(fields.description ?? ''), off });
+	}
+	return [...skills.values()];
+}
+
+/** The skills agy can call with `/name` in the folder (absolute). Throws when a skills folder
+ *  cannot be read. */
+export function agySkills(folder: string, home = homedir()): Skill[] {
+	const workspace = [folder];
+	const root = gitRoot(folder);
+	while (root && workspace[0] !== root) workspace.unshift(dirname(workspace[0]!));
+	const roots = [
+		...workspace.map((path) => join(path, '.agents/skills')),
+		...['.gemini/antigravity-cli/skills', '.gemini/config/skills', '.gemini/skills', '.agents/skills'].map((path) => join(home, path))
+	];
+	return once(roots.flatMap(agySkillsIn))
+		.filter((skill) => !skill.off)
+		.map(({ name, summary }) => ({ name, summary }));
 }
 
 /** End a Codex app server and everything it started. */

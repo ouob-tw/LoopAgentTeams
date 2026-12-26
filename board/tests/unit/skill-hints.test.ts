@@ -1,12 +1,13 @@
 // The rules of the skill-name hints in the command line and the new form: which character opens
 // the list for which client, what is being typed, the order of the matches, and what goes in.
 import { describe, expect, test } from 'bun:test';
-import { firstSentence, insertSkill, matchSkills, skillQuery, skillTrigger, type Skill } from '../../src/lib/board/skills.ts';
+import { firstSentence, insertSkill, leadingNames, matchSkills, skillQuery, skillTrigger, type Skill } from '../../src/lib/board/skills.ts';
 
 describe('the trigger', () => {
 	test('Claude takes `/`, Codex `$`; another client gets no hints', () => {
 		expect(skillTrigger('claude')).toBe('/');
 		expect(skillTrigger('codex')).toBe('$');
+		expect(skillTrigger('agy')).toBe('/');
 		expect(skillTrigger('gemini')).toBeNull();
 		expect(skillTrigger('')).toBeNull();
 	});
@@ -93,5 +94,20 @@ describe('the summary', () => {
 		expect(firstSentence('  Version 1.5 is fine! Then more.')).toBe('Version 1.5 is fine!');
 		expect(firstSentence('Create a report\nfor the project. More details.')).toBe('Create a report for the project.');
 		expect(firstSentence('')).toBe('');
+	});
+});
+
+describe('where agy takes a name as a command', () => {
+	const at = (text: string, addressed = false) => leadingNames(text, text.lastIndexOf('/'), addressed);
+	test('at the start of the message, after nothing but other names, which it gives', () => {
+		for (const text of ['/x', '  /x', '\n/x']) expect(at(text)).toEqual([]);
+		expect(at('/lat /x')).toEqual(['lat']);
+		expect(at('/lat\n/a:b /x')).toEqual(['lat', 'a:b']);
+		for (const text of ['請 /x', '/lat 幫我 /x', 'a\n/x', '/home/u /x', '@luna /x']) expect(at(text)).toBeNull();
+	});
+	test("the command line's own `@name` is not part of the message", () => {
+		expect(at('@luna /x', true)).toEqual([]);
+		expect(at(' @luna /lat /x', true)).toEqual(['lat']);
+		for (const text of ['@luna 請 /x', '@luna @sol /x']) expect(at(text, true)).toBeNull();
 	});
 });

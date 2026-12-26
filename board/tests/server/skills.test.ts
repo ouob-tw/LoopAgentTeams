@@ -100,3 +100,11 @@ test('a folder that is not a full path, or another client, is refused', async ()
 	expect((await skills('claude', 'relative/path')).status).toBe(400);
 	expect((await skills('gemini', project)).status).toBe(400);
 });
+
+test("agy's: its own places, not Claude's", async () => {
+	const response = await skills('agy', project);
+	expect(response.status).toBe(200);
+	const { skills: list } = await response.json();
+	expect(list).toContainEqual({ name: 'codex-project', summary: 'Codex only.' });
+	expect(list.map((entry: { name: string }) => entry.name)).not.toContain('user-one');
+});

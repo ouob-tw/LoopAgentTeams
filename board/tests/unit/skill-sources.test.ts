@@ -1,10 +1,10 @@
 // Where the skill hints come from: Claude's skill folders and enabled plugins read from temporary
 // home and project folders, never the real ones; a SKILL.md's description as its front matter has it.
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { claudeSkills, skillDescription } from '../../src/lib/server/skills.ts';
+import { agySkills, claudeSkills, skillDescription } from '../../src/lib/server/skills.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 
 const base = mkdtempSync(join(tmpdir(), 'lat-board-skills-'));
@@ -112,5 +112,86 @@ describe('the default Codex skill command in a background service', () => {
 		expect(loadConfig({ HOME: home, PATH: onPath }).skillsCommand).toEqual(['codex', 'app-server']);
 		expect(loadConfig({ HOME: home, PATH: '', LAT_BOARD_SKILLS_COMMAND: '["codex","custom"]' }).skillsCommand).toEqual(['codex', 'custom']);
 		expect(loadConfig({ HOME: join(base, 'missing-home'), PATH: '' }).skillsCommand).toEqual(['codex', 'app-server']);
+	});
+});
+
+describe("agy's skills, as agy 1.6.4 was seen to take them", () => {
+	const home = join(base, 'agy-home');
+	const repo = join(base, 'agy-repo');
+	const mid = join(repo, 'mid');
+	const cwd = join(mid, 'cwd');
+	mkdirSync(join(repo, '.git'), { recursive: true });
+	// Highest first: the Git project's root, each folder down to the one worked in, then the four
+	// user folders.
+	const roots = [
+		join(repo, '.agents/skills'),
+		join(mid, '.agents/skills'),
+		join(cwd, '.agents/skills'),
+		join(home, '.gemini/antigravity-cli/skills'),
+		join(home, '.gemini/config/skills'),
+		join(home, '.gemini/skills'),
+		join(home, '.agents/skills')
+	];
+	roots.forEach((root, at) => {
+		write(join(root, `only-${at}/SKILL.md`), skill(`Only ${at}. More.`, `only-${at}`));
+		if (at + 1 < roots.length) {
+			write(join(root, `pair-${at}/SKILL.md`), skill(`Winner ${at}.`, `pair-${at}`));
+			write(join(roots[at + 1]!, `pair-${at}/SKILL.md`), skill(`Loser ${at}.`, `pair-${at}`));
+		}
+	});
+	const cli = roots[3]!;
+	write(join(cli, 'folder-name/SKILL.md'), skill('Named in its front matter.', 'front-name'));
+	write(join(cli, 'unnamed/SKILL.md'), '---\ndescription: No name.\n---\n');
+	write(join(cli, 'no-front-matter/SKILL.md'), 'Just text.\n');
+	write(join(cli, '.dotted/SKILL.md'), skill('Dotted.', 'dotted'));
+	write(join(cli, 'group/nested/SKILL.md'), skill('Nested.', 'nested'));
+	write(join(base, 'agy-store/linked/SKILL.md'), skill('Linked.', 'linked'));
+	symlinkSync(join(base, 'agy-store/linked'), join(cli, 'linked'));
+	write(join(cli, 'hidden/SKILL.md'), '---\nname: hidden\ndisable-slash-command: true\n---\n');
+	write(join(cli, 'self-only/SKILL.md'), '---\nname: self-only\ndescription: Typed only.\ndisable-model-invocation: true\n---\n');
+	// The higher copy turns the command off: the lower one is not called in its place.
+	write(join(roots[0]!, 'shade/SKILL.md'), '---\nname: shade\ndescription: Off.\ndisable-slash-command: true\n---\n');
+	write(join(cli, 'shade/SKILL.md'), skill('Shaded.', 'shade'));
+	// Of two in one root one is off: whether the name is called was not seen.
+	write(join(cli, 'half-a/SKILL.md'), '---\nname: half\ndisable-slash-command: true\n---\n');
+	write(join(cli, 'half-b/SKILL.md'), skill('On.', 'half'));
+	// Two folders of one root under one name: which one agy takes was not seen.
+	write(join(cli, 'twin-a/SKILL.md'), skill('First.', 'twin'));
+	write(join(cli, 'twin-b/SKILL.md'), skill('Second.', 'twin'));
+	write(join(base, '.agents/skills/above-repo/SKILL.md'), skill('Above.', 'above-repo'));
+
+	const listed = () => Object.fromEntries(agySkills(cwd, home).map((entry) => [entry.name, entry.summary]));
+
+	test('every root, a duplicated name once from the higher one', () => {
+		const found = listed();
+		roots.forEach((_, at) => expect(found[`only-${at}`]).toBe(`Only ${at}.`));
+		for (let at = 0; at + 1 < roots.length; at++) expect(found[`pair-${at}`]).toBe(`Winner ${at}.`);
+		expect(found['above-repo']).toBeUndefined();
+	});
+	test('called by the front matter name; only what `/name` calls', () => {
+		const found = listed();
+		expect(found['front-name']).toBe('Named in its front matter.');
+		expect(found.unnamed).toBe('No name.');
+		expect(found.dotted).toBe('Dotted.');
+		expect(found.linked).toBe('Linked.');
+		expect(found['self-only']).toBe('Typed only.');
+		expect(found.twin).toBe('');
+		for (const name of ['folder-name', 'no-front-matter', 'group', 'nested', 'hidden', 'shade', 'half']) expect(found[name]).toBeUndefined();
+	});
+	test("outside a Git project only the folder's own workspace skills", () => {
+		const plain = join(base, 'agy-plain');
+		write(join(plain, '.agents/skills/above/SKILL.md'), skill('Above.', 'above'));
+		write(join(plain, 'child/.agents/skills/here/SKILL.md'), skill('Here.', 'here'));
+		expect(names(agySkills(join(plain, 'child'), join(base, 'no-home')))).toEqual(['here']);
+	});
+	test('a skills folder that cannot be read is an error, not an empty list', () => {
+		const locked = join(base, 'agy-locked', '.agents/skills');
+		mkdirSync(locked, { recursive: true });
+		chmodSync(locked, 0);
+		try {
+			expect(() => agySkills(join(base, 'agy-locked'), home)).toThrow();
+		} finally {
+			chmodSync(locked, 0o700);
+		}
 	});
 });
