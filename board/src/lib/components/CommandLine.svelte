@@ -51,7 +51,7 @@
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT, NO_CHOICE, wakeChoice } from '#lib/board/models.ts';
 	import { needsWake, type Agent, type Controller, type KnownAgent } from '#lib/board/types.ts';
-	import { AGY_CONFIRM_LABEL, AGY_CONFIRM_TEXT } from '#lib/board/agy-confirm.ts';
+	import { AGY_CONFIRM_LABEL, AGY_CONFIRM_TEXT, AGY_CONFIRM_UNKNOWN_TEXT } from '#lib/board/agy-confirm.ts';
 	import { ABANDON_CONFIRM_TEXT, MESSAGE_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
@@ -276,12 +276,14 @@
 	let effort = $state<Record<string, string>>({});
 	/** The resume attempt that stopped the last wake and may be given up, by controller ID. */
 	let abandonable = $state<Record<string, string>>({});
-	/** Resumed agys whose mode the board could not check, by ID: why, and whether the user is being asked. */
-	let unchecked = $state<Record<string, { reason: string; asking: boolean }>>({});
+	/** Resumed agys whose mode the board could not check, by ID: why, and where the user's confirmation
+	 *  is: `held` offers it, `asking` asks, `sending` waits for the board, `unknown` got no answer. */
+	let unchecked = $state<Record<string, { reason: string; step: 'held' | 'asking' | 'sending' | 'unknown' }>>({});
 	/** Say why a message did not go: for such an agy beside the way out, which a notice would cover. */
 	function notSent(to: string, reason: string | null) {
 		if (reason?.includes(AGY_CONFIRM_LABEL)) {
-			unchecked[to] = { reason, asking: false };
+			// One being confirmed stays so: it is not to be confirmed twice.
+			if (unchecked[to]?.step !== 'sending') unchecked[to] = { reason, step: 'held' };
 			if (to === uncheckable) {
 				optionsOpen = true;
 				return;
@@ -316,7 +318,7 @@
 	/** The page's controller, while the line goes to it, with an unattended mode the board read. */
 	const unattendedOf = $derived(!toAgent && recipient && recipient.id === target?.id && recipient.unattended.state !== 'unknown' ? recipient : undefined);
 	const hasOptions = $derived(wakeOptions || uncheckable in unchecked || permissionAgent !== undefined || combos || unattendedOf !== undefined);
-	const optionsTitle = $derived([permissionAgent && '權限', unattendedOf && '無人模式', wakeOptions && '放棄前一次接回', combos && '組合鍵'].filter(Boolean).join('、') || '目前沒有可用的選項');
+	const optionsTitle = $derived([permissionAgent && '權限', unattendedOf && '無人模式', wakeOptions && '放棄前一次接回', uncheckable in unchecked && AGY_CONFIRM_LABEL, combos && '組合鍵'].filter(Boolean).join('、') || '目前沒有可用的選項');
 	const status = $derived(waking ? switching.status[id] : undefined);
 
 	// The pop-up belongs to one recipient: another one closes it.
@@ -526,9 +528,20 @@
 
 	async function confirmAgy() {
 		const target = uncheckable;
+		if (unchecked[target]?.step !== 'asking') return;
+		unchecked[target].step = 'sending';
 		const result = await agentControl.confirmAgy(target);
-		if (result.ok) delete unchecked[target];
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? '已確認，可以再送出。' : (result.reason ?? '確認失敗'));
+		// A message that went through meanwhile has settled it.
+		if (!(target in unchecked)) return;
+		if (result.ok) {
+			delete unchecked[target];
+			toasts.show('ok', '已確認，請再按一次送出。');
+			return;
+		}
+		const reason = result.unknown ? AGY_CONFIRM_UNKNOWN_TEXT : (result.reason ?? '確認失敗');
+		unchecked[target] = { reason, step: result.unknown ? 'unknown' : 'held' };
+		// Beside the way out where that is in view; else as a notice.
+		if (target !== uncheckable || !optionsOpen) toasts.show('failed', reason);
 	}
 
 	async function abandon() {
@@ -717,15 +730,18 @@
 			{#if uncheckable in unchecked}
 				{#if permissionAgent || unattendedOf || wakeOptions}<hr />{/if}
 				<div class="wake" role="group" aria-label={AGY_CONFIRM_LABEL}>
-					{#if unchecked[uncheckable].asking}
+					{#if unchecked[uncheckable].step === 'asking' || unchecked[uncheckable].step === 'sending'}
+						{@const waiting = unchecked[uncheckable].step === 'sending'}
 						<p class="warn">{AGY_CONFIRM_TEXT}</p>
 						<div class="actions">
-							<button type="button" class="danger" data-action="agy-confirm" onclick={confirmAgy}>確認</button>
-							<button type="button" onclick={() => (unchecked[uncheckable].asking = false)}>取消</button>
+							<button type="button" class="danger" data-action="agy-confirm" disabled={waiting} aria-busy={waiting} onclick={confirmAgy}>{waiting ? '確認中…' : '確認'}</button>
+							<button type="button" disabled={waiting} onclick={() => (unchecked[uncheckable].step = 'held')}>取消</button>
 						</div>
 					{:else}
 						<p class="warn" role="alert">{unchecked[uncheckable].reason}</p>
-						<button type="button" onclick={() => (unchecked[uncheckable].asking = true)}>{AGY_CONFIRM_LABEL}</button>
+						{#if unchecked[uncheckable].step === 'held'}
+							<button type="button" onclick={() => (unchecked[uncheckable].step = 'asking')}>{AGY_CONFIRM_LABEL}</button>
+						{/if}
 					{/if}
 				</div>
 			{/if}
@@ -1125,5 +1141,9 @@
 		.pill-slot :global(.picker .part) {
 			padding-inline: 3px;
 		}
+	}
+	/* Under way, not unavailable. */
+	.wake button[aria-busy='true'] {
+		text-decoration: none;
 	}
 </style>
