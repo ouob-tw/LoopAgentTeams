@@ -266,9 +266,10 @@
 	}
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
 	const sendLabel = $derived(toClosed ? CLOSED_SEND_LABEL : waking ? '喚醒' : '送出');
-	const skillsFor = $derived(
+	const hinted = $derived(
 		toAgent && agent ? { client: agent.client, folder: agent.folder } : toClosed && closed ? { client: closed.client, folder: closed.folder } : recipient ? { client: recipient.client, folder: recipient.workspace } : null
 	);
+	const skillsFor = $derived(hinted && { ...hinted, addressed: true });
 
 	// The wake's options, by controller ID. '' keeps the current model or effort.
 	let model = $state<Record<string, string>>({});

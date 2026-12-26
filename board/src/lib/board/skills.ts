@@ -1,6 +1,7 @@
 // Skill-name hints in the command line and the new form: the rules the page and the server share.
 // Typing `/` for a Claude recipient, or `/` or `$` for a Codex one, at the start of the box, a line or after
-// a space lists the skills it can use; picking one puts it in as that client writes it.
+// a space lists the skills it can use; picking one puts it in as that client writes it. agy takes a
+// name as a command only where its message begins (`leadsMessage`), so only there are its listed.
 
 /** One skill a client can use: the name it is called by, and the first sentence of its description. */
 export interface Skill {
@@ -15,7 +16,15 @@ export interface SkillList {
 
 /** The character that calls a skill in this client; null for a client that gets no hints. */
 export function skillTrigger(client: string): '/' | '$' | null {
-	return client === 'claude' ? '/' : client === 'codex' ? '$' : null;
+	return client === 'claude' || client === 'agy' ? '/' : client === 'codex' ? '$' : null;
+}
+
+/** Whether a name typed at `start` begins the message, after nothing but other `/name`s: elsewhere
+ *  agy 1.6.4 does not take it as a command. `addressed`: a leading `@name` of the command line says
+ *  who the message is for and is not part of it. */
+export function leadsMessage(text: string, start: number, addressed: boolean): boolean {
+	const before = text.slice(0, start);
+	return /^\s*(?:\/[\p{L}\p{N}_.:-]+\s+)*$/u.test(addressed ? before.replace(/^\s*@\S*/, '') : before);
 }
 
 /** A character a skill's name may hold: a plugin's skill has its plugin's name and a colon first. */

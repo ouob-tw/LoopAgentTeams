@@ -6,13 +6,14 @@
 	// dropped on it, and show above it while they upload. Without `tools` the parent places the
 	// paperclip, the mic (calling `insert`) and the files itself.
 	// A box that knows its recipient's client and folder lists that client's skills as one is typed:
-	// `/` for Claude, `/` or `$` for Codex, at the start or after a space (skills.ts), never while an input
-	// method is composing; arrows move, Enter or Tab puts the name in, Esc closes, a tap picks one.
+	// `/` for Claude, `/` or `$` for Codex, at the start or after a space, `/` for agy where the message
+	// begins (skills.ts), never while an input method is composing; arrows move, Enter or Tab puts the
+	// name in, Esc closes, a tap picks one.
 	import { tick } from 'svelte';
 	import { attaching } from '#lib/board/attaching.svelte.ts';
 	import { sendsOnEnter } from '#lib/board/messages.ts';
 	import { skillHints } from '#lib/board/skill-hints.svelte.ts';
-	import { insertSkill, matchSkills, skillQuery, skillTrigger, type Skill } from '#lib/board/skills.ts';
+	import { insertSkill, leadsMessage, matchSkills, skillQuery, skillTrigger, type Skill } from '#lib/board/skills.ts';
 	import { enterMakesNewline } from '#lib/board/messaging.svelte.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { insertAt } from '#lib/board/voice.ts';
@@ -36,8 +37,9 @@
 		disabled?: boolean;
 		/** Whose attachments the box takes; none without it. */
 		attachTo?: string;
-		/** Whose skills are hinted: the recipient's client and the folder it works in; none without it. */
-		skillsFor?: { client: string; folder: string } | null;
+		/** Whose skills are hinted: the recipient's client and the folder it works in; none without it.
+		 *  `addressed`: a leading `@name` says who the message is for and is not sent with it. */
+		skillsFor?: { client: string; folder: string; addressed?: boolean } | null;
 		/** Whether the paperclip, the mic and the attached files are shown by the box itself. */
 		tools?: boolean;
 		onsend: () => void;
@@ -75,6 +77,12 @@
 		quiet = false;
 		// 229: the input method still has the key, as Safari reports the Enter confirming a candidate.
 		if (hinting && !event.isComposing && event.keyCode !== 229 && hintKey(event)) return;
+		if (note && event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			dismissed = typing!.start;
+			return;
+		}
 		if (!sendsOnEnter(event, enterMakesNewline.current)) return;
 		event.preventDefault();
 		onsend();
@@ -112,7 +120,13 @@
 		const listed = typing && skillsFor ? skillHints.get(skillsFor.client, skillsFor.folder) : null;
 		return listed && typing ? matchSkills(listed, typing.query).slice(0, HINTS_SHOWN) : [];
 	});
-	const hinting = $derived(hints.length > 0 && typing !== null && typing.start !== dismissed && !disabled);
+	const open = $derived(typing !== null && typing.start !== dismissed && !disabled);
+	const hinting = $derived(open && hints.length > 0);
+	/** Said in the list's place while there is no list to show (agy's). */
+	const note = $derived.by(() => {
+		const state = open && skillsFor ? skillHints.state(skillsFor.client, skillsFor.folder) : null;
+		return state === 'reading' ? '讀取技能清單中……' : state === 'unreadable' ? '讀不到技能清單' : null;
+	});
 	// A list read again can be shorter: the highlight stays on one that is there.
 	$effect.pre(() => {
 		if (active >= hints.length) active = 0;
@@ -141,7 +155,7 @@
 	// Fitted when it opens, and again while it is open as the window, the visible part of it (an
 	// on-screen keyboard coming or going), a scrolled ancestor or the box changes.
 	$effect(() => {
-		if (!hinting) return;
+		if (!hinting && !note) return;
 		fitList();
 		const observer = new ResizeObserver(fitList);
 		observer.observe(box);
@@ -165,11 +179,13 @@
 
 	/** Find the skill name at the cursor again, after typing or moving the cursor. */
 	function look() {
-		const found = trigger && !composing && box.selectionStart === box.selectionEnd ? skillQuery(box.value, box.selectionStart, trigger) : null;
+		let found = trigger && !composing && box.selectionStart === box.selectionEnd ? skillQuery(box.value, box.selectionStart, trigger) : null;
+		if (found && skillsFor?.client === 'agy' && !leadsMessage(box.value, found.start, !!skillsFor.addressed)) found = null;
+		const anew = found !== null && found.start !== typing?.start;
 		if (found?.start !== typing?.start || found?.query !== typing?.query) active = 0;
 		if (found?.start !== dismissed) dismissed = null;
 		typing = found;
-		if (found && skillsFor) void skillHints.load(skillsFor.client, skillsFor.folder);
+		if (found && skillsFor) void skillHints.load(skillsFor.client, skillsFor.folder, anew);
 	}
 
 	/** Arrows move along the list, Enter or Tab takes the skill, Esc closes the list leaving the
@@ -269,6 +285,8 @@
 				</li>
 			{/each}
 		</ul>
+	{:else if note}
+		<p class="skills note" class:below={place.below} role="status">{note}</p>
 	{/if}
 	</div>
 	{#if tools && ((attachTo) || voice.unlocked)}
@@ -345,6 +363,11 @@
 		border: 1px solid var(--line);
 		border-radius: var(--radius);
 		box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
+	}
+	.skills.note {
+		padding: 0.6rem 0.8rem;
+		font-size: max(1rem, var(--min-font, 0px));
+		color: var(--muted);
 	}
 	.skills.below {
 		top: calc(100% + 4px);
