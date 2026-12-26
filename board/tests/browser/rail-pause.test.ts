@@ -93,3 +93,18 @@ for (const theme of ['dark', 'light']) {
 		await shot(browser!.tab, `rail-pause-390-${theme}`);
 	});
 }
+
+test.skipIf(!CHROME)('at the largest UI scale the badge grows with the mark and stays clear', async () => {
+	await visit('light', 1280);
+	await evaluate(`localStorage.setItem('lat-board-scale', '150')`);
+	await send('Page.reload');
+	await until(`document.documentElement.style.getPropertyValue('--ui-scale') === '1.5'`);
+	await browser!.tab.started();
+	await until(`!!document.querySelector('.rail .entry.current .paused') && !!document.querySelector('.rail .delegated')`);
+	const rail = await evaluate<Record<string, { paused: boolean; clear: boolean }>>(RAIL);
+	expect(Object.values(rail).filter((mark) => mark.paused).map((mark) => mark.clear)).toEqual([true, true, true]);
+	const ratio = `(() => { const entry = document.querySelector('.rail .entry.current'); return entry.querySelector('.paused').getBoundingClientRect().width / entry.querySelector('.mark').getBoundingClientRect().width; })()`;
+	expect(await evaluate<number>(ratio)).toBeCloseTo(0.72, 1);
+	await shot(browser!.tab, 'rail-pause-1280-light-scale150');
+	await evaluate(`localStorage.removeItem('lat-board-scale')`);
+});

@@ -225,12 +225,12 @@
 	   current frame at the side. */
 	.paused {
 		position: absolute;
-		top: calc(0.35rem + var(--mark-size) - 9px);
-		left: calc(50% + 2px);
+		top: calc(0.35rem + var(--mark-size) * 0.46);
+		left: calc(50% + var(--mark-size) * 0.12);
 		display: flex;
-		width: 12px;
-		height: 12px;
-		padding: 1px;
+		width: calc(var(--mark-size) * 0.72);
+		height: calc(var(--mark-size) * 0.72);
+		padding: calc(var(--mark-size) * 0.06);
 		background: var(--surface);
 		color: var(--warn);
 	}
