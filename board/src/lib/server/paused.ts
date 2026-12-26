@@ -124,8 +124,9 @@ export function finishPauseCheck(dir: string, record: PauseRecord): void {
 }
 
 /** Remove an ordinary pause record; a 事件等待 one stays. */
-export function clearOrdinaryPause(dir: string, sessionId: string): void {
-	if (!isEventWait(readPauses(dir).get(sessionId))) clearPause(dir, sessionId);
+export function clearOrdinaryPause(dir: string, sessionId: string, expected?: PauseRecord): void {
+	const current = readPause(dir, sessionId);
+	if (!isEventWait(current) && (!expected || samePause(current, expected))) clearPause(dir, sessionId);
 }
 
 /** hcom's statuses of an agent whose link works; `launching` and `inactive` are not one yet, or no

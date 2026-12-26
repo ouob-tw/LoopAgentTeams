@@ -504,6 +504,8 @@ test('restart leaves a draft alone and waits for the exact old agy process befor
 	expect(calls('r')[0]).not.toContain('--hcom-prompt');
 	expect(calls('r')[0].slice(calls('r')[0].indexOf('--dir'), calls('r')[0].indexOf('--go'))).toEqual(['--dir', homeProject]);
 	expect(typed()).toEqual([]);
+	expect(existsSync(pauseFile())).toBe(false);
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
 });
 
 test('busy or unidentifiable agy is refused before stopping HCOM', async () => {
@@ -619,8 +621,9 @@ test('review A: losing the host guard during the last HCOM check does not start 
 	expect(calls('r')).toHaveLength(0);
 });
 
-test('review D recovery: a failed native restart still offers 接回 after confirmed exit', async () => {
+test.each([['without a pause', false], ['after pausing', true]] as const)('review D recovery: a failed native restart %s still offers 接回', async (_state, paused) => {
 	const old = await pausable();
+	if (paused) expect(await linkAction('pause')).toMatchObject({ ok: true });
 	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
@@ -628,6 +631,8 @@ test('review D recovery: a failed native restart still offers 接回 after confi
 	fixture.setHcom({ agents: [], exit: 1, stderr: 'test launch refused' });
 	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('等「已關閉」顯示這段對話再按「接回」') });
 	await untilTold(async () => (await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session), 7_000, 'closed agy');
+	expect(existsSync(pauseFile())).toBe(false);
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'))).toContainEqual(expect.objectContaining({ kind: 'agy-exit', sessionId: session }));
 	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
 	const response = await fixture.fetch('/api/agents/closed/resume', {
 		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '' }), cookie
@@ -636,6 +641,42 @@ test('review D recovery: a failed native restart still offers 接回 after confi
 	expect(calls('r')).toHaveLength(2);
 	expect(typed()).toEqual([]);
 });
+
+test('a paused agy whose restart cannot confirm exit keeps its pause and starts nothing', async () => {
+	const old = await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('關閉結果不明') });
+	expect(old.exitCode).toBeNull();
+	expect(existsSync(pauseFile())).toBe(true);
+	expect(calls('r')).toHaveLength(0);
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')).some((line) => line.kind === 'agy-exit' && line.sessionId === session)).toBe(false);
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('paused');
+}, 30_000);
+
+test.each(['board close', 'terminal close'])('an agy that ends while paused by %s leaves the pause list', async (how) => {
+	const old = await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(existsSync(pauseFile())).toBe(true);
+	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	if (how === 'board close') {
+		herdrChanges({ endOnClose: { [pane]: old.pid } });
+		const reply = await fixture.fetch('/api/agents/close', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+		expect(await reply.json()).toMatchObject({ ok: true });
+	} else {
+		old.kill();
+		await old.exited;
+		herdrChanges({ agents: [], processes: {}, panes: [] });
+	}
+	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	const snapshot = await fixture.refresh(cookie);
+	expect(snapshot.agents.find((agent) => agent.id === session)?.hcom).not.toBe('paused');
+	expect(existsSync(pauseFile())).toBe(false);
+	expect(snapshot.closed.agents.some((agent) => agent.id === session)).toBe(true);
+}, 25_000);
 
 test('R2 sole inactive HCOM entry allows a disconnected agy to restart from HOME', async () => {
 	const old = await pausable('idle', { exitDelayMs: 1_200 });

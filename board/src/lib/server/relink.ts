@@ -223,6 +223,12 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		} catch {
 			return byHerdr(`原本的 agy 已結束，對話仍在。看板寫不進接回紀錄，請在原資料夾的終端機執行 command agy --conversation ${sessionId}，並使用原本的權限設定。`);
 		}
+		// Publish a way back before retiring the pause, even if the launch below never happens.
+		try {
+			if (pause) clearOrdinaryPause(config.pausedDir, sessionId, pause);
+		} catch {
+			return byHerdr('原本的 agy 已結束，接回紀錄已儲存，但清不掉暫停紀錄。請檢查看板是否能寫入暫停紀錄目錄，再重新整理。');
+		}
 		const ended = (reason: string) => `原本的 agy 已結束，對話仍在。${reason.replace(/。$/, '')}。`;
 		const closed = (reason: string) => ended(reason) + '排除原因後，等「已關閉」顯示這段對話再按「接回」。';
 		const after = await prepareAgyResume(board, sessionId);
@@ -234,7 +240,6 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
 		const modelArgs = before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
 		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? '', modelArgs);
-		if (resumed.outcome === 'started') clearOrdinaryPause(config.pausedDir, sessionId);
 		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'
 			? '原本的 agy 已結束，對話仍在。重新啟動結果不明，請先到 Herdr 查看。'
 			: closed(resumed.error ?? '重新啟動失敗。');
