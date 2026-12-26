@@ -41,6 +41,7 @@
 // `afterTabCreate: { panes, ... }` takes the place of these lists once `tab create` made its tab;
 // `swapLinks: { remove, add: [target, path] }` then also takes one link away and makes another.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// `barriers: { <command>: { ready, release } }` signals when it captures its plan and waits to answer.
 // `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
 // socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
 // Every call is also logged, as `['herdr', ...args]` in the order they come, with the fake hcom's,
@@ -95,6 +96,11 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		write(planFile, JSON.stringify(plan));
 	}
 	if (plan.slowMs?.[command]) await new Promise((resolve) => setTimeout(resolve, plan.slowMs[command]));
+	const barrier = plan.barriers?.[command];
+	if (barrier) {
+		writeFileSync(barrier.ready, 'ready');
+		while (!existsSync(barrier.release)) await new Promise((resolve) => setTimeout(resolve, 10));
+	}
 	if (plan.raw?.[command] !== undefined) {
 		stdout += plan.raw[command];
 	} else if (failure?.signal && transport === 'cli') {

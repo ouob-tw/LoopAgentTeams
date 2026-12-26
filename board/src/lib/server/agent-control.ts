@@ -19,7 +19,7 @@ import {
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
-import { afterStop, busyNow, notEmptyNow, ONE_AGENT_NAME } from './client-exit.ts';
+import { afterStop, busyNow, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
@@ -30,7 +30,7 @@ import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResp
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
-import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
+import { clearOrdinaryPause, clearPause, finishPauseCheck, isConnected, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
@@ -590,19 +590,27 @@ export function pauseAgent(board: Board, agentId: string) {
 					if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
 				}
 				try {
+					record.stop_check = { pid: process.pid, ticks: startTicks(process.pid).ticks };
 					writePause(config.pausedDir, record);
 				} catch (error) {
 					return { route: null, reason: `暫停紀錄寫不進去，沒有暫停通訊：${(error as Error).message}` };
 				}
 				const stop = await stopAgent(config, name);
 				const after = await afterStop(board, record.session_id, stop);
-				const stopped = stop.failure ? `hcom stop ${stop.timedOut ? stop.failure : `失敗：${stop.failure}`}` : null;
-				if (after === 'stopped') return { route: 'hcom', reason: null };
-				if (agy && (stop.timedOut || after !== 'linked')) {
+				if (agy && after !== 'stopped' && (stop.timedOut || after !== 'linked')) {
 					keepToken = true;
 					token?.unknown();
-					return { route: 'hcom', reason: '暫停結果不明。請先查看它的通訊狀態。' };
 				}
+				if (after !== 'linked' || keepToken) {
+					try {
+						finishPauseCheck(config.pausedDir, record);
+					} catch (error) {
+						return { route: 'hcom', reason: `暫停紀錄更新失敗：${(error as Error).message}。請查看通訊狀態。` };
+					}
+				}
+				const stopped = stop.failure ? `hcom stop ${stop.timedOut ? stop.failure : `失敗：${stop.failure}`}` : null;
+				if (after === 'stopped') return { route: 'hcom', reason: null };
+				if (keepToken) return { route: 'hcom', reason: '暫停結果不明。請先查看它的通訊狀態。' };
 				if (after === 'linked') {
 					try {
 						clearPause(config.pausedDir, record.session_id);

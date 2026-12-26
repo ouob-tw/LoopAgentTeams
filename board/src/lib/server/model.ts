@@ -660,8 +660,8 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 			agent.controller || !agent.id || !isController(agent.id) ? agent : { ...agent, controller: true }
 		),
 		workspaces: sources.workspaces,
-		// On the roster or off it: woken like a controller.
-		closed: { ...sources.closed, agents: sources.closed.agents.map((agent) => {
+		// A stop event may have disconnected a paused agent while Herdr omitted its pane's agent.
+		closed: { ...sources.closed, agents: sources.closed.agents.filter((agent) => !sources.paused.has(agent.id)).map((agent) => {
 				const eventWait = eventWaitOf(sources, agent.id);
 				return { ...agent, controller: isController(agent.id), ...(eventWait && { eventWait }) };
 			}) },
