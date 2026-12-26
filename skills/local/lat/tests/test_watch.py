@@ -1,4 +1,5 @@
 """Stall watch timelines through the CLI."""
+import contextlib
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timezone
 import io
@@ -6,15 +7,19 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import lat
+import lat_watch
 
 sys.path.insert(0, str(SCRIPTS.parent / 'herdr-panel'))
 import bindings
@@ -37,6 +42,8 @@ class Watch(unittest.TestCase):
         self.events, self.calls = [], []
         self.reject = False
         self.enterContext(patch('subprocess.run', self.fake))
+        # Restoring a watcher starts a real process: WatchRestore covers it with processes of its own.
+        self.enterContext(patch('lat_watch.restore', create=True))
         self.record = Path(self.cli('session', 'activate', '--workspace', self.root).strip())
         self.now = datetime.fromisoformat(json.loads(self.record.read_text())['started_at_utc']).timestamp()
         self.enterContext(patch('time.time', lambda: self.now))
@@ -779,6 +786,79 @@ class Watch(unittest.TestCase):
         self.assertFalse(self.status()['running'])
 
 
+    def break_rounds(self):
+        """Every round fails as it did when the installed ledger format moved on (#1087)."""
+        self.tick()
+        self.enterContext(patch('lat_ledger.read', side_effect=ValueError('No ledger history at x')))
+
+    def notices(self, rounds):
+        return [a for _ in range(rounds) for a in self.tick(60) if a[0] == 'send']
+
+    def test_failing_rounds_restart_the_watcher_then_tell_the_controller_once(self):
+        self.break_rounds()
+        with patch('lat_watch.probe', return_value=None), patch('os.execv') as execv:
+            self.assertEqual(self.notices(3), [])
+            execv.assert_not_called()
+            self.tick(60)
+            self.assertEqual(execv.call_args.args[1][1:], [str(SCRIPTS / 'lat.py'), 'watch', 'run', '--workspace',
+                                                        str(self.root), '--orchestrator', 'owner', '--once'])
+            self.assertEqual(self.notices(3), [])
+            sent = self.notices(5)
+        execv.assert_called_once()
+        self.assertEqual(len(sent), 1)
+        self.assertIn('No ledger history at x', sent[0][-1])
+        self.assertIn('watch restart', sent[0][-1])
+
+    def test_a_version_that_cannot_start_is_not_switched_to(self):
+        self.break_rounds()
+        with patch('lat_watch.probe', return_value='SyntaxError: bad'), patch('os.execv') as execv:
+            sent = self.notices(10)
+        execv.assert_not_called()
+        self.assertEqual(len(sent), 1)
+        self.assertIn('SyntaxError: bad', sent[0][-1])
+
+    def test_a_good_round_resets_the_failure_count(self):
+        self.tick()
+        with patch('os.execv') as execv:
+            for _ in range(3):
+                with patch('lat_ledger.read', side_effect=ImportError('half installed')):
+                    self.assertEqual(self.notices(3), [])
+                self.tick(60)
+        execv.assert_not_called()
+
+    def test_one_agent_failing_neither_restarts_nor_stops_the_others(self):
+        self.worker('--agent', 'tag-worker')
+        self.tick()
+        self.declare('alarm', '--after', '10')
+        import lat_watch
+        real = lat_watch.observe
+        def observe(root, owner, agent, *args, **kwargs):
+            if agent == 'tag-worker':
+                raise AttributeError('broken worker')
+            return real(root, owner, agent, *args, **kwargs)
+        with patch('lat_watch.observe', observe), patch('os.execv') as execv:
+            self.assertEqual(self.notices(9), [])
+            self.assertIn('Alarm: resume work', self.tick(60)[0][3])
+        execv.assert_not_called()
+
+    def test_updated_code_is_switched_to_once_it_has_settled_and_starts(self):
+        versions = iter(['old', 'old', 'half', 'new', 'new', 'new'])
+        import lat_watch
+        with patch('lat_watch.fingerprint', lambda: next(versions)), patch('time.sleep'), \
+                patch('lat_watch.probe', return_value=None) as probe, \
+                patch('os.execv', side_effect=SystemExit) as execv:
+            with self.assertRaises(SystemExit):
+                self.cli('watch', 'run', '--workspace', self.root, '--orchestrator', 'owner')
+        self.assertEqual((execv.call_count, probe.call_count), (1, 1))
+        self.assertEqual(next(versions), 'new')  # not while the install was still changing files
+
+    def test_alarm_that_fell_due_while_the_watcher_was_down_is_still_delivered(self):
+        self.tick()
+        self.declare('alarm', '--after', '1')
+        self.assertIn('Alarm: resume work', self.tick(300)[0][3])
+        self.declare('alarm', '--after', '1')
+        self.assertIn('expired undelivered', self.tick(3600)[0][-1])
+
     def test_full_controller_alias_and_answered_request_not_replayed(self):
         self.agents[0].update(name='group-owner', base_name='owner', status='active')
         self.worker('--agent', 'tag-worker')
@@ -1130,6 +1210,117 @@ class Watch(unittest.TestCase):
         own = self.watch / 'waits/codex-worker-id.json'
         own.write_text(json.dumps(dict(json.loads(own.read_text()), active=False)))
         self.assertTrue(any('deadline' in a[-1] for a in self.tick(1)))
+
+
+
+class WatchRestore(unittest.TestCase):
+    """Real watcher processes, on a copy of the installed skills in a workspace of their own (#1087)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        skills = self.root / 'skills'
+        ignore = shutil.ignore_patterns('__pycache__', 'tests', 'node_modules')
+        for skill in ('lat', 'hcom-spawn'):
+            shutil.copytree(SCRIPTS.parents[1] / skill, skills / skill, ignore=ignore)
+        self.scripts = skills / 'lat/scripts'
+        agents = [dict(name='owner', session_id='sid', tool='codex', status='listening')]
+        for tool, body in (('hcom', f"[ \"$1\" = list ] && echo '{json.dumps(agents)}'\nexit 0"),
+                           ('herdr', 'exit 1'), ('gh', 'exit 1'), ('git', 'exit 128')):
+            (self.root / tool).write_text(f'#!/bin/sh\n{body}\n')
+            (self.root / tool).chmod(0o755)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=f'{tmp.name}:/usr/bin:/bin',
+                        CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner',
+                        HERDR_PLUGIN_CONFIG_DIR=str(self.root / 'panel'))
+        self.folder = self.root / '.lat/v2/watch/owner'
+        self.addCleanup(self.stop)
+        self.run_cli('session', 'activate', '--workspace', self.root)
+
+    def run_cli(self, *args, check=True):
+        result = subprocess.run([sys.executable, self.scripts / 'lat.py', *map(str, args)], env=self.env,
+                                capture_output=True, text=True, timeout=150)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def watchers(self):
+        """This test's own watch processes: their command line names its workspace."""
+        found = []
+        for entry in Path('/proc').glob('[0-9]*/cmdline'):
+            try:
+                argv = entry.read_bytes().decode().split('\0')
+            except (OSError, UnicodeDecodeError):
+                continue
+            if str(self.root) in argv and 'run' in argv:
+                found.append(int(entry.parent.name))
+        return found
+
+    def stop(self):
+        for pid in self.watchers():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def state(self):
+        return json.loads((self.folder / 'state.json').read_text())
+
+    def declare(self, check=True):
+        return self.run_cli('watch', 'alarm', '--workspace', self.root, '--agent', 'owner',
+                            '--after', '30', '--reason', 'later', check=check)
+
+    def age(self, **changes):
+        """As a watcher that has failed every round since: its last good one is old."""
+        write = dict(self.state(), checked=self.state()['checked'] - 3600, **changes)
+        (self.folder / 'state.json').write_text(json.dumps(write))
+
+    def test_a_stale_watcher_is_replaced_before_registering_and_only_one_runs(self):
+        self.declare()  # none yet: starts one
+        first = self.watchers()
+        self.assertEqual(len(first), 1)
+        self.assertEqual(os.getsid(first[0]), first[0])  # outlives the client's session
+        self.declare()
+        self.assertEqual(self.watchers(), first)
+        self.age(failure='No ledger history')
+        both = [subprocess.Popen([sys.executable, self.scripts / 'lat.py', 'watch', 'wait', '--workspace',
+                                  self.root, '--agent', 'owner', '--for', 'other', '--drop-alarm', '--reason', 'r'],
+                                 env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                for _ in range(2)]
+        for process in both:
+            self.assertEqual(process.wait(150), 0, process.stderr.read())
+            process.stderr.close()
+        second = self.watchers()
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(second, first)
+        self.run_cli('watch', 'restart', '--workspace', self.root, '--orchestrator', 'owner')
+        self.assertEqual(len(self.watchers()), 1)
+        self.assertNotEqual(self.watchers(), second)
+
+    def test_registering_is_refused_with_the_reason_when_the_watcher_cannot_be_restored(self):
+        self.declare()
+        running = self.watchers()
+        self.age()
+        (self.scripts / 'lat_stop_card.py').write_text('def broken(:\n')
+        result = self.declare(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SyntaxError', result.stderr)
+        self.assertEqual(self.watchers(), running)  # the old one is not given up for nothing
+
+    def test_an_exec_keeps_the_process_its_arguments_and_its_lock(self):
+        watcher = self.scripts / 'lat_watch.py'
+        watcher.write_text(watcher.read_text().replace('time.sleep(60)', 'time.sleep(0.2)'))
+        self.declare()
+        pid = self.watchers()[0]
+        argv = Path(f'/proc/{pid}/cmdline').read_bytes()
+        watcher.write_text(watcher.read_text().replace('state.update(running=True,',
+                                                       "state.update(version='new', running=True,"))
+        deadline = time.monotonic() + 60
+        while self.state().get('version') != 'new' and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(self.state().get('version'), 'new')
+        self.assertEqual((self.watchers(), self.state()['pid']), ([pid], pid))
+        self.assertEqual(Path(f'/proc/{pid}/cmdline').read_bytes(), argv)
+        waits = list((self.root / '.lat/v2/watch/waits').glob('*.json'))
+        self.assertTrue(json.loads(waits[0].read_text())['active'])
 
 
 if __name__ == '__main__':

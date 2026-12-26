@@ -1,12 +1,16 @@
 """Observe a LAT 2 round and wake stalled agents."""
+import argparse
 from datetime import datetime
 import fcntl
 from functools import cache
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -14,6 +18,14 @@ import time
 from _journal import locked
 import lat_ledger
 from lat_session import _bindings, session_path, write
+
+HERE = Path(__file__).parents[1]
+# Failed rounds in a row before the watcher restarts itself, and again before it tells the
+# controller: about 8 minutes in all, and a passing fault of a few minutes does nothing.
+FAILED_ROUNDS = 4
+# Age of the last good round after which `watch wait` and `watch alarm` replace the watcher: five
+# polls, past one slow round and short of the ten minutes an alarm may be late.
+STALE_AFTER = 300
 
 
 def read(path):
@@ -482,10 +494,205 @@ def paused(record):
     return result
 
 
+def fingerprint():
+    """The installed code the watcher runs, or None while it cannot be read."""
+    paths = [*HERE.glob('scripts/*.py'), *HERE.glob('herdr-panel/*.py'),
+             HERE.parent / 'hcom-spawn/scripts/screen.py']
+    digest = hashlib.sha256()
+    try:
+        for path in sorted(paths):
+            digest.update(f'{path}\0'.encode() + path.read_bytes() + b'\0')
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def run_args(record):
+    return [sys.executable, str(HERE / 'scripts/lat.py'), 'watch', 'run',
+            '--workspace', record['workspace'], '--orchestrator', record['agent']]
+
+
+def probe(record):
+    """Why the installed code cannot start this watcher, or None."""
+    try:
+        result = subprocess.run([*run_args(record), '--probe'], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        return str(error)
+    if result.returncode:
+        return (result.stderr.strip().splitlines() or [f'exit status {result.returncode}'])[-1]
+
+
+def reexec():
+    """Become the installed code, with the same process, session and arguments. The run lock is
+    released by the exec; a watcher that takes it first does the same job."""
+    os.execv(sys.executable, [sys.executable, str(HERE / 'scripts/lat.py'), *sys.argv[1:]])
+
+
+def alert(record, message):
+    """Tell the controller, under its recorded name when HCOM cannot even be listed."""
+    owner = record['agent']
+    try:
+        agents = roster()
+    except (ValueError, OSError):
+        current = owner
+    else:
+        current = address(record['client'], record['session_id'], owner, agents)
+    notify({owner: dict(name=current)}, owner, owner, message)
+
+
+def repair(record, state, path):
+    """After FAILED_ROUNDS rounds in a row failed: restart once, then tell the controller once."""
+    if state.get('failures', 0) < FAILED_ROUNDS or state.get('alerted'):
+        return
+    broken = None
+    if not state.get('restarted') and not (broken := probe(record)):
+        state.update(restarted=True, failures=0)
+        write(path, state)
+        reexec()
+        return
+    cli = shlex.join(['uv', 'run', '--no-project', 'python', str(HERE / 'scripts/lat.py'), 'watch', 'restart',
+                      '--workspace', record['workspace'], '--orchestrator', record['agent']])
+    why = f'the installed code cannot start ({broken})' if broken else 'it still fails after restarting itself'
+    try:
+        alert(record, f"the watcher checks nothing, so waits and alarms will not ring: {why}. "
+                      f"Error: {state['failure']}. Fix that cause or reinstall the LAT skill (the watcher "
+                      f"switches to a new install by itself), then check it with: {cli}")
+    except (ValueError, OSError) as error:
+        print(f'LAT watch notice failed: {error}', file=sys.stderr)
+        return
+    state['alerted'] = True
+    write(path, state)
+
+
+def fresh(state, since=0):
+    """True when a live watcher finished a good round lately, and not before `since`."""
+    checked = state.get('checked', 0)
+    return bool(state.get('running') and checked >= since and time.time() - checked < STALE_AFTER
+                and state.get('start') and process_start(state['pid']) == state['start'])
+
+
+def proc(pid, entry):
+    return Path(f'/proc/{pid}/{entry}').read_bytes().decode(errors='surrogateescape').split('\0')
+
+
+def watches(pid, record):
+    """True when this process is `watch run` for this workspace and controller."""
+    try:
+        argv = proc(pid, 'cmdline')
+        start = argv.index('watch')
+        workspace = Path(f'/proc/{pid}/cwd') / argv[argv.index('--workspace', start) + 1]
+        return (argv[start + 1] == 'run' and argv[argv.index('--orchestrator', start) + 1] == record['agent']
+                and workspace.resolve() == Path(record['workspace']))
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def running_watcher(lock, record):
+    """The PID of this controller's watcher that holds the run lock, or None."""
+    try:
+        inode = str(lock.stat().st_ino)
+    except FileNotFoundError:
+        return None
+    for line in Path('/proc/locks').read_text().splitlines():
+        fields = line.split()
+        if (len(fields) > 5 and fields[1] == 'FLOCK' and fields[5].rsplit(':', 1)[-1] == inode
+                and watches(int(fields[4]), record)):
+            return int(fields[4])
+
+
+def held(lock):
+    with lock.open('a') as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def age(pid):
+    ticks = process_start(pid)
+    if ticks is None:
+        return 0
+    return float(Path('/proc/uptime').read_text().split()[0]) - ticks / os.sysconf('SC_CLK_TCK')
+
+
+def await_round(path, since, seconds):
+    """Wait for a good round at or after `since`. Return why there was none, or None."""
+    end = time.monotonic() + seconds
+    while True:
+        state = read(path)
+        if fresh(state, since):
+            return None
+        if state.get('failure') and state.get('attempted', 0) >= since > 0:
+            return state['failure']
+        if time.monotonic() >= end:
+            return state.get('failure') or f'no good round within {seconds} seconds'
+        time.sleep(0.2)
+
+
+def restore(record, root, *, own=True, force=False):
+    """Make sure this controller has a watcher that works; replace one whose last good round is old
+    (every one with `force`). `own` says the caller is the controller, whose environment a new watcher
+    may take. Raise with the reason when that fails."""
+    folder = root / name(record['agent'])
+    path, lock = folder / 'state.json', folder / 'run.lock'
+    if not force and fresh(read(path)):
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    with locked(folder / 'restore.json'):
+        if not force and fresh(read(path)):
+            return
+        pid = running_watcher(lock, record)
+        if not pid and held(lock):
+            raise ValueError(f'Cannot restore the watcher: an unrecognized process holds {lock}')
+        # A watcher that just started has not finished its first round yet.
+        if pid and not force and age(pid) < 90 and not read(path).get('failure'):
+            if not await_round(path, 0, 60):
+                return
+        if broken := probe(record):
+            raise ValueError(f'Cannot restore the watcher: the installed code cannot start ({broken})')
+        # The replaced watcher's environment is the controller's own.
+        env = None if own else {k: v for k, v in os.environ.items()
+                                if k not in ('HCOM_INSTANCE_NAME', 'HCOM_PROCESS_ID', 'HCOM_TAG')}
+        if pid:
+            try:
+                env = dict(item.split('=', 1) for item in proc(pid, 'environ') if '=' in item)
+            except OSError:
+                pass
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            end = time.monotonic() + 10
+            while running_watcher(lock, record) == pid:
+                if time.monotonic() >= end:
+                    raise ValueError(f'Cannot restore the watcher: PID {pid} did not stop')
+                time.sleep(0.1)
+        since = time.time()
+        ensure_running(record, env)
+        if reason := await_round(path, since, 60):
+            raise ValueError(f'Cannot restore the watcher: {reason}')
+
+
 def monitor(args):
     root = args.workspace.resolve() / '.lat/v2/watch'
     owner = name(args.orchestrator)
     path = root / owner / 'state.json'
+    if args.action == 'restart':
+        record = next((r for r in sessions(args.workspace.resolve()) if r['agent'] == owner), None)
+        if not record:
+            raise ValueError('No active controller in this workspace')
+        restore(record, root, force=True)
+        print(f'Watcher running with the installed code, PID {read(path)["pid"]}')
+        return
+    if getattr(args, 'probe', False):
+        # Load what a round loads lazily, and read what a start reads. No lock, nothing written.
+        import lat_stop_card
+        classifier()
+        read(path)
+        list(sessions(args.workspace.resolve()))
+        return
     if args.action == 'status':
         state = read(path)
         state['running'] = bool(state.get('running') and state.get('start') and
@@ -510,6 +717,8 @@ def monitor(args):
         if state.get('ledger') != record['ledger']:
             state = dict(ledger=record['ledger'], agents={})
         session = session_path(record['client'], record['session_id'])
+        loaded = seen = fingerprint()
+        rejected = None
         while True:
             active = read(session)
             if (active.get('status') != 'active' or active.get('workspace') != record['workspace']
@@ -521,7 +730,17 @@ def monitor(args):
                 # A new dispatch may have raced this process's last poll and lost the lock.
                 record = active
                 state = dict(ledger=record['ledger'], agents={})
-            now = time.time()
+            current = fingerprint()
+            # Switch only once an install has stopped changing files, and only to code that starts.
+            if current and current == seen and current not in (loaded, rejected):
+                if broken := probe(record):
+                    rejected = current
+                    print(f'LAT watch keeps its code: {broken}', file=sys.stderr)
+                else:
+                    write(path, state)
+                    reexec()
+            seen = current
+            now = state['attempted'] = time.time()
             try:
                 from lat_stop_card import recover_cards
                 recover_cards(Path(record['workspace']), record['session_id'])
@@ -556,33 +775,35 @@ def monitor(args):
                         if saved.get('stall', {}).get('nudged') == now:
                             saved['echo_offset'] = saved['marker'][1]
                         saved.pop('failure', None)
-                    except (ValueError, OSError, KeyError, TypeError) as error:
+                    except Exception as error:  # noqa: BLE001 - one agent never stops the others
                         saved['failure'] = str(error)
-                state.pop('failure', None)
-            except (ValueError, OSError, KeyError, TypeError) as error:
-                state['failure'] = str(error)
+                for key in ('failure', 'failures', 'restarted', 'alerted'):
+                    state.pop(key, None)
+            except Exception as error:  # noqa: BLE001 - a half-installed module must not end the watch
+                state['failure'] = str(error) or repr(error)
+                state['failures'] = state.get('failures', 0) + 1
             write(path, state)
+            repair(record, state, path)
             if args.once:
                 return
             time.sleep(60)
 
 
-def ensure_running(record):
+def ensure_running(record, env=None):
     """Dispatch calls this after activation. The child holds the singleton lock."""
-    subprocess.Popen([sys.executable, Path(__file__).with_name('lat.py'), 'watch', 'run',
-                      '--workspace', record['workspace'], '--orchestrator', record['agent']],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    subprocess.Popen(run_args(record), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 
 
 def register(groups):
     actions = groups.add_parser('watch', help=__doc__).add_subparsers(dest='action', required=True)
-    for verb in ('run', 'status'):
+    for verb in ('run', 'status', 'restart'):
         parser = actions.add_parser(verb)
         parser.add_argument('--workspace', type=Path, required=True)
         parser.add_argument('--orchestrator', required=True)
         parser.set_defaults(func=monitor)
     actions.choices['run'].add_argument('--once', action='store_true')
+    actions.choices['run'].add_argument('--probe', action='store_true', help=argparse.SUPPRESS)
     wait = actions.add_parser('wait')
     wait.add_argument('--for', dest='targets', action='append', default=[])
     for flag in ('for-pending', 'for-my-agents', 'json', 'drop-alarm'):
@@ -621,7 +842,6 @@ def declare(args):
     if agent not in agents or not args.reason.strip():
         raise ValueError('Provide a listed agent and a nonempty reason')
     path = wait_path(root, agents[agent])
-    now = time.time()
     records = list(sessions(workspace))
     record = next((r for r in records if (r['client'], r['session_id'])
                    == (agents[agent].get('tool'), agents[agent].get('session_id'))), None)
@@ -632,11 +852,13 @@ def declare(args):
     if not record:
         raise ValueError('No active controller monitors this agent')
     me = args.agent
+    restore(record, root, own=agent == record['agent'])
+    now = time.time()
     bind_owner(agents, record)
     wait = dict(agent=agent, active=True, declared_at=now, reason=args.reason.strip(), ledger=record['ledger'])
     if args.action == 'alarm':
         state = read(root / name(record['agent']) / 'state.json')
-        if (not state.get('running') or state['ledger'] != record['ledger']
+        if (not state.get('running') or state.get('ledger') != record['ledger']
                 or process_start(state['pid']) != state.get('start')):
             raise ValueError('Restart the watcher before registering an alarm')
         if args.after and args.timeout:
