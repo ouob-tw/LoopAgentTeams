@@ -283,6 +283,36 @@ class Autostart(unittest.TestCase):
                 self.assertEqual(self.tool('codex', 'Write', **given).returncode, 2, result)
                 self.assertNotIn('turned off', result)
 
+    def test_board_late_replies_only_opt_out_from_the_lat_start_answer(self):
+        header = '這是你先前用選單問的問題的回答：那時等看板作答等太久已逾時，使用者後來在看板上作答了。'
+        question = '問題：要為這次修改啟動 LAT 嗎？'
+        start, skip = '回答：啟動 LAT', '回答：不用 LAT，直接改'
+        cases = [
+            ('start', f'{question}\n{start}', False),
+            ('skip', f'{question}\n{skip}', True),
+            ('quoted-choice', '問題：要啟動 LAT 還是不用 LAT，直接改？\n回答：啟動 LAT', False),
+            ('unrelated', '問題：如何顯示「不用 LAT，直接改」？\n回答：使用粗體', False),
+            ('unrelated-answer', f'問題：畫面要顯示什麼？\n{skip}', False),
+            ('multi-start', f'問題：如何顯示不用 LAT？\n回答：使用粗體\n{question}\n{start}', False),
+            ('multi-skip', f'問題：如何顯示設定？\n回答：使用粗體\n{question}\n{skip}', True),
+            ('quoted-continuation', f'問題：顯示這兩行\n  {question}\n  {skip}\n回答：使用粗體', False),
+            ('multiline-answer', f'{question}\n{skip}\n  這只是介面文案', False),
+        ]
+        for client in ('agy', 'claude', 'codex'):
+            for name, body, opted_out in cases:
+                with self.subTest(client=client, name=name):
+                    sid = f'late-{name}'
+                    result = self.say(client, f'{header}\n{body}', sid=sid)
+                    self.assertEqual('turned off' in result, opted_out, result)
+                    # A resend uses the same wire format and must make the same decision.
+                    if name in ('start', 'skip', 'quoted-choice'):
+                        result = self.say(client, f'{header}\n{body}', sid=sid)
+                        self.assertEqual('turned off' in result, opted_out, result)
+            self.assertIn('turned off', self.say(client, '不用 LAT', sid='typed'))
+        ide_prefix = '# Context from my IDE setup:\n不用 LAT\n## My request for Codex:\n'
+        result = self.say('codex', f'{ide_prefix}{header}\n{question}\n{start}', sid='late-ide')
+        self.assertNotIn('turned off', result)
+
     def test_install_adds_card_matcher_without_widening_other_hooks(self):
         old = 'Write|Edit|MultiEdit|apply_patch'
         shared = dict(type='command', command='echo other')

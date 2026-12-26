@@ -227,5 +227,5 @@ uv run --no-project python <skill>/scripts/agy-hook.py install
 ```
 
 - 寫入 `~/.gemini/config/hooks.json`（`--config-dir` 可改），每個 hook 一個具名項目；不是本工具寫的項目（如 `hcom-lifecycle`）原樣保留，同名但不是本工具寫的會拒絕。寫入前備份為同目錄的 `hooks.json.agy-hook-backup-*`。`uninstall` 只移除本工具寫的項目；在項目上設的 `"enabled": false` 重跑 install 會保留。
-- agy 沒有對應事件的不裝：看板問答（PermissionRequest、AskUserQuestion）、Herdr 狀態回報。LAT 的使用者提示改掛 `PreInvocation`（每輪只看第一次）；Stop 只在模型正常結束時跑，使用者中斷不會被要求繼續，恢復用的 SessionStart（compact／resume）agy 沒有對應訊號，不裝；接回對話改由 LAT 在新程序的第一則提示時認出，壓縮則認不出來。
+- agy 的看板提問由看板的 `board-ask.py install --client agy` 登記。Herdr 管理自己的狀態回報。LAT 的使用者提示掛在 `PreInvocation`（每輪只看第一次），Stop 只在模型正常結束時接手。LAT 在新程序的第一則提示認出接回的對話，對話壓縮後須重新讀取規則。
 - 新開的 agy session 才會載入。

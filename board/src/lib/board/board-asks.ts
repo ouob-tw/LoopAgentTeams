@@ -1,4 +1,4 @@
-// 看板提問: a question an agent's client asked through its menu (Claude's AskUserQuestion), or a
+// 看板提問: a question asked through Claude's AskUserQuestion or agy's ask_question, or a
 // permission request of Claude or Codex, which the board-ask hook wrote to the shared folder and
 // waits on in place. Shared by the server and the page; the folder's format is in
 // `hooks/board-ask.py`.
@@ -9,7 +9,7 @@ export interface AskOption {
 	description?: string;
 }
 
-/** One question of an AskUserQuestion call, as the client gave it. */
+/** One menu question in the board's shared format. */
 export interface AskQuestion {
 	question: string;
 	header?: string;
@@ -201,7 +201,9 @@ export function answersText(answers: Record<string, string>): string {
 /** The message an answer to a timed-out ask is sent as: it starts with what it answers, as the
  *  agent may be doing something else by then. */
 export function lateAnswerMessage(answers: Record<string, string>): string {
-	const lines = Object.entries(answers).flatMap(([question, answer]) => [`問題：${question}`, `回答：${answer}`]);
+	// LAT reads these field labels at the start of a line. Indent continuations in either value.
+	const field = (value: string) => value.replace(/\r\n?|\n/g, '\n  ');
+	const lines = Object.entries(answers).flatMap(([question, answer]) => [`問題：${field(question)}`, `回答：${field(answer)}`]);
 	return ['這是你先前用選單問的問題的回答：那時等看板作答等太久已逾時，使用者後來在看板上作答了。', ...lines].join('\n');
 }
 

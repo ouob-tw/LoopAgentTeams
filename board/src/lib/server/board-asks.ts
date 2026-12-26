@@ -37,6 +37,7 @@ import { relayToAgent } from './agent-control.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { appendSent } from './sent-log.ts';
+import { startTicks } from './client-exit.ts';
 
 export const HEARTBEAT_FILE = 'heartbeat';
 /** How often the heartbeat is touched; the hook takes one older than 90 seconds as no board. */
@@ -271,9 +272,34 @@ export function readAsks(dir: string, { now = Date.now(), executionWaitMs = ASK_
 export function touchHeartbeat(dir: string): void {
 	try {
 		writeAtomic(join(dir, HEARTBEAT_FILE), new Date().toISOString() + '\n');
+		for (const name of readdirSync(dir)) {
+			const link = /^\.agy-session-(\d+)-(\d+)\.json$/.exec(name);
+			if (!link) continue;
+			if (agyProcessTicks(Number(link[1])) !== Number(link[2])) rmSync(join(dir, name), { force: true });
+		}
 	} catch {
 		// Tried again at the next beat.
 	}
+}
+
+function agyProcessTicks(pid: number): number | null {
+	try {
+		const { ticks, state } = startTicks(pid);
+		return state === 'Z' ? null : ticks;
+	} catch {
+		return null;
+	}
+}
+
+/** A hook's agy session link is usable only for the same live foreground process. */
+export function readAgyAskSession(dir: string, pid: number): string | null {
+	if (!Number.isInteger(pid) || pid <= 0) return null;
+	const ticks = agyProcessTicks(pid);
+	if (ticks === null) return null;
+	const link = readJson(join(dir, `.agy-session-${pid}-${ticks}.json`));
+	return isRecord(link) && typeof link.session_id === 'string' && /^[\w-]{1,128}$/.test(link.session_id)
+		? link.session_id
+		: null;
 }
 
 /** Write the record to the file only if nobody has: true when this call did. The record is

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Answer a Claude Code or Codex menu question or permission request on the LAT board.
+"""Answer a Claude Code, Codex or Antigravity CLI question or permission request on the LAT board.
 
-The hook (`hook`) handles Claude's PreToolUse for AskUserQuestion and PermissionRequest, and with
-`--client codex` Codex's PermissionRequest, Stop and PostToolUse. For a question or a permission
+The hook (`hook`) handles Claude's PreToolUse for AskUserQuestion and PermissionRequest, with
+`--client codex` Codex's PermissionRequest, Stop and PostToolUse, and with `--client agy`
+Antigravity's ask_question PreToolUse and PreInvocation. For a question or a permission
 request it writes a board ask to the shared folder, waits in place for the board's answer and hands
 it back (`allow` with `updatedInput`, or the permission's `allow` / `deny`). At its deadline Claude's
 turn ends (`continue: false`, or for a permission `deny` with `interrupt`); Codex's permission request
-is handed back to the terminal with no decision. Anything that goes wrong gives no decision, so the
-client shows its own menu or dialog as before.
-`install` and `uninstall` add or remove the hook in Claude's settings or Codex's hooks.json.
+is handed back to the terminal with no decision. Antigravity receives the answers in a deny reason
+and ends on timeout before its next model invocation. Anything that goes wrong gives no decision,
+so the client shows its own menu or dialog as before.
+`install` and `uninstall` add or remove the hook in each client's settings.
 
 The shared folder, one board ask per file (all 0600):
 
@@ -40,6 +42,9 @@ The shared folder, one board ask per file (all 0600):
 - `<id>.notified.json`, `<id>.noted.json`: the board's own, written once each: the message telling
   Codex the tool ran, and the operation-record entry of how the ask ended.
 - `heartbeat`: the board touches it every 30 seconds; older than 90 seconds means no board runs.
+- `.agy-stop-<session>.json`: a timeout signal consumed before agy's next invocation. A new turn
+  clears this signal without stopping.
+- `.agy-session-<pid>-<start ticks>.json`: the session of a live agy process known to the hook.
 
 Only the standard library; run with `uv run --no-project python`.
 """
@@ -48,6 +53,7 @@ import copy
 import difflib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -56,6 +62,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -71,6 +78,8 @@ HELPER_SECONDS = 10
 CONTROLLER_REASON = (
     'You are the LAT controller, so do not ask with AskUserQuestion. Write the question with '
     '`lat.py ask` and end your message with DECIDE.')
+AGY_CONTROLLER_REASON = CONTROLLER_REASON.replace('AskUserQuestion', 'ask_question')
+AGY_ANSWER_REASON = '使用者已在 LAT 看板作答，請依照以下答案繼續，無須重問。看板答案：'
 STATUS_MESSAGE = '正在等看板作答，按 Esc 可中斷改在終端機回答'
 # Shown in the terminal and given to the model when the wait runs out and the turn ends.
 STOP_REASON = '看板作答等太久，先結束這一回合；使用者會在看板上回答，答案會以訊息傳給你，收到前不要自己猜答案。'
@@ -128,8 +137,20 @@ def helper_command(env):
                 or any(not isinstance(part, str) for part in command):
             return None
         return command
-    lat_dir = env.get('LAT_BOARD_LAT_DIR') or str(Path.home() / '.agents/skills/lat')
-    return ['uv', 'run', '--no-project', 'python', str(Path(lat_dir) / 'herdr-panel/lat_panel.py')]
+    return ['uv', 'run', '--no-project', 'python', str(lat_dir(env) / 'herdr-panel/lat_panel.py')]
+
+
+def lat_dir(env):
+    return Path(env.get('LAT_BOARD_LAT_DIR') or Path.home() / '.agents/skills/lat')
+
+
+@contextmanager
+def lat_scripts(env):
+    sys.path.insert(0, str(lat_dir(env) / 'scripts'))
+    try:
+        yield
+    finally:
+        sys.path.pop(0)
 
 
 def is_controller(session_id, env):
@@ -203,6 +224,78 @@ def answers_for(questions, result):
     return answers
 
 
+def agy_hook(payload, env, clock, sleep):
+    """Normalize agy's question payload and stop the model before it can guess after a timeout."""
+    sid = payload.get('conversationId')
+    if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', sid) \
+            or payload.get('rootConversationId') != sid:
+        return None
+    marker = asks_dir(env) / f'.agy-stop-{sid}.json'
+    event = payload.get('hookEventName')
+    if event == 'PreInvocation':
+        invocation = payload.get('invocationNum')
+        if type(invocation) is not int or invocation < 0:
+            return None
+        if invocation == 0 and board_running(marker.parent, clock()):
+            link_agy_session(sid, env)
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            return None
+        if invocation > 0:
+            return {'terminationBehavior': 'terminate',
+                    'injectSteps': [{'errorMessage': {'userMessage': STOP_REASON}}]}
+        return None
+    call = payload.get('toolCall')
+    if event != 'PreToolUse' or not isinstance(call, dict) or call.get('name') != 'ask_question':
+        return None
+    args = call.get('args')
+    questions = args.get('questions') if isinstance(args, dict) else None
+    if not isinstance(questions, list):
+        return None
+    normalized = []
+    for question in questions:
+        if not isinstance(question, dict):
+            return None
+        options = question.get('options')
+        multi = question.get('is_multi_select', False)
+        if not isinstance(options, list) or not all(isinstance(option, str) and option.strip()
+                                                    for option in options) or type(multi) is not bool:
+            return None
+        if not isinstance(question.get('question'), str) or not question['question'].strip():
+            return None
+        normalized.append({'question': question['question'], 'multiSelect': multi,
+                           'options': [{'label': option} for option in options]})
+    given = dict(session_id=sid, cwd=payload.get('cwd'), tool_use_id=call.get('id'),
+                 tool_input={'questions': normalized})
+    return ask_question(given, env, clock, sleep, client='agy', stop_marker=marker)
+
+
+def link_agy_session(sid, env):
+    """Let Herdr's agy panes without HCOM keep their own conversation identity on the board."""
+    with lat_scripts(env):
+        try:
+            from lat_session import agy_process
+            identity = agy_process()
+            if identity:
+                pid, ticks = identity.split(':')
+                write_whole(asks_dir(env) / f'.agy-session-{pid}-{ticks}.json', {'session_id': sid})
+        except (ImportError, OSError):
+            pass  # HCOM and Herdr's own session IDs still take precedence.
+
+
+def record_agy_answer(payload, env, answers):
+    """The denied native tool has no PostToolUse. Give LAT the selected board answer directly."""
+    if not (lat_dir(env) / 'scripts/lat_autostart.py').is_file():
+        return
+    with lat_scripts(env):
+        try:
+            from lat_autostart import agy_board_answer
+        except ImportError:
+            return  # The installed LAT skill may predate board answers.
+        agy_board_answer(payload, answers)
+
+
 def run_hook(text, env, client='claude', clock=time.time, sleep=time.sleep):
     """The hook's decision for this input, or None to leave the client's own menu or dialog."""
     payload = json.loads(text)
@@ -217,6 +310,8 @@ def run_hook(text, env, client='claude', clock=time.time, sleep=time.sleep):
     # A Task sub-agent's call, and an agent outside Herdr, which the board has no page for.
     if 'agent_id' in payload or not env.get('HERDR_PANE_ID'):
         return None
+    if client == 'agy':
+        return agy_hook(payload, env, clock, sleep)
     if event == 'PermissionRequest' and payload.get('tool_name') != 'AskUserQuestion':
         return ask_permission(payload, env, client, clock, sleep)
     if client == 'claude' and event == 'PreToolUse' and payload.get('tool_name') == 'AskUserQuestion':
@@ -243,8 +338,8 @@ def new_ask(payload, env, client, kind, tool_input, now, deadline):
     }
 
 
-def ask_question(payload, env, clock, sleep):
-    """Claude's AskUserQuestion: the board's answers as `updatedInput`, or the turn ended."""
+def ask_question(payload, env, clock, sleep, *, client='claude', stop_marker=None):
+    """Publish a question and deliver the board answer or end the client's turn."""
     tool_input = payload.get('tool_input')
     session_id = payload.get('session_id')
     if not isinstance(tool_input, dict) or not valid_questions(tool_input.get('questions')) \
@@ -257,14 +352,19 @@ def ask_question(payload, env, clock, sleep):
 
     # The controller asks through the question panel, not the board: no ask file, no waiting.
     if is_controller(session_id, env):
+        if client == 'agy':
+            return {'decision': 'deny', 'reason': AGY_CONTROLLER_REASON}
         return {'hookSpecificOutput': {
             'hookEventName': 'PreToolUse',
             'permissionDecision': 'deny',
             'permissionDecisionReason': CONTROLLER_REASON,
         }}
 
+    if client == 'agy':
+        link_agy_session(session_id, env)
+        now = clock()
     deadline = now + wait_seconds(env)
-    ask = {**new_ask(payload, env, 'claude', 'question', tool_input, now, deadline),
+    ask = {**new_ask(payload, env, client, 'question', tool_input, now, deadline),
            'tool_use_id': payload.get('tool_use_id')}
     ask_path = folder / f'{ask["id"]}.json'
     result_path = folder / f'{ask["id"]}.result.json'
@@ -274,8 +374,17 @@ def ask_question(payload, env, clock, sleep):
     while result is None and clock() < deadline:
         sleep(POLL_SECONDS)
         result = read_json(result_path)
+        if client == 'agy' and result is None and (result_path.exists() or not board_running(folder, clock())):
+            # The board can link a valid answer between the first read and the existence check.
+            result = read_json(result_path)
+            if result is None:
+                return None
     if result is None and claim(result_path, {'kind': 'timeout', 'at': iso(clock())}):
+        if stop_marker is not None:
+            write_whole(stop_marker, {'ask_id': ask['id']})
         write_whole(ask_path, {**ask, 'outcome': 'timed_out', 'outcome_at': iso(clock())})
+        if client == 'agy':
+            return {'decision': 'deny', 'reason': STOP_REASON}
         # The turn ends; a later answer on the board comes as a message.
         return {'continue': False, 'stopReason': STOP_REASON, 'hookSpecificOutput': {
             'hookEventName': 'PreToolUse',
@@ -284,12 +393,21 @@ def ask_question(payload, env, clock, sleep):
         }}
     # Taken by the board: its answer counts even when it landed at the deadline.
     while result is None:
+        if client == 'agy':
+            result = read_json(result_path)
+            break
         sleep(POLL_SECONDS)
         result = read_json(result_path)
-    answers = answers_for(tool_input['questions'], result) if result.get('kind') == 'answer' else None
+    if not isinstance(result, dict) or result.get('kind') != 'answer':
+        return None
+    answers = answers_for(tool_input['questions'], result)
     if answers is None:
         return None
+    if client == 'agy':
+        record_agy_answer(payload, env, answers)
     write_whole(ask_path, {**ask, 'outcome': 'filled', 'outcome_at': iso(clock())})
+    if client == 'agy':
+        return {'decision': 'deny', 'reason': AGY_ANSWER_REASON + json.dumps(answers, ensure_ascii=False)}
     return {'hookSpecificOutput': {
         'hookEventName': 'PreToolUse',
         'permissionDecision': 'allow',
@@ -734,7 +852,8 @@ def cmd_hook(client):
 
 HOOK_ARGS = ['uv', 'run', '--no-project', 'python', str(SCRIPT), 'hook']
 HOOK_COMMAND = {'claude': shlex.join(HOOK_ARGS),
-                'codex': shlex.join([*HOOK_ARGS, '--client', 'codex'])}
+                'codex': shlex.join([*HOOK_ARGS, '--client', 'codex']),
+                'agy': shlex.join([*HOOK_ARGS, '--client', 'agy'])}
 GROUP_NAME = 'board-ask'
 BACKUP_PREFIX = '.board-ask-backup-'
 # Per client: each event the hook is installed for, its matcher (None for every tool), and whether
@@ -759,7 +878,9 @@ def is_hook_handler(handler):
     return at is not None and words[at + 1:at + 2] == ['hook']
 
 
-def settings_path(client, claude_settings, codex_home):
+def settings_path(client, claude_settings, codex_home, agy_config_dir=None):
+    if client == 'agy':
+        return Path(agy_config_dir or '~/.gemini/config').expanduser().resolve() / 'hooks.json'
     if client == 'codex':
         home = codex_home or os.environ.get('CODEX_HOME') or '~/.codex'
         return Path(home).expanduser().resolve() / 'hooks.json'
@@ -810,8 +931,45 @@ def updated_event(events, event, client, matcher, waits, action):
         del events[event]
 
 
+def updated_agy_config(config, action):
+    """Own only the named agy entry installed from this board's release."""
+    if not isinstance(config, dict):
+        raise ValueError('expected hooks.json to hold a JSON object')
+    existing = config.get(GROUP_NAME)
+    if GROUP_NAME in config:
+        try:
+            [group] = existing['PreToolUse']
+            [pre_tool] = group['hooks']
+            [pre_invocation] = existing['PreInvocation']
+            owned = (set(existing) <= {'enabled', 'PreToolUse', 'PreInvocation'}
+                     and set(group) <= {'matcher', 'hooks'}
+                     and all(is_hook_handler(h) and shlex.split(h['command'])[-2:] == ['--client', 'agy']
+                             for h in (pre_tool, pre_invocation)))
+        except (KeyError, IndexError, TypeError, ValueError):
+            owned = False
+        if not owned:
+            if action == 'uninstall':
+                return config
+            raise ValueError(f'hooks.json already has a hook named {GROUP_NAME!r} owned by another installer')
+    updated = dict(config)
+    if action == 'uninstall':
+        updated.pop(GROUP_NAME, None)
+    else:
+        def command(timeout):
+            return {'type': 'command', 'command': HOOK_COMMAND['agy'], 'timeout': timeout}
+
+        updated[GROUP_NAME] = {
+            **({'enabled': existing['enabled']} if existing and 'enabled' in existing else {}),
+            'PreToolUse': [{'matcher': '^ask_question$', 'hooks': [command(HOOK_TIMEOUT_SECONDS)]}],
+            'PreInvocation': [command(QUICK_TIMEOUT_SECONDS)],
+        }
+    return updated
+
+
 def updated_config(config, client, action):
     """A copy of config with this hook installed or removed under each of the client's events."""
+    if client == 'agy':
+        return updated_agy_config(config, action)
     if not isinstance(config, dict) or not isinstance(config.get('hooks', {}), dict):
         raise ValueError('expected a JSON object whose "hooks" is an object')
     updated = copy.deepcopy(config)
@@ -823,8 +981,8 @@ def updated_config(config, client, action):
     return updated
 
 
-def cmd_configure(action, client, claude_settings, codex_home, preview):
-    path = settings_path(client, claude_settings, codex_home)
+def cmd_configure(action, client, claude_settings, codex_home, preview, agy_config_dir=None):
+    path = settings_path(client, claude_settings, codex_home, agy_config_dir)
     try:
         original = path.read_bytes()
     except FileNotFoundError:
@@ -860,6 +1018,8 @@ def cmd_configure(action, client, claude_settings, codex_home, preview):
     if client == 'codex':
         print(f'Updated {path}; trust the hook in /hooks in each Codex, and restart the ones '
               'already running')
+    elif client == 'agy':
+        print(f'Updated {path}; start a new agy session to load the hooks')
     else:
         print(f'Updated {path}; agents already running pick it up at their next AskUserQuestion '
               'or permission request, or after a restart')
@@ -872,18 +1032,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='board-ask.py', description=__doc__.split('\n')[0])
     sub = parser.add_subparsers(dest='action', required=True)
     hook = sub.add_parser('hook', help="the client's hook; reads the payload on stdin")
-    hook.add_argument('--client', choices=('claude', 'codex'), default='claude')
+    hook.add_argument('--client', choices=('claude', 'codex', 'agy'), default='claude')
     observe = sub.add_parser('observe', help="watch Claude's transcript for what it did with a "
                                              'permission answer (started by the hook)')
     observe.add_argument('ask', help="the ask file's path")
     observe.add_argument('--ended', action='store_true', help='the hook was ended while it waited')
     for action in ('install', 'uninstall'):
         config = sub.add_parser(action, help=f'{action} the hook in a client\'s settings')
-        config.add_argument('--client', choices=('claude', 'codex'), required=True)
+        config.add_argument('--client', choices=('claude', 'codex', 'agy'), required=True)
         config.add_argument('--claude-settings', metavar='PATH',
                             help='default: $CLAUDE_CONFIG_DIR/settings.json or '
                                  '~/.claude/settings.json')
         config.add_argument('--codex-home', metavar='DIR', help='default: $CODEX_HOME or ~/.codex')
+        config.add_argument('--agy-config-dir', metavar='DIR', help='default: ~/.gemini/config')
         config.add_argument('--preview', action='store_true', help='show the diff, write nothing')
     args = parser.parse_args(argv)
     if args.action == 'hook':
@@ -896,7 +1057,7 @@ def main(argv=None):
         return 0
     try:
         return cmd_configure(args.action, args.client, args.claude_settings, args.codex_home,
-                             args.preview)
+                             args.preview, args.agy_config_dir)
     except (OSError, ValueError) as exc:
         print(f'board-ask: {exc}', file=sys.stderr)
         return 1
