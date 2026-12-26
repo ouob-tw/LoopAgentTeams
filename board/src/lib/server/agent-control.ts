@@ -20,22 +20,26 @@ import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { afterStop, busyNow, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
+import { plansOf, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
-import { killAgent, listAgents, stopAgent, type HcomAgent } from './hcom.ts';
-import { findHeld, runsLeft, sameClient, whyNotOver } from './held-conversation.ts';
+import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
+import { agyAbsent, findHeld, runsLeft, sameClient, whyNotOver } from './held-conversation.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
-import { clearOrdinaryPause, clearPause, finishPauseCheck, isConnected, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
-import { judgeHooks, relinkable } from './process-hooks.ts';
+import { clearOrdinaryPause, clearPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
+import { peerBusyReason } from './peer-records.ts';
+import { judgeHooks, relinkable, relinking } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
-import { appendSent } from './sent-log.ts';
-import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
+import { openResume } from './resume-record.ts';
+import { appendSent, readLines, readPeerLines } from './sent-log.ts';
+import { withLock } from './state-file.ts';
+import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, stillRuns, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
 
 export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，沒有執行。';
 
@@ -92,7 +96,7 @@ function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<Agen
 /** One action on an agent listed in Herdr's list as read now, logged in the sent log either way.
  *  Refused while the agent has a model switch open. Every source is read again first (`listedNow`),
  *  but for `keys`, which reads only Herdr's agent list (`inHerdrNow`): presses come fast, one after another. */
-type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true; /** When typing `text` began. */ typedAt?: number };
+type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; note?: string; status?: 409; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true; /** When typing `text` began. */ typedAt?: number };
 
 export async function attempt(
 	board: Board,
@@ -106,6 +110,7 @@ export async function attempt(
 	let status = 409;
 	let route: AgentAction['route'] = null;
 	let reason: string | null;
+	let note: string | undefined;
 	let permission: PermissionSwitch | undefined;
 	let keys: KeyCounts | undefined;
 	let controllerClosed: true | undefined;
@@ -115,20 +120,20 @@ export async function attempt(
 		reason = listed.reason;
 		const done = reason === AGENT_GONE_REASON && !listed.agent?.switch ? await onGone?.() : null;
 		if (done) {
-			({ route, reason, controllerClosed } = done);
+			({ route, reason, note, controllerClosed } = done);
 			pane = done.pane ?? pane;
-			status = reason ? 502 : 200;
+			status = done.status ?? (reason ? 502 : 200);
 		}
 	}
 	// Its open model switch comes first: only continued or given up until it is over.
 	else if (listed.agent.switch) reason = AGENT_SWITCH_UNFINISHED_REASON;
 	else {
 		const done = await act(listed.agent);
-		({ route, reason, permission, keys, controllerClosed, typedAt } = done);
+		({ route, reason, note, permission, keys, controllerClosed, typedAt } = done);
 		pane = done.pane ?? pane;
 		// What was typed, when the action itself decided it.
 		text = done.text ?? text;
-		if (route || controllerClosed) status = reason ? 502 : 200;
+		if (route || controllerClosed || note) status = reason ? 502 : 200;
 	}
 	const entry: AgentAction = {
 		id: randomUUID(),
@@ -157,7 +162,7 @@ export async function attempt(
 	board.agentActed(agentId);
 	// Read off Herdr's list just now: nothing done, and nothing will be.
 	const gone = 'reason' in listed && listed.reason === AGENT_GONE_REASON;
-	return { status, body: { ok: entry.ok, reason, entry, logError }, gone };
+	return { status, body: { ok: entry.ok, reason: reason ?? note ?? null, entry, logError }, gone };
 }
 
 /** What a relay came to: `sent`, typed into its input box; `gone`, Herdr's list read now no
@@ -324,6 +329,66 @@ async function closesAsController(board: Board, agentId: string): Promise<boolea
 	return everyController(await board.current()).some((known) => known.id === agentId) || (await board.sources()).active.some((binding) => binding.session_id === agentId);
 }
 
+function ordinaryPauseOf(board: Board, sessionId: string, client: string): PauseRecord | undefined {
+	const pause = readPauses(board.config.pausedDir).get(sessionId);
+	return pause?.client === client && !isEventWait(pause) ? pause : undefined;
+}
+
+function pausedProcessGone(board: Board, pause: PauseRecord, absent: typeof agyAbsent): boolean {
+	return !(pause.agy_process && stillRuns(pause.agy_process)) && absent(board.config, pause.session_id);
+}
+
+const stillRegistered = (agents: HcomAgent[], sessionId: string) =>
+	agents.some((agent) => agent.sessionId === sessionId && agent.status !== 'inactive');
+
+/** A stale pause is still closed explicitly. Input and restart never try to use the shell. */
+export async function endedPauseReason(board: Board, sessionId: string, client: string): Promise<{ route: null; reason: string; status: 409 } | null> {
+	if (client !== 'agy') return null;
+	const pause = ordinaryPauseOf(board, sessionId, client);
+	if (!pause || !pausedProcessGone(board, pause, agyAbsent)) return null;
+	const list = await listAgents(board.config);
+	if (!list.ok || stillRegistered(list.agents, sessionId) || !pausedProcessGone(board, pause, agyAbsent)) return null;
+	return { route: null, reason: 'agy 已結束。請在看板按「關閉」清除暫停紀錄，再從「已關閉」接回。', status: 409 };
+}
+
+/** Clear an ended session's pause without closing the remaining terminal pane. */
+async function closeEndedPause(board: Board, pause: PauseRecord, folder: string | null): Promise<ActionResult> {
+	const { config } = board;
+	const id = pause.session_id;
+	const refuse = (reason: string): ActionResult => ({ route: null, reason, status: 409 });
+	const unknown = '無法確認原本的程序已結束，沒有關閉。請到 Herdr 確認，確定已結束後自行關掉原分頁，再按一次關閉。';
+	if (!pausedProcessGone(board, pause, agyAbsent)) return refuse(unknown);
+	const stops = folder ? null : await listStops(config, Date.parse(pause.paused_at) - 24 * 60 * 60_000);
+	const originalFolder = folder || (stops?.ok ? stops.stops.findLast((stop) => stop.sessionId === id && stop.folder)?.folder : null);
+	if (!originalFolder) return refuse('讀不到原本的工作資料夾，沒有清除暫停紀錄。請到 Herdr 查看，確定 agy 已結束後自行關掉原分頁。');
+	const list = await listAgents(config);
+	if (!list.ok || stillRegistered(list.agents, id)) return refuse(unknown);
+	try {
+		return withLock(config.pausedDir, () => {
+			const now = config.now();
+			const here = readLines(config.stateDir, now);
+			const there = config.peerStateDir ? readPeerLines(config.peerStateDir) : [];
+			const lines = [...here, ...there];
+			const busy = peerBusyReason(lines, id, pause.hcom_name, now, config.launchWaitMs);
+			if (busy || pausing.has(id) || relinking.has(id) || openResume(lines, id, now, config.launchWaitMs) ||
+				plansOf(config, id).pending.length ||
+				(pause.agy_process && agyInputPending(config, id, pause.agy_process, 'exit'))) {
+				return refuse('這段對話有重新啟動或接回正在進行，或結果不明，沒有關閉。請先到 Herdr 查看。');
+			}
+			const current = ordinaryPauseOf(board, id, pause.client);
+			if (current?.paused_at !== pause.paused_at || typeof current.stop_check === 'object' ||
+				current.stop_check !== pause.stop_check || !pausedProcessGone(board, current, agyAbsent))
+				return refuse(unknown);
+			recordAgyExit(config, id, pause.hcom_name, originalFolder);
+			clearOrdinaryPause(config.pausedDir, id, pause);
+			if (readPauses(config.pausedDir).has(id)) return refuse('暫停紀錄已變更，請重新整理後再試。');
+			return { route: null, reason: null, note: '已清除暫停紀錄，並保留 Herdr 原本的窗格。' };
+		});
+	} catch {
+		return refuse('無法讀寫接回或暫停紀錄，沒有關閉。請先到 Herdr 查看，等看板能讀寫紀錄後再試。');
+	}
+}
+
 /** The pane `hcom kill` would close for this name, as hcom's list read now has it, or why it is
  *  not closed. hcom's pane may not be the one Herdr lists the agent in. */
 async function hcomTarget(board: Board, name: string, pane: string): Promise<{ pane: string; agent: HcomAgent } | { reason: string }> {
@@ -364,11 +429,20 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			if (helperError || eventRecordNow(board, agentId)) return false;
 			return ownClose ? closesAsController(board, agentId) : active.some((binding) => binding.session_id === agentId);
 		};
+		const closePause = async (pause: PauseRecord, folder: string | null, controller: boolean): Promise<ActionResult> => {
+			const result = await closeEndedPause(board, pause, folder);
+			if (result.reason) return result;
+			if (controller) return { ...result, ...(await finishController()) };
+			await board.refresh();
+			return result;
+		};
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
 			if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
 				const controller = userClose && await closesAsController(board, agentId);
 				const { helperError } = await board.sources();
 				if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
+				const pause = userClose ? ordinaryPauseOf(board, agentId, agent.client) : undefined;
+				if (pause && pausedProcessGone(board, pause, agyAbsent)) return closePause(pause, agent.folder, controller);
 				return queued(HERDR_CLOSES, () => closeByProcess(board, { id: agentId, client: agent.client, workspace: agent.folder },
 					controller ? finishController : async () => ({ reason: null }), true));
 			}
@@ -450,10 +524,13 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			});
 		}, userClose ? async () => {
 			const controller = everyController(await board.current()).find((known) => known.id === agentId);
-			if (!controller || eventRecordNow(board, agentId)) return null;
+			if (eventRecordNow(board, agentId)) return null;
+			const pause = ordinaryPauseOf(board, agentId, 'agy');
+			if (!controller && !pause) return null;
 			const { helperError } = await board.sources();
-			if (helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
-			return queued(HERDR_CLOSES, () => closeByProcess(board, controller, finishController));
+			if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
+			if (pause) return closePause(pause, controller?.workspace ?? null, !!controller);
+			return controller ? queued(HERDR_CLOSES, () => closeByProcess(board, controller, finishController)) : null;
 		} : undefined);
 		if (result.body.entry.controllerClosed) await board.refresh();
 		return result;
@@ -654,6 +731,8 @@ export function unpauseAgent(board: Board, agentId: string) {
 			}
 			const record = readPauses(config.pausedDir).get(agent.id!);
 			if (!record) return { route: null, reason: '找不到它的暫停紀錄，沒有送出接回指令。' };
+			const ended = await endedPauseReason(board, agentId, agent.client);
+			if (ended) return ended;
 			const name = record.hcom_name;
 			if (!ONE_AGENT_NAME.test(name)) return { route: null, reason: `暫停紀錄裡的 HCOM 名稱 ${name} 不能打進接回指令，沒有送出。` };
 			const agy = agent.client === 'agy' ? await agyAtInput(board, agentId) : null;
@@ -707,7 +786,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 			}
 			await board.refresh();
 			return { route: 'herdr', reason: null, text };
-		})
+		}, () => endedPauseReason(board, agentId, 'agy'))
 	);
 }
 

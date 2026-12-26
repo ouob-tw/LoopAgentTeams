@@ -787,3 +787,61 @@ test('R3 an unreadable peer log refuses agy wake and closed resume with retry gu
 		rmSync(log, { recursive: true, force: true });
 	}
 });
+
+test.each(['clear', 'peer restart', 'overdue peer resume', 'unknown process'])('an ended paused agy with its shell open: %s', async (state) => {
+	const old = await pausable();
+	const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+	fixture.list([lead]);
+	fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	old.kill();
+	await old.exited;
+	herdrChanges({ agents: [], processes: {} });
+	const at = new Date(Date.now() - (state === 'overdue peer resume' ? 60_000 : 0)).toISOString();
+	const peerLog = join(peerDir, 'sent-log.jsonl');
+	if (state === 'peer restart') appendFileSync(peerLog, JSON.stringify({ kind: 'restart-mark', id: randomUUID(), time: at, sessionId: session, op: 'restart' }) + '\n');
+	if (state === 'overdue peer resume') appendFileSync(peerLog, JSON.stringify({
+		kind: 'agy-plan', id: randomUUID(), time: at, sessionId: session, mode: 'plan', skip: false, sandbox: false, settings: false
+	}) + '\n');
+	if (state === 'unknown process') {
+		const bin = join(fixture.dir, 'bin');
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, 'agy'), 'setInterval(() => {}, 1000);');
+		held = Bun.spawn([NODE, join(bin, 'agy')], { stdout: 'ignore', stderr: 'ignore' });
+		symlinkSync(`/proc/${held.pid}`, join(fixture.dir, 'processes', String(held.pid)));
+	}
+	await fixture.refresh(cookie);
+	const send = async (action: string) => {
+		const response = await fixture.fetch('/api/agents/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+		return { status: response.status, body: await response.json() };
+	};
+	if (state === 'clear') {
+		for (const action of ['unpause', 'relink']) {
+			const result = await send(action);
+			expect(result.status).toBe(409);
+			expect(result.body.reason).toContain('agy 已結束');
+			expect(result.body.reason).toContain('「關閉」');
+		}
+	}
+	const result = await send('close');
+	const herdrLog = join(fixture.dir, 'herdr-calls.jsonl');
+	expect(existsSync(herdrLog) ? jsonLines(herdrLog).filter((args) => args[1] === 'prompt' || args[1] === 'close') : []).toEqual([]);
+	expect(calls('r')).toHaveLength(0);
+	if (state === 'clear') {
+		expect(result.status).toBe(200);
+		expect(result.body.ok).toBe(true);
+		expect(result.body.reason).toContain('保留 Herdr 原本的窗格');
+		expect(existsSync(pauseFile())).toBe(false);
+		expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(true);
+		fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+		expect((await send('closed/resume')).body.ok).toBe(true);
+		expect(calls('r')).toHaveLength(1);
+	} else {
+		expect(result.body.ok).toBe(false);
+		expect(result.body.reason).toContain(state === 'unknown process' ? 'Herdr' : '進行');
+		expect(existsSync(pauseFile())).toBe(true);
+		expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(false);
+	}
+}, 25000);

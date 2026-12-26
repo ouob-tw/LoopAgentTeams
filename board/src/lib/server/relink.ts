@@ -12,7 +12,7 @@ import { CLAUDE_MODE_LABEL, codexMode, permissionFixedBy, readClaudeScreen } fro
 import { markUnderWay } from './peer-records.ts';
 import { AGENT_OWN_PANE_RELINK_REASON, type AgentAction } from '../board/agent-actions.ts';
 import type { Agent } from '../board/types.ts';
-import { attempt } from './agent-control.ts';
+import { attempt, endedPauseReason } from './agent-control.ts';
 import { recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
@@ -256,7 +256,7 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 export function relinkAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'relink', null, async (agent): Promise<{ route: AgentAction['route']; reason: string | null; text?: string }> => {
-			if (agent.client === 'agy') return relinkAgy(board, agent, agentId);
+			if (agent.client === 'agy') return (await endedPauseReason(board, agentId, agent.client)) ?? relinkAgy(board, agent, agentId);
 			const { config } = board;
 			const otherBoard = () => board.peerBusy(agentId, agent.hcomName);
 			const there = otherBoard();
@@ -346,6 +346,6 @@ export function relinkAgent(board: Board, agentId: string) {
 				// However it ended, the page shows where it stands now.
 				await board.refresh();
 			}
-		})
+		}, () => endedPauseReason(board, agentId, 'agy'))
 	);
 }

@@ -127,6 +127,7 @@
 		closingInactive = false;
 		confirmInactive = null;
 		if (!result.ok) toasts.show('failed', result.reason ?? '關閉主控失敗');
+		else if (result.reason) toasts.show('ok', result.reason);
 	}
 	$effect(() => {
 		if (!folded) unfolded = false;
