@@ -520,3 +520,46 @@ for (const size of SIZES) {
 		expect(tab.errors).toEqual([]);
 	}, TEST_MS * 2);
 }
+
+for (const size of SIZES) {
+	test.skipIf(!CHROME)(`an hourly Agent proposal shows the quota notice and approves without time (${size.width}px)`, async () => {
+		const clock = Date.UTC(2026, 10, 30, 2);
+		proxy = httpsProxy(() => fixture!.url);
+		const origin = proxy.origin;
+		const { agents: [agent] } = await withAgents(
+			[{ name: 'vasuno', client: 'claude' }],
+			{ clock, env: { LAT_BOARD_URL: origin, LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1' } },
+			(board) => (fixture = board)
+		);
+		await launch(size);
+		await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `Date.now = () => ${clock};` });
+		const cookie = await fixture!.login(`hourly-proposal-${size.width}`);
+		const [name, value] = cookie.split('=');
+		await tab.send('Network.setCookie', { name, value, url: origin });
+		await tab.navigate(`${origin}/`);
+		await tab.boardStarted({ started: BOARD_STARTED, what: 'the board' });
+		await registerPasskey();
+
+		writeFileSync(join(agent.folder, 'brief.md'), BRIEF);
+		const { time: _, ...input } = agentTask(agent.folder);
+		const proposal = parsed(await submit(fixture!, agent, {
+			...input, name: '每小時整理錯誤紀錄', schedule: { type: 'hourly', minute: 5 }, maxRuns: 24
+		}));
+		expect(proposal).toMatchObject({ ok: true, status: 'pending' });
+		await tab.until(`${card(proposal.id)}?.innerText.includes('一整天最多跑 24 次')`, 'the hourly Agent quota notice');
+		const notice = await tab.eval<string>(`${card(proposal.id)}.innerText`);
+		expect(notice).toContain('每小時第 5 分（Asia/Taipei）');
+		expect(notice).toContain('最大次數');
+		await tab.until(`${LAYOUT}.length === 0`, 'the proposal fits');
+		await shot(tab, `${size.width}-hourly-approval`, { box: `[data-proposal="${proposal.id}"] button.approve` });
+
+		await press(`[data-proposal="${proposal.id}"] button.approve`);
+		await tab.until(`${card(proposal.id)}?.dataset.state === 'approved'`, 'the hourly task is approved');
+		const snapshot = await (await fixture!.fetch('/api/automation', { cookie })).json();
+		expect(snapshot.tasks).toHaveLength(1);
+		expect(snapshot.tasks[0].task).toMatchObject({
+			schedule: { type: 'hourly', minute: 5 }, maxRuns: 24, eligibleAt: clock
+		});
+		expect(snapshot.tasks[0].task).not.toHaveProperty('time');
+	}, 45_000);
+}

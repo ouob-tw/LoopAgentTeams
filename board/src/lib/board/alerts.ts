@@ -1,5 +1,5 @@
-// Automation red cards (自動化紅卡): one card per run that ended badly, and one per task for the
-// periods a check found missed. A yellow card (等你回覆) is one per question an agent task's agent
+// Automation red cards (自動化紅卡): one per hourly task's open failure, one per other run that
+// ended badly, and one per task for missed periods. A yellow card (等你回覆) is one per question an agent task's agent
 // asked (ASK:): it holds the question in full and goes by itself once the agent goes on (answered on
 // the board or in its terminal) or the run ends; its push carries the task's name, 等你回覆 and the
 // start of the question only. The card sits in the 待辦 list beside the questions until the user
@@ -31,7 +31,7 @@ export interface AutomationAlert {
 	/** A yellow card that went by itself: the agent went on, or the run ended. */
 	resolved?: 'answered' | 'ended';
 	createdAt: number;
-	/** When missed periods were last added to the card. */
+	/** When missed periods were added or the latest hourly failure replaced the card's details. */
 	updatedAt?: number;
 	/** 知道了，關掉紅卡. */
 	dismissedAt?: number;

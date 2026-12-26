@@ -194,7 +194,7 @@
 				{/if}
 			</dd>
 			<dt>排程</dt>
-			<dd>{scheduleText(task.schedule, task.time)}，成功後本期不再跑</dd>
+			<dd>{scheduleText(task.schedule, task.time)}{task.schedule.type === 'hourly' ? '' : '，成功後本期不再跑'}</dd>
 			<!-- An every-N-days task names the day its blocks count from (#692). -->
 			{#if task.schedule.type === 'daily' && task.schedule.startDate}
 				<dt>起算日</dt>

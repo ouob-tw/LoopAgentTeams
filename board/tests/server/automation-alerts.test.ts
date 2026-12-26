@@ -246,6 +246,67 @@ test('after a restart the key and the subscriptions still work; one device turni
 	expect(vapidClaims(pushes[0].headers.authorization, key).aud).toBe(ORIGIN);
 });
 
+test('an hourly task pushes once across failures, success and a restart, then again after dismissal', async () => {
+	const name = '每小時檢查報表';
+	const folder = join(fixture.dir, 'hourly-work');
+	mkdirSync(folder);
+	const { time: _, ...input } = command(name, 'exit 2', {
+		schedule: { type: 'hourly', minute: 59 }, limitMinutes: 1,
+		command: { command: 'exit 2', folder, checks: [] }
+	});
+	const [phone] = devices;
+	const from = received.length;
+	const task = await create(input);
+	const run = async () => {
+		const response = await send(phone.cookie, `/api/automation/${task.id}/run`, 'POST');
+		expect(response.status).toBe(202);
+		return response.json();
+	};
+	const changeCommand = (line: string) =>
+		send(phone.cookie, `/api/automation/${task.id}`, 'PUT', { ...input, command: { ...input.command, command: line } });
+	const openCards = async () => (await alerts()).filter((alert) => alert.taskId === task.id && alert.dismissedAt === undefined);
+	const pushes = () => pushesSince(from).filter((push) => push.message.title === name);
+
+	await run();
+	const first = await eventually(async () => (await openCards()).find((alert) => alert.kind === 'failed' && alert.pushed), 'the hourly failure push');
+	expect(first.pushed?.devices).toBe(1);
+
+	expect((await changeCommand('exec sleep 30')).ok).toBe(true);
+	await run();
+	fixture.setClock(tpe(2026, 11, 17, 12, 3));
+	const timedOut = await eventually(async () => (await openCards()).find((alert) => alert.kind === 'timeout'), 'the updated timeout card');
+	expect(timedOut.id).toBe(first.id);
+	expect(timedOut.runId).not.toBe(first.runId);
+
+	expect((await changeCommand('echo ok')).ok).toBe(true);
+	const success = await run();
+	await eventually(async () => (await automation()).tasks.find((view) => view.task.id === task.id)?.runs.some((entry) => entry.id === success.id && entry.status === 'success'), 'the manual success');
+	await fixture.stop();
+	fixture.setClock(tpe(2026, 11, 17, 15, 35));
+	await fixture.start();
+	expect(await openCards()).toMatchObject([{ id: first.id, kind: 'timeout' }]);
+	const caughtUp = (await automation()).tasks.find((view) => view.task.id === task.id)!;
+	expect(caughtUp.missed).toEqual([]);
+	expect(caughtUp.runs).toHaveLength(3);
+
+	expect((await changeCommand('exit 3')).ok).toBe(true);
+	const failed = await run();
+	await eventually(async () => (await openCards()).find((alert) => alert.runId === failed.id), 'the card updated after success and restart');
+	rmSync(folder);
+	const wrong = await run();
+	expect(wrong.status).toBe('config-error');
+	expect(await openCards()).toMatchObject([{ id: first.id, kind: 'config-error', runId: wrong.id }]);
+	expect(pushes().map((push) => push.message.alert)).toEqual([first.id]);
+
+	expect((await send(phone.cookie, `/api/alerts/${first.id}/dismiss`, 'POST')).ok).toBe(true);
+	await run();
+	const next = await eventually(async () => (await openCards()).find((alert) => alert.pushed), 'the new settings error push');
+	expect(next.id).not.toBe(first.id);
+	expect(pushes().map((push) => push.message.alert)).toEqual([first.id, next.id]);
+	// Leave no hourly command pending during the later tests' large clock jumps.
+	expect((await send(phone.cookie, `/api/automation/${task.id}`, 'DELETE')).ok).toBe(true);
+}, 30_000);
+
 test('a login past its time gets no pushes, as it gets no pages: its subscription is dropped', async () => {
 	const [phone, laptop] = devices;
 	expect((await send(laptop.cookie, '/api/push/subscription', 'PUT', { endpoint: `${ORIGIN}/push/laptop`, keys: laptop.keys.json })).status).toBe(200);
