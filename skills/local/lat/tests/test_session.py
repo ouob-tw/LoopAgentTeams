@@ -229,8 +229,11 @@ session.decision_probability('two')
         agy = self.home / 'bin/agy'
         agy.parent.mkdir()
         shutil.copy(shutil.which('bash'), agy)
+        log = self.home / '.gemini/antigravity-cli/brain/session1/.system_generated/logs/transcript.jsonl'
+        log.parent.mkdir(parents=True)
+        log.touch()
         prompt = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='session1', cwd=str(self.home),
-                                 prompt='next'))
+                                 prompt='next', transcript_path=str(log)))
 
         def under_agy(*steps):
             """Each step's stdout, all run below one process named agy, as its hooks and tools are."""
@@ -245,17 +248,70 @@ session.decision_probability('two')
         with lock.open('a') as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertEqual(under_agy('activate --client agy', hook, hook)[1:], ['', ''])
+            log.write_text('{"type":"CHECKPOINT","step_index":4,"created_at":"2026-12-26T07:37:02Z"}\n')
             first, second = under_agy(hook, hook)
             context = json.loads(first)['hookSpecificOutput']['additionalContext']
             self.assertIn((SKILL / 'SKILL.md').read_text(), context)
             self.assertIn('session1', context)
-            self.assertEqual(second, '')  # Once per resume.
+            self.assertEqual(second, '')  # The simultaneous checkpoint was consumed by the same reload.
             # Outside agy, and for the other clients, a prompt says nothing about a resume.
             for client in ('agy', 'codex'):
                 self.cli('activate', '--client', client)
                 self.assertEqual(self.cli('hook', '--client', client, data=prompt), '')
             self.cli('deactivate', '--client', 'agy')
             self.assertEqual(under_agy(hook), [''])
+
+    def test_agy_checkpoint_reloads_once_and_retries_if_the_ledger_cannot_be_read(self):
+        log = self.home / '.gemini/antigravity-cli/brain/session1/.system_generated/logs/transcript.jsonl'
+        log.parent.mkdir(parents=True)
+        full_log = log.with_name('transcript_full.jsonl')
+        full_log.touch()
+
+        def checkpoint(step):
+            return json.dumps(dict(type='CHECKPOINT', step_index=step,
+                                   created_at=f'2026-12-26T07:37:{step:02d}Z'))
+
+        def append(text):
+            with log.open('a') as stream:
+                stream.write(text)
+
+        def turn(**changes):
+            data = dict(hookEventName='PreInvocation', invocationNum=0, conversationId='session1',
+                        cwd=str(self.home), transcriptPath=str(full_log), lastUserInput='next')
+            adapter = SKILL.parent / 'host-guard/scripts/agy-hook.py'
+            out = subprocess.run([sys.executable, adapter, 'run', CLI, 'session', 'hook', '--client', 'agy'],
+                                 input=json.dumps(data | changes), cwd=self.home, env=self.env,
+                                 text=True, check=True, capture_output=True)
+            return json.loads(out.stdout).get('injectSteps', [])
+
+        append(checkpoint(1) + '\n')
+        self.assertEqual(turn(), [])
+        self.cli('activate', '--client', 'agy')
+        lock = self.state / 'watch/session1/run.lock'
+        lock.parent.mkdir(parents=True)
+        with lock.open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(turn(), [])
+            append('{"type":"CHECKPOINT"}\n' + checkpoint(2)[:-1])
+            self.assertEqual(turn(), [])
+            append('}\n')
+            self.assertEqual(turn(invocationNum=1), [])
+            self.assertEqual(turn(invocationNum=None), [])
+            self.assertEqual(turn(transcriptPath=None), [])
+            steps = turn()
+            self.assertEqual(len(steps), 1)
+            context = steps[0]['systemMessage']['systemMessage']
+            self.assertIn((SKILL / 'SKILL.md').read_text(), context)
+            self.assertIn('"orchestrator": "session1"', context)
+            self.assertEqual(turn(), [])
+            append(checkpoint(3) + '\n')
+            session = self.home / 'lat2/sessions/agy-session1.json'
+            record = json.loads(session.read_text())
+            session.write_text(json.dumps(dict(record, ledger=str(self.home / 'missing/ledger.json'))))
+            self.assertEqual(turn(), [])
+            session.write_text(json.dumps(record))
+            self.assertEqual(len(turn()), 1)
+            self.assertEqual(turn(), [])
 
     def blocked(self, message):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')

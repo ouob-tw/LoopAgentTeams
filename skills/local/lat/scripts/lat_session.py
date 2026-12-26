@@ -72,17 +72,69 @@ def agy_process():
     return None
 
 
-def agy_resumed(path, record):
-    """Whether this prompt is the first one since agy resumed the conversation; records the process."""
-    process = agy_process()
-    if not process or process == record.get('process'):
-        return False
+def agy_checkpoint(transcript):
+    """Read the latest complete checkpoint, without depending on its summary text."""
+    checkpoint = None
+    with transcript.open('rb') as stream:
+        for line in stream:
+            if not line.endswith(b'\n') or b'CHECKPOINT' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get('type') != 'CHECKPOINT':
+                continue
+            step, created = entry.get('step_index'), entry.get('created_at')
+            if type(step) is int and isinstance(created, str) and created:
+                checkpoint = [step, created]
+    return checkpoint
+
+
+def agy_activation_checkpoint(sid):
+    logs = Path.home() / '.gemini/antigravity-cli/brain' / sid / '.system_generated/logs'
+    for name in ('transcript.jsonl', 'transcript_full.jsonl'):
+        try:
+            return agy_checkpoint(logs / name)
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def agy_prompt_reload(path, payload):
+    """Combine agy's resume and checkpoint reloads, consuming both only on success."""
     from lat_ask import locked
     with locked(path):
-        latest = json.loads(path.read_text())
-        if latest.get('status') == 'active':
-            write(path, dict(latest, process=process))
-    return bool(record.get('process'))
+        record = json.loads(path.read_text())
+        if record.get('status') != 'active':
+            return False
+        updates = {}
+        process = agy_process()
+        if process and process != record.get('process'):
+            updates['process'] = process
+        resumed = 'process' in updates and bool(record.get('process'))
+        compacted = False
+        if isinstance(transcript := payload.get('transcript_path'), str) and transcript:
+            transcript = Path(transcript)
+            # agy may give the full transcript path, while the compacted log contains the checkpoint.
+            if transcript.name == 'transcript_full.jsonl':
+                compact_log = transcript.with_name('transcript.jsonl')
+                if compact_log.is_file():
+                    transcript = compact_log
+            try:
+                marker = agy_checkpoint(transcript)
+            except (OSError, ValueError):
+                pass  # Keep the last known checkpoint when the transcript cannot be read.
+            else:
+                if 'checkpoint' not in record or (marker is not None and marker != record['checkpoint']):
+                    updates['checkpoint'] = marker
+                    compacted = 'checkpoint' in record
+        if resumed or compacted:
+            if not reload_controller(record, payload, same_launch=not resumed, require_ledger=True):
+                return False
+        if updates:
+            write(path, dict(record, **updates))
+        return resumed or compacted
 
 
 def clear_start(path):
@@ -397,8 +449,11 @@ def session_change(args, sid, path):
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
             new_record = dict(version=2, client=args.client, session_id=sid, status='active',
                               workspace=str(workspace), agent=agent)
-            if args.client == 'agy' and (process := agy_process()):
-                new_record['process'] = process
+            if args.client == 'agy':
+                if process := agy_process():
+                    new_record['process'] = process
+                with suppress(OSError):
+                    new_record['checkpoint'] = agy_activation_checkpoint(sid)
             try:
                 prepare(path, new_record, not record)
             except (OSError, ValueError) as error:
@@ -530,7 +585,7 @@ def delivery(record):
         yield reason
 
 
-def recover(record, extra=None):
+def recover(record, extra=None, *, require_ledger=False):
     import fcntl
     import lat_watch
     here = Path(__file__).resolve()
@@ -543,8 +598,14 @@ def recover(record, extra=None):
     try:
         result = subprocess.run([sys.executable, here.with_name('lat.py'), 'ledger', 'show',
                                  '--ledger', record['ledger']], text=True, capture_output=True, timeout=15)
+        if require_ledger and (result.returncode != 0 or not result.stdout.strip()):
+            print(result.stderr.strip() or 'LAT ledger reload returned no content', file=sys.stderr)
+            return False
         parts.extend(filter(None, [result.stdout, result.stderr]))
     except (OSError, subprocess.TimeoutExpired) as error:
+        if require_ledger:
+            print(f"Retry ledger show --ledger {record['ledger']}: {error}", file=sys.stderr)
+            return False
         parts.append(f"Retry ledger show --ledger {record['ledger']}: {error}")
     try:
         directory = Path(record['workspace']) / '.lat/v2/watch' / lat_watch.name(record['agent'])
@@ -562,6 +623,14 @@ def recover(record, extra=None):
     parts.extend(filter(None, [extra]))
     print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='SessionStart',
                                                   additionalContext='\n'.join(parts))), ensure_ascii=False))
+    return True
+
+
+def reload_controller(record, payload, *, same_launch, require_ledger=False):
+    # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
+    board_bind(record['client'], record['session_id'], record['agent'], record['workspace'],
+               hint=False, same_launch=same_launch)
+    return recover(record, prompt_reminder(record, payload), require_ledger=require_ledger)
 
 
 GIT_WORD = re.compile(r'(?<![\w./-])git(?![\w.-])')
@@ -950,16 +1019,15 @@ def route(client, payload, stop=None):
         if event == 'PostToolUse':
             return lat_autostart.question_answer(client, payload, path)
         return
-    if (payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume')
-            or client == 'agy' and payload.get('hook_event_name') == 'UserPromptSubmit' and agy_resumed(path, record)):
-        # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
-        board_bind(client, sid, record['agent'], record['workspace'], hint=False,
-                   same_launch=payload.get('source') == 'compact')
-        return recover(record, prompt_reminder(record, payload))
+    if payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume'):
+        reload_controller(record, payload, same_launch=payload.get('source') == 'compact')
+        return
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         if not (payload.get('prompt') or '').startswith(WORK_RETRY_HINT):
             discard_stop_state(work_retry_path(path))
             mark_prompt(path)
+        if client == 'agy' and agy_prompt_reload(path, payload):
+            return
         if text := prompt_reminder(record, payload):
             print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='UserPromptSubmit', additionalContext=text)),
                              ensure_ascii=False))
