@@ -436,6 +436,11 @@ class ContentTests(Case):
         self.follow("I can't log in to shop.example.com as alice: the login page has an image captcha (ref 88).")
         self.assertEqual(self.asked, ["i can't log in to [X] as [X] the login page has an image captcha [X] [X]"])
 
+    def test_the_model_gets_the_words_that_name_another_cause(self):
+        reply = 'cannot continue because the server is down; the page mentions captcha.'
+        self.follow(reply)
+        self.assertEqual(self.asked, [reply])
+
 
 class HookTests(Case):
     """The real hook command, up to what it leaves running."""

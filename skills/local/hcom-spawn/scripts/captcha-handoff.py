@@ -35,7 +35,7 @@ LAT = SCRIPTS.parents[1] / 'lat/scripts'
 PREFIX = '[captcha-handoff]'
 AUTOMATIC = ('<hcom>', '[hcom', '[lat-watch]', PREFIX)  # prompts programs type, never the user
 CAPTCHA = re.compile(r'驗證碼|验证码|圖形驗證|图形验证|captcha|verification code', re.I)
-THRESHOLD = 0.75          # of 27 samples, stops scored 0.88 and up, other replies 0.57 and down
+THRESHOLD = 0.85          # of 63 samples, stops scored 0.88 and up, other replies 0.78 and down
 DECISION_SECONDS = 10     # detached, so it can wait longer than a hook
 EXCERPT = 1500
 QUESTION = {
@@ -129,7 +129,14 @@ to total turn type unable until use user username verification verify was wasn w
 while will with won work working write written yet you your yourself can't won't don't didn't couldn't cannot i'll i'm i've it's isn't wasn't doesn't
 say says said describe describes explain explains means note notes set sets put create created creates make makes
 needed returns return call calls called read reads check checks checked show shown display displays appear
-appears run runs ran load loads loaded move moved remove removed keep keeps give gives see key design code""".split())
+appears run runs ran load loads loaded move moved remove removed keep keeps give gives see key design code
+server servers down error errors timeout timed network connection connect offline unavailable maintenance fail fails
+failure broken crash crashed permission denied forbidden expired quota limit exceeded internet database disk memory
+slow busy outage responding response reason refused invalid missing wrong empty found temporarily currently
+specification specs document documents documentation article paper guide manual readme discusses discuss discussed
+mentions mention mentioned example examples designs section chapter topic comment comments review reviewed
+proposal plan report reports summary list lists listed requirement requirements states defines introduces compares
+recommends suggests separately unrelated""".split())
 
 
 def for_model(reply):
