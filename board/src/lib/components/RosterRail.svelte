@@ -5,6 +5,7 @@
 	// mark, or pressing and holding it on a touch screen, explains it.
 	import { lastSegment } from '#lib/board/agents.ts';
 	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
+	import Pause from '@lucide/svelte/icons/pause';
 	import type { Snippet } from 'svelte';
 	import { splitRoster } from '#lib/board/roster.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
@@ -118,6 +119,9 @@
 				oncontextmenu={(event) => event.preventDefault()}
 			>
 				<StatusMark status={controller.status} decorative />
+				{#if controller.paused}
+					<span class="paused"><Pause size="100%" viewBox="4 2 16 20" fill="currentColor" aria-hidden="true" /></span>
+				{/if}
 				{#if controller.pendingCount}
 					<span class="count">{controller.pendingCount}</span>
 				{/if}
@@ -216,6 +220,20 @@
 		margin: 0.1rem 0;
 		border: 0;
 		border-top: 1px solid color-mix(in srgb, var(--text) 20%, var(--bg));
+	}
+	/* HcomBadge's Pause on the mark's bottom right corner, clear of the counts below and the
+	   current frame at the side: the box is the two bars and a thin backing, and on a mark
+	   narrowed by a scrollbar it stops at the frame's fixed pixels. */
+	.paused {
+		position: absolute;
+		top: calc(0.35rem + var(--mark-size) * 0.51);
+		left: min(50% + var(--mark-size) * 0.18, 100% - var(--mark-size) * 0.52 - 2px);
+		display: flex;
+		width: calc(var(--mark-size) * 0.52);
+		height: calc(var(--mark-size) * 0.62);
+		padding: calc(var(--mark-size) * 0.06);
+		background: var(--surface);
+		color: var(--warn);
 	}
 	.count {
 		padding: 0 0.35rem;
