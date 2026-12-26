@@ -181,7 +181,7 @@ describe('pages sharing a follower, from the source', () => {
 			LAT_BOARD_STATE_DIR: join(dir, 'state'),
 			LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), dir])
 		});
-		board = { config } as Board;
+		board = { config, peerLog: { file: null, lines: () => [] } } as unknown as Board;
 	});
 	afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
