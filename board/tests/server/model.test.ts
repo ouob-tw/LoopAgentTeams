@@ -23,6 +23,7 @@ import {
 } from '../../src/lib/board/models.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import type { WakeResponse, WakeView } from '../../src/lib/board/wake.ts';
+import { appendSent } from '../../src/lib/server/sent-log.ts';
 import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-model-'));
@@ -117,6 +118,7 @@ function lastTurn(sessionId: string, current: { model: string | null; effort: st
 let count = 0;
 /** A controller bound and running: its client is in hcom's list with its pane open in Herdr. */
 async function running(client: 'claude' | 'codex', status = 'listening') {
+	writeFileSync(join(commandDir, 'legacy-model-switch'), JSON.stringify(client));
 	const n = ++count;
 	const binding = fixture.bound(`proj${n}`, `ctl${n}`, { client });
 	fixture.list([binding]);
@@ -479,15 +481,16 @@ for (const [what, model, effort, args] of [
 	});
 }
 
-test('a paused then resumed Codex that neither hcom nor Herdr has a pane for keeps the original error', async () => {
+test('a paused then resumed Codex without a verified pane is refused before any stop or prompt', async () => {
 	const target = await running('codex');
 	resumedAfterPause(target, false);
 
 	const { status, body } = await change(target.id, null, 'low');
 
-	expect(status).toBe(502);
-	expect(body.reason).toContain('沒有記到原本的 Herdr 窗格');
-	expect(body.entry).toMatchObject({ state: 'stop-unknown', pane: null });
+	expect(status).toBe(409);
+	expect(body.reason).toContain('終端機');
+	expect(body.entry).toMatchObject({ state: 'refused', pane: null });
+	expect(kills()).toEqual([]);
 	expect(resumes()).toEqual([]);
 });
 
@@ -906,6 +909,30 @@ test('a resume on wake carries the chosen model and effort: Claude --model and -
 		['r', codex.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做', '-c', 'model="gpt-6-astra"']
 	]);
 });
+
+for (const manual of [false, true]) {
+	test(`native pair on wake: ${manual ? 'a later native pair and explicit choice win' : 'pending pair wins over an older confirmation'}`, async () => {
+		const target = await ended('codex');
+		const state = join(fixture.dir, 'board-state');
+		const now = Date.now();
+		for (const [id, model, effort, offset] of [
+			['earlier', 'gpt-6.1-sol', 'low', 4000],
+			['latest', 'gpt-6-astra', 'high', 3000]
+		] as const) {
+			appendSent(state, { kind: 'switch', id: target.id + id, time: new Date(now - offset).toISOString(), controllerId: target.id,
+				hcomName: target.name, client: 'codex', from: null, to: { model, effort }, route: 'in-place', state: 'sent', error: null,
+				pane: null, nativePair: { model, effort } });
+		}
+		appendSent(state, { kind: 'switch-step', switchId: target.id + 'earlier', time: new Date(now - 2000).toISOString(), state: 'done' });
+		if (manual) lastTurn(target.id, { model: 'gpt-6.2-sol', effort: 'medium', time: new Date(now - 1000).toISOString() });
+		hcomPlan({});
+		const result = await wake(target.id, manual ? 'gpt-6.1-terra' : null, null);
+		expect(result.status).toBe(200);
+		expect(resumes().at(-1)?.slice(-4)).toEqual(manual
+			? ['-c', 'model="gpt-6.1-terra"', '-c', 'model_reasoning_effort="medium"']
+			: ['-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="high"']);
+	});
+}
 
 test('a wake that keeps the settings adds nothing, and a running client with a choice is refused', async () => {
 	const kept = await ended('claude');

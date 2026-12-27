@@ -56,6 +56,8 @@ import { relinkAgy, type AgySwitchRestart } from './relink.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
+import { copyResumeCommand, pairForSwitch, pairForResume, nativePairArgs } from './model-resume.ts';
+import { nativeModelAvailable, switchNative } from './native-model-switch.ts';
 import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
 import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
@@ -123,11 +125,13 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		lock: null,
 		lockReason: null
 	};
-	const [offer, list, lock] = await Promise.all([
+	const [offer, list, lock, command] = await Promise.all([
 		isLaunchClient(client) ? modelOptionsNow(board.config) : null,
 		listAgents(board.config),
-		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null)
+		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null),
+		copyResumeCommand(board.config, client, controller.id, () => storedLaunchArgs(board.config, controller.id, client))
 	]);
+	if (command) status.resumeCommand = command;
 	if (offer && isLaunchClient(client)) {
 		status.options = offer.options[client];
 		status.notice = offer.notice;
@@ -142,6 +146,11 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	if (lock) {
 		status.lock = lock.lock;
 		status.lockReason = lock.reason;
+		const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
+		if (lock.lock === 'fixed' && (command || await nativeModelAvailable(board, 'codex', pane))) {
+			status.lock = 'free';
+			status.lockReason = null;
+		}
 	}
 	return status;
 }
@@ -219,11 +228,7 @@ export function newEntry(board: Board, controllerId: string, controller: SwitchT
 	};
 }
 
-/**
- * A switch with no open one before it, the same for Claude and Codex: only a `listening` client,
- * stopped and resumed with the new settings. Nothing is ever typed into the conversation: Claude's
- * `/model` and `/effort` would also save the choice as the user's default for new sessions.
- */
+/** Start a switch for a listening client, using its native session-only control when supported. */
 export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, requestedAt = board.config.now()): Promise<Result<SwitchResponse>> {
 	const refused = (reason: string) => finish(board, entry, { reason });
 	if (!chose(entry.to)) return refused('沒有選要改的模型或思考強度。');
@@ -240,10 +245,6 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 	if (!agent) return refused(notRunningReason(controller));
 	// One hcom's record has no PID for is told what its state needs, as its own checks would.
 	if (agent.status !== 'listening') return refused((await pidLook(board, controller.id, agent)) === 'none' ? notListening(agent.status, FIRST_ACT) : busyReason(controller));
-	// Only Codex repeats an explicit model on every resume over any later choice.
-	if (controller.client === 'codex' && entry.to.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
-		return refused(fixedModelReason(controller));
-	}
 	const record = await readTranscript(board.config, controller.client, controller.id);
 	if (entry.to.permission && controller.client === 'codex') return permissionSwitch(board, controller, entry, agent, record);
 	if (entry.to.permission) {
@@ -263,6 +264,39 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		entry.from = record.page.current ?? null;
 		return restartSwitch(board, controller, entry, agent);
 	}
+	if (controller.client === 'claude' || controller.client === 'codex') {
+		const client = controller.client;
+		entry.from = record.ok ? (record.page.current ?? null) : null;
+		try {
+			const now = board.config.now();
+			const recent = readSwitches(readLines(board.config.stateDir, now), controller.id, now, board.config.launchWaitMs)[0];
+			if (recent?.client === client && recent.nativeFinishedAt && Date.parse(recent.nativeFinishedAt) >= requestedAt &&
+				recent.to.model === entry.to.model && recent.to.effort === entry.to.effort && (recent.state === 'sent' || recent.state === 'done')) {
+				return respondLogged(board, recent.id, { reason: null }, null);
+			}
+			const native = await switchNative(board, client, entry, agent, {
+				log: record.ok ? record.path : null,
+				pair: (current) => pairForSwitch(board.config, client, controller.id, current, entry.to),
+				start: (pane, pair) => {
+					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair: pair });
+					entry.route = 'in-place';
+				}
+			});
+			if (!('fallback' in native)) {
+				if (!native.sent) return refused(native.reason ?? '沒有切換。');
+				const error = step(board, entry.id, { state: native.applied ? 'done' : native.definite ? 'failed' : 'sent', error: native.reason });
+				return respondLogged(board, entry.id, {
+					reason: native.definite ? '終端機選單沒有提供這項設定，請到 Herdr 查看。' : null
+				}, error);
+			}
+		} catch (error) {
+			const reason = `讀寫切換紀錄失敗，請到 Herdr 查看：${(error as Error).message}`;
+			return entry.route === 'in-place' ? respondLogged(board, entry.id, { reason }, null) : refused(reason);
+		}
+	}
+	// An old Codex still uses the legacy restart, where a stored explicit model cannot be replaced by -c.
+	if (controller.client === 'codex' && entry.to.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed')
+		return refused(fixedModelReason(controller));
 	if (!record.ok && record.missing) {
 		// Read now: hcom forgets the arguments once the client is stopped.
 		const launched = await readLaunchArgs(board.config, controller.id);
@@ -369,10 +403,11 @@ async function permissionSwitch(
 	const launched = await readLaunchArgs(board.config, controller.id);
 	if (!launched.ok) return refused(`讀不到${noun(controller)}的啟動參數，沒有切換權限：${launched.reason}`);
 	const current = record.page.current ?? null;
+	const remembered = await pairForResume(board.config, 'codex', controller.id);
 	const row = (await board.current()).agents.find((candidate) => candidate.id === controller.id && candidate.inHerdr);
 	entry.from = current;
 	entry.relaunch = {
-		args: permissionRelaunchArgs(board, entry, launched.args),
+		args: permissionRelaunchArgs(board, entry, launched.args, remembered?.pair),
 		session: controller.id,
 		...(agent.tag && { tag: agent.tag }),
 		tabLabel: row?.herdr.tabPlace?.label ?? null,
@@ -382,13 +417,13 @@ async function permissionSwitch(
 }
 
 /** What a Codex permission switch launches with, from the arguments its client was started with. */
-function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controllerId' | 'from' | 'to'>, launched: string[]): string[] {
+function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controllerId' | 'from' | 'to'>, launched: string[], pair?: import('../board/models.ts').NativeModelPair): string[] {
 	const kept = withoutPermissionFlags(launched, entry.controllerId);
 	return [
 		'resume',
 		entry.controllerId,
 		...kept,
-		...modelArgs('codex', { model: entry.from?.model ?? null, effort: entry.from?.effort ?? null }),
+		...(pair ? nativePairArgs('codex', pair, kept) : modelArgs('codex', { model: entry.from?.model ?? null, effort: entry.from?.effort ?? null })),
 		...(entry.to.permission === 'full-access' ? [] : addHcomDir(kept, board.config.hcomDir))
 	];
 }

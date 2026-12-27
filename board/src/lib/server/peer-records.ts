@@ -14,6 +14,7 @@ import { appendSent, readPeerLines, SENT_LOG_FILE, type Line, type RestartMark }
 import { openSwitches } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
 import { stillRuns } from './untracked-stop.ts';
+import { withLock } from './state-file.ts';
 
 export function createPeerRecords(peerStateDir: string | null) {
 	let last: readonly Line[] = [];
@@ -112,7 +113,20 @@ export function peerBusyReason(lines: readonly Line[], sessionId: string, hcomNa
 	if (peerSwitches(lines, now, waitMs).some((view) => view.controllerId === sessionId)) return busy('切換它的模型或權限');
 	if (openResumes(lines, now, waitMs).some((wake) => wake.controllerId === sessionId && !wake.overdue)) return busy('喚醒它');
 	const mark = marked(lines, sessionId, now, waitMs);
-	if (mark) return busy(mark.op === 'restart' ? '重新啟動它' : '喚醒它');
+	if (mark) return busy(mark.op === 'terminal-input' ? '操作它的終端機' : mark.op === 'restart' ? '重新啟動它' : '喚醒它');
 	const starting = hcomName && readLaunches(lines, now, waitMs).some((launch) => launch.state === 'starting' && launch.hcomName === hcomName && !launch.earlierSessions.includes(sessionId));
 	return starting ? busy('啟動它') : null;
+}
+
+/** Serialize terminal writes by boards sharing the existing pause directory and activity logs. */
+export function reserveTerminalInput(config: BoardConfig, sessionId: string): { release(): void } | { reason: string } {
+	if (!config.peerStateDir) return { release() {} };
+	try {
+		return withLock(config.pausedDir, () => {
+			const reason = peerBusyReason(readPeerLines(config.peerStateDir!), sessionId, null, config.now(), config.launchWaitMs);
+			return reason ? { reason } : { release: markUnderWay(config, sessionId, 'terminal-input', true) };
+		});
+	} catch {
+		return { reason: '無法確認另一個看板是否正在操作終端機，請稍後再試。' };
+	}
 }

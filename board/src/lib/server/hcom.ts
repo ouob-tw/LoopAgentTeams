@@ -4,6 +4,10 @@ import type { BoardConfig } from './config.ts';
 import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import { FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
+import { nativePairArgs, pairForResume, recordedModelChoice } from './model-resume.ts';
+import { appendStep } from './switch-record.ts';
+import { appendTo } from './sent-log.ts';
+import type { ModelChoice } from '../board/models.ts';
 
 export interface LaunchResult {
 	outcome: LaunchOutcome;
@@ -150,17 +154,31 @@ export async function launchAgent(
  *  after hcom's own flags. An agy one is resumed by `resumeAgy` only, once its checks are done. */
 export async function resumeAgent(
 	config: BoardConfig,
-	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; agyChecked?: true }
+	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; choice?: ModelChoice; intoPane?: string; folder?: string; agyChecked?: true }
 ): Promise<LaunchResult> {
 	if (resume.client === 'agy' && !resume.agyChecked) return { outcome: 'failed', hcomName: null, reason: '看板還沒檢查這段 agy 對話的權限，沒有接回' };
 	const prompt = promptArgs(resume.prompt);
 	const folder = resume.folder ? ['--dir', resume.folder] : [];
-	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs];
+	const resolved = await pairForResume(config, resume.client, resume.sessionId, resume.choice);
+	const carried = resolved ? nativePairArgs(resolved.client, resolved.pair, [
+		...(resolved.client === 'codex' ? (await storedLaunchArgs(config, resume.sessionId, resume.client) ?? []) : []), ...resume.extraArgs
+	]) : [];
+	const dispatched = config.now();
+	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs, ...carried];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
-	return launchResult(run, '接回');
+	const result = launchResult(run, '接回');
+	if (!resolved || result.outcome !== 'started') return result;
+	try {
+		const fresh = recordedModelChoice(config, resolved.client, resume.sessionId);
+		if (fresh?.switchId === resolved.recorded.switchId && fresh.time === resolved.recorded.time)
+			appendStep(appendTo(config.stateDir), fresh.switchId, {
+				state: 'done', error: null, nativePair: resolved.pair, nativeAt: new Date(dispatched).toISOString()
+			}, config.now());
+	} catch { /* The client still started, but the old switch record could not be updated. */ }
+	return result;
 }
 
 /** One agent in hcom's list: the running ones and those still starting, bound or not. */

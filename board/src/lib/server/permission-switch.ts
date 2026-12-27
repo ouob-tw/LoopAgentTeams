@@ -45,6 +45,7 @@ import { readLaunchArgs, readTranscript } from './helper.ts';
 import { bypassTurnedOff } from './permission.ts';
 import { agentCommand, agyTerminalInPane, readScreen, scrollToBottom, type ScreenSource } from './herdr.ts';
 import { queued } from './send.ts';
+import { reserveTerminalInput } from './peer-records.ts';
 import { readLines } from './sent-log.ts';
 import { readAgentActions } from './sent-views.ts';
 
@@ -187,21 +188,25 @@ export function switchClaudePermission(board: Board, agentId: string, target: Cl
 			if (isOwnPane(board.config, pane)) return refuse(OWN_PANE_REASON);
 			if (agent.status === 'blocked') return refuse(BLOCKED_REASON);
 			if (target === 'bypassPermissions' && agent.hcom === 'linked' && (await bypassOff(board, agentId))) return refuse(BYPASS_TURNED_OFF_REASON);
-			// Not scrolled, the screen may be scrollback, and an old input box there would read as the mode now.
-			const scrollFailure = await scrollToBottom(board.config, pane);
-			if (scrollFailure) return refuse(`${scrollFailure}，沒有按鍵`);
-			const start = await screenOf(board, pane);
-			if (start.mode === null) return refuse(start.reason);
-			if (start.mode === target) return { route: 'herdr', reason: null, permission: record({ from: start.mode, mode: start.mode, seen: [start.mode], outcome: 'already' }) };
-			const press = async () => {
-				const act = await agentCommand(board.config, ['send-keys', pane, 'shift+tab']);
-				if (act.ok) return null;
-				return act.timedOut ? `Herdr 的按鍵指令${act.reason}，不確定有沒有按下去` : `Herdr 沒有送出 Shift+Tab：${act.reason}`;
-			};
-			const result = await cycleTo(start.mode, target, press, (previous) => shown(board, pane, previous));
-			const permission = record({ from: start.mode, mode: result.mode, presses: result.presses, seen: result.seen, outcome: result.outcome });
-			const reason = result.outcome === 'reached' ? null : result.outcome === 'back' ? notOfferedReason(target) : result.reason;
-			return { route: 'herdr', reason, permission };
+			const claim = reserveTerminalInput(board.config, agentId);
+			if ('reason' in claim) return refuse(claim.reason);
+			try {
+				// Not scrolled, the screen may be scrollback, and an old input box there would read as the mode now.
+				const scrollFailure = await scrollToBottom(board.config, pane);
+				if (scrollFailure) return refuse(`${scrollFailure}，沒有按鍵`);
+				const start = await screenOf(board, pane);
+				if (start.mode === null) return refuse(start.reason);
+				if (start.mode === target) return { route: 'herdr', reason: null, permission: record({ from: start.mode, mode: start.mode, seen: [start.mode], outcome: 'already' }) };
+				const press = async () => {
+					const act = await agentCommand(board.config, ['send-keys', pane, 'shift+tab']);
+					if (act.ok) return null;
+					return act.timedOut ? `Herdr 的按鍵指令${act.reason}，不確定有沒有按下去` : `Herdr 沒有送出 Shift+Tab：${act.reason}`;
+				};
+				const result = await cycleTo(start.mode, target, press, (previous) => shown(board, pane, previous));
+				const permission = record({ from: start.mode, mode: result.mode, presses: result.presses, seen: result.seen, outcome: result.outcome });
+				const reason = result.outcome === 'reached' ? null : result.outcome === 'back' ? notOfferedReason(target) : result.reason;
+				return { route: 'herdr', reason, permission };
+			} finally { claim.release(); }
 		}, undefined, client)
 	);
 }

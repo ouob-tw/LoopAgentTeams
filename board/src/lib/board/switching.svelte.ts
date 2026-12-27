@@ -76,7 +76,8 @@ class Switching {
 		const result = await this.switch(controllerId, choice, agy);
 		this.sending[controllerId] = false;
 		this.outcomes[controllerId] = result;
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已送出切換${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
+		const status = result.nativeSwitch === 'applied' ? '已生效' : result.nativeSwitch === 'pending' ? '已送出，待確認' : '已送出切換';
+		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${status}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
 		return result;
 	}
 
@@ -133,7 +134,8 @@ class Switching {
 		void this.load(controllerId);
 		if (!body) return { ok: false, reason: UNKNOWN_OUTCOME };
 		const logNote = body.logError ? `（送出紀錄寫入失敗：${body.logError}）` : '';
-		return { ok: body.ok, reason: body.ok ? logNote || null : body.reason + logNote, abandon: body.abandon };
+		const nativeSwitch = body.entry?.route === 'in-place' ? (body.entry.state === 'done' ? 'applied' : 'pending') : undefined;
+		return { ok: body.ok, reason: body.ok ? logNote || null : body.reason + logNote, abandon: body.abandon, nativeSwitch };
 	}
 }
 

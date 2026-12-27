@@ -29,7 +29,6 @@
 		AGENT_PAUSED_SWITCH_REASON,
 		AGENT_SWITCH_STATE_TEXT,
 		AGENT_SWITCH_UNFINISHED_TEXT,
-		agentSwitchConfirmText,
 		carryNote,
 		choiceText,
 		lastApplied,
@@ -42,6 +41,7 @@
 	import { switching as feeds } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
+	import CopyButton from './CopyButton.svelte';
 	import PickerMenu, { focusFirst, NAME, PLACEHOLDER, short, type Part } from './PickerMenu.svelte';
 
 	let { agent }: { agent: KnownAgent } = $props();
@@ -129,7 +129,7 @@
 		close(true);
 		const next = { ...staged[id] };
 		// Picking the staged or the current value again takes the change back.
-		if (value === next[kind] || value === current?.[kind]) delete next[kind];
+		if (value === next[kind] || (!shownNow.waiting && value === current?.[kind])) delete next[kind];
 		else next[kind] = value;
 		staged[id] = next;
 	}
@@ -143,12 +143,15 @@
 		switching[target] = true;
 		const result = kind === 'abandon' ? await agentControl.abandonSwitch(target) : await agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agent.client === 'agy');
 		switching[target] = false;
-		if (result.ok && kind === 'switch') delete staged[target];
-		const done = { switch: `已切換 ${name}，等它在新分頁出現。`, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
+		if (result.ok && kind === 'switch') {
+			delete staged[target];
+			void agentControl.loadModel(target);
+		}
+		const done = { switch: result.nativeSwitch ? (result.nativeSwitch === 'applied' ? '已生效' : SWITCH_WAITING_TEXT) : `已切換 ${name}，等它在新分頁出現。`, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
 		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
 	}
 
-	const applyText = $derived(`切換為 ${choiceText(choice)}，會重開 Agent 一次`);
+	const applyText = $derived(`切換為 ${choiceText(choice)}`);
 </script>
 
 <PickerMenu
@@ -211,7 +214,7 @@
 				onkeydown={(event) => event.key === 'Escape' && (event.preventDefault(), close(true))}
 				{@attach focusFirst}
 			>
-				<p>{agent.client === 'agy' ? `切換為${choiceText(choice)}？agy 會先結束，再以新設定接回同一段對話。` : agentSwitchConfirmText(choice)}</p>
+				<p>{agent.client === 'agy' ? `切換為${choiceText(choice)}？agy 會先結束，再以新設定接回同一段對話。` : `切換為${choiceText(choice)}？支援時會在原對話套用，舊版會重新接回。`}</p>
 				<button type="button" class="wide primary" data-action="confirm-switch" onclick={() => run('switch')}>確認切換</button>
 				<button type="button" class="wide" onclick={() => close(true)}>取消</button>
 			</div>
@@ -254,14 +257,26 @@
 	{/snippet}
 
 	{#snippet notes(kind: Kind)}
+		{#if kind === 'model' && modelStatus?.resumeCommand}
+			<div class="resume-command">
+				<p class="note">在終端機接回</p>
+				<code>{modelStatus.resumeCommand}</code>
+				<CopyButton text={modelStatus.resumeCommand} />
+			</div>
+		{/if}
 		{#if kind === 'model' && modelStatus?.notice}<p class="note" data-model-notice>{modelStatus.notice}</p>{/if}
 		<p class="note">
 			{agent.client === 'agy'
 				? '等這回合做完後按 ✓ 套用。agy 會先結束，再以新設定接回同一段對話。'
-				: '選好模型與思考強度後按 ✓ 一次套用。要等它這一回合做完才能切換；切換時原分頁會關掉，在新分頁以新設定接回同一段對話。'}
+				: '等它這回合做完後按 ✓ 套用。支援時在原對話切換，舊版會重新接回。'}
 		</p>
 		{#if kind === 'model' && modelStatus?.lock === 'unknown'}
 			<p class="note">{LOCK_UNKNOWN_TEXT}：{modelStatus.lockReason}</p>
 		{/if}
 	{/snippet}
 </PickerMenu>
+
+<style>
+	.resume-command { position: relative; padding-right: 2.5rem; max-width: 100%; }
+	.resume-command code { overflow-wrap: anywhere; }
+</style>

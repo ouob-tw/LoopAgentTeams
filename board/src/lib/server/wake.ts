@@ -47,6 +47,7 @@ import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel,
 import { moveToFront } from './launch.ts';
 import { forClient, inject, promptPane, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
+import { recordedModelChoice } from './model-resume.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines, readPeerLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
@@ -190,7 +191,8 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			return typeThroughHerdr(board, running.pane, entry);
 		}
 		if (chose(choice) && isLaunchClient(client)) {
-			if (client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
+			if (client === 'codex' && choice.model !== null && !recordedModelChoice(board.config, client, controller.id) &&
+				(await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
 			}
 			// A new model with the effort kept takes the effort the latest turn used.
@@ -443,7 +445,7 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
 		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
-		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
+		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId, choice: entry.choice });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
 	entry.resumedName = resumed.hcomName;

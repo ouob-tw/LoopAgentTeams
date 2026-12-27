@@ -690,7 +690,7 @@ def _agy_current(records):
 
 
 def _claude_current(records):
-    """The last reply's model and effort; its turn starts at the prompt before it."""
+    """The last attributable request or reply's model and effort."""
     current, prompt_time = None, None
     for record in records:
         if record.get("isSidechain"):
@@ -704,11 +704,22 @@ def _claude_current(records):
             )
             if not is_result:
                 prompt_time = time
+        elif record.get("type") == "api-request":
+            params = record.get("params")
+            output = params.get("output_config") if isinstance(params, dict) else None
+            model = params.get("model") if isinstance(params, dict) else None
+            effort = output.get("effort") if isinstance(output, dict) else None
+            if (isinstance(model, str) and re.fullmatch(r"claude-[a-z0-9.-]+", model)
+                    and effort in ("low", "medium", "high", "xhigh", "max") and time):
+                current = {"model": model, "effort": effort, "time": time}
         elif record.get("type") == "assistant":
             model = message.get("model")
             if not isinstance(model, str) or not model or model == "<synthetic>":
                 continue
             effort = record.get("effort")
+            if not isinstance(effort, str) and current and current["model"] == model and current["time"] and prompt_time:
+                if current["time"] >= prompt_time:
+                    continue
             current = {"model": model, "effort": effort if isinstance(effort, str) else None,
                        "time": prompt_time or time}
     return current

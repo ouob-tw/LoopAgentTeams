@@ -34,6 +34,7 @@ import { runCommand } from './external.ts';
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
 import { agyPauseForInput, clearOrdinaryPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, linuxBootId, pausedInputRefusal, pausing, readPause, readPauses, rememberAgyPause, supportsPauseExit, writePause, type PauseRecord } from './paused.ts';
+import { reserveTerminalInput } from './peer-records.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
@@ -218,8 +219,12 @@ export function interruptAgent(board: Board, agentId: string) {
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			const refusal = await pausedInputRefusal(board.config, agentId, agent.herdr.pane, agent.hcom === 'paused' ? agent.client : undefined);
 			if (refusal) return { route: null, reason: refusal };
-			const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc']);
-			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'interrupt') };
+			const claim = reserveTerminalInput(board.config, agentId);
+			if ('reason' in claim) return { route: null, reason: claim.reason };
+			try {
+				const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc']);
+				return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'interrupt') };
+			} finally { claim.release(); }
 		})
 	);
 }
@@ -244,28 +249,32 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			const refusal = await pausedInputRefusal(board.config, agentId, pane, agent.hcom === 'paused' ? agent.client : undefined);
 			if (refusal) return { route: null, reason: refusal };
-			const begun = performance.now();
-			for (const [index, input] of inputs.entries()) {
-				if (stopAfterMs !== null && index && performance.now() - begun >= stopAfterMs) {
-					return { route: 'herdr', reason: `Herdr 打得太慢，後面 ${inputs.length - index} 個沒有送。`, keys: countKeys(inputs.slice(0, index)) };
+			const claim = reserveTerminalInput(board.config, agentId);
+			if ('reason' in claim) return { route: null, reason: claim.reason };
+			try {
+				const begun = performance.now();
+				for (const [index, input] of inputs.entries()) {
+					if (stopAfterMs !== null && index && performance.now() - begun >= stopAfterMs) {
+						return { route: 'herdr', reason: `Herdr 打得太慢，後面 ${inputs.length - index} 個沒有送。`, keys: countKeys(inputs.slice(0, index)) };
+					}
+					const act = await sendPaneInput(board.config, pane, input);
+					typingMs = performance.now() - begun;
+					if (act.ok) {
+						results[index] = 'sent';
+						continue;
+					}
+					results[index] = act.unsure ? 'uncertain' : 'failed';
+					const typed = inputs.slice(0, index);
+					const left = inputs.length - index - 1;
+					const why = act.unsure ? `Herdr 的按鍵指令${act.reason}，可能已經送進去` : `Herdr 沒有送出：${act.reason}`;
+					return {
+						route: 'herdr',
+						reason: `第 ${index + 1} 個按鍵${why}${left ? `；後面 ${left} 個沒有送` : ''}。`,
+						...(typed.length && { keys: countKeys(typed) })
+					};
 				}
-				const act = await sendPaneInput(board.config, pane, input);
-				typingMs = performance.now() - begun;
-				if (act.ok) {
-					results[index] = 'sent';
-					continue;
-				}
-				results[index] = act.unsure ? 'uncertain' : 'failed';
-				const typed = inputs.slice(0, index);
-				const left = inputs.length - index - 1;
-				const why = act.unsure ? `Herdr 的按鍵指令${act.reason}，可能已經送進去` : `Herdr 沒有送出：${act.reason}`;
-				return {
-					route: 'herdr',
-					reason: `第 ${index + 1} 個按鍵${why}${left ? `；後面 ${left} 個沒有送` : ''}。`,
-					...(typed.length && { keys: countKeys(typed) })
-				};
-			}
-			return { route: 'herdr', reason: null, keys: countKeys(inputs) };
+				return { route: 'herdr', reason: null, keys: countKeys(inputs) };
+			} finally { claim.release(); }
 		})
 	);
 	if (!done.body.ok) recover(board, agentId, recovery);

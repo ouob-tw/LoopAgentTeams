@@ -82,13 +82,15 @@
 							<ViaMark via={entry.via} />
 							{#if entry.state === 'refused' || entry.state === 'failed'}
 								<span class="failed">✗ {entry.error}</span>
+							{:else if entry.route === 'in-place'}
+								<span>{entry.state === 'done' ? '✓ 已生效' : '已送出，待確認'}</span>
 							{:else}
 								<span class:failed={entry.open && entry.state !== 'resuming'}>{entry.open || entry.state === 'abandoned' ? '' : '✓ '}{SWITCH_STATE_TEXT[entry.state]}</span>
 							{/if}
 						</p>
 						<p class="text">改為 {choiceText(entry.to)}</p>
 						{#if entry.from}<p class="title">切換前 {settingsText(entry.from)}</p>{/if}
-						{#if entry.open && entry.error}<p class="title failed">{entry.error}</p>{/if}
+						{#if (entry.open || (entry.route === 'in-place' && entry.state === 'sent')) && entry.error}<p class="title failed">{entry.error}</p>{/if}
 					{:else if entry.kind === 'wake'}
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>

@@ -161,6 +161,7 @@ function setHerdr(fields: object = {}) {
 	const before = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 	const split = (before.panes ?? []).filter((pane: { pane_id: string }) => pane.pane_id.endsWith('-split'));
 	const plan: Record<string, any> = {
+		legacyModelSwitch: 'existing-screen',
 		agents: [herdrAgent()],
 		panes: [plainPane(PANE), { ...plainPane('wA:p9'), tab_id: 'wA:t9' }],
 		workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],

@@ -1,0 +1,20 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/native-model-screen.ts",
+        "board/src/lib/server/native-model-switch.ts",
+        "board/src/lib/server/model-resume.ts",
+        "board/tests/fixtures/claude-effort-picker.txt",
+        "board/tests/fixtures/claude-model-picker.txt"
+      ],
+      "tests": [
+        "board/tests/server/agent-switch.test.ts",
+        "board/tests/server/model.test.ts",
+        "board/tests/server/closed-agents.test.ts",
+        "board/tests/browser/model-menus-page.test.ts",
+        "board/tests/unit/sent-log-retention.test.ts"
+      ]
+    }
+  ]
+}

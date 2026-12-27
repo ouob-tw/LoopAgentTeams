@@ -20,6 +20,8 @@ export interface SwitchStep {
 	state?: SwitchState;
 	error?: string | null;
 	to?: ModelChoice;
+	nativePair?: import('../board/models.ts').NativeModelPair;
+	nativeAt?: string;
 	/** The pane of a later stop, which replaces the one the switch was logged with. */
 	pane?: string | null;
 	/** The effort carried, resolved again with new settings or a later stop. */
@@ -72,6 +74,10 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 					view.appliedAt = step.time;
 					view.agyFinishedAt = step.time;
 				}
+				if (step.state === 'done' && logged.route === 'in-place') view.appliedAt = step.time;
+				if (step.state && logged.route === 'in-place') view.nativeFinishedAt = step.time;
+				if (step.nativePair) view.nativePair = step.nativePair;
+				if (step.nativeAt) view.nativeAt = step.nativeAt;
 				if (step.state) view.state = step.state;
 				if (step.error !== undefined) view.error = step.error;
 				if (step.to) view.to = step.to;
@@ -131,6 +137,15 @@ export function readSwitches(lines: readonly Line[], sessionId: string, now: num
 	return switchesOf(lines, wakesOf(lines, now, waitMs))
 		.filter((view) => view.controllerId === sessionId)
 		.reverse();
+}
+
+/** Show native settings from both boards without importing the peer's other conversation actions. */
+export function withPeerNativeSwitches(lines: readonly Line[], peer: readonly Line[], sessionId: string): readonly Line[] {
+	const fromPeer = peer.filter((line) => line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place');
+	const ids = new Set([...lines, ...fromPeer].flatMap((line) =>
+		line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place' ? [line.id] : []));
+	return [...lines, ...fromPeer, ...peer.filter((line) => line.kind === 'switch-step' && ids.has(line.switchId))]
+		.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
 }
 
 /** The switch with this ID as it stands now. */

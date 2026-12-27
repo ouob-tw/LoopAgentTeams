@@ -83,9 +83,10 @@ class AgentControl {
 		const abandon = answer && 'abandon' in answer ? answer.abandon : null;
 		// A switch's entry has the settings it went to; a relink is an action of its own.
 		const entry = answer && 'entry' in answer ? answer.entry : null;
-		const restarted = !!entry && ('to' in entry || ('action' in entry && entry.action === 'relink'));
+		const nativeSwitch = entry && 'to' in entry && entry.route === 'in-place' ? (entry.state === 'done' ? 'applied' : 'pending') : undefined;
+		const restarted = !!entry && (('to' in entry && !nativeSwitch) || ('action' in entry && entry.action === 'relink'));
 		const note = path === '/api/agents/close' ? answer.reason ?? '' : '';
-		return { ok: answer.ok, reason: answer.ok ? (note + logNote) || null : answer.reason + logNote, abandon, ...(restarted && { restarted }) };
+		return { ok: answer.ok, reason: answer.ok ? (note + logNote) || null : answer.reason + logNote, abandon, nativeSwitch, ...(restarted && { restarted }) };
 	}
 
 	/** The user's word that a resumed agy may be given messages as it is; `unknown` without an answer in time. */

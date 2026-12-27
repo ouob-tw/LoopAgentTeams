@@ -17,6 +17,7 @@ import { findAgent, inactiveAgy } from './hcom.ts';
 import { agentCommand, listHerdrAgents, type HerdrAct } from './herdr.ts';
 import { isPaused } from './model.ts';
 import { pausedInputRefusal, pausedLinkRefusal, readPauses } from './paused.ts';
+import { reserveTerminalInput } from './peer-records.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
 
@@ -80,8 +81,12 @@ async function runInject(config: BoardConfig, hcomName: string, args: string[]):
  * first whether it is an agy the board resumed and has not checked yet (`agyHeld`).
  */
 export async function inject(board: Board, sessionId: string, hcomName: string, text: string): Promise<string | null> {
-	return (await agyHeld(board, sessionId)) ?? (await pausedLinkRefusal(board.config, sessionId, hcomName)) ??
-		(await tryInject(board.config, hcomName, text))?.reason ?? null;
+	const claim = reserveTerminalInput(board.config, sessionId);
+	if ('reason' in claim) return claim.reason;
+	try {
+		return (await agyHeld(board, sessionId)) ?? (await pausedLinkRefusal(board.config, sessionId, hcomName)) ??
+			(await tryInject(board.config, hcomName, text))?.reason ?? null;
+	} finally { claim.release(); }
 }
 
 /** The same through Herdr, for a client hcom's input does not reach. */
@@ -93,8 +98,12 @@ export async function promptPane(
 	if (held) return { ok: false, timedOut: false, code: 'agy_held', reason: held };
 	const refused = await pausedInputRefusal(board.config, sessionId, pane, options?.pausedClient);
 	if (refused) return { ok: false, timedOut: false, code: 'pause_unverified', reason: refused };
-	const final = beforeTyping ? await beforeTyping() : null;
-	return final ? { ok: false, timedOut: false, code: 'agy_held', reason: final } : agentCommand(board.config, ['prompt', pane, text]);
+	const claim = reserveTerminalInput(board.config, sessionId);
+	if ('reason' in claim) return { ok: false, timedOut: false, code: 'terminal_reserved', reason: claim.reason };
+	try {
+		const final = beforeTyping ? await beforeTyping() : null;
+		return final ? { ok: false, timedOut: false, code: 'agy_held', reason: final } : await agentCommand(board.config, ['prompt', pane, text]);
+	} finally { claim.release(); }
 }
 
 /** The same, telling a definite failure from one that is not known. */

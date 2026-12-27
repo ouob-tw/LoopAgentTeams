@@ -85,6 +85,13 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	appendFileSync(join(dir, 'external-calls.jsonl'), JSON.stringify(['herdr', ...args]) + '\n');
 	const planFile = join(dir, 'herdr.json');
 	const plan = existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {};
+	// Optional exchange script for a native slash command or picker. Reads do not consume steps.
+	const inputStep = plan.inputSteps?.[args[2]]?.[0];
+	if (inputStep && `${command} ${args[3]}` === inputStep.action) {
+		plan.inputSteps[args[2]].shift();
+		plan.screens[args[2]] = [inputStep.screen];
+		write(planFile, JSON.stringify(plan));
+	}
 
 	const series = plan.failSeries?.[command];
 	const failure = series?.length ? series.shift() : plan.fail?.[command];
@@ -216,6 +223,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			['visible', 'detection', 'recent', 'recent-unwrapped'].includes(source ?? '') &&
 			[undefined, 'ansi'].includes(option('--format')) &&
 			source?.startsWith('recent') === (option('--lines') !== undefined);
+		const legacy = plan.legacyModelSwitch ?? (existsSync(join(dir, 'legacy-model-switch')) ? JSON.parse(readFileSync(join(dir, 'legacy-model-switch'), 'utf8')) : null);
+		const legacyClient = plan.agents?.find((/** @type {any} */ agent) => agent.pane_id === args[2])?.agent ?? legacy;
+		const legacyBanner = legacy && legacyClient === 'claude' ? 'Claude Code v2.1.250'
+			: legacy && legacyClient === 'codex' ? '>_ OpenAI Codex (v0.179.0)' : null;
 		if (!valid) {
 			stderr += `unexpected herdr command: ${args.join(' ')}\n`;
 			code = 2;
@@ -226,6 +237,16 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		else {
 			stderr += JSON.stringify({ error: { code: 'pane_not_found', message: `pane ${args[2]} not found` } });
 			code = 1;
+		}
+		if (valid && source === 'detection' && legacyBanner && !/Claude Code v|OpenAI Codex \(v/.test(stdout)) {
+			if (code === 0) stdout = legacyBanner + '\n' + stdout;
+			else if (legacy !== 'existing-screen' && code === 1) {
+				code = 0;
+				stderr = '';
+				stdout = legacyBanner + '\n' + '─'.repeat(45) + (legacyClient === 'claude'
+					? '\n❯\n' + '─'.repeat(45) + '\n  ⏵⏵ auto mode on'
+					: '\n› Ask Codex to do anything\n\n GPT-5 high · /project');
+			}
 		}
 	} else if (command === 'pane get') {
 		const scroll = plan.paneScroll?.[args[2]];

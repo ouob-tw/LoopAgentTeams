@@ -102,7 +102,13 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.
 	const box = lines.findLastIndex((line) => line.startsWith('›'));
-	if (box < 0 || !CODEX_EMPTY_INPUT.test(lines[box]) || lines[box + 1]?.trim()) return false;
+	if (box < 0 || !CODEX_EMPTY_INPUT.test(lines[box])) return false;
+	const footer = lines.slice(box + 1).filter((line) => line.trim());
+	if (RULE.test(lines[box - 1] ?? '') && RULE.test(footer[0] ?? '')) {
+		return (footer.length === 2 || (footer.length === 3 && /^\s*← for agents · \? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/.test(footer[2]))) &&
+			/^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/.test(footer[1]);
+	}
+	if (lines[box + 1]?.trim()) return false;
 	// Under it only its footer (`model · folder`): a draft that starts with new lines shows its text there.
 	const below = lines.slice(box + 1).filter((line) => line.trim());
 	return below.length === 1 && below[0].includes(' · ');

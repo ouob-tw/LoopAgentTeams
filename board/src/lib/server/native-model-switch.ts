@@ -1,0 +1,201 @@
+import { readlinkSync } from 'node:fs';
+import { basename } from 'node:path';
+import { OWN_PANE_REASON, type CurrentSettings, type NativeModelPair, type SentSwitch } from '../board/models.ts';
+import type { Board } from './board.ts';
+import { pendingBackgroundAgents, startedAt, startTicks } from './client-exit.ts';
+import { isOwnPane } from './config.ts';
+import { runCommand } from './external.ts';
+import { listAgents, type HcomAgent } from './hcom.ts';
+import { agentCommand, listHerdrAgents, paneProcess, readScreen, sendPaneInput } from './herdr.ts';
+import { claudePicker, modelVersion, nativeAcknowledgements, nativeComposerEmpty, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { reserveTerminalInput } from './peer-records.ts';
+import { clientsIn, type ProcessRun } from './untracked-stop.ts';
+
+const INPUT_REASON = '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；請到 Herdr 查看。';
+const PENDING_REASON = '請到 Herdr 查看設定是否生效。看板不會重按或重新啟動。';
+const CHANGED_REASON = '無法確認原本的程序與終端機都還在，請到 Herdr 查看。';
+const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
+const sameRun = (a: ProcessRun, b: ProcessRun) => a.pid === b.pid && a.ticks === b.ticks;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface Actions {
+	log: string | null;
+	pair(current: CurrentSettings | null): Promise<NativeModelPair | null>;
+	/** Must write the request to the existing switch log before the first terminal write. */
+	start(pane: string, pair: NativeModelPair): void;
+}
+
+export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean };
+
+type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; deadline: number };
+type Screen = { text: string } | { reason: string };
+
+async function terminalNow(board: Board, target: Terminal, menu = false): Promise<Screen> {
+	if (performance.now() >= target.deadline) return { reason: PENDING_REASON };
+	const [links, herdr, pane] = await Promise.all([
+		listAgents(board.config), listHerdrAgents(board.config), paneProcess(board.config, target.pane)
+	]);
+	if (!links.ok || !herdr.ok || 'reason' in pane) return { reason: CHANGED_REASON };
+	const entries = links.agents.filter((candidate) => candidate.sessionId === target.session);
+	const agents = herdr.agents.filter((agent) => agent.sessionId === target.session && agent.client === target.client);
+	if (entries.length !== 1 || entries[0].name !== target.name || (entries[0].pane && entries[0].pane !== target.pane) ||
+		agents.length !== 1 || agents[0].pane !== target.pane) return { reason: CHANGED_REASON };
+	const status = agents[0].status;
+	if (entries[0].status !== 'listening' || status === 'working') return { reason: '它正在工作，等它停下後再試。' };
+	if (!menu && status === 'blocked') return { reason: '它停在需要核准的確認畫面，請到 Herdr 查看。' };
+	if (status !== 'idle' && status !== 'done' && status !== 'blocked') return { reason: '無法確認它現在的工作狀態，請到 Herdr 查看。' };
+	const running = clientsIn(pane, target.client);
+	if (running.length !== target.runs.length || !target.runs.every((run) => running.some((client) => sameRun(run, client))))
+		return { reason: CHANGED_REASON };
+	// The screen read is last, before the caller writes. Revalidate birth ticks synchronously.
+	const shown = await readScreen(board.config, target.pane, 'detection');
+	if (performance.now() >= target.deadline) return { reason: PENDING_REASON };
+	try {
+		if (!running.every((run) => {
+			const now = startTicks(run.pid);
+			return now.ticks === run.ticks && now.state !== 'Z';
+		})) return { reason: CHANGED_REASON };
+	} catch { return { reason: CHANGED_REASON }; }
+	return shown;
+}
+
+async function runningVersion(client: NativeClient, runs: ProcessRun[], screen: string): Promise<string | null> {
+	// Claude's native installer gives each running executable its own immutable versioned path.
+	if (client === 'claude') for (const run of runs) {
+		try {
+			const file = readlinkSync(`/proc/${run.pid}/exe`);
+			const version = basename(file).match(/^\d+\.\d+\.\d+$/)?.[0];
+			if (file.includes('/claude/versions/') && version) return version;
+		} catch { /* The lifetime will be rechecked before dispatch. */ }
+	}
+	if (client === 'codex') for (const run of runs) {
+		try {
+			const binary = `/proc/${run.pid}/exe`;
+			if (basename(readlinkSync(binary)).replace(/ \(deleted\)$/, '') !== 'codex' || startTicks(run.pid).ticks !== run.ticks) continue;
+			const version = await runCommand([binary], ['--version'], { timeoutMs: 1_500 });
+			const reported = /^codex-cli (\d+\.\d+\.\d+)\s*$/.exec(version.stdout)?.[1];
+			if (reported && startTicks(run.pid).ticks === run.ticks) return reported;
+		} catch { /* The lifetime will be rechecked before dispatch. */ }
+	}
+	return modelVersion(client, screen);
+}
+
+export async function nativeModelAvailable(board: Board, client: NativeClient, pane: string | null): Promise<boolean> {
+	if (!pane) return false;
+	const [screen, info] = await Promise.all([readScreen(board.config, pane, 'detection'), paneProcess(board.config, pane)]);
+	const runs = 'reason' in info ? [] : clientsIn(info, client);
+	const version = await runningVersion(client, runs, 'text' in screen ? screen.text : '');
+	return !!version && supportsNativeModel(client, version);
+}
+
+export async function switchNative(
+	board: Board, client: NativeClient, entry: SentSwitch, agent: HcomAgent, actions: Actions
+): Promise<NativeSwitch> {
+	const deny = (reason: string): NativeSwitch => ({ reason, sent: false, applied: false });
+	const herdr = await listHerdrAgents(board.config);
+	if (!herdr.ok) return deny(herdr.reason);
+	const observed = herdr.agents.filter((row) => row.client === client && row.sessionId === entry.controllerId);
+	const pane = agent.pane ?? observed[0]?.pane;
+	if (!pane) return deny(CHANGED_REASON);
+	if (isOwnPane(board.config, pane)) return deny(OWN_PANE_REASON);
+	const screen = await readScreen(board.config, pane, 'detection');
+	if ('reason' in screen) return deny(screen.reason);
+	const info = await paneProcess(board.config, pane);
+	const runs = 'reason' in info ? [] : clientsIn(info, client);
+	const version = await runningVersion(client, runs, screen.text);
+	if (observed[0]?.status === 'working') return deny('它正在工作，等它停下後再試。');
+	if (observed[0]?.status === 'blocked') return deny('它停在需要核准的確認畫面，請到 Herdr 查看。');
+	if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON);
+	// A positively identified old client stays on the existing guarded restart path.
+	if (version && !supportsNativeModel(client, version)) return { fallback: true };
+	if (observed.length !== 1 || observed[0].pane !== pane) return deny(CHANGED_REASON);
+	if (!version || !runs.length) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
+	if (client === 'claude' && actions.log && await pendingBackgroundAgents(actions.log, startedAt(runs[0].pid)) > 0)
+		return deny('它還有背景 Agent 正在工作，請等它們結束再切換。');
+	const pair = await actions.pair(entry.from);
+	if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
+		return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
+	const claim = reserveTerminalInput(board.config, entry.controllerId);
+	if ('reason' in claim) return deny(claim.reason);
+	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, deadline: performance.now() + 15_000 };
+	try {
+		const before = await terminalNow(board, target);
+		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
+		actions.start(pane, pair);
+		if (client === 'codex') {
+			const sent = await agentCommand(board.config, ['prompt', pane, `/model ${pair.model} --reasoning=${pair.effort}`]);
+			if (!sent.ok) return { reason: sent.reason, sent: true, applied: false, definite: sent.code === 'pane_not_found' || sent.code === 'invalid_request' };
+			return observedResult(await confirmed(board, target, before.text, pair, 'model'));
+		}
+		const kinds: PickerKind[] = entry.to.model ? ['model', 'effort'] : ['effort'];
+		for (const [index, kind] of kinds.entries()) {
+			const ready = index === 0 ? before : await terminalNow(board, target);
+			if ('reason' in ready || !nativeComposerEmpty(client, ready.text)) return observedResult(false);
+			const result = await chooseClaude(board, target, ready.text, kind, pair);
+			if (result !== 'applied') return { ...observedResult(false), ...(result === 'refused' && index === 0 && { definite: true }) };
+		}
+		return observedResult(true);
+	} finally {
+		claim.release();
+	}
+}
+
+const observedResult = (applied: boolean) => ({ reason: applied ? null : PENDING_REASON, sent: true, applied });
+
+async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind): Promise<boolean> {
+	const earlier = nativeAcknowledgements(target.client, before, pair, kind).matches;
+	for (let attempt = 0; attempt < 4; attempt++) {
+		if (attempt) await wait(150);
+		const screen = await terminalNow(board, target, true);
+		if ('text' in screen && nativeComposerEmpty(target.client, screen.text)) {
+			const acknowledged = nativeAcknowledgements(target.client, screen.text, pair, kind);
+			if (acknowledged.latest && acknowledged.matches > earlier) return true;
+		}
+	}
+	return false;
+}
+
+function samePicker(left: Picker, right: Picker): boolean {
+	return left.selected === right.selected && left.items.length === right.items.length &&
+		left.items.every((item, index) => item === right.items[index]);
+}
+
+async function readPicker(board: Board, target: Terminal, kind: PickerKind, expected?: Picker): Promise<Picker | null> {
+	for (let attempt = 0; attempt < 4; attempt++) {
+		if (attempt) await wait(120);
+		const screen = await terminalNow(board, target, true);
+		if ('reason' in screen) return null;
+		const current = claudePicker(screen.text, kind);
+		if (current && (!expected || samePicker(current, expected))) return current;
+		// A different current menu or a clean/occupied composer must not receive another key.
+	}
+	return null;
+}
+
+async function chooseClaude(
+	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativeModelPair
+): Promise<'applied' | 'refused' | 'pending'> {
+	const opened = await agentCommand(board.config, ['prompt', target.pane, `/${kind}`]);
+	if (!opened.ok) return 'pending';
+	let picker = await readPicker(board, target, kind);
+	if (!picker) return 'pending';
+	const goal = pickerGoal(picker, kind, pair[kind]);
+	if (goal < 0) {
+		if (!await readPicker(board, target, kind, picker)) return 'pending';
+		const escaped = await sendPaneInput(board.config, target.pane, { key: 'esc' });
+		return escaped.ok ? 'refused' : 'pending';
+	}
+	while (picker.selected !== goal) {
+		const direction = Math.sign(goal - picker.selected);
+		const key = kind === 'model' ? (direction > 0 ? 'down' : 'up') : (direction > 0 ? 'right' : 'left');
+		if (!await readPicker(board, target, kind, picker)) return 'pending';
+		const moved = await sendPaneInput(board.config, target.pane, { key });
+		if (!moved.ok) return 'pending';
+		const next = await readPicker(board, target, kind, { ...picker, selected: picker.selected + direction });
+		if (!next) return 'pending';
+		picker = next;
+	}
+	if (!await readPicker(board, target, kind, picker)) return 'pending';
+	const applied = await sendPaneInput(board.config, target.pane, { text: 's' });
+	return applied.ok && await confirmed(board, target, before, pair, kind) ? 'applied' : 'pending';
+}
