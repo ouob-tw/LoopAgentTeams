@@ -75,8 +75,9 @@ class Scope(unittest.TestCase):
         self.bin.mkdir()
         self.tool('hcom', f'#!{sys.executable}\n{HCOM}')
         self.tool('gh', '''#!/bin/sh
+case "$3" in ''|*[!0-9]*) exit 2;; esac
 case "$*" in
-    'issue view '[0-9]*' --json body,state,labels,title'|'issue view '[0-9]*' --json body,state,labels,title -R owner/api')
+    "issue view $3 --json body,state,labels,title"|"issue view $3 --json body,state,labels,title -R owner/api")
         cat "${0%/*}/issue";;
     *) exit 2;;
 esac
@@ -294,9 +295,10 @@ esac
         self.add('first', '7', 'other', '--tag', 'boss-r1-1')
         self.ledger('start', '1', by='first')
         self.ledger('reassign', '1', '--to', 'second', '--reason', 'quota')
-        self.agents(self.agent('second', created=time.time() + 60))
-        self.watch()
-        self.assertEqual(self.states(), {('first', '1'): 'former'})
+        for tag in (None, 'boss-r1-1'):  # the row keeps the tag it was launched with
+            self.agents(self.agent('second', tag=tag, created=time.time() + 60))
+            self.watch()
+            self.assertEqual(self.states(), {('first', '1'): 'former'})
 
     def test_fill_sends_running_controllers_and_leaves_reused_names_out(self):
         self.mode('old')

@@ -114,8 +114,8 @@ def successors(row, rows):
 
 def learn_sessions(doc, known, end):
     """Find the sessions of rows whose agent has not recorded its own. A name alone proves nothing, since
-    another agent can have it by now: the agent must carry the row's launch tag, or have been running
-    already when the controller reassigned the row to that name."""
+    another agent can have it by now: the agent must carry the row's launch tag or, after a reassign,
+    have been running already when the controller gave the row to that name."""
     rows = [r for r in doc['items'] if r['agent'] and r['status'] != 'cancelled' and not session_of(r, known)
             and (r.get('tag') or moved_at(r))]
     if not rows:
@@ -129,8 +129,13 @@ def learn_sessions(doc, known, end):
     live = {a.get('base_name') or a['name']: a for a in agents if a.get('status') != 'inactive' and a.get('session_id')}
     for row in rows:
         agent, moved = live.get(short(row['agent'])), moved_at(row)
-        if agent and (row.get('tag') and agent.get('tag') == row['tag'] or moved and agent.get('created_at')
-                      and agent['created_at'] <= datetime.fromisoformat(moved).timestamp()):
+        if not agent:
+            continue
+        if moved:  # the row's tag is still its first agent's
+            same = 0 < (agent.get('created_at') or 0) <= datetime.fromisoformat(moved).timestamp()
+        else:
+            same = agent.get('tag') == row['tag']
+        if same:
             known[holder(row)] = agent['session_id']
 
 
