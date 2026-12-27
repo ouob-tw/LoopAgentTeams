@@ -281,7 +281,28 @@ test('two sentences in one hand-off, the second in other words and its own ID mi
 	expect(ran).toHaveLength(1);
 });
 
-test('any order, wording and loss: no sentence a hand-off carried is handed on after it, and none has its action run twice', () => {
+test('a question asked again after a late hand-off of another sentence is handed on: that hand-off had the first one', () => {
+	const { book, sent, wait } = setup();
+	book.heard('有幾題在等我');
+	book.link({ turn: 'turn_a', text: '有幾題在等我' });
+	book.link({ item: 'item_a', turn: 'turn_a' });
+	book.handoff('item_a', ['有幾題在等我']);
+	wait(4_000);
+	book.heard('海報做到哪了');
+	book.link({ turn: 'turn_b', text: '海報做到哪了' });
+	wait(1_000);
+	expect(sent).toEqual(['海報做到哪了']);
+	wait(1_100);
+	book.heard('有幾題在等我');
+	book.link({ turn: 'turn_c', text: '有幾題在等我' });
+	wait(900);
+	book.link({ item: 'item_b', turn: 'turn_b' });
+	book.handoff('item_b', ['有幾題在等我', '海報做到哪了']);
+	wait(6_000);
+	expect(sent).toEqual(['海報做到哪了', '有幾題在等我']);
+});
+
+test('any order, wording and loss: no sentence a hand-off carried is handed on after it, none has its action run twice, none is left out untold', () => {
 	// A fixed seed: the same cases each time.
 	let seed = 1120;
 	const random = () => {
@@ -303,6 +324,9 @@ test('any order, wording and loss: no sentence a hand-off carried is handed on a
 		const said = Array.from({ length: 2 + upTo(3) }, () => TEXTS[upTo(TEXTS.length)]);
 		/** The number the book gives each sentence, in the order of the transcripts. */
 		const carried = new Set<number>();
+		const sent = new Set<number>();
+		const heardAt: number[] = [];
+		let lostAt = -1;
 		const wrong: string[] = [];
 		const lossy = random() < 0.7;
 		let end = 1_000;
@@ -313,7 +337,10 @@ test('any order, wording and loss: no sentence a hand-off carried is handed on a
 			// The voice waits for a pause, so two sentences are never finished at once.
 			end += 1_500 + upTo(3_000);
 			const heard = end + upTo(300);
-			on(heard, `heard ${i + 1} ${text}`, () => book.heard(text));
+			on(heard, `heard ${i + 1} ${text}`, () => {
+				book.heard(text);
+				heardAt.push(now);
+			});
 			if (!lossy || random() < 0.7) on(heard + upTo(400) - 200, `turn ${i + 1}`, () => book.link({ turn: `turn_${i}`, text }));
 			if (random() < 0.4) continue;
 			// Everything since the last hand-off, at times with that one's own sentence again.
@@ -340,13 +367,16 @@ test('any order, wording and loss: no sentence a hand-off carried is handed on a
 				trace.push(`${now} ${event.what}`);
 				event.run();
 			}
-			const { send } = book.due();
+			const { send, lost } = book.due();
+			if (lost) lostAt = now;
 			if (!send) continue;
+			sent.add(send.n);
 			trace.push(`${now} send ${send.n}`);
 			if (carried.has(send.n)) wrong.push(`sentence ${send.n} handed on again`);
 			book.started(`own_${send.n}`, { utterance: send.n });
 			act(`own_${send.n}`, send.text);
 		}
+		for (const [i, at] of heardAt.entries()) if (!sent.has(i + 1) && !carried.has(i + 1) && lostAt < at) wrong.push(`sentence ${i + 1} left out untold`);
 		for (const [text, count] of runs) if (count > said.filter((entry) => entry === text).length) wrong.push(`${text} ran ${count} times`);
 		if (wrong.length) throw new Error(`round ${round}: ${wrong.join('; ')}\n${trace.join('\n')}`);
 	}

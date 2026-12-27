@@ -258,12 +258,13 @@ test('speaking over the voice silences it on the page at once, and its next repl
 	expect(await tab.eval(`speaker.muted`)).toBe(false);
 	await tab.eval(`window.micLevel = 0.1`);
 	await tab.until(`speaker.muted`, 'silence', 1_000);
-	await tab.eval(`voiceEvent({ type: 'input_transcript.added' }); voiceEvent({ type: 'turn.done', turn: { id: 't', role: 'assistant' } }); window.micLevel = 0`);
-	// While the user may still be speaking, a word is the rest of what they spoke over.
-	await tab.eval(`voiceEvent({ type: 'output_transcript.added' })`);
+	await tab.eval(`voiceEvent({ type: 'input_transcript.added' })`);
 	expect(await tab.eval(`speaker.muted`)).toBe(true);
-	await Bun.sleep(600);
-	await tab.eval(`voiceEvent({ type: 'output_transcript.added' })`);
+	// The voice stops; the microphone still hears as much as before.
+	await tab.eval(`window.voiceLevel = 0`);
+	await tab.until(`!speaker.muted`, 'the sound back', 1_500);
+	await tab.eval(`window.voiceLevel = 0.1`);
+	await Bun.sleep(700);
 	expect(await tab.eval(`speaker.muted`)).toBe(false);
 	await tab.eval(`${button('end')}.click()`);
 	expect(tab.errors).toEqual([]);

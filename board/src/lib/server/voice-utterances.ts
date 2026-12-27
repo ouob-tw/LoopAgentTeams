@@ -116,20 +116,28 @@ export class UtteranceBook {
 		const old = unknown.filter((handoff) => now - handoff.at >= UNSURE_MS);
 		if (old.length) {
 			const might = this.#candidates(old);
-			lost = might.length > old.length && might.some((utterance) => utterance.state === 'open');
+			// As many as there are hand-offs, with none given up before that they could be for instead, nor
+			// one presumed to have come before while this one came after.
+			const presumed = old.some(({ heard, carried, context }) => carried.size + context.size > 0 && might.some(({ n }) => n > heard));
+			const only = !presumed && this.#candidates(old, true).length <= old.length;
+			lost = !only && might.some((utterance) => utterance.state === 'open');
 			for (const handoff of old) handoff.guess = new Set(might.map((utterance) => utterance.n));
 			for (const utterance of might) if (utterance.state === 'open') utterance.state = 'unsure';
 		}
 		for (const utterance of this.#heard) {
-			if (utterance.state !== 'open' || now - utterance.at < BACKSTOP_MS || this.#taker(utterance.n)) continue;
+			if (utterance.state !== 'open' || now - utterance.at < BACKSTOP_MS) continue;
+			// Taken for sure once the hand-off's own sentence is known; until then only presumed.
+			const taker = this.#taker(utterance.n);
+			if (taker && (taker.own !== null || now - taker.at < UNSURE_MS)) continue;
 			// Whatever the matching made of it: a hand-off that came after it with its words may have told
 			// the backend of it, so it is never handed on.
 			const told = this.#tellers(utterance);
 			if (!told.length) continue;
 			utterance.state = 'unsure';
-			// Its words were there only for another sentence.
+			// More sentences have these words than any of the hand-offs has them: it may be the one left out.
 			const said = words(utterance.text);
-			if (told.every(({ own, words: all }) => own !== null && words(this.#heard[own - 1].text) === said && all.filter((entry) => entry === said).length === 1)) lost = true;
+			const alike = this.#heard.filter((entry) => words(entry.text) === said && this.#tellers(entry).some((handoff) => told.includes(handoff)));
+			if (alike.length > Math.max(...told.map((handoff) => handoff.words.filter((entry) => entry === said).length))) lost = true;
 		}
 		const held = new Set(this.#candidates(unknown.filter((handoff) => !handoff.guess)).map((utterance) => utterance.n));
 		const send = this.#heard.find((utterance) => utterance.state === 'open' && now - utterance.at >= BACKSTOP_MS && !held.has(utterance.n) && !this.#taker(utterance.n));
@@ -216,11 +224,14 @@ export class UtteranceBook {
 		return owners;
 	}
 
-	/** The hand-offs with a sentence's words among theirs that came after it, or just before its transcript. */
+	/** The hand-offs with a sentence's words among theirs that can tell of it: up to their own sentence
+	 *  where the IDs have it, else what came before them or, just after, its transcript. */
 	#tellers({ n, text, at }: Utterance): Handoff[] {
-		return [...this.#handoffs.values()].filter(
-			(handoff) => (n <= handoff.heard || (n === handoff.heard + 1 && at - handoff.at <= EARLY_MS && this.#byId(handoff) === undefined)) && handoff.words.includes(words(text))
-		);
+		return [...this.#handoffs.values()].filter((handoff) => {
+			if (!handoff.words.includes(words(text))) return false;
+			const own = this.#byId(handoff);
+			return own !== undefined ? n <= own : n <= handoff.heard || (n === handoff.heard + 1 && at - handoff.at <= EARLY_MS);
+		});
 	}
 
 	/** The number of a hand-off's own sentence as the IDs have it. */
@@ -241,10 +252,10 @@ export class UtteranceBook {
 		return !!turn && !!its && turn !== its;
 	}
 
-	/** The sentences any of these hand-offs could still be for. */
-	#candidates(handoffs: Handoff[]): Utterance[] {
+	/** The sentences any of these hand-offs could still be for; `unsure`: also those given up. */
+	#candidates(handoffs: Handoff[], unsure = false): Utterance[] {
 		return this.#heard.filter(
-			(utterance) => utterance.state !== 'unsure' && !this.#taker(utterance.n) && handoffs.some((handoff) => handoff.at - utterance.at <= OPEN_MS && !handoff.context.has(utterance.n) && !this.#other(handoff, utterance.n))
+			(utterance) => (unsure || utterance.state !== 'unsure') && !this.#taker(utterance.n) && handoffs.some((handoff) => handoff.at - utterance.at <= OPEN_MS && utterance.at - handoff.at <= EARLY_MS && !handoff.context.has(utterance.n) && !this.#other(handoff, utterance.n))
 		);
 	}
 

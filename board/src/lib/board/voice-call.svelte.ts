@@ -226,8 +226,6 @@ class VoiceCall {
 			return;
 		}
 		if (event.type === 'input_transcript.added') return line.barge.userWord(performance.now());
-		if (event.type === 'output_transcript.added') return line.barge.voiceWord(performance.now());
-		if (event.type === 'turn.done' && event.turn?.role === 'assistant') return line.barge.voiceEnded();
 		if (event.type === 'delegation.created' && event.item?.id && event.item.user_bidi_turn_id) line.links.push({ item: event.item.id, turn: event.item.user_bidi_turn_id });
 		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id && event.turn.transcript) line.links.push({ turn: event.turn.id, text: event.turn.transcript });
 		else return;
