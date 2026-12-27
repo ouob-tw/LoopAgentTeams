@@ -54,6 +54,8 @@ for (const width of [1280, 390]) {
 		expect(rows.slice(2)).toEqual(['Claude 5 小時 100%', 'Claude 7 天 100%']);
 		expect(await tab.eval(`document.querySelector('${group} .percent').classList.contains('danger')`)).toBe(true);
 		expect(await tab.eval(`document.querySelector('${group} .card').innerText`)).toContain('使用中');
+		expect(await tab.eval(`document.querySelector('${group} .card').innerText`)).toContain('Antigravity 帳號無法在看板切換');
+		expect(await tab.eval(`document.querySelector('.quota [data-client="codex"]').innerText`)).not.toContain('Antigravity 帳號無法在看板切換');
 		expect(await tab.eval(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('${group} .windows').scrollWidth <= document.querySelector('${group} .windows').clientWidth + 1`)).toBe(true);
 		await tab.eval(`document.querySelector('${group}').scrollIntoView({ block: 'center' })`);
 		await shot(tab, `quota-agy-${width}`);
