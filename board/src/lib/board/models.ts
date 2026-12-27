@@ -120,8 +120,11 @@ export interface CurrentSettings {
 	time: string | null;
 }
 
+export type NativeModelPair = { model: string; effort: string };
+
 /** What `GET /api/model` answers for one controller. */
 export interface ModelStatus {
+	resumeCommand?: string;
 	client: string;
 	/** What the forms offer this client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
@@ -147,6 +150,7 @@ export function wakeChoice(status: ModelStatus | undefined, model: string | unde
 
 /** What `GET /api/agents/model` answers for one agent of the Herdr 分頁. */
 export interface AgentModelStatus {
+	resumeCommand?: string;
 	/** What the form offers its client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
 	/** What is wrong with the host's model settings, for beside the model menu; null when nothing is. */
@@ -201,6 +205,10 @@ export interface SentSwitch {
 	id: string;
 	kind: 'switch';
 	agyRun?: AgySwitchRun;
+	/** Complete pair requested from a running Claude or Codex. */
+	nativePair?: NativeModelPair;
+	/** When a later, successful resume supplied a different pair. */
+	nativeAt?: string;
 	time: string;
 	controllerId: string;
 	hcomName: string;
@@ -209,7 +217,7 @@ export interface SentSwitch {
 	from: CurrentSettings | null;
 	to: ModelChoice;
 	/** `restart` stopped and resumed; null refused. `inject` only on older Claude switches, typed in. */
-	route: 'inject' | 'restart' | null;
+	route: 'inject' | 'restart' | 'in-place' | null;
 	state: SwitchState;
 	error: string | null;
 	/** The Herdr pane the Codex client ran in before the stop: it must be gone before a resume. */
@@ -266,6 +274,7 @@ export interface SwitchAgent {
 }
 
 export interface SwitchView extends SentSwitch {
+	nativeFinishedAt?: string;
 	/** A Codex switch that is not over: 「繼續切換」 picks it up again. */
 	open: boolean;
 	/** When the settings last went out: typed in, or the latest resume that carried them. Only a
@@ -332,6 +341,14 @@ export const AGENT_SWITCH_STATE_TEXT: Record<SwitchState, string> = {
 	'resume-failed': '接回失敗，Agent 目前沒有在跑'
 };
 
+export function switchStateText({ route, state }: Pick<SentSwitch, 'route' | 'state'>, forAgent = false): string {
+	if (route === 'in-place') {
+		if (state === 'sent') return '待確認';
+		if (state === 'done') return '已套用';
+	}
+	return (forAgent ? AGENT_SWITCH_STATE_TEXT : SWITCH_STATE_TEXT)[state];
+}
+
 export const AGENT_BUSY_REASON = 'Agent 正在工作或狀態不明，要等它這一回合做完才能切換';
 export const AGENT_NOT_RUNNING_REASON = 'hcom 的 Agent 清單裡沒有這個 Agent，沒有切換';
 export const AGENT_FIXED_MODEL_REASON =
@@ -366,12 +383,15 @@ export const choiceText = (choice: ModelChoice) =>
 
 /** Settings sent: what was chosen, and the effort carried with a new model, not chosen (none
  *  when it carries none). */
-export type Applied = { time: string; to: ModelChoice; carriedEffort?: string | null };
+export type Applied = { time: string; to: ModelChoice; carriedEffort?: string | null; native?: true; verified?: boolean };
 
 /** The latest settings sent to the controller: a switch typed in or resumed, or a wake that
  *  resumed with a choice. Entries come newest first. */
 export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 	for (const entry of entries) {
+		if (entry.kind === 'switch' && entry.nativePair && (entry.state === 'sent' || entry.state === 'done')) {
+			return { time: entry.nativeAt ?? entry.time, to: entry.nativePair, native: true, verified: entry.state === 'done' };
+		}
 		if (entry.kind === 'switch' && (entry.state === 'sent' || entry.state === 'resuming' || entry.state === 'done')) {
 			return { time: entry.appliedAt ?? entry.time, to: entry.to, carriedEffort: entry.carriedEffort };
 		}
@@ -394,12 +414,12 @@ export function lastApplied(entries: readonly SentEntry[]): Applied | null {
  */
 export function switchCheck(applied: Applied | null, current: CurrentSettings | null): 'waiting' | 'took' | 'missed' | null {
 	if (!applied) return null;
-	if (!current?.time || Date.parse(current.time) <= Date.parse(applied.time)) return 'waiting';
+	if (!current?.time || Date.parse(current.time) <= Date.parse(applied.time)) return applied.verified ? 'took' : 'waiting';
 	const { model, effort } = applied.to;
 	return (model === null || model === current.model) && (effort === null || effort === current.effort) ? 'took' : 'missed';
 }
 
-export const SWITCH_WAITING_TEXT = '已送出切換，等下一回合確認';
+export const SWITCH_WAITING_TEXT = '已送出，待確認';
 
 /**
  * The settings to show as the controller's: the latest turn's, except while the latest settings
@@ -411,11 +431,13 @@ export function shownSettings(
 	applied: Applied | null,
 	current: CurrentSettings | null | undefined
 ): { settings: CurrentSettings | null | undefined; waiting: boolean } {
-	if (!applied || switchCheck(applied, current ?? null) !== 'waiting') return { settings: current, waiting: false };
+	const check = switchCheck(applied, current ?? null);
+	const nativeVerified = applied?.native && applied.verified && (!current?.time || Date.parse(current.time) <= Date.parse(applied.time));
+	if (!applied || (check !== 'waiting' && !nativeVerified)) return { settings: current, waiting: false };
 	const effort = applied.to.effort ?? applied.carriedEffort ?? current?.effort ?? null;
 	return {
 		settings: { model: applied.to.model ?? current?.model ?? null, effort, time: current?.time ?? null },
-		waiting: true
+		waiting: check === 'waiting'
 	};
 }
 export const SWITCH_MISSED_TEXT = '切換沒有生效';

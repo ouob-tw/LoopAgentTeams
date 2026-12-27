@@ -20,6 +20,8 @@ export interface SwitchStep {
 	state?: SwitchState;
 	error?: string | null;
 	to?: ModelChoice;
+	nativePair?: import('../board/models.ts').NativeModelPair;
+	nativeAt?: string;
 	/** The pane of a later stop, which replaces the one the switch was logged with. */
 	pane?: string | null;
 	/** The effort carried, resolved again with new settings or a later stop. */
@@ -64,7 +66,8 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 	return lines
 		.filter((line) => line.kind === SWITCH)
 		.map((logged) => {
-			const view: SwitchView = { ...logged, open: false, wakeId: null, appliedAt: logged.route === 'inject' ? logged.time : null };
+			const proven = logged.route === 'inject' || (logged.route === 'in-place' && logged.state === 'done');
+			const view: SwitchView = { ...logged, open: false, wakeId: null, appliedAt: proven ? logged.time : null };
 			for (const step of steps.get(logged.id) ?? []) {
 				if (step.state === 'abandoned') view.abandonedAt = step.time;
 				if (step.state === 'resuming') view.resumingAt = step.time;
@@ -72,6 +75,10 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 					view.appliedAt = step.time;
 					view.agyFinishedAt = step.time;
 				}
+				if (step.state === 'done' && logged.route === 'in-place') view.appliedAt = step.time;
+				if (step.state && logged.route === 'in-place') view.nativeFinishedAt = step.time;
+				if (step.nativePair) view.nativePair = step.nativePair;
+				if (step.nativeAt) view.nativeAt = step.nativeAt;
 				if (step.state) view.state = step.state;
 				if (step.error !== undefined) view.error = step.error;
 				if (step.to) view.to = step.to;
@@ -131,6 +138,26 @@ export function readSwitches(lines: readonly Line[], sessionId: string, now: num
 	return switchesOf(lines, wakesOf(lines, now, waitMs))
 		.filter((view) => view.controllerId === sessionId)
 		.reverse();
+}
+
+/** Show native settings from both boards without importing the peer's other conversation actions. */
+export function withPeerNativeSwitches(lines: readonly Line[], peer: readonly Line[], sessionId: string): readonly Line[] {
+	const ids = new Set([...lines, ...peer].flatMap((line) =>
+		line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place' ? [line.id] : []));
+	const nativePeerLines = peer.filter((line) =>
+		(line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place') ||
+		(line.kind === 'switch-step' && ids.has(line.switchId)));
+	if (!nativePeerLines.length) return lines;
+	// State transitions use append order. A recorded answer can carry the original question's timestamp.
+	const merged: Line[] = [];
+	let next = 0;
+	for (const line of lines) {
+		while (next < nativePeerLines.length && Date.parse(nativePeerLines[next].time) < Date.parse(line.time)) {
+			merged.push(nativePeerLines[next++]);
+		}
+		merged.push(line);
+	}
+	return merged.concat(nativePeerLines.slice(next));
 }
 
 /** The switch with this ID as it stands now. */

@@ -571,10 +571,12 @@ export async function listHerdrAgents(
 /** How a Herdr command that acts on an agent ended: done, or why not in Herdr's words. */
 export type HerdrAct = { ok: true } | { ok: false; timedOut: boolean; code: string | null; reason: string };
 
-/** Runs `herdr agent <args>` against one agent. */
-export async function agentCommand(config: BoardConfig, args: string[]): Promise<HerdrAct> {
+/** Runs `herdr agent <args>` against one agent. A caller's final input check follows the voice guard. */
+export async function agentCommand(config: BoardConfig, args: string[], beforeInput?: () => Promise<string | null>): Promise<HerdrAct> {
 	const held = args[0] === 'prompt' || args[0] === 'send-keys' ? await spokenPaneRefusal(config, args[1], args[0] === 'send-keys' && args.length === 3 && args[2] === 'esc') : null;
-	return held ? { ok: false, timedOut: false, code: 'held', reason: held } : herdrAct(config, ['agent', ...args]);
+	if (held) return { ok: false, timedOut: false, code: 'held', reason: held };
+	const refusal = beforeInput ? await beforeInput() : null;
+	return refusal ? { ok: false, timedOut: false, code: 'before_input', reason: refusal } : herdrAct(config, ['agent', ...args]);
 }
 
 /** What of a pane to read: `visible` is what it shows now, scrollback when it is scrolled up;
@@ -630,13 +632,15 @@ const REFUSED = new Map([
  * escape sequence too): as a command's argument, other processes on the host could read it. Herdr
  * 0.9.5's `pane send-text` and `pane send-keys` type the same bytes. Sent once, never again. Only
  * Herdr's answer to this very request says whether it was typed; without one, or with an error
- * that is none of `REFUSED`, it may have been.
+ * that is none of `REFUSED`, it may have been. A caller's final input check follows the voice guard.
  */
-export async function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput): Promise<PaneInputAct> {
+export async function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput, beforeInput?: () => Promise<string | null>): Promise<PaneInputAct> {
 	const held = await spokenPaneRefusal(config, pane);
 	if (held) return { ok: false, unsure: false, reason: held };
 	// As a command, which cannot carry one.
 	if ('text' in input && input.text.includes('\0')) return { ok: false, unsure: false, reason: '文字含有 NUL 字元' };
+	const refusal = beforeInput ? await beforeInput() : null;
+	if (refusal) return { ok: false, unsure: false, reason: refusal };
 	const id = randomUUID();
 	// Half a surrogate pair becomes U+FFFD, as in a command's argument.
 	const request = 'key' in input ? { id, method: 'pane.send_keys', params: { pane_id: pane, keys: [input.key] } } : { id, method: 'pane.send_text', params: { pane_id: pane, text: input.text.toWellFormed() } };

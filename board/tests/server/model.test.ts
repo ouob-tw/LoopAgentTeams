@@ -23,7 +23,10 @@ import {
 } from '../../src/lib/board/models.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import type { WakeResponse, WakeView } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
+import { appendSent, type Line } from '../../src/lib/server/sent-log.ts';
+import { marksOf } from '../../src/lib/server/sent-views.ts';
+import { withPeerNativeSwitches } from '../../src/lib/server/switch-record.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, legacyModelProcesses, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-model-'));
 const commandEnv = {
@@ -37,13 +40,16 @@ const commandEnv = {
 
 let fixture: Fixture;
 let cookie: string;
+let stopVersions: () => Promise<void>;
 
 beforeAll(async () => {
 	// Started as from inside an agent's shell in a Herdr pane, the way QA starts a test board.
 	fixture = await startFixture({ env: { ...AGENT_SHELL_ENV, ...commandEnv } });
+	stopVersions = legacyModelProcesses(commandDir);
 	cookie = await fixture.login();
 });
 afterAll(async () => {
+	await stopVersions();
 	await fixture.cleanup();
 	rmSync(commandDir, { recursive: true, force: true });
 });
@@ -82,12 +88,14 @@ interface Agent {
 	name: string;
 	session_id: string | null;
 	status: string;
+	process_bound?: boolean;
 	launch_context: { pane_id?: string };
 }
 const agent = (name: string, sessionId: string | null, status = 'listening', pane?: string): Agent => ({
 	name,
 	session_id: sessionId,
 	status,
+	process_bound: true,
 	launch_context: pane ? { pane_id: pane } : {}
 });
 type HcomPlan = {
@@ -100,8 +108,8 @@ type HcomPlan = {
 	kill?: { exit?: number; stderr?: string; sleepMs?: number; stays?: boolean; closes?: string[] };
 };
 const hcomPlan = (plan: HcomPlan) => writeFileSync(join(commandDir, 'hcom.json'), JSON.stringify(plan));
-const herdrPanes = (panes: { workspace_id: string; cwd: string; pane_id: string }[]) =>
-	writeFileSync(join(commandDir, 'herdr.json'), JSON.stringify({ panes, workspaces: [{ workspace_id: 'wP', number: 1, label: 'proj' }] }));
+const herdrPanes = (panes: { workspace_id: string; cwd: string; pane_id: string }[], agents: object[] = []) =>
+	writeFileSync(join(commandDir, 'herdr.json'), JSON.stringify({ panes, agents, workspaces: [{ workspace_id: 'wP', number: 1, label: 'proj' }] }));
 const launchArgs = (sessionId: string, stored: string[] | { unknown: string }) => {
 	const file = join(fixture.dir, 'launch-args.json');
 	const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
@@ -117,6 +125,7 @@ function lastTurn(sessionId: string, current: { model: string | null; effort: st
 let count = 0;
 /** A controller bound and running: its client is in hcom's list with its pane open in Herdr. */
 async function running(client: 'claude' | 'codex', status = 'listening') {
+	writeFileSync(join(commandDir, 'legacy-model-switch'), JSON.stringify(client));
 	const n = ++count;
 	const binding = fixture.bound(`proj${n}`, `ctl${n}`, { client });
 	fixture.list([binding]);
@@ -127,7 +136,8 @@ async function running(client: 'claude' | 'codex', status = 'listening') {
 	herdrPanes([
 		{ workspace_id: 'wP', cwd: binding.workspace, pane_id: pane },
 		{ workspace_id: 'wP', cwd: binding.workspace, pane_id: `wP:shell${n}` }
-	]);
+	], [{ agent: client, agent_status: 'idle', agent_session: { value: binding.session_id }, pane_id: pane,
+		cwd: binding.workspace, tab_id: `wP:t${n}`, workspace_id: 'wP' }]);
 	lastTurn(binding.session_id, { model: client === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5', effort: 'medium', time: '2026-10-14T09:00:00Z' });
 	await fixture.refresh(cookie);
 	return { id: binding.session_id, name: binding.hcom_name, workspace: binding.workspace, pane, self };
@@ -479,15 +489,16 @@ for (const [what, model, effort, args] of [
 	});
 }
 
-test('a paused then resumed Codex that neither hcom nor Herdr has a pane for keeps the original error', async () => {
+test('a paused then resumed Codex without a verified pane is refused before any stop or prompt', async () => {
 	const target = await running('codex');
 	resumedAfterPause(target, false);
 
 	const { status, body } = await change(target.id, null, 'low');
 
-	expect(status).toBe(502);
-	expect(body.reason).toContain('沒有記到原本的 Herdr 窗格');
-	expect(body.entry).toMatchObject({ state: 'stop-unknown', pane: null });
+	expect(status).toBe(409);
+	expect(body.reason).toContain('終端機');
+	expect(body.entry).toMatchObject({ state: 'refused', pane: null });
+	expect(kills()).toEqual([]);
 	expect(resumes()).toEqual([]);
 });
 
@@ -907,6 +918,30 @@ test('a resume on wake carries the chosen model and effort: Claude --model and -
 	]);
 });
 
+for (const manual of [false, true]) {
+	test(`native pair on wake: ${manual ? 'a later native pair and explicit choice win' : 'pending pair wins over an older confirmation'}`, async () => {
+		const target = await ended('codex');
+		const state = join(fixture.dir, 'board-state');
+		const now = Date.now();
+		for (const [id, model, effort, offset] of [
+			['earlier', 'gpt-6.1-sol', 'low', 4000],
+			['latest', 'gpt-6-astra', 'high', 3000]
+		] as const) {
+			appendSent(state, { kind: 'switch', id: target.id + id, time: new Date(now - offset).toISOString(), controllerId: target.id,
+				hcomName: target.name, client: 'codex', from: null, to: { model, effort }, route: 'in-place', state: 'sent', error: null,
+				pane: null, nativePair: { model, effort } });
+		}
+		appendSent(state, { kind: 'switch-step', switchId: target.id + 'earlier', time: new Date(now - 2000).toISOString(), state: 'done' });
+		if (manual) lastTurn(target.id, { model: 'gpt-6.2-sol', effort: 'medium', time: new Date(now - 1000).toISOString() });
+		hcomPlan({});
+		const result = await wake(target.id, manual ? 'gpt-6.1-terra' : null, null);
+		expect(result.status).toBe(200);
+		expect(resumes().at(-1)?.slice(-4)).toEqual(manual
+			? ['-c', 'model="gpt-6.1-terra"', '-c', 'model_reasoning_effort="medium"']
+			: ['-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="high"']);
+	});
+}
+
 test('a wake that keeps the settings adds nothing, and a running client with a choice is refused', async () => {
 	const kept = await ended('claude');
 	hcomPlan({});
@@ -930,6 +965,7 @@ test('a wake does not resume a client a switch stopped without seeing it gone, a
 	expect((await change(target.id, null, 'high')).body.entry).toMatchObject({ state: 'stop-unknown' });
 	// Out of hcom's list, but its pane is still open in Herdr.
 	hcomPlan({ agents: [] });
+	herdrPanes([{ workspace_id: 'wP', cwd: target.workspace, pane_id: target.pane }]);
 
 	const refused = await wake(target.id, null, null);
 	expect(refused.status).toBe(409);
@@ -1015,6 +1051,18 @@ test('the latest settings sent are the newest switch that went out, or a resume 
 	expect(lastApplied([])).toBe(null);
 });
 
+test('adding a peer native switch keeps local answer state transitions in append order', () => {
+	const waiting: Line = { kind: 'answer-state', answerId: 'answer', state: 'waiting', time: '2026-10-14T10:02:00Z' };
+	const recorded: Line = { kind: 'answer-state', answerId: 'answer', state: 'recorded', time: '2026-10-14T09:00:00Z' };
+	const peerSwitch: Line = {
+		id: 'switch', kind: 'switch', time: '2026-10-14T10:01:00Z', controllerId: 'c', hcomName: 'n', client: 'codex',
+		from: null, to: { model: null, effort: 'high' }, error: null, pane: null, route: 'in-place', state: 'sent'
+	};
+	const merged = withPeerNativeSwitches([waiting, recorded], [peerSwitch], 'c');
+	expect(merged).toEqual([peerSwitch, waiting, recorded]);
+	expect(marksOf(merged).get('answer')?.state).toBe('recorded');
+});
+
 test('malformed switches are rejected, and a browser that is not logged in can neither switch nor look', async () => {
 	for (const body of [{}, { controllerId: 'x', model: 3, effort: null }, { controllerId: '', model: null, effort: null }]) {
 		const response = await fixture.fetch('/api/model', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie });
@@ -1038,6 +1086,7 @@ test("a model of the host's settings is offered and taken for a switch and a wak
 		expect(resumes().at(-1)).toContain('claude-opus-9');
 		const gone = await running('claude');
 		hcomPlan({ agents: [] });
+		herdrPanes([{ workspace_id: 'wP', cwd: gone.workspace, pane_id: 'wP:shell' }]);
 		fixture.list([]);
 		fixture.report(gone.id, { tag: 'DONE', hcom_name: gone.name, client: 'claude', workspace: gone.workspace, summary: '交付' });
 		await fixture.refresh(cookie);
@@ -1049,4 +1098,15 @@ test("a model of the host's settings is offered and taken for a switch and a wak
 	} finally {
 		setModels(fixture, null);
 	}
+});
+
+test('native pair on wake: explicit effort keeps a native-only model and copy uses the same pair', async () => {
+	const target = await ended('codex');
+	lastTurn(target.id, { model: 'gpt-6.2-sol', effort: 'medium', time: new Date(Date.now() - 5000).toISOString() });
+	hcomPlan({});
+	const status = await offer(target.id);
+	expect(status.resumeCommand).toContain('gpt-6.2-sol');
+	expect(status.resumeCommand).toContain('medium');
+	expect((await wake(target.id, null, 'high')).status).toBe(200);
+	expect(resumes().at(-1)?.slice(-4)).toEqual(['-c', 'model="gpt-6.2-sol"', '-c', 'model_reasoning_effort="high"']);
 });

@@ -129,7 +129,7 @@ function clientLeft(target: { id: string; client: string }, pane: string, shellP
 
 /** The client's processes in the pane, its own first: `hcom pty` runs it on a terminal of its own, so
  *  the pane's foreground does not list it; Codex is one under Node and one under that. */
-function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
+export function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
 	const pids = [...new Set(info.foreground.flatMap(({ pid }) => {
 		try {
 			return tree(pid);

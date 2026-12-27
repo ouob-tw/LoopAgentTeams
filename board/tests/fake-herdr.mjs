@@ -41,6 +41,7 @@
 // `afterTabCreate: { panes, ... }` takes the place of these lists once `tab create` made its tab;
 // `swapLinks: { remove, add: [target, path] }` then also takes one link away and makes another.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// `workingAfterModelReads: { pane, count }` makes a pane turn busy after those input screen reads.
 // `barriers: { <command>: { ready, release } }` signals when it captures its plan and waits to answer.
 // `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
 // socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
@@ -85,6 +86,13 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	appendFileSync(join(dir, 'external-calls.jsonl'), JSON.stringify(['herdr', ...args]) + '\n');
 	const planFile = join(dir, 'herdr.json');
 	const plan = existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {};
+	// Optional exchange script for a native slash command or picker. Reads do not consume steps.
+	const inputStep = plan.inputSteps?.[args[2]]?.[0];
+	if (inputStep && `${command} ${args[3]}` === inputStep.action) {
+		plan.inputSteps[args[2]].shift();
+		plan.screens[args[2]] = [inputStep.screen];
+		write(planFile, JSON.stringify(plan));
+	}
 
 	const series = plan.failSeries?.[command];
 	const failure = series?.length ? series.shift() : plan.fail?.[command];
@@ -115,6 +123,17 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'workspace list') {
 		stdout += JSON.stringify({ id: 'cli:workspace:list', result: { type: 'workspace_list', workspaces: plan.workspaces ?? [] } });
 	} else if (command === 'agent list') {
+		const busy = plan.workingAfterModelReads;
+		if (busy) {
+			const reads = readFileSync(join(dir, 'external-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+			const count = reads.filter(([program, noun, action, pane, source, value]) => program === 'herdr' && noun === 'pane' &&
+				action === 'read' && pane === busy.pane && source === '--source' && (value === 'detection' || value === 'recent')).length;
+			const agent = plan.agents?.find((/** @type {any} */ row) => row.pane_id === busy.pane);
+			if (agent && count >= busy.count) {
+				agent.agent_status = 'working';
+				appendFileSync(join(dir, 'herdr-model-busy.jsonl'), JSON.stringify(busy.pane) + '\n');
+			}
+		}
 		stdout += JSON.stringify({ id: 'cli:agent:list', result: { agents: plan.agents ?? [] } });
 	} else if (command === 'tab list') {
 		const workspace = args[2] === '--workspace' ? args[3] : null;
@@ -206,6 +225,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		}
 	} else if (command === 'pane read') {
 		const screens = plan.screens?.[args[2]];
+		if (plan.observeDraft && screens?.[0]?.includes('typed draft')) writeFileSync(join(dir, 'saw-draft'), '1');
 		const options = args.slice(3);
 		const option = (/** @type {string} */ name) => (options.includes(name) ? options[options.indexOf(name) + 1] : undefined);
 		const source = option('--source');
@@ -216,6 +236,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			['visible', 'detection', 'recent', 'recent-unwrapped'].includes(source ?? '') &&
 			[undefined, 'ansi'].includes(option('--format')) &&
 			source?.startsWith('recent') === (option('--lines') !== undefined);
+		const legacy = plan.legacyModelSwitch ?? (existsSync(join(dir, 'legacy-model-switch')) ? JSON.parse(readFileSync(join(dir, 'legacy-model-switch'), 'utf8')) : null);
+		const legacyClient = plan.agents?.find((/** @type {any} */ agent) => agent.pane_id === args[2])?.agent ?? legacy;
+		const legacyBanner = legacy && legacyClient === 'claude' ? 'Claude Code v2.1.250'
+			: legacy && legacyClient === 'codex' ? '>_ OpenAI Codex (v0.179.0)' : null;
 		if (!valid) {
 			stderr += `unexpected herdr command: ${args.join(' ')}\n`;
 			code = 2;
@@ -227,6 +251,18 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			stderr += JSON.stringify({ error: { code: 'pane_not_found', message: `pane ${args[2]} not found` } });
 			code = 1;
 		}
+		if (valid && (source === 'detection' || source === 'recent') && legacyBanner && !/Claude Code v|OpenAI Codex \(v/.test(stdout)) {
+			if (code === 0) stdout = legacyBanner + '\n' + stdout;
+			else if (legacy !== 'existing-screen' && code === 1) {
+				code = 0;
+				stderr = '';
+				stdout = legacyBanner + '\n' + '─'.repeat(45) + (legacyClient === 'claude'
+					? '\n❯\n' + '─'.repeat(45) + '\n  ⏵⏵ auto mode on'
+					: '\n› Ask Codex to do anything\n\n GPT-5 high · /project');
+			}
+		}
+		if (valid && option('--format') === 'ansi' && !plan.recent?.[args[2]] && (legacyClient === 'codex' || plan.nativeCodexStyle))
+			stdout = stdout.replace(/^› Ask Codex to do anything$/m, '› \x1b[2mAsk Codex to do anything\x1b[0m');
 	} else if (command === 'pane get') {
 		const scroll = plan.paneScroll?.[args[2]];
 		if (args.length !== 3) {
@@ -266,7 +302,16 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			stdout += JSON.stringify({ id: 'cli:pane:scroll', result: { type: 'pane_info' } });
 		}
 	} else if (command === 'pane process-info') {
-		const info = plan.processes?.[args.at(-1) ?? ''];
+		const pane = args.at(-1) ?? '';
+		let info = plan.processes?.[pane];
+		const versions = join(dir, 'legacy-model-processes.json');
+		const marker = join(dir, 'legacy-model-switch');
+		const row = plan.agents?.find((/** @type {any} */ agent) => agent.pane_id === pane);
+		const client = row?.agent ?? (existsSync(marker) ? JSON.parse(readFileSync(marker, 'utf8')) : null);
+		if (!info && client && existsSync(versions)) {
+			const pid = JSON.parse(readFileSync(versions, 'utf8'))[client];
+			if (pid) info = { foreground_process_group_id: pid, foreground_processes: [{ pid, name: client, argv: [client] }] };
+		}
 		if (info) stdout += JSON.stringify({ id: 'cli:pane:process_info', result: { type: 'pane_process_info', process_info: info } });
 		else {
 			stderr += JSON.stringify({ error: { code: 'pane_not_found', message: `pane ${args.at(-1)} not found` } });

@@ -9,6 +9,8 @@
 // the mode's `-c` overrides, which put in the session's `turn_context` what its `/permissions`
 // menu does for the same item (codex-cli 0.164.0, `.lat/runs/issue-360/codex-permissions-baseline.md`).
 
+import { screenLines } from './screen.ts';
+
 /** The Claude modes the board switches to. `manual` is what Claude Code calls `default` now. */
 export const CLAUDE_MODES = ['bypassPermissions', 'auto', 'manual'] as const;
 export type ClaudeMode = (typeof CLAUDE_MODES)[number];
@@ -48,8 +50,8 @@ export const SCREEN_DIALOG_REASON = '畫面正在顯示選項（確認視窗或�
 export const SCREEN_NO_MODE_REASON = '輸入框下方讀不到權限模式的提示（可能正在顯示選單），沒有按鍵';
 
 const RULE = /^\s*─{8,}\s*$/;
-/** What an empty Codex input box shows (codex-cli 0.164.0): its marker, with or without this hint. */
-const CODEX_EMPTY_INPUT = /^›\s*(?:Ask Codex to do anything)?\s*$/;
+const CODEX_HINT = 'Ask Codex to do anything';
+const CODEX_SHORTCUTS = /^\s*(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/;
 const MODE_LINE = /(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|accept edits|plan mode) on\b/;
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
@@ -92,7 +94,8 @@ function claudeInputBottom(lines: string[]): number {
 /** Whether the screen shows an empty input box (or exactly the prefix just typed into agy).
  *  A box not recognised, or containing other text, may hold a draft. */
 export function inputBoxEmpty(client: string, screen: string, expectedAgyInput = ''): boolean {
-	const lines = screen.split('\n');
+	const runs = client === 'codex' ? screenLines(screen) : null;
+	const lines = runs ? runs.map((row) => row.map((part) => part.text).join('')) : screen.split('\n');
 	if (client === 'claude') {
 		const bottom = claudeInputBottom(lines);
 		// One line, between its two rules: a `❯` line lower in a longer draft is not the box's first.
@@ -102,7 +105,17 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.
 	const box = lines.findLastIndex((line) => line.startsWith('›'));
-	if (box < 0 || !CODEX_EMPTY_INPUT.test(lines[box]) || lines[box + 1]?.trim()) return false;
+	if (box < 0) return false;
+	const input = lines[box].slice(1).trim();
+	if (input && (input !== CODEX_HINT || !runs?.[box].some((part) =>
+		part.text.trim() === CODEX_HINT && part.style.split(';').includes('opacity:.65')))) return false;
+	const footer = lines.slice(box + 1).filter((line) => line.trim());
+	if (RULE.test(lines[box - 1] ?? '') && RULE.test(footer[0] ?? '')) {
+		if (footer.length === 2 && CODEX_SHORTCUTS.test(footer[1])) return true;
+		return (footer.length === 2 || (footer.length === 3 && CODEX_SHORTCUTS.test(footer[2]))) &&
+			/^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/.test(footer[1]);
+	}
+	if (lines[box + 1]?.trim()) return false;
 	// Under it only its footer (`model · folder`): a draft that starts with new lines shows its text there.
 	const below = lines.slice(box + 1).filter((line) => line.trim());
 	return below.length === 1 && below[0].includes(' · ');

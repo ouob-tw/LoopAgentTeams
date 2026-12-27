@@ -1,7 +1,7 @@
 // Starts the built board against a temporary workspace: temporary state, report and registry
 // directories and a fake helper command. Nothing here reads or writes real LAT data.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { runHerdr } from './fake-herdr.mjs';
 import { freshFetch } from './fresh-fetch.ts';
@@ -15,6 +15,29 @@ import type { PdSnapshot } from '../src/lib/board/pd.ts';
 import type { ProposalsSnapshot } from '../src/lib/board/task-proposals.ts';
 import type { QuotaSnapshot } from '../src/lib/board/quota.ts';
 import type { TranslateMode } from '../src/lib/board/translate-mode.ts';
+
+export function versionedModelProcess(dir: string, client: 'claude' | 'codex', version: string | null) {
+	const file = version ? join(dir, client, 'versions', version) : '/bin/sleep';
+	if (version && !existsSync(file)) {
+		mkdirSync(dirname(file), { recursive: true });
+		copyFileSync('/bin/sleep', file);
+	}
+	return Bun.spawn(['bash', '-c', 'exec -a "$1" "$2" 600', 'fixture', client, file], {
+		env: { ...process.env, HCOM_PROCESS_ID: 'model-version-fixture' }, stdout: 'ignore', stderr: 'ignore'
+	});
+}
+
+/** The older-client fixture proves its process version independently of terminal banners. */
+export function legacyModelProcesses(dir: string) {
+	const claude = versionedModelProcess(dir, 'claude', '2.1.250');
+	const codex = versionedModelProcess(dir, 'codex', '0.179.0');
+	writeFileSync(join(dir, 'legacy-model-processes.json'), JSON.stringify({ claude: claude.pid, codex: codex.pid }));
+	return async () => {
+		claude.kill();
+		codex.kill();
+		await Promise.all([claude.exited, codex.exited]);
+	};
+}
 import type { UsageStyle } from '../src/lib/board/usage.ts';
 import { LINE_PASS, PASS_HEADER } from '../src/lib/server/morari-pass.ts';
 import { saveTotp, totpCode } from '../src/lib/server/totp.ts';

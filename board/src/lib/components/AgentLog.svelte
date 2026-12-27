@@ -4,7 +4,7 @@
 	// the 已關閉 section, each made or refused, and its model switches as they stand now, given up ones included.
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import { AGENT_ACTION_LABEL, type AgentAction } from '#lib/board/agent-actions.ts';
-	import { AGENT_SWITCH_STATE_TEXT, choiceText, settingsText, type SwitchView } from '#lib/board/models.ts';
+	import { choiceText, settingsText, switchStateText, type SwitchView } from '#lib/board/models.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { formatTime } from '#lib/board/format.ts';
 	import { countsText } from '#lib/board/screen.ts';
@@ -26,7 +26,8 @@
 			].sort((a, b) => Date.parse(b.entry.time) - Date.parse(a.entry.time))
 	);
 	/** A switch whose result is good or still on its way is not shown as a failure. */
-	const switchFailed = (entry: SwitchView) => entry.state !== 'done' && entry.state !== 'resuming' && entry.state !== 'abandoned';
+	const switchFailed = (entry: SwitchView) => entry.state !== 'done' && entry.state !== 'resuming' && entry.state !== 'abandoned' &&
+		!(entry.route === 'in-place' && entry.state === 'sent');
 	const DONE_LABEL = { send: '已送出', interrupt: '已送出 Esc', close: '已關閉', move: '已移動', rename: '已改名', resume: '已接回', pause: '已暫停通訊', unpause: '已恢復通訊', relink: '已重新啟動並接回', 'board-ask': '已送出答案', permission: '已切換', 'close-workspace': '已關閉', keys: '已送出', unattended: '已生效' } as const;
 	function routeLabel(entry: AgentAction): string {
 		if (entry.route === 'hcom') {
@@ -81,7 +82,7 @@
 							{#if entry.state === 'refused'}
 								<span class="failed">✗ {entry.error}</span>
 							{:else}
-								<span class:failed={switchFailed(entry)}>{entry.state === 'done' ? '✓ ' : ''}{AGENT_SWITCH_STATE_TEXT[entry.state]}</span>
+								<span class:failed={switchFailed(entry)}>{entry.state === 'done' ? '✓ ' : ''}{switchStateText(entry, true)}</span>
 							{/if}
 							{#if entry.abandonedAt}<span>放棄於 <time datetime={entry.abandonedAt}>{formatTime(entry.abandonedAt)}</time></span>{/if}
 						</p>

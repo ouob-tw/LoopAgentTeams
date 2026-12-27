@@ -27,7 +27,7 @@
 		settingsText,
 		shownSettings,
 		SWITCH_MISSED_TEXT,
-		SWITCH_STATE_TEXT,
+		switchStateText,
 		SWITCH_UNSETTLED_REASON,
 		SWITCH_WAITING_TEXT,
 		switchCheck,
@@ -36,6 +36,7 @@
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
+	import CopyButton from './CopyButton.svelte';
 	import PickerMenu, { focusFirst, NAME, PLACEHOLDER, short, type Kind, type Part } from './PickerMenu.svelte';
 
 	let {
@@ -211,12 +212,12 @@
 		if (waking) return onchoose?.(kind, value);
 		const next = { ...staged[id] };
 		// Picking the current value again takes the change back.
-		if (value === current?.[kind]) delete next[kind];
+		if (!shownNow.waiting && value === current?.[kind]) delete next[kind];
 		else next[kind] = value;
 		staged[id] = next;
 	}
 
-	const applyText = $derived(`切換為 ${short('model', shown('model'))}・${short('effort', shown('effort'))}，會重開主控一次`);
+	const applyText = $derived(`切換為 ${short('model', shown('model'))}・${short('effort', shown('effort'))}`);
 
 	/** Set from the first click until the switch is answered, so a second click sends nothing. */
 	let applying = false;
@@ -235,7 +236,10 @@
 			// Nothing staged would continue an open switch instead; that is the ⚠'s job.
 			if (choice.model === null && choice.effort === null) return;
 			const result = await switching.request(target, choice, controller?.client === 'agy');
-			if (result?.ok) delete staged[target];
+			if (result?.ok) {
+				delete staged[target];
+				void switching.load(target);
+			}
 		} finally {
 			applying = false;
 		}
@@ -297,7 +301,7 @@
 				{@attach focusFirst}
 			>
 				{#if unfinished}
-					<p><strong>切換尚未完成：{SWITCH_STATE_TEXT[unfinished.state]}</strong></p>
+					<p><strong>切換尚未完成：{switchStateText(unfinished)}</strong></p>
 					{#if unfinished.error}<p class="failed">{unfinished.error}</p>{/if}
 					<p class="note">舊設定：{unfinished.from ? settingsText(unfinished.from) : '不明'}</p>
 					<p class="note">新設定：{choiceText(unfinished.to)}</p>
@@ -344,13 +348,20 @@
 	{/snippet}
 
 	{#snippet notes(kind: Kind)}
+		{#if kind === 'model' && status?.resumeCommand}
+			<div class="resume-command">
+				<p class="note">在終端機接回</p>
+				<code>{status.resumeCommand}</code>
+				<CopyButton text={status.resumeCommand} />
+			</div>
+		{/if}
 		{#if kind === 'model' && status?.notice}<p class="note" data-model-notice>{status.notice}</p>{/if}
 		<p class="note">
 			{waking
 				? '只用在這次喚醒，送出時才套用。'
 				: controller?.client === 'agy'
 					? '按 ✓ 套用。agy 會先結束，再以新設定接回同一段對話。'
-					: '選好模型與思考強度後按 ✓ 一次套用：看板會關掉原本的分頁，用新設定在新分頁接回同一段對話。'}
+					: '選好設定後按 ✓ 套用。支援時在原對話切換，舊版會重新接回。'}
 		</p>
 		{#if kind === 'model' && !(waking ? chosen.effort : null) && !current?.effort}
 			<p class="note">{EFFORT_UNKNOWN_TEXT}。</p>
@@ -360,3 +371,8 @@
 		{/if}
 	{/snippet}
 </PickerMenu>
+
+<style>
+	.resume-command { position: relative; padding-right: 2.5rem; max-width: 100%; }
+	.resume-command code { overflow-wrap: anywhere; }
+</style>

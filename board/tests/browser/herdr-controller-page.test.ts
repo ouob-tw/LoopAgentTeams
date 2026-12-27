@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import type { HelperQuestion, InboxReport } from '../../src/lib/board/types.ts';
-import { jsonLines, NODE, question, sleep, startFixture, type Fixture } from '../harness.ts';
+import { jsonLines, legacyModelProcesses, NODE, question, sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, type Browser, type Tab } from '../browser.ts';
 import { startTime, withOwner } from '../with-owner.ts';
 
@@ -45,6 +45,7 @@ const SAID = {
 };
 
 let fixture: Fixture;
+let stopLegacyProcesses: (() => Promise<void>) | undefined;
 let cookie: string;
 let browser: Browser | undefined;
 let tab: Tab;
@@ -62,11 +63,12 @@ function herdrAgent(session: string, workspace = 'wA') {
 		workspace_id: workspace
 	};
 }
-function setHerdr(sessions: string[]) {
+function setHerdr(sessions: string[], options: { legacyModelSwitch?: 'claude' } = {}) {
 	const agents = sessions.map((session) => herdrAgent(session));
 	writeFileSync(
 		join(fixture.dir, 'herdr.json'),
 		JSON.stringify({
+			...options,
 			agents,
 			panes: agents.map((agent) => ({ pane_id: agent.pane_id, workspace_id: agent.workspace_id, cwd: agent.cwd })),
 			workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
@@ -87,6 +89,7 @@ const hcomCalls = (): string[][] => lines(join(fixture.dir, 'hcom-calls.jsonl'))
 beforeAll(async () => {
 	if (!CHROME) return;
 	fixture = await startFixture();
+	stopLegacyProcesses = legacyModelProcesses(fixture.dir);
 	cookie = await fixture.login('herdr-controller');
 	// A bound controller: two questions asked in its conversation, two DONE reports and a NO REPLY.
 	lead = fixture.bound('lat', 'lead', {
@@ -145,6 +148,7 @@ afterEach(async () => {
 	await browser?.close();
 });
 afterAll(async () => {
+	await stopLegacyProcesses?.();
 	await fixture?.cleanup();
 });
 
@@ -507,7 +511,9 @@ test.skipIf(!CHROME)("the controller's information page is as it was: no operati
 test.skipIf(!CHROME)("a running controller's information page closes it after a confirmation, and pauses and resumes its HCOM link at once", async () => {
 	const pausedDir = join(fixture.dir, 'hcom-paused');
 	const pane = 'wA:p-s-lead';
-	const script = join(fixture.dir, 'claude');
+	const processDir = join(fixture.dir, 'close-process');
+	mkdirSync(processDir);
+	const script = join(processDir, 'claude');
 	writeFileSync(script, "console.log('ready'); setInterval(() => {}, 60000);");
 	const [command, args] = withOwner([NODE, script]);
 	const client = Bun.spawn([command, ...args], { stdout: 'pipe', env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
@@ -609,7 +615,7 @@ test.skipIf(!CHROME)('a controller is closed as an agent is: asked, confirmed, t
 test.skipIf(!CHROME)('a controller whose model switch is unfinished stays in the list, offering only to continue or give it up', async () => {
 	const clio = fixture.bound('ctl', 'clio', { session_id: 's-clio' });
 	fixture.list([lead, clio]);
-	setHerdr([...LISTED, 's-clio']);
+	setHerdr([...LISTED, 's-clio'], { legacyModelSwitch: 'claude' });
 	writeFileSync(join(fixture.dir, 'transcripts', 's-clio.jsonl'), '');
 	writeFileSync(join(fixture.dir, 'transcripts', 's-clio.current.json'), JSON.stringify({ model: 'claude-opus-5-5', effort: 'medium', time: minutesAgo(1) }));
 	fixture.setHcom({ agents: HCOM_AGENTS, exit: 1, stderr: 'resume refused' });
@@ -637,7 +643,7 @@ test.skipIf(!CHROME)('a controller whose model switch is unfinished stays in the
 test.skipIf(!CHROME)("after a switch a controller's information page shows what it sent until the resumed session has a turn, then that turn", async () => {
 	const clio = fixture.bound('ctl', 'clio', { session_id: 's-clio' });
 	fixture.list([lead, clio]);
-	setHerdr([...LISTED, 's-clio']);
+	setHerdr([...LISTED, 's-clio'], { legacyModelSwitch: 'claude' });
 	const current = (model: string, time: string) =>
 		writeFileSync(join(fixture.dir, 'transcripts', 's-clio.current.json'), JSON.stringify({ model, effort: 'medium', time }));
 	writeFileSync(join(fixture.dir, 'transcripts', 's-clio.jsonl'), '');
@@ -661,12 +667,12 @@ test.skipIf(!CHROME)("after a switch a controller's information page shows what 
 
 		await visit(1280, '?controller=s-clio');
 		await tab.until(`${modelPart}?.title.includes('claude-sonnet-5-6')`, 'the model sent');
-		expect(await tab.eval<string>(`${modelPart}.title`)).toContain('已送出切換，等下一回合確認');
+		expect(await tab.eval<string>(`${modelPart}.title`)).toContain('已送出，待確認');
 
 		// Its first turn after the switch: that turn now.
 		current('claude-sonnet-5-6', new Date(Date.now() + 1000).toISOString());
 		writeFileSync(join(fixture.dir, 'transcripts', 's-clio.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: '繼續' }) + '\n');
-		await tab.until(`!${modelPart}.title.includes('等下一回合確認')`, 'the new turn');
+		await tab.until(`!${modelPart}.title.includes('已送出，待確認')`, 'the new turn');
 		expect(await tab.eval<string>(`${modelPart}.title`)).toContain('claude-sonnet-5-6');
 	} finally {
 		rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
@@ -697,7 +703,7 @@ for (const [width, name] of [[1280, 'vera'], [390, 'wren']] as const) {
 		const session = `s-${name}`;
 		const bound = fixture.bound('ctl', name, { session_id: session });
 		fixture.list([lead, sol, bound]);
-		setHerdr([...LISTED, session]);
+		setHerdr([...LISTED, session], { legacyModelSwitch: 'claude' });
 		writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), '');
 		writeFileSync(join(fixture.dir, 'transcripts', `${session}.current.json`), JSON.stringify({ model: 'claude-opus-5-5', effort: 'medium', time: minutesAgo(1) }));
 		fixture.setHcom({ agents: [...HCOM_AGENTS, hcomAgent(name, session)], kill: { exit: 1, stderr: 'no such agent' } });

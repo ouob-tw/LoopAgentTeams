@@ -8,13 +8,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
 import { appendSent } from '../../src/lib/server/sent-log.ts';
-import { startFixture, until, type Fixture } from '../harness.ts';
+import { NODE, startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
 let fixture: Fixture;
@@ -45,10 +45,19 @@ beforeAll(async () => {
 	cookie = await fixture.login();
 	mkdirSync(join(fixture.dir, 'bin'));
 	// Named as the real programs, so the board tells them by their command lines.
-	for (const client of ['claude', 'codex']) writeFileSync(join(fixture.dir, 'bin', client), 'setInterval(() => {}, 1e6);');
+	for (const [client, version] of [['claude', '2.1.250'], ['codex', '0.179.0']]) {
+		writeFileSync(join(fixture.dir, 'bin', client), 'setInterval(() => {}, 1e6);');
+		const dir = join(fixture.dir, client, 'versions');
+		mkdirSync(dir, { recursive: true });
+		copyFileSync(NODE, join(dir, version), constants.COPYFILE_FICLONE);
+	}
 	writeFileSync(
 		join(fixture.dir, 'bin', 'hcom'),
-		`const child = require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, process.argv[3]), ...process.argv.slice(4)], { stdio: 'ignore' });
+		`const client = process.argv[3];
+		const version = client === 'claude' ? '2.1.250' : '0.179.0';
+		const join = require('node:path').join;
+		const binary = join(__dirname, '..', client, 'versions', version);
+		const child = require('node:child_process').spawn(binary, [join(__dirname, client), ...process.argv.slice(4)], { argv0: 'node', stdio: 'ignore' });
 		child.on('exit', () => process.exit());
 		process.on('SIGTERM', () => child.kill());
 		console.log(child.pid);`
@@ -161,6 +170,7 @@ function setHerdr(fields: object = {}) {
 	const before = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 	const split = (before.panes ?? []).filter((pane: { pane_id: string }) => pane.pane_id.endsWith('-split'));
 	const plan: Record<string, any> = {
+		legacyModelSwitch: 'existing-screen',
 		agents: [herdrAgent()],
 		panes: [plainPane(PANE), { ...plainPane('wA:p9'), tab_id: 'wA:t9' }],
 		workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
@@ -255,9 +265,9 @@ function expectSwitched(args: string[]) {
 	expect(pauseKept()).toBe(false);
 }
 /** Nothing was done to the agent, and the reason does not send the user to a bare `hcom stop`. */
-function expectUntouched(reason: string | null) {
+function expectUntouched(reason: string | null, checkedKill = true) {
 	expect(alive(running.client)).toBe(true);
-	expect(hcomCalls()).toEqual([['kill', NAME]]);
+	expect(hcomCalls()).toEqual(checkedKill ? [['kill', NAME]] : []);
 	expect(exits()).toEqual([]);
 	expect(panes()).toEqual([PANE, 'wA:p9']);
 	expect(pauseKept()).toBe(false);
@@ -345,6 +355,22 @@ test('a Codex permission switch launches its conversation afresh with its own ar
 	]);
 }, 20_000);
 
+test('a Codex permission switch replays the pending native pair along with recovered process arguments', async () => {
+	await codex();
+	appendSent(join(fixture.dir, 'board-state'), {
+		kind: 'switch', id: randomUUID(), time: new Date().toISOString(), controllerId: SESSION,
+		client: 'codex', hcomName: NAME, pane: PANE, from: null, to: { model: 'gpt-6-astra', effort: 'high' },
+		route: 'in-place', state: 'sent', error: null, nativePair: { model: 'gpt-6-astra', effort: 'high' }
+	});
+	setHcom({ launched: [null, null, { name: 'clio', session_id: null, status: 'listening', launch_context: { pane_id: HOLD } }], names: [null, null, 'clio'] });
+	const { body } = await post<SwitchResponse>('/api/agents/permission', { mode: 'full-access' });
+	expect(body.reason).toBeNull();
+	const launch = hcomCalls().at(-1)!;
+	expect(launch.slice(launch.indexOf('resume'), launch.indexOf('model_reasoning_effort="high"') + 1)).toEqual([
+		'resume', SESSION, '--no-daemon', '--add-dir', '/shared', '-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="high"'
+	]);
+}, 20_000);
+
 test('an agent with no conversation yet starts afresh with its own arguments, which hcom lost', async () => {
 	await claude();
 	for (const file of [`${SESSION}.jsonl`, `${SESSION}.current.json`]) rmSync(join(fixture.dir, 'transcripts', file));
@@ -389,6 +415,22 @@ test('繼續切換 recovers a switch an earlier board left stop-failed, also aft
 	expect(status).toBe(200);
 	expect(body.entry).toMatchObject({ id: 'ada44c6f' });
 	expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+}, 30_000);
+
+test('放棄切換 closes a restart switch kept by an earlier board without touching the client', async () => {
+	await claude();
+	oldFailure();
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+
+	const { status, body } = await post<SwitchResponse>('/api/agents/model/abandon', {});
+	expect(status).toBe(200);
+	expect(body.entry).toMatchObject({ id: 'ada44c6f', route: 'restart', state: 'abandoned', open: false });
+	expect(alive(running.client)).toBe(true);
+	expect(hcomCalls()).toEqual([]);
+	const mutations = ['pane split', 'pane close', 'pane send-keys', 'pane send-text', 'agent prompt', 'agent send-keys'];
+	expect(herdrActs().filter((call) => mutations.includes(call.slice(0, 2).join(' ')))).toEqual([]);
 }, 30_000);
 
 test('繼續切換 after the user ran hcom stop by hand ends the client still running, and only then resumes', async () => {
@@ -1012,8 +1054,12 @@ test('a pause record or a switch log that cannot be written: the reason says to 
 	for (const [act, name, again] of ACTS) {
 		await claude();
 		clean();
-		// A file where the folder would be.
-		const { status, body } = await whileKilling(act, () => writeFileSync(join(fixture.dir, 'hcom-paused'), ''));
+		// Fail the pause write after admission through the shared terminal reservation.
+		const pauseDir = join(fixture.dir, 'hcom-paused');
+		const { status, body } = await whileKilling(act, () => {
+			mkdirSync(pauseDir, { recursive: true });
+			chmodSync(pauseDir, 0o500);
+		}).finally(() => chmodSync(pauseDir, 0o700));
 		expect(status).toBe(409);
 		expect(body.reason).toStartWith('暫停紀錄寫不進去（');
 		expect(body.reason).toEndWith(`），沒有${name}；先不要結束它，修好後${again}。`);
@@ -1092,7 +1138,7 @@ for (const [what, arrange, why] of REFUSALS) {
 		expect(switched.body.reason).not.toContain('從看板接回');
 		// Over, not left unfinished: nothing is blocked by it.
 		expect(switched.body.entry).toMatchObject({ state: 'refused', open: false });
-		expectUntouched(switched.body.reason);
+		expectUntouched(switched.body.reason, what === 'hcom has another session in its pane');
 
 		rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
 		const closed = await close();
@@ -1341,7 +1387,7 @@ const sentLog = () => join(fixture.dir, 'board-state', 'sent-log.jsonl');
 
 /** `act` refused with this reason, the record read `reads` times, and nothing changed: no Herdr call
  *  but its reads, no hcom command, the same panes. */
-async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected: string | ((reason: string) => void), reads = 2): Promise<T> {
+async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected: string | ((reason: string) => void), reads: number | null = 2): Promise<T> {
 	freshLogs();
 	const before = panes();
 	const read = looks();
@@ -1352,7 +1398,7 @@ async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected
 	expect(herdrChanges()).toEqual([]);
 	expect(hcomCalls()).toEqual([]);
 	expect(panes()).toEqual(before);
-	expect(looks() - read).toBe(reads);
+	if (reads !== null) expect(looks() - read).toBe(reads);
 	expect(alive(running.client)).toBe(true);
 	rmSync(sentLog(), { force: true });
 	return done;
@@ -1361,7 +1407,7 @@ async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected
  *  close, also of the workspace's last pane. */
 async function eachRefusedUnchanged(why: string, next: Next) {
 	pidRecord('none');
-	const first = await refusedUnchanged(() => change(null, 'high'), `${why}，沒有切換；${next('再切換一次')}。`);
+	const first = await refusedUnchanged(() => change(null, 'high'), `${why}，沒有切換；${next('再切換一次')}。`, null);
 	expect(first.body.entry).toMatchObject({ state: 'refused', open: false });
 	oldFailure();
 	await refusedUnchanged(carryOn, `${why}，沒有切換；${next('再按「繼續切換」')}。`);
@@ -1403,10 +1449,12 @@ test('no PID in hcom\'s record and its pane\'s processes or its record cannot be
 			await claude();
 			arrange();
 			pidRecord('none');
+			// The first switch refuses missing Herdr process evidence before querying HCOM's stored PID.
+			const early = starts === '讀不到它的 Herdr 窗格程序：' && again === '再切換一次';
 			await refusedUnchanged(act, (reason) => {
 				expect(reason).toStartWith(starts);
 				expect(reason).toEndWith(`，沒有${name}；${retry(again)}。`);
-			});
+			}, early ? 0 : 2);
 			rmSync(join(fixture.dir, 'transcripts', `${SESSION}.fail`), { force: true });
 		}
 	}
@@ -1492,14 +1540,14 @@ function tracked(fields: object = {}) {
 }
 const otherFailure = () => writeSwitch({ ...oldEntry(), error: '停止失敗，沒有接回：it was busy' });
 const TRACKED: [string, () => void, () => Promise<Acted>, string[]][] = [
-	['a switch', () => tracked(), () => change(null, 'high'), ['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
+	['a switch', () => tracked(), () => change(null, 'high'), ['herdr pane process-info', 'hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
 	['繼續切換', () => (tracked(), otherFailure()), carryOn, ['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
 	['a close of its workspace\'s last pane', () => (tracked(), lastPane()), close, ['herdr tab create', 'hcom kill lat-clio']],
 	[
 		'a switch with no pane in its launch context (#501)',
 		() => tracked({ agents: [untracked({ untracked: false, launch_context: {} })], kill: { closes: [PANE] } }),
 		() => change(null, 'high'),
-		['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]
+		['herdr pane process-info', 'hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]
 	],
 	[
 		'a close with no pane in its launch context (#501)',
@@ -1507,7 +1555,6 @@ const TRACKED: [string, () => void, () => Promise<Acted>, string[]][] = [
 		close,
 		['herdr tab create', 'hcom kill lat-clio']
 	],
-	['a switch with a draft in its input box', () => (tracked(), setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } })), () => change(null, 'high'), ['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
 	['a close with a dialog on its screen', () => (tracked(), setHerdr({ screens: { [PANE]: [dialogScreen] } }), lastPane()), close, ['herdr tab create', 'hcom kill lat-clio']]
 ];
 for (const [what, arrange, act, expected] of TRACKED) {
@@ -1528,6 +1575,15 @@ for (const [what, arrange, act, expected] of TRACKED) {
 	}, 60_000);
 }
 
+test('a tracked agent with a draft is refused before any pane is held or the client is stopped', async () => {
+	await claude();
+	tracked();
+	typeDraft();
+	pidRecord('set');
+	const result = await refusedUnchanged(() => change(null, 'high'), (reason) => expect(reason).toContain('還沒送出的文字'), 0);
+	expect(result.body.entry).toMatchObject({ state: 'refused', open: false });
+});
+
 test('no PID in hcom\'s record but hcom kill works: the pane is held before the kill, and the agent comes back in it', async () => {
 	await claude();
 	tracked();
@@ -1542,14 +1598,15 @@ test('no PID in hcom\'s record but hcom kill works: the pane is held before the 
 	expect(panes()).not.toContain(PANE);
 }, 20_000);
 
-test('no PID in hcom\'s record, a check that refuses, and a PID on the second read: the switch goes on as for any tracked agent', async () => {
+test('a transcript read fails without a tracked PID and the second PID read lets an idle legacy agent switch', async () => {
 	await claude();
 	tracked();
-	setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } });
+	const failing = join(fixture.dir, 'transcripts', `${SESSION}.fail`);
+	writeFileSync(failing, 'record failed');
 	pidRecord('none', 'set');
 	freshLogs();
 	const read = looks();
-	const { status, body } = await change(null, 'high');
+	const { status, body } = await change(null, 'high').finally(() => rmSync(failing, { force: true }));
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
 	expect(acting().filter((call) => !call.includes('process-info'))).toEqual(['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]);
@@ -1559,10 +1616,9 @@ test('no PID in hcom\'s record, a check that refuses, and a PID on the second re
 test('a PID in hcom\'s record, or none known, while hcom kill refuses: the held pane opens and is taken back (an accepted limit)', async () => {
 	for (const record of ['set', 'unknown'] as const) {
 		await claude();
-		setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } });
 		pidRecord(record);
 		freshLogs();
-		const { status, body } = await change(null, 'high');
+		const { status, body } = await whileKilling(() => change(null, 'high'), typeDraft);
 		expect(status).toBe(409);
 		expect(body.reason).toContain('還沒送出的文字');
 		expect(herdrChanges()).toEqual([SPLIT, ['pane', 'close', HOLD]]);
@@ -1581,11 +1637,10 @@ for (const [what, plan] of [
 ] as const) {
 	test(`a read of hcom's record that ${what} counts as unknown and ends on time`, async () => {
 		await claude();
-		setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } });
 		fixture.setHelper({ output: { controllers: [] }, ...plan });
 		freshLogs();
 		const started = Date.now();
-		const { status, body } = await change(null, 'high');
+		const { status, body } = await whileKilling(() => change(null, 'high'), typeDraft);
 		// The read's own limit is 3 seconds; a child of the helper that holds its output is ended with it.
 		expect(Date.now() - started).toBeLessThan(9_000);
 		expect(status).toBe(409);

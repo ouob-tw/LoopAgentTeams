@@ -3,39 +3,17 @@
 // settles, continues or repeats an action works from this board's own log alone, so that each action
 // is finished by the board that started it.
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import type { SwitchView } from '../board/models.ts';
 import type { BoardConfig } from './config.ts';
 import { startTicks } from './client-exit.ts';
 import { readLaunches } from './launch-record.ts';
 import { exceptionFields, log } from './log.ts';
 import { openResumes } from './resume-record.ts';
-import { appendSent, readPeerLines, SENT_LOG_FILE, type Line, type RestartMark } from './sent-log.ts';
+import { appendSent, readPeerLines, type Line, type RestartMark } from './sent-log.ts';
 import { openSwitches } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
 import { stillRuns } from './untracked-stop.ts';
-
-export function createPeerRecords(peerStateDir: string | null) {
-	let last: readonly Line[] = [];
-	let failed = false;
-	return {
-		/** The file to watch, so that what the other board just did is read in; null without one. */
-		file: peerStateDir && join(peerStateDir, SENT_LOG_FILE),
-		/** Its lines as of now; the last ones read while it cannot be read. */
-		lines(): readonly Line[] {
-			if (!peerStateDir) return last;
-			try {
-				last = readPeerLines(peerStateDir);
-				failed = false;
-			} catch (error) {
-				// Once, not at every read of the board.
-				if (!failed) log('WARNING', 'board.peer', 'peer_log_unreadable', exceptionFields(error));
-				failed = true;
-			}
-			return last;
-		}
-	};
-}
+import { withLock } from './state-file.ts';
 
 /** What the other board sent a controller's client, or is resuming it with: each is waited on to be
  *  at work here too (`sent-wait.ts`). `wakeId` and `arrived` are a resume's: null while its message
@@ -81,10 +59,10 @@ const busy = (doing: string) => `另一個看板正在${doing}，這裡沒有執
 /** Tell the other board, in this board's own log, that a restart or an automation's resume is under
  *  way; call what is returned once it can start no further client. Nothing is written without
  *  another board. Throws when the start cannot be written: the action must not go on then. */
-export function markUnderWay(config: BoardConfig, sessionId: string, op: RestartMark['op'], trackOwner = false): (() => void) & { id?: string } {
+export function markUnderWay(config: BoardConfig, sessionId: string, op: RestartMark['op'], trackOwner = false, expiresAt?: string): (() => void) & { id?: string } {
 	if (!config.peerStateDir && !trackOwner) return () => {};
 	const owner = trackOwner ? { pid: process.pid, ticks: startTicks(process.pid).ticks } : undefined;
-	const mark = { kind: 'restart-mark' as const, id: randomUUID(), sessionId, op, ...(owner && { owner }) };
+	const mark = { kind: 'restart-mark' as const, id: randomUUID(), sessionId, op, ...(owner && { owner }), ...(expiresAt && { expiresAt }) };
 	appendSent(config.stateDir, { ...mark, time: new Date(config.now()).toISOString() });
 	const finish = () => {
 		try {
@@ -101,7 +79,7 @@ export function markUnderWay(config: BoardConfig, sessionId: string, op: Restart
 export function marked(lines: readonly Line[], sessionId: string, now: number, waitMs: number): RestartMark | null {
 	const marks = lines.filter((line) => line.kind === 'restart-mark' && line.sessionId === sessionId) as RestartMark[];
 	const done = new Set(marks.filter((mark) => mark.done).map((mark) => mark.id));
-	return marks.find((mark) => !done.has(mark.id) && (
+	return marks.find((mark) => !done.has(mark.id) && (!mark.expiresAt || now < Date.parse(mark.expiresAt)) && (
 		mark.owner ? stillRuns(mark.owner) : now - Date.parse(mark.time) < waitMs
 	)) ?? null;
 }
@@ -112,7 +90,22 @@ export function peerBusyReason(lines: readonly Line[], sessionId: string, hcomNa
 	if (peerSwitches(lines, now, waitMs).some((view) => view.controllerId === sessionId)) return busy('切換它的模型或權限');
 	if (openResumes(lines, now, waitMs).some((wake) => wake.controllerId === sessionId && !wake.overdue)) return busy('喚醒它');
 	const mark = marked(lines, sessionId, now, waitMs);
-	if (mark) return busy(mark.op === 'restart' ? '重新啟動它' : '喚醒它');
+	if (mark) return busy(mark.op === 'terminal-input' ? '操作它的終端機' : mark.op === 'restart' ? '重新啟動它' : '喚醒它');
 	const starting = hcomName && readLaunches(lines, now, waitMs).some((launch) => launch.state === 'starting' && launch.hcomName === hcomName && !launch.earlierSessions.includes(sessionId));
 	return starting ? busy('啟動它') : null;
+}
+
+/** Serialize Claude and Codex terminal writes by boards sharing the pause directory and activity logs. */
+export function reserveTerminalInput(config: BoardConfig, sessionId: string, client: string, expiresAfterMs?: number): { release(): void } | { reason: string } {
+	if (!config.peerStateDir || (client !== 'claude' && client !== 'codex')) return { release() {} };
+	try {
+		return withLock(config.pausedDir, () => {
+			const now = config.now();
+			const reason = peerBusyReason(readPeerLines(config.peerStateDir!), sessionId, null, now, config.launchWaitMs);
+			const expiresAt = expiresAfterMs ? new Date(now + expiresAfterMs).toISOString() : undefined;
+			return reason ? { reason } : { release: markUnderWay(config, sessionId, 'terminal-input', true, expiresAt) };
+		});
+	} catch {
+		return { reason: '無法確認另一個看板是否正在操作終端機，請稍後再試。' };
+	}
 }

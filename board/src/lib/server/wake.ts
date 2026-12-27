@@ -38,7 +38,7 @@ import {
 } from '../board/wake.ts';
 import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
-import { findAgent, findResumingAgent, inactiveAgy, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
+import { findAgent, findResumingAgent, inactiveAgy, listAgents, prepareNativeResume, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
 import { blockingAgyResume, prepareAgyResume, reconcileAgyOperation, resumeAgy, type AgyPlan } from './agy-resume.ts';
 import { abandonAgyLaunch, hasAgyAbandonEvidence } from './agy-plan.ts';
@@ -47,6 +47,7 @@ import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel,
 import { moveToFront } from './launch.ts';
 import { forClient, inject, promptPane, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
+import { recordedModelChoice } from './model-resume.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines, readPeerLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
@@ -121,9 +122,9 @@ interface Delivery {
 }
 
 /** Type the entry's text into a client hcom does not list, filling in how it went. */
-async function typeThroughHerdr(board: Board, pane: string, entry: SentWake): Promise<Delivery> {
+async function typeThroughHerdr(board: Board, client: string, pane: string, entry: SentWake): Promise<Delivery> {
 	const typedAt = Date.now();
-	const typed = await promptPane(board, entry.controllerId, pane, entry.text);
+	const typed = await promptPane(board, entry.controllerId, client, pane, entry.text);
 	entry.route = 'inject';
 	entry.outcome = typed.ok ? 'sent' : 'failed';
 	entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
@@ -165,7 +166,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) {
 			return refuse(hookless ? AGENT_NO_HOOKS_WAKE_REASON : AGENT_RUNNING_WAKE_REASON);
 		}
-		return typeThroughHerdr(board, listed.herdr.pane, entry);
+		return typeThroughHerdr(board, client, listed.herdr.pane, entry);
 	}
 	if (hookless) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
 	if (!plan.agent) {
@@ -187,10 +188,11 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if ('pane' in running) {
 			if (chose(choice)) return refuse(WAKE_RUNNING_CHOICE_REASON);
 			if (!typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
-			return typeThroughHerdr(board, running.pane, entry);
+			return typeThroughHerdr(board, client, running.pane, entry);
 		}
 		if (chose(choice) && isLaunchClient(client)) {
-			if (client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
+			if (client === 'codex' && choice.model !== null && !recordedModelChoice(board.config, client, controller.id) &&
+				(await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
 			}
 			// A new model with the effort kept takes the effort the latest turn used.
@@ -211,7 +213,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (!typedText(request.text).trim()) return refuse('主控已經在執行，沒有接回。');
 	entry.route = 'inject';
 	const typedAt = Date.now();
-	entry.error = await inject(board, entry.controllerId, plan.agent.name, entry.text);
+	entry.error = await inject(board, entry.controllerId, client, plan.agent.name, entry.text);
 	entry.outcome = entry.error ? 'failed' : 'sent';
 	return { abandon: null, logged: false, logError: null, typedAt };
 }
@@ -370,11 +372,15 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	const bypass = controller.client === 'claude' && entry.choice?.permission === 'bypassPermissions';
 	const keptArgs = ended?.keptArgs ?? [];
 	const given = keptArgs.length && !(await storedLaunchArgs(board.config, entry.controllerId, controller.client === 'agy' ? 'agy' : undefined))?.length ? keptArgs : [];
-	entry.extraArgs = [
+	const kept = [
 		...given,
-		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given)),
-		...entry.extraArgs
+		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given))
 	];
+	const client = controller.client;
+	const carry = (client === 'claude' || client === 'codex') &&
+		(!entry.switchId || recordedModelChoice(board.config, client, entry.controllerId));
+	const native = carry ? await prepareNativeResume(board.config, client, entry.controllerId, kept, entry.choice) : null;
+	entry.extraArgs = [...kept, ...(native ? [] : entry.extraArgs)];
 	const [before, hcom] = await Promise.all([listHerdrAgents(board.config), ended ? listAgents(board.config) : null]);
 	const again = hcom && whyRunsAgain(entry.controllerId, controller.client, hcom, before);
 	if (again) {
@@ -391,7 +397,8 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// Read before hcom runs: the board's record of its tab follows the new tab's default name after.
 	const tabLabel = board.seenAgent(entry.controllerId)?.tab ?? null;
-	const run = await runResume(board, entry, controller.client, workspace, controller.client === 'agy' && chose(entry.choice) ? { folder: controller.workspace } : undefined);
+	const run = await runResume(board, entry, controller.client, workspace,
+		controller.client === 'agy' && chose(entry.choice) ? { folder: controller.workspace } : undefined, native);
 	if (!run.logged || run.logError) fronting.delete(entry.id);
 	else toFront(board, entry, entry.outcome !== 'failed', entry.switchId ? null : tabLabel);
 	return run;
@@ -404,7 +411,11 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
  * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
  */
-async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }, restart?: { plan?: AgyPlan; folder: string; markId?: string }): Promise<Delivery> {
+async function runResume(
+	board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean },
+	restart?: { plan?: AgyPlan; folder: string; markId?: string },
+	native?: Awaited<ReturnType<typeof prepareNativeResume>>
+): Promise<Delivery> {
 	const { stateDir } = board.config;
 	entry.herdrWorkspace = workspace.id;
 	entry.herdrWorkspaceLabel = workspace.label;
@@ -422,6 +433,8 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 		entry.client = 'agy';
 		entry.extraArgs = [...agy.args, ...entry.extraArgs];
 	}
+	const extraArgs = entry.extraArgs;
+	if (native) entry.extraArgs = [...extraArgs, ...native.args];
 	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
 	const busy = board.peerBusy(entry.controllerId, entry.hcomName, client === 'agy');
 	if (busy) {
@@ -440,10 +453,10 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 		return { abandon: null, logged: false, logError: (error as Error).message };
 	}
 	fronting.add(entry.id);
-	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
+	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
 		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
-		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
+		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId, native });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
 	entry.resumedName = resumed.hcomName;
@@ -526,13 +539,14 @@ export function resumePlain(
 		if ('refuse' in plan) return refuse(plan.refuse, plan.abandon);
 		if (plan.agent) return refuse(AGENT_RUNNING_WAKE_REASON);
 		if (messageAwaited(board, agent.sessionId)) return refuse(RESUME_BUSY_REASON);
+		const native = agent.client === 'agy' ? null : await prepareNativeResume(board.config, agent.client, agent.sessionId, entry.extraArgs);
 		const running = await findRunning(board, { id: agent.sessionId, client: agent.client });
 		if ('unsure' in running) return refuse(`${RUNNING_UNSURE_REASON}：${running.unsure}`);
 		if ('pane' in running) return refuse(AGENT_RUNNING_WAKE_REASON);
 		// Written since the caller's checks: it is left to its event task.
 		if (eventRecordNow(board, agent.sessionId)) return refuse(EVENT_WAIT_REASON);
 		entry.route = 'resume';
-		const { logError, abandon } = await runResume(board, entry, agent.client, workspace, folder ? { folder } : undefined);
+		const { logError, abandon } = await runResume(board, entry, agent.client, workspace, folder ? { folder } : undefined, native);
 		return { entry, abandon, logError, settled };
 	});
 }

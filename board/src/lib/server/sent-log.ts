@@ -22,6 +22,8 @@ import type { AgyExit, AgyLaunchMark, AgyPlanEnd, AgyPlanLine } from './agy-plan
 import { actingTestDevice, actingVia, actingWithConsent } from './acting.ts';
 import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
+import type { BoardConfig } from './config.ts';
+import { exceptionFields, log } from './log.ts';
 
 export const SENT_LOG_FILE = 'sent-log.jsonl';
 
@@ -103,8 +105,9 @@ export interface RestartMark {
 	id: string;
 	time: string;
 	sessionId: string;
-	op: 'restart' | 'resume';
+	op: 'restart' | 'resume' | 'terminal-input';
 	owner?: { pid: number; ticks: number };
+	expiresAt?: string;
 	done?: true;
 }
 
@@ -279,12 +282,22 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 	const latest = new Map<string, number>();
 	const ended = new Set(cached.lines.flatMap((line) => (line.kind === 'agy-plan-end' ? [line.id] : [])));
 	const ownedAgyPlans = new Set(cached.lines.flatMap((line) => line.kind === 'agy-plan' ? [line.id] : []));
+	const switchSteps = new Map(cached.lines.flatMap((line) => line.kind === 'switch-step' ? [[line.switchId, line] as const] : []));
+	const latestPair = new Map<string, string>();
+	for (const line of cached.lines) {
+		if (line.kind !== 'switch' || !line.nativePair) continue;
+		const state = switchSteps.get(line.id)?.state ?? line.state;
+		if (state === 'sent' || state === 'done') latestPair.set(`${line.client}:${line.controllerId}`, root(line.id));
+	}
+	const currentPairs = new Set(latestPair.values());
+	const ownSwitches = new Set(cached.lines.flatMap((line) => line.kind === 'switch' ? [line.id] : []));
 	for (const line of cached.lines) {
 		const group = root(keysOf(line)[0]);
 		// A resumed agy not checked yet stays so, however old.
 		const openAgy = line.kind === 'agy-plan' && !ended.has(line.id);
 		const peerAgyResolution = (line.kind === 'agy-launch-mark' || line.kind === 'agy-plan-end') && !ownedAgyPlans.has(line.id);
-		const time = openAgy || peerAgyResolution ? Infinity : Date.parse(line.time);
+		const peerPair = line.kind === 'switch-step' && line.nativePair && !ownSwitches.has(line.switchId);
+		const time = openAgy || peerAgyResolution || currentPairs.has(group) || peerPair ? Infinity : Date.parse(line.time);
 		latest.set(group, Math.max(latest.get(group) ?? -Infinity, Number.isNaN(time) ? Infinity : time));
 	}
 	const kept = cached.rows.filter(({ line }) => !line || !(now - latest.get(root(keysOf(line)[0]))! > RETENTION_MS));
@@ -367,6 +380,39 @@ function readRows(stateDir: string, now: number): Cached | null {
  */
 export function readPeerLines(peerStateDir: string): readonly Line[] {
 	return readCached(peerStateDir)?.lines ?? [];
+}
+
+const peerReaders = new WeakMap<BoardConfig, ReturnType<typeof createPeerRecords>>();
+
+/** Share the last readable peer log between board activity and native model choice lookup. */
+export function peerRecords(config: BoardConfig) {
+	let reader = peerReaders.get(config);
+	if (!reader) {
+		reader = createPeerRecords(config.peerStateDir);
+		peerReaders.set(config, reader);
+	}
+	return reader;
+}
+
+function createPeerRecords(peerStateDir: string | null) {
+	let last: readonly Line[] = [];
+	let failed = false;
+	return {
+		/** The file to watch for the other board's activity. */
+		file: peerStateDir && join(peerStateDir, SENT_LOG_FILE),
+		/** Its lines as of now, or the last readable lines while the file is inaccessible. */
+		lines(): readonly Line[] {
+			if (!peerStateDir) return last;
+			try {
+				last = readPeerLines(peerStateDir);
+				failed = false;
+			} catch (error) {
+				if (!failed) log('WARNING', 'board.peer', 'peer_log_unreadable', exceptionFields(error));
+				failed = true;
+			}
+			return last;
+		}
+	};
 }
 
 /** The lines one read of the board works from (`openLog`), and how it adds one; `append` throws
