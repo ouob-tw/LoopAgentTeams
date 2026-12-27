@@ -139,6 +139,7 @@ hosts:
 | `watch-state.json` | 看守狀態 |
 | `vm.log` | 動作紀錄，一行一筆 JSON，只會附加 |
 | `.lock` | 鎖檔；所有狀態轉換都在 `flock` 排他鎖內完成 |
+| `.claims.lock` | 把借用同步到 hcom 時的鎖檔，不擋其他 vm 動作 |
 | `.ssh-ctl/` | 每台主機共用的 SSH 連線（權限 0700） |
 | `tunnels/<機器>.log` | 最近一次 `vm tunnel` 時 ssh 的訊息 |
 
@@ -159,6 +160,8 @@ hosts:
 - Android 模擬器的鍵是 `android:<AVD 名稱>`，另有下列欄位（範例見下）。
 - `borrower`：HCOM 實例名稱，使用者借用時是 `使用者`（`human` 為 true）。host-guard 判斷「呼叫者是不是這台的借用者」就比對這個欄位與呼叫者的 `HCOM_INSTANCE_NAME`。
 - `powered_on_at`：最近一次由 vm 開機的時間；開機後 10 分鐘內算「開機中」，記憶體檢查會扣除它的需求。
+- `expires_at`：到期時間。過了到期時間但機器還沒關掉的借用（例如關機失敗）仍算使用中，同步到 hcom 的占用會持續延長，預計結束時間（`ends_at`）維持原本的到期時間。
+- `session_id`：借用者借用時的 session（同步到 hcom 用，認得出同名的不同助理）；不知道、使用者借用或舊借用時是 null 或沒有這欄。
 - `warned`：到期提醒已發；延長時歸零。
 - `absent_since`：看守第一次發現借用者不在 HCOM 上的時間。
 - `stop_failed`：只在關機失敗時出現；`release` 為 true 表示關機成功後要清除借用。

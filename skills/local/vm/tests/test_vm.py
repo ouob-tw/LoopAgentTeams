@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -176,7 +177,7 @@ class VmCase(unittest.TestCase):
                    VM_SSH=shlex.join([sys.executable, str(TESTS / 'fake_ssh.py')]),
                    FAKE_SSH_STATE=str(self.ssh_state), FAKE_SSH_FS=str(self.tmp),
                    VM_CPU_COUNT='32')
-        for var in ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU', 'VM_ADB_LEASE',
+        for var in ('HCOM_TOOL', 'ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU', 'VM_ADB_LEASE',
                     'ADB_SERVER_SOCKET', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SERIAL'):
             env.pop(var, None)
         for var, role in (('VM_PS', 'ps'), ('VM_SS', 'ss'), ('VM_ADB', 'adb'),
@@ -715,6 +716,127 @@ class WatchTests(VmCase):
         self.assertEqual(len(self.sends()), 1)
         self.assertEqual(sorted(self.leases()), ['mac', 'win'])  # leases are kept
         self.assertIn('可用記憶體不足', self.refused('start', 'win', when=at(minutes=31)))
+
+
+class HcomClaimTests(VmCase):
+    """What hcom is told about who holds which machine (`hcom scope sync --source vm`)."""
+
+    def claims(self):
+        path = self.tmp / 'claims.json'
+        return {c['id']: c for c in json.loads(path.read_text())} if path.exists() else None
+
+    def hcom_mode(self, mode):
+        (self.tmp / 'hcom-mode').write_text(mode)
+
+    def test_borrow_extend_and_return_show_at_once(self):
+        self.ok('borrow', 'win', '測試安裝程式')
+        self.assertEqual(self.claims(), {'win': {
+            'id': 'win', 'agent': 'aaaa', 'session_id': None, 'resource': 'win',
+            'host': socket.gethostname(), 'purpose': '測試安裝程式',
+            'until': '2026-11-17T03:00:00Z', 'ends_at': '2026-11-17T03:00:00Z'}})
+        self.ok('borrow', 'mac', '別的事', who='bebe', env_extra={
+            'HCOM_TOOL': 'codex', 'CODEX_THREAD_ID': 'mine', 'CLAUDE_CODE_SESSION_ID': 'starter'})
+        self.assertEqual(self.claims()['mac']['session_id'], 'mine')
+        self.ok('extend', 'win', '--hours', '2', when=at(hours=1))
+        self.assertEqual({k: (c['agent'], c['until']) for k, c in self.claims().items()},
+                         {'win': ('aaaa', '2026-11-17T05:00:00Z'),
+                          'mac': ('bebe', '2026-11-17T03:00:00Z')})
+        self.ok('return', 'win', when=at(hours=1))
+        self.assertEqual(set(self.claims()), {'mac'})
+
+    def test_reclaim_and_expiry_show_at_once(self):
+        self.ok('borrow', 'win', 'x')
+        self.ok('borrow', 'mac', 'y')
+        self.ok('reclaim', 'win', '--to-human', who=None)
+        self.assertEqual(self.claims()['win']['agent'], '使用者')
+        self.ok('reclaim', 'win', '--stop', who=None)
+        self.assertEqual(set(self.claims()), {'mac'})
+        self.watch(at(hours=3, minutes=1))
+        self.assertEqual(self.claims(), {})
+
+    def test_a_machine_on_another_host_names_that_host(self):
+        machines = self.machines()
+        machines['far'] = dict(machines['win'], host='lab')
+        (self.root / 'machines.index.json').write_text(json.dumps(vm.index_of(machines)))
+        lease = vm.new_lease('aaaa', 'x', T0, 3, None)
+        (self.root / 'leases.json').write_text(json.dumps({'leases': {
+            'far': lease, 'android:lab-a35': dict(lease, host='lab')}}))
+        found = vm.lease_claims(self.root, T0)
+        self.assertEqual([(c['resource'], c['host']) for c in found],
+                         [('android:lab-a35', 'lab'), ('far', 'lab')])
+
+    def test_a_machine_that_could_not_be_stopped_stays_claimed_past_its_expiry(self):
+        self.ok('borrow', 'win', 'x')
+        self.update_docker(fail_stop=['busi-vm-win'])
+        self.watch(at(hours=3, minutes=1))
+        self.assertIn('stop_failed', self.leases()['win'])
+        claim = self.claims()['win']
+        self.assertEqual(claim['ends_at'], '2026-11-17T03:00:00Z')
+        self.assertGreater(claim['until'], '2026-11-17T03:10:00Z')
+
+    def test_a_failing_hanging_or_older_hcom_never_fails_an_action_and_the_watcher_repairs(self):
+        self.ok('borrow', 'mac', 'z')
+        for mode in ('fail', 'hang', 'old'):
+            with self.subTest(mode):
+                self.hcom_mode(mode)
+                started = time.monotonic()
+                result = self.vm('borrow', 'win', 'x')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertLess(time.monotonic() - started, 8)
+                self.assertEqual('hcom' in result.stderr, mode != 'old', result.stderr)
+                self.assertEqual(set(self.claims()), {'mac'})
+                self.hcom_mode('')
+                self.watch(at(minutes=1))
+                self.assertEqual(set(self.claims()), {'mac', 'win'})
+                self.hcom_mode(mode)  # returned while hcom does not answer
+                self.ok('return', 'win')
+                self.assertEqual(set(self.claims()), {'mac', 'win'})
+                self.hcom_mode('')
+                self.watch(at(minutes=2))
+                self.assertEqual(set(self.claims()), {'mac'})
+
+    def test_the_watcher_repairs_while_another_action_holds_the_vm_lock(self):
+        def wait_for(names):
+            deadline = time.monotonic() + 15
+            while set(self.claims() or {'none yet'}) != names and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(set(self.claims()), names)
+
+        self.ok('borrow', 'win', 'x')
+        self.hcom_mode('fail')
+        self.ok('borrow', 'mac', 'y')
+        self.hcom_mode('')
+        watcher = self.spawn('watch', '--interval', '0.2', who=None)
+        try:
+            wait_for({'win', 'mac'})
+            with open(self.root / '.lock', 'a') as lock:  # e.g. a two-minute shutdown
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                leases = self.leases()  # returned, with the report to hcom missed
+                leases.pop('mac')
+                (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
+                wait_for({'win'})
+        finally:
+            watcher.kill()
+            watcher.wait()
+
+
+class HungReportTests(VmCase):
+    def test_a_report_to_a_hung_hcom_keeps_nobody_waiting_for_the_vm_lock(self):
+        (self.tmp / 'hcom-mode').write_text('hang-scope')
+        for action, who in ((['borrow', 'win', 'x'], 'aaaa'), (['return', 'win'], 'aaaa')):
+            with self.subTest(action[0]):
+                mark = self.tmp / 'hanging-scope'
+                mark.unlink(missing_ok=True)
+                proc = self.spawn(*action, who=who)
+                while not mark.exists() and proc.poll() is None:
+                    time.sleep(0.01)
+                with open(self.root / '.lock', 'a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when it is held
+                    self.assertIsNone(proc.poll(), 'hcom no longer hung')
+                self.ok('borrow', 'mac', 'y', who='bebe')
+                self.ok('return', 'mac', who='bebe')
+                self.assertEqual(proc.wait(), 0)
+        self.assertEqual(self.leases(), {})
 
 
 class ReviewFixTests(VmCase):
