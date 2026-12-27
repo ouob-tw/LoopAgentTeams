@@ -1530,6 +1530,77 @@ class RemoteMixin:
 
 
 class RemoteWatchdogTests(unittest.TestCase):
+    def test_watchdog_cleans_up_after_the_job_directory_disappears(self):
+        with tempfile.TemporaryDirectory(prefix='suite-gate-watchdog-') as directory:
+            root = Path(directory)
+            folder = root / 'jobs'
+            folder.mkdir()
+            job = folder / 'job-12345678-1'
+            container = root / f'suite-gate-{job.name}'
+            container.touch()
+            for suffix in ('container', 'out', 'err', 'wpid'):
+                job.with_suffix(f'.{suffix}').touch()
+            job.with_suffix('.out').write_text(f'{gate.CONTAINER_STARTED}\n')
+            job.with_suffix('.run').write_text('echo "$$" > suite.pid\nexec sleep 30\n')
+            docker = root / 'docker'
+            docker.write_text(f'''#!/bin/sh
+echo "$*" >> docker.log
+case "$1" in
+    events) echo "$$" > events.pid; exec sleep 30 ;;
+    kill) [ "$2" = {container.name} ] ;;
+    rm) [ "$2" = -f ] && [ "$3" = {container.name} ] && rm "$3" ;;
+    *) exit 1 ;;
+esac
+''')
+            docker.chmod(0o755)
+            date = root / 'date'
+            date.write_text(f'#!/bin/sh\n[ ! -f jobs/{job.name}.pid ] || : > watchdog.polling\n'
+                            'exec /bin/date "$@"\n')
+            date.chmod(0o755)
+            watch = job.with_suffix('.watch')
+            watch.write_text(gate.REMOTE_WATCHDOG)
+            env = dict(os.environ, PATH=f'{root}{os.pathsep}{os.environ["PATH"]}')
+            self.assertEqual(shutil.which('docker', path=env['PATH']), str(docker))
+            with subprocess.Popen(['/bin/sh', str(watch), str(job), '25', '3', '25', '0'],
+                                  cwd=root, env=env, stderr=subprocess.PIPE, text=True) as watchdog:
+                suite_pid = events_pid = None
+                try:
+                    deadline = time.monotonic() + 2
+                    pid_files = (root / 'suite.pid', root / 'events.pid')
+                    while time.monotonic() < deadline and not (
+                            (root / 'watchdog.polling').exists()
+                            and all(path.exists() and path.stat().st_size for path in pid_files)):
+                        time.sleep(0.01)
+                    suite_pid = int((root / 'suite.pid').read_text())
+                    events_pid = int((root / 'events.pid').read_text())
+                    self.assertEqual(os.getpgid(suite_pid), suite_pid)
+                    self.assertIsNotNone(running_since(events_pid))
+                    self.assertTrue((root / 'watchdog.polling').exists())
+                    self.assertIsNone(watchdog.poll())
+                    self.assertTrue(container.exists())
+                    folder.rename(root / 'moved')
+                    _, stderr = watchdog.communicate(timeout=12)
+                    calls = (root / 'docker.log').read_text().splitlines()
+                    suite_running = running_since(suite_pid) is not None
+                    events_running = running_since(events_pid) is not None
+                    observed = (f'watchdog exit={watchdog.returncode}, container exists={container.exists()}, '
+                                f'suite running={suite_running}, events running={events_running}, '
+                                f'docker calls={calls!r}, stderr={stderr!r}')
+                    self.assertEqual(watchdog.returncode, 0, observed)
+                    self.assertIn(f'kill {container.name}', calls, observed)
+                    self.assertIn(f'rm -f {container.name}', calls, observed)
+                    self.assertFalse(container.exists(), observed)
+                    self.assertFalse(suite_running, observed)
+                    self.assertFalse(events_running, observed)
+                    self.assertEqual(stderr, '', observed)
+                finally:
+                    if watchdog.poll() is None:
+                        watchdog.kill()
+                    for pid in (suite_pid, events_pid):
+                        if pid is not None and running_since(pid) is not None:
+                            with contextlib.suppress(ProcessLookupError):
+                                os.kill(pid, signal.SIGKILL)
+
     def test_missing_heartbeat_keeps_the_last_valid_timestamp(self):
         with tempfile.TemporaryDirectory(prefix='suite-gate-heartbeat-') as directory:
             root = Path(directory)
@@ -1624,7 +1695,7 @@ elif args[:2] == ['image', 'inspect'] or args[0] == 'build':
         sys.exit(0)
     context = Path(args[-1]).resolve()
     assert context.is_relative_to(home) and context.name == 'env-context'
-    assert (context / 'Dockerfile').read_text() == 'FROM scratch\\n'
+    assert (context / 'Dockerfile').read_text().splitlines()[0] == 'FROM scratch'
     if (base / 'build-fails').exists():
         print('builder failed', file=sys.stderr)
         sys.exit(1)
@@ -2065,6 +2136,83 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         reused = self.records()[-1]
         self.assertEqual((reused['kind'], reused['reused_from']), ('reuse', original['record_id']))
+
+    def register_scoped_suite(self, **options):
+        suite = {'cwd': 'backend', 'command': 'echo backend', 'depends_on': [], **options}
+        directory = self.repo / suite['cwd']
+        directory.mkdir()
+        (directory / 'app.py').write_text('x = 1\n')
+        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': [suite]}))
+        return directory, suite['command']
+
+    def run_scoped_suite(self, directory, command):
+        result = self.gate('run', '--purpose', 'release', '--', command, cwd=directory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.records()[-1]
+
+    def test_dockerfile_change_invalidates_full_suite_pass(self):
+        directory, command = self.register_scoped_suite()
+        first = self.run_scoped_suite(directory, command)
+        self.assertEqual(first['mode'], 'container')
+
+        (self.context / 'Dockerfile').write_text('FROM scratch\n# new image\n')
+        second = self.run_scoped_suite(directory, command)
+
+        self.assertEqual(second['mode'], 'container')
+        self.assertIsNone(second['reused_from'])
+        self.assertEqual(second['tree'], first['tree'])
+        self.assertNotEqual(second['envversion'], first['envversion'])
+        self.assertNotEqual(second['fingerprint'], first['fingerprint'])
+
+    def test_listed_lock_change_invalidates_a_full_suite_outside_its_scope(self):
+        directory, command = self.register_scoped_suite()
+        first = self.run_scoped_suite(directory, command)
+
+        (self.repo / 'files/b.lock').write_text('updated lock\n')
+        second = self.run_scoped_suite(directory, command)
+
+        self.assertEqual(second['mode'], 'container')
+        self.assertIsNone(second['reused_from'])
+        self.assertEqual(second['tree'], first['tree'])
+        self.assertNotEqual(second['fingerprint'], first['fingerprint'])
+
+    def test_identical_image_and_suite_reuse_the_previous_pass(self):
+        directory, command = self.register_scoped_suite()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registered suite')
+        tested = rev(self.repo, 'HEAD')
+        first = self.run_scoped_suite(directory, command)
+        second = self.run_scoped_suite(directory, command)
+        self.assertEqual(first['mode'], 'container')
+        self.assertEqual((second['kind'], second['reused_from']), ('reuse', first['record_id']))
+
+        # Release checks validate the committed image, even if the work tree has a different one.
+        (self.context / 'inputs.txt').write_text('# dirty image\nfiles/b.lock\n')
+        self.assertEqual(gate_call(self, 'lacking_full_suites', tested), [])
+
+    def test_image_change_keeps_the_pass_for_suites_that_skip_the_container(self):
+        for options, mode in (({'local_only': True}, 'local'), ({'container': False}, 'remote-host')):
+            with self.subTest(mode=mode):
+                if mode == 'local':
+                    self.unbrake_here()
+                else:
+                    self.brake_here()
+                directory, command = self.register_scoped_suite(cwd=mode, **options)
+                first = self.run_scoped_suite(directory, command)
+                self.assertEqual(first['mode'], mode)
+                (self.context / 'inputs.txt').write_text(f'# image change for {mode}\nfiles/b.lock\n')
+                second = self.run_scoped_suite(directory, command)
+                self.assertEqual((second['kind'], second['reused_from']), ('reuse', first['record_id']))
+        self.assertEqual(self.docker_calls(), [])
+
+    def test_no_dockerfile_keeps_the_legacy_fingerprint(self):
+        (self.context / 'Dockerfile').unlink()
+        directory, command = self.register_scoped_suite()
+        first = self.run_scoped_suite(directory, command)
+        legacy = hashlib.sha256(f"{first['tree']}\0shell\0echo backend\0backend".encode()).hexdigest()
+        self.assertEqual(first['fingerprint'], legacy)
+        self.assertEqual(first['mode'], 'remote-host')
+        self.assertEqual(self.docker_calls(), [])
 
     def test_directory_opt_out_runs_on_remote_host_without_reading_bad_contract(self):
         (self.context / 'inputs.txt').write_text('../outside\n')
