@@ -23,7 +23,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		key: body.key,
 		connected: body.connected === true,
 		muted: typeof body.muted === 'boolean' ? body.muted : undefined,
-		hushed: body.hushed === true,
 		links
 	};
 	return getBoard().voiceCalls.news(news, locals.device!.id) ? json({ ok: true }) : json({ error: 'not_yours' }, { status: 409 });

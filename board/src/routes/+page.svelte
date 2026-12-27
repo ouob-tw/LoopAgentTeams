@@ -52,6 +52,7 @@
 	import Inbox from '#lib/components/Inbox.svelte';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
 	import { OPEN_TASK_CONTEXT } from '#lib/components/EventTaskLink.svelte';
+	import { OPEN_ITEM_CONTEXT } from '#lib/components/VoicePanel.svelte';
 	import { BACK_CONTEXT } from '#lib/board/back-context.ts';
 	import ItemContent from '#lib/components/ItemContent.svelte';
 	import NewController from '#lib/components/NewController.svelte';
@@ -284,6 +285,11 @@
 	// The folded status card's "←" on a phone does what the top bar's does.
 	setContext(BACK_CONTEXT, () => navigation.back());
 	setContext(OPEN_TASK_CONTEXT, (id: string) => openTask(id));
+	setContext(OPEN_ITEM_CONTEXT, (key: string) => {
+		const item = inbox.find((entry) => entry.key === key);
+		if (item) openItem(item);
+		else navigation.go({ kind: 'item', key });
+	});
 	onMount(() => navigation.restoreMiddle());
 	/** The item a notification opened this page at (`?focus=…&id=…`, static/pd-sw.js), read before
 	 *  the address is rewritten. Shown, it leaves the address, so a reload does not open it again. */

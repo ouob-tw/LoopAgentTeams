@@ -5,8 +5,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchChrome, shot, type Browser } from '../browser.ts';
-import { question, type Fixture } from '../harness.ts';
-import { begin, setVoice, step, voiceBoard } from '../voice-call-fixture.ts';
+import { question, until, type Fixture } from '../harness.ts';
+import { begin, setVoice, step, voiceBoard, voiceLog } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
 const browsers: Browser[] = [];
@@ -85,5 +85,37 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
 		expect(words[0]).toContain(LONG_TEXT);
 		expect(words[2]).toContain(LONG_TITLE);
 		expect(words[3]).toContain('要你自己在看板上處理');
+	}, 60_000);
+}
+
+for (const width of [390, 1280]) {
+	test(`a question that changed in the talk is not answered, and its line opens the question's card, ${width}`, async () => {
+		const read = { name: 'board_status' };
+		const { fixture, cookie } = await voiceBoard(fixtures);
+		setVoice(fixture, { turns: { 哪些: { tools: [read] }, 選: { tools: [read, { name: 'answer_question', args: { controller_id: 's-poster', question_id: 'Q-1', revision: 2, options: ['A'] } }], reply: '這一題剛才改過，請到看板上回答。' } } });
+		const browser = await launchChrome();
+		browsers.push(browser);
+		const { tab } = browser;
+		const [name, value] = cookie.split('=');
+		await tab.send('Network.setCookie', { name, value, url: fixture.url });
+		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 760 });
+		// The call is on another controller's page than the question's.
+		await tab.send('Page.navigate', { url: `${fixture.url}/?controller=s-shop` });
+		await tab.boardStarted();
+		const strip = `[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '語音')`;
+		await tab.until(`!!${strip}`, 'the tabs');
+		await tab.eval(`${strip}.click()`);
+		await begin(fixture, cookie);
+		step(fixture, { said: 'user', text: '有哪些題' });
+		await until(() => voiceLog(fixture).filter((entry) => entry.tool).length === 1, 8_000, 'the first reading');
+		fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-1' ? { ...entry, revision: 2, title: '要不要刪除備份？', section_sha256: 'b'.repeat(64) } : entry)) })));
+		await fixture.refresh(cookie);
+		step(fixture, { said: 'user', text: '第一題選 A' });
+		await tab.until(`${ACTIONS}[0]?.innerText.includes('這一題剛才改過，沒有送出；請到看板上回答')`, 'the line', 12_000);
+		await shot(tab, `action-changed-${width}`);
+		await tab.eval(`${ACTIONS}[0].querySelector('[data-action=answer]').click()`);
+		await tab.until(`[...document.querySelectorAll('[data-content]')].some((card) => card.dataset.content.includes('Q-1') && card.innerText.includes('要不要刪除備份？') && card.getClientRects().length)`, 'the card');
+		expect(tab.errors).toEqual([]);
+		expect(fixture.helperArgs('answer')).toEqual([]);
 	}, 60_000);
 }

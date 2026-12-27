@@ -8,9 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { lastSegment, shortName } from '../board/agents.ts';
 import { CLIENT_LABEL, isLaunchClient, type LaunchList } from '../board/launch.ts';
 import type { QuotaSnapshot } from '../board/quota.ts';
-import { everyController, isInactive, needsWake, type Agent, type BoardSnapshot, type Controller } from '../board/types.ts';
+import { everyController, isInactive, needsWake, type Agent, type BoardSnapshot, type Controller, type HelperQuestion, type InboxQuestion } from '../board/types.ts';
 import { PASS_RULES } from './pass-rules.ts';
-import { resultOf, whyUnread, type ActionResult, type BoardRequest } from './voice-results.ts';
+import { CHANGED_TEXT, resultOf, whyUnread, type ActionResult, type BoardRequest } from './voice-results.ts';
 
 /** An action whose target is settled. */
 export interface VoiceAction {
@@ -18,19 +18,19 @@ export interface VoiceAction {
 	title: string;
 	content: string;
 	request: BoardRequest;
+	/** The inbox item where the user can do it instead, when it fails. */
+	item?: string;
 }
 
 /** An action, or why there is none: `ask`, it is not clear for whom or what, so nothing was tried
  *  and the user is asked; otherwise a refusal, which gets its own line. */
-export type Prepared = VoiceAction | { ask: string } | { title: string; content: string; refused: string };
+export type Prepared = VoiceAction | { ask: string } | { title: string; content: string; refused: string; item?: string; /** The answer it would have been. */ question?: BoardRequest };
 
 /** What a tool can use: the board's routes, and what this call has read of the waiting questions. */
 export interface ActionContext {
 	board(method: string, path: string, options?: { body?: unknown; signal?: AbortSignal }): Promise<{ status: number; body: unknown }>;
 	/** The questions as the backend was last given them, by `questionKey`: an answer goes to that version. */
 	seen: Map<string, SeenQuestion>;
-	/** Whether what the user said can be meant for this version of the question; if not, the board reads it to them. */
-	mayAnswer(question: SeenQuestion): boolean;
 	snapshot(): Promise<{ ok: true; value: BoardSnapshot } | { ok: false; reason: string }>;
 }
 export interface SeenQuestion {
@@ -39,20 +39,24 @@ export interface SeenQuestion {
 	title: string;
 	kind: 'single' | 'multi' | 'text';
 	options: { letter: string; label: string }[];
-	/** The same object for as long as the call goes on, however often the question is read. */
-	put: PutQuestion;
+	/** The version it had when the backend was first given it. The user may have heard that one, and
+	 *  whether they heard of a later one cannot be told: no other is answered by voice in this conversation. */
+	first: string;
+	/** Its item in the inbox. */
+	item: string;
 }
-/** Which version of a question the user was last given. Only a sentence after number `sentence` can
- *  answer it: -1, any; Infinity, none, as they have not heard this version whole yet. */
-export interface PutQuestion {
-	version: string;
-	sentence: number;
-	/** What is to be read out of it, and that this is under way. */
-	question?: Pick<SeenQuestion, 'title' | 'options'>;
-	reading?: boolean;
-}
-export const versionOf = ({ revision, sectionSha256 }: Pick<SeenQuestion, 'revision' | 'sectionSha256'>) => `${revision} ${sectionSha256}`;
+const versionOf = (revision: number, sectionSha256: string) => `${revision} ${sectionSha256}`;
 export const questionKey = (controllerId: string, questionId: string) => `${controllerId} ${questionId}`;
+
+/** Note the questions in what a read gives the backend, wherever in it they are. */
+export function remember(seen: Map<string, SeenQuestion>, data: unknown): void {
+	if (!data || typeof data !== 'object') return;
+	const { kind, controllerId, question, key } = data as Partial<InboxQuestion>;
+	if (kind !== 'question' || !controllerId || !question?.section_sha256) return Object.values(data).forEach((entry) => remember(seen, entry));
+	const id = questionKey(controllerId, question.id);
+	const { revision, section_sha256: sectionSha256, title, options } = question;
+	seen.set(id, { revision, sectionSha256, title, kind: question.kind, options, first: seen.get(id)?.first ?? versionOf(revision, sectionSha256), item: key! });
+}
 
 export interface VoiceWriteTool {
 	name: string;
@@ -220,22 +224,21 @@ const answerQuestion: VoiceWriteTool = {
 		const questionId = text(args.question_id);
 		const seen = context.seen.get(questionKey(controllerId, questionId));
 		if (!seen || seen.revision !== args.revision) return { ask: '還沒讀過這一題的這個版本，請先用 board_status 讀題目' };
-		if (!context.mayAnswer(seen)) {
-			const options = seen.options.map((option) => `${option.letter} ${option.label}`).join('、');
-			return { ask: `這一題剛才改過，使用者說這句話時還沒聽完新的內容，所以沒有送出。看板會自己把新的題目念給他聽，你不要念；沒有別的事要回報就只回覆 skip。現在的題目：${seen.title}${options && `，選項：${options}`}` };
-		}
+		const board = await context.snapshot();
+		const controller = board.ok ? everyController(board.value).find((entry) => entry.id === controllerId) : undefined;
+		const title = `回答${controller ? ` ${lastSegment(controller.hcomName)}` : ''}：${seen.title}`;
+		if (seen.first !== versionOf(seen.revision, seen.sectionSha256)) return { title, content: '', refused: CHANGED_TEXT, item: seen.item, question: post('/api/answers', { controllerId, questionId }) };
 		const letters = Array.isArray(args.options) ? args.options.map((option) => text(option).toUpperCase()) : [];
 		const select = letters.map((letter) => seen.options.findIndex((option) => option.letter.toUpperCase() === letter) + 1);
 		const own = text(args.text);
 		if (select.includes(0)) return { ask: '這一題沒有這個選項，請問使用者要選哪一個' };
 		if (!select.length && !own) return { ask: '沒有說要怎麼回答，請問使用者' };
 		if (seen.kind !== 'multi' && select.length + (own ? 1 : 0) > 1) return { ask: '這一題只能有一個答案，請問使用者要哪一個；補充的話放在 note' };
-		const board = await context.snapshot();
-		const controller = board.ok ? everyController(board.value).find((entry) => entry.id === controllerId) : undefined;
 		const note = text(args.note);
 		const chosen = [...select.map((position) => seen.options[position - 1].label), ...(own ? [own] : [])].join('、');
 		return {
-			title: `回答${controller ? ` ${lastSegment(controller.hcomName)}` : ''}：${seen.title}`,
+			title,
+			item: seen.item,
 			content: note ? `${chosen}（${note}）` : chosen,
 			request: post('/api/answers', { controllerId, questionId, revision: seen.revision, sectionSha256: seen.sectionSha256, select, text: own, note })
 		};
@@ -397,20 +400,34 @@ export const USERS_OWN_TEXT = '要你自己在看板上處理，語音不能做'
 const NO_OPERATION = '看板沒有這個操作，請照清單寫';
 const READ_CHARS = 12_000;
 
+/** Note the questions of one controller as they are now; why not, if the board cannot be read. */
+async function rememberOf(controllerId: string, { board, signal, seen }: { board: ActionContext['board']; signal: AbortSignal; seen: Map<string, SeenQuestion> }): Promise<string | null> {
+	const { status, body } = await board('GET', '/api/board', { signal });
+	if (status !== 200) return whyUnread(status, body);
+	remember(seen, (body as BoardSnapshot).inbox.filter((item) => item.controllerId === controllerId));
+	return null;
+}
+
 export const boardRead = {
 	name: 'board_read',
 	description: `讀看板的其他資料；看板現況和某個主控的進度用 board_status、read_progress。可用的：\n${listed(true)}`,
 	inputSchema: { type: 'object', properties: REQUEST_SCHEMA, required: ['operation'], additionalProperties: false },
 	kind: 'read' as const,
 	label: '查看看板資料',
-	async run(args: Record<string, unknown>, { board, signal }: { board: ActionContext['board']; signal: AbortSignal }) {
+	async run(args: Record<string, unknown>, { board, signal, seen }: { board: ActionContext['board']; signal: AbortSignal; seen: Map<string, SeenQuestion> }) {
 		const operation = text(args.operation);
 		const kind = operation.startsWith('GET ') ? operationKind(operation) : null;
 		if (kind !== 'open') return { ok: false as const, reason: kind ? USERS_OWN_TEXT : NO_OPERATION };
 		const path = addressOf(operation, args);
 		if (!path) return { ok: false as const, reason: '少了網址裡的值' };
+		// A conversation or a report may tell of a question in its own words: as it was before that is read.
+		const query = new URLSearchParams(path.split('?')[1]);
+		const about = query.get('controller') ?? query.get('session');
+		const unread = about ? await rememberOf(about, { board, signal, seen }) : null;
+		if (unread) return { ok: false as const, reason: unread };
 		const { status, body } = await board('GET', path, { signal });
 		if (status !== 200) return { ok: false as const, reason: whyUnread(status, body) };
+		remember(seen, body);
 		const whole = JSON.stringify(body);
 		return { ok: true as const, data: whole.length > READ_CHARS ? `${whole.slice(0, READ_CHARS)}…（太長，後面省略）` : body };
 	}

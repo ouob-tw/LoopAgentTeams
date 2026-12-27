@@ -20,7 +20,7 @@ test('a call begins, hears, reads the board as it is, answers in Traditional Chi
 	step(fixture, { handoff: 'item_1', words: ['看板现在有几题在等我?'] }, { said: 'user', text: '看板现在有几题在等我?' });
 	await until(() => voiceLog(fixture).some((entry) => entry.tool), 5_000, 'the board read');
 	step(fixture, { said: 'assistant', text: '现在有三题在等你。' });
-	await until(() => texts(heard.latest()).length === 2, 3_000, 'both lines');
+	await until(() => texts(heard.latest()).join().endsWith('在等你。'), 3_000, 'both lines');
 	expect(texts(heard.latest())).toEqual(['user:看板現在有幾題在等我?', 'assistant:現在有三題在等你。']);
 	expect(heard.views.some((view) => view.phase === 'checking')).toBe(true);
 

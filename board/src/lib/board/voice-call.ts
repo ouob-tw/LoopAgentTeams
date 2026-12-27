@@ -24,6 +24,8 @@ export interface VoiceLine {
 	reason?: string;
 	content?: string;
 	state?: VoiceActionState;
+	/** The inbox item where the user can do it instead. */
+	item?: string;
 }
 
 /** `doing` until the board answers. `partly`: done, but something after it went wrong; `unknown`: it
@@ -73,8 +75,6 @@ export interface VoicePageNews {
 	/** Its connection to the voice stands. */
 	connected?: boolean;
 	muted?: boolean;
-	/** It has just silenced the voice, as it heard someone or something over it (barge-in.ts). */
-	hushed?: boolean;
 	links?: ({ item: string; turn: string } | { turn: string; text: string })[];
 }
 

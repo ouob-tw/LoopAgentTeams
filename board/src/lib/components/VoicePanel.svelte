@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** How a line opens the inbox item the user is to see to, by its key. */
+	export const OPEN_ITEM_CONTEXT = 'open-item';
+</script>
+
 <script lang="ts">
 	// The 語音 tab: the conversation with the board's one voice assistant (Spec #1119), the same on
 	// every controller's and agent's page. The page that began the call controls it; another shows
@@ -9,7 +14,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
-	import { tick, untrack } from 'svelte';
+	import { getContext, tick, untrack } from 'svelte';
 	import { VOICE_ACTION_TEXT } from '#lib/board/voice-call.ts';
 	import { voiceCall } from '#lib/board/voice-call.svelte.ts';
 	import VoiceWave from './VoiceWave.svelte';
@@ -18,6 +23,7 @@
 
 	const lines = $derived(voiceCall.view.lines);
 	const ACTION_ICON = { doing: LoaderCircle, done: Check, partly: TriangleAlert, failed: X, unknown: CircleHelp };
+	const openItem = getContext<((key: string) => void) | undefined>(OPEN_ITEM_CONTEXT);
 	const trouble = $derived(voiceCall.trouble);
 
 	// The newest line in view, unless the user scrolled up to read.
@@ -52,6 +58,7 @@
 						<p class="what"><Icon size="1.1em" class={line.state === 'doing' ? 'spin' : ''} aria-hidden="true" /><span><b>{VOICE_ACTION_TEXT[line.state]}</b>　{line.text}</span></p>
 						{#if line.content}<p>{line.content}</p>{/if}
 						{#if line.reason}<p class="why">{line.reason}</p>{/if}
+						{#if line.item && openItem}<button type="button" data-action="answer" onclick={() => openItem(line.item!)}>去回答</button>{/if}
 					</div>
 				{:else}
 					<p class="failed"><CircleAlert size="1.1em" aria-hidden="true" /><span>{line.kind === 'read-failed' ? `讀取失敗：${line.reason}` : line.text}</span></p>
@@ -141,6 +148,9 @@
 	}
 	.why {
 		color: var(--muted);
+	}
+	.action button {
+		margin-top: 0.3rem;
 	}
 	.look,
 	.what,

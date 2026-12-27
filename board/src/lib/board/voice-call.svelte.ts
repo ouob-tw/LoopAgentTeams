@@ -125,11 +125,7 @@ class VoiceCall {
 		const sound = (this.#sound ??= new Audio());
 		sound.autoplay = true;
 		sound.muted = false;
-		const line: Line = (this.#line = { barge: new BargeIn((silent) => {
-			sound.muted = silent;
-			// The transcript goes on as if it were heard.
-			if (silent) void this.#news(line, { hushed: true }, true);
-		}), ears: ears(), stream: null, peer: null, key: newId(), asked: false, started: null, heard: performance.now(), links: [] });
+		const line: Line = (this.#line = { barge: new BargeIn((silent) => (sound.muted = silent)), ears: ears(), stream: null, peer: null, key: newId(), asked: false, started: null, heard: performance.now(), links: [] });
 		// From the click on: a question for the microphone nobody answers ends too.
 		line.late = setTimeout(() => this.#lose(line, line.stream ? '語音一直沒有接通' : '沒有等到麥克風權限：請允許這個網址使用麥克風。', resume), VOICE_CONNECT_MS);
 		try {
@@ -238,7 +234,7 @@ class VoiceCall {
 
 	/** Tell the server the page is there and whether it is muted, with what it has not told yet;
 	 *  `again`: once more when that does not get through. */
-	async #news(line: Line, more: { connected?: true; hushed?: true } = {}, again = !!more.connected): Promise<void> {
+	async #news(line: Line, more: { connected?: true } = {}, again = !!more.connected): Promise<void> {
 		if (this.#line !== line || !line.started) return;
 		const links = line.links.splice(0);
 		const { callId } = line.started;

@@ -144,7 +144,6 @@ test('a change to a Codex account names it as its card does, and one the list do
 	const operate = VOICE_ACTIONS.find((tool) => tool.name === 'board_operate')!;
 	const context = {
 		seen: new Map(),
-		mayAnswer: () => true,
 		snapshot: async () => ({ ok: false as const, reason: 'x' }),
 		board: async (_method: string, path: string) => ({ status: 200, body: path === '/api/quota' ? { codex: { ok: true, accounts: [{ email: 'one@example.test', resetKey: 'k1' }, { email: 'two@example.test', resetKey: 'k2' }] } } : null })
 	};

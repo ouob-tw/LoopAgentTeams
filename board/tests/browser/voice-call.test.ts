@@ -256,11 +256,8 @@ test('speaking over the voice silences it on the page at once, and its next repl
 	await tab.eval(`window.voiceLevel = 0.1; peer.hearVoice()`);
 	await Bun.sleep(500);
 	expect(await tab.eval(`speaker.muted`)).toBe(false);
-	await tab.eval(`window.told = []; { const real = window.fetch; window.fetch = (...args) => { if (String(args[0]).endsWith('/api/voice-call/page')) told.push(JSON.parse(args[1].body)); return real(...args); }; }`);
 	await tab.eval(`window.micLevel = 0.1`);
 	await tab.until(`speaker.muted`, 'silence', 1_000);
-	// The board hears of it: what the voice says meanwhile was not heard.
-	await tab.until(`told.some((news) => news.hushed)`, 'the board told', 1_000);
 	await tab.eval(`voiceEvent({ type: 'input_transcript.added' })`);
 	expect(await tab.eval(`speaker.muted`)).toBe(true);
 	// The voice stops; the microphone still hears as much as before.
