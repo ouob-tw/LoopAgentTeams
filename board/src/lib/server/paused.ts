@@ -17,7 +17,7 @@ import type { BoardConfig } from './config.ts';
 import { listAgents, type AgentList, type HcomAgent } from './hcom.ts';
 import { listHerdrAgents, paneExists } from './herdr.ts';
 import { agyOperation } from './agy-plan.ts';
-import { agyAbsent, agyHoldsSession, noClientHolds } from './held-conversation.ts';
+import { agyAbsent, agyHoldsSession, noClientHolds, pausedClientRun } from './held-conversation.ts';
 import { agyPauseObserved, settleAgyInput, settleExitedAgyInputs } from './agy-input.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
@@ -286,6 +286,34 @@ export function linuxBootId(): string | undefined {
 }
 
 export const supportsPauseExit = (client: string) => client === 'claude' || client === 'codex';
+
+/** A paused link gives no current route. Read the pane's identity and verify its native holder
+ *  immediately before terminal input, including for records that predate process capture. */
+export async function pausedInputRefusal(config: BoardConfig, id: string, pane: string, pausedClient?: string): Promise<string | null> {
+	const pause = readPause(config.pausedDir, id);
+	const client = pausedClient ?? (isEventWait(pause) ? undefined : pause?.client);
+	if (!client || !supportsPauseExit(client)) return null;
+	const refused = '無法確認原本的對話仍在這個 Herdr 窗格，沒有輸入。';
+	const herdr = await listHerdrAgents(config);
+	if (!herdr.ok) return refused;
+	const occupants = herdr.agents.filter((agent) => agent.pane === pane);
+	if (occupants.length !== 1 || occupants[0].sessionId !== id || occupants[0].client !== client) return refused;
+	const run = await pausedClientRun(config, { id, client }, pane);
+	return run && !isEventWait(readPause(config.pausedDir, id)) ? null : refused;
+}
+
+/** Never fall back to a remembered HCOM name while there is still a pause on disk. */
+export async function pausedLinkRefusal(config: BoardConfig, id: string, name: string): Promise<string | null> {
+	const pause = readPause(config.pausedDir, id);
+	if (!pause || isEventWait(pause) || !supportsPauseExit(pause.client)) return null;
+	const began = Date.now();
+	const list = await listAgents(config);
+	const target = list.ok ? list.agents.find((agent) => agent.name === name && agent.sessionId === id && isConnected(agent)) : undefined;
+	if (!target || typeof pause.stop_check === 'object' || Date.parse(pause.stop_check ?? pause.paused_at) >= began)
+		return '無法確認這段暫停的對話已恢復 HCOM 連線，沒有送出。';
+	const pane = target.pane ?? pause.pane;
+	return pane ? pausedInputRefusal(config, id, pane, pause.client) : '無法確認暫停的對話在哪個窗格，沒有送出。';
+}
 
 function pausedClientProcessEnded(config: BoardConfig, pause: PauseRecord): boolean {
 	const run = pause.client_process;

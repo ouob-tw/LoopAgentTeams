@@ -31,7 +31,7 @@ import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResp
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
-import { agyPauseForInput, clearOrdinaryPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, linuxBootId, pausing, readPause, readPauses, rememberAgyPause, supportsPauseExit, writePause, type PauseRecord } from './paused.ts';
+import { agyPauseForInput, clearOrdinaryPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, linuxBootId, pausedInputRefusal, pausing, readPause, readPauses, rememberAgyPause, supportsPauseExit, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
@@ -191,7 +191,7 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 			typing(id, { sessionId: agentId, text, at: typedAt });
 			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board, agentId, agent.hcomName!, text), typedAt };
 			// Herdr takes the argument after the pane as the text, whatever it looks like.
-			const act = await promptPane(board, agentId, agent.herdr.pane, text);
+			const act = await promptPane(board, agentId, agent.herdr.pane, text, undefined, paused ? agent.client : undefined);
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send'), typedAt };
 		}).finally(() => typingOver(id));
 		const outcome: RelayOutcome = done.body.ok ? 'sent' : done.gone ? 'gone' : 'failed';
@@ -212,6 +212,8 @@ export function interruptAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'interrupt', null, async (agent) => {
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
+			const refusal = await pausedInputRefusal(board.config, agentId, agent.herdr.pane, agent.hcom === 'paused' ? agent.client : undefined);
+			if (refusal) return { route: null, reason: refusal };
 			const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc']);
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'interrupt') };
 		})
@@ -236,6 +238,8 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 			const pane = agent.herdr.pane;
 			if (isOwnPane(board.config, pane)) return { route: null, reason: AGENT_OWN_PANE_KEYS_REASON };
 			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
+			const refusal = await pausedInputRefusal(board.config, agentId, pane, agent.hcom === 'paused' ? agent.client : undefined);
+			if (refusal) return { route: null, reason: refusal };
 			const begun = performance.now();
 			for (const [index, input] of inputs.entries()) {
 				if (stopAfterMs !== null && index && performance.now() - begun >= stopAfterMs) {
@@ -814,7 +818,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 				const opening = agyOperation(config, agentId);
 				if (opening) return opening.refuse;
 				return token && !token.sending() ? '看板寫不進操作紀錄。' : null;
-			} : undefined);
+			} : undefined, agent.client);
 			if (agy && !act.ok && act.code === 'agy_held') {
 				token?.release();
 				return { route: null, reason: `${act.reason}，沒有恢復通訊。`, pane };
