@@ -1,9 +1,10 @@
 <script lang="ts">
 	// A controller's information page, made of blocks: its header, a close for an idle or running one
 	// (its conversation still open in Herdr, as on the Herdr 分頁) with a running one's HCOM pause or
-	// resume beside, a bar for each question waiting
-	// for an answer, then its conversation, its Herdr pane's screen, its reports not yet archived, its work ledger and what was
-	// sent to it and its project's pre-authorization, one tab at a time. Its model and effort, and messages and wakes, go through the command line at the
+	// resume beside, a bar for each question waiting for an answer, then its conversation, the voice
+	// assistant (the whole board's, the same on every page), its Herdr pane's screen, its reports not
+	// yet archived, its work ledger and what was sent to it and its project's pre-authorization, one
+	// tab at a time. Its model and effort, and messages and wakes, go through the command line at the
 	// bottom of the screen.
 	// Opened for a report, the conversation shows that report where it is in the history; opened
 	// for a question, the question where the message that asked it is. Any message that asked
@@ -44,6 +45,7 @@
 	import SentLog from './SentLog.svelte';
 	import type { SentLook } from '#lib/board/sent-jump.ts';
 	import Transcript from './Transcript.svelte';
+	import VoicePanel from './VoicePanel.svelte';
 	import UnattendedShortcut from './UnattendedShortcut.svelte';
 
 	let {
@@ -112,7 +114,7 @@
 	let usage = $state<Usage | null>(null);
 	const shown = $derived(usage && controller.running ? usage : null);
 
-	type Tab = 'transcript' | 'review' | 'screen' | 'ledger' | 'sent' | 'preauth' | 'log';
+	type Tab = 'transcript' | 'voice' | 'review' | 'screen' | 'ledger' | 'sent' | 'preauth' | 'log';
 	let tab = $state<Tab>('transcript');
 	/** On a 終端分頁 with a screen, the status card, its buttons and its questions fold into one line. */
 	const folded = $derived(tab === 'screen' && !!paneAgent?.inHerdr);
@@ -145,6 +147,7 @@
 	const reviewSummary = $derived(controller.unattended.state === 'error' ? null : (controller.unattended.review ?? null));
 	const tabs = $derived([
 		{ id: 'transcript', label: '對話紀錄', count: null },
+		{ id: 'voice', label: '語音', count: null },
 		// A failed read keeps the tab, so a slow poll never throws the user off it.
 		// The reports of the last 7 days sit under the review (D123), so they bring the tab too.
 		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' || reports.length ? [{ id: 'review', label: '回顧', count: (reviewTabCount(controller, !takesAnswers(controller)) ?? 0) + reports.length } as const] : []),
@@ -238,6 +241,8 @@
 	{#snippet panel(id)}
 		{#if id === 'transcript'}
 			<Transcript {controller} folder={controller.workspace} {asks} {reports} questions={withAnswered(questions, answered)} {questionCards} {reportCard} {target} {opens} {onplaced} {onunplaced} {card} {copy} {sentLook} {onseen} onsentdone={() => (sentLook = null)} bind:usage />
+		{:else if id === 'voice'}
+			<VoicePanel active={tab === 'voice'} />
 		{:else if id === 'review'}
 			{#key controller.id}<ReviewPanel {controller} {questions} {reports} {onopen} />{/key}
 		{:else if id === 'screen'}

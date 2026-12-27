@@ -68,6 +68,7 @@ import { createResidents, type Residents } from './residents.ts';
 import { createPush, type Push } from './push.ts';
 import { pushOf, type AutomationAlert } from '../board/alerts.ts';
 import type { TranslateMode } from '../board/translate-mode.ts';
+import { createVoiceCalls, type VoiceCalls } from './voice-call.ts';
 
 /** The style with its revision: it grows with every save, so a page can tell which of two reports of the style is newer. */
 interface UsageStyleState {
@@ -179,6 +180,8 @@ export interface Board {
 	readonly residentPermissions: ResidentPermissionStore;
 	/** The devices' Web Push subscriptions and the board's VAPID key. */
 	readonly push: Push;
+	/** The one spoken call with the voice assistant; every change goes to the open pages as a `voice` event. */
+	readonly voiceCalls: VoiceCalls;
 	/** Read pd's waiting requests now, as after a denial; resolves once every open page was told. */
 	refreshPd(): Promise<void>;
 	/** How the usage line reads on every device. */
@@ -339,7 +342,19 @@ function createBoard(): Board {
 
 	const comparable = (value: BoardSnapshot) => JSON.stringify({ ...value, generatedAt: '', revision: 0 });
 
+	const loggedIn = (id: string) => {
+		try {
+			return findDeviceById(config.stateDir, id, config.now()) !== null;
+		} catch {
+			return null;
+		}
+	};
+	const voiceCalls = createVoiceCalls(config.voiceCall, loggedIn, (view) => {
+		for (const stream of streams) stream.send('voice', JSON.stringify(view));
+	});
+
 	function dropRevoked(): void {
+		voiceCalls.checkDevice();
 		for (const stream of streams) {
 			let paired = true;
 			try {
@@ -1432,6 +1447,7 @@ function createBoard(): Board {
 		residentConversations,
 		residentPermissions,
 		push,
+		voiceCalls,
 		refreshPd: () => pdPoller.refresh(),
 		usageStyle: () => (usageStyle ??= { style: loadUsageStyle(config.stateDir), revision: Date.now() }),
 		setUsageStyle(style) {
@@ -1456,6 +1472,7 @@ function createBoard(): Board {
 		},
 		close() {
 			closed = true;
+			voiceCalls.close();
 			quotaPoller.close();
 			pdPoller.close();
 			automation.close();

@@ -138,7 +138,7 @@ test.skipIf(!CHROME)('the cards come in groups, in order, and an empty group is 
 	askedRecord('Q-DONE', '設定頁要不要加深色模式？', 'A. 要加');
 	askedRecord('Q-OPEN', '通知卡片要不要加關閉鈕？');
 	await tab.until(`!!document.querySelector('${TAB}')`, 'the 回顧 tab appearing without a reload');
-	expect((await tabNames(tab)).slice(0, 2)).toEqual(['transcript', 'review']);
+	expect((await tabNames(tab)).slice(0, 3)).toEqual(['transcript', 'voice', 'review']);
 	// The number is what still needs the user: 3 unseen 代決, 1 question waiting.
 	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧4'`, 'the tab counting what waits');
 	await openTab(tab);

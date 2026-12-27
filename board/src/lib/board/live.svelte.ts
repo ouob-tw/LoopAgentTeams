@@ -22,6 +22,7 @@ import type { TranslateMode } from './translate-mode.ts';
 import type { UsageStyle } from './usage.ts';
 import { justRecorded } from './question-message.ts';
 import type { BoardSnapshot, InboxQuestion } from './types.ts';
+import { voiceCall } from './voice-call.svelte.ts';
 
 /** One turn of the refresh icon: the page's `spin` animation. */
 const TURN_MS = 1_000;
@@ -129,6 +130,7 @@ export class LiveBoard {
 			onAutomation: (automation) => {
 				if (automation.revision > this.automation.revision) this.automation = automation;
 			},
+			onVoice: (voice) => voiceCall.told(voice),
 			onTranslateMode: (mode) => (translatePref.mode = mode),
 			onUnattendedSettings: () => unattendedUi.settingsChanges++,
 			// Only a record this page has loaded is shown anywhere; others load when opened. A

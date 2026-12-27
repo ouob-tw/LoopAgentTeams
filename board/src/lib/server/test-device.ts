@@ -105,6 +105,10 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/refresh': 'open',
 	'POST /api/translate': 'open',
 	'POST /api/voice': 'open',
+	// What the assistant does goes through each route's own rule here.
+	'POST /api/voice-call': 'open',
+	'POST /api/voice-call/page': 'open',
+	'DELETE /api/voice-call': 'open',
 	'POST /api/uploads': 'open',
 	'PUT /api/uploads/[id]': 'open',
 	'POST /api/client-error': 'open',

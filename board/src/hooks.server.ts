@@ -20,6 +20,7 @@ import { exceptionFields, log, withRequestId } from '#lib/server/log.ts';
 import { redact, secretsOf } from '#lib/server/redact.ts';
 import { LINE_PASS, PASS_HEADER } from '#lib/server/morari-pass.ts';
 import { passRequest } from '#lib/server/pass-gate.ts';
+import { innerPeer } from '#lib/server/inner-request.ts';
 import { linePassRequest } from '#lib/server/line-gate.ts';
 import { LINE_PASS_REFUSALS } from '#lib/server/line-pass-rules.ts';
 
@@ -168,7 +169,8 @@ function secured(response: Response, https: boolean, demo: DemoAnswer): Response
 export const handle: Handle = async ({ event, resolve }) => {
 	const { config } = getBoard();
 	// The connection's own address, whatever ADDRESS_HEADER says; `vite dev` has no Node request.
-	const peer = event.platform?.req?.socket.remoteAddress ?? event.getClientAddress();
+	// A call the board makes to itself for a logged-in page carries that page's (inner-request.ts).
+	const peer = innerPeer() ?? event.platform?.req?.socket.remoteAddress ?? event.getClientAddress();
 	const https = viaHttps(peer, event.request.headers.get('x-forwarded-proto'), config.trustedProxies);
 	const preview = demoPreviewRest(event.url.pathname);
 	const demo: DemoAnswer = preview !== null ? 'preview-private' : isDemoPath(event.url.pathname) ? 'sandbox' : null;

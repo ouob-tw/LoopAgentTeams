@@ -3,7 +3,7 @@
 // the strip scrolls sideways instead of the page; the open tab, however it was opened, is brought
 // into view; the translation button stays at the strip's end. With the default text size the tabs
 // fit where there is room (desktop, the agent's strip): nothing scrolls, and on a phone they share
-// the width. Where they do not fit (the controller's seven tabs on a phone) the strip scrolls
+// the width. Where they do not fit (the controller's eight tabs on a phone) the strip scrolls
 // sideways, the last tab reachable, and the page never scrolls sideways.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -69,10 +69,10 @@ afterAll(async () => {
 	await fixture?.cleanup();
 });
 
-/** The two strips: the page of the controller Herdr runs, with its seven tabs, and an agent's, with three; the pre-authorization tab has no count. */
+/** The two strips: the page of the controller Herdr runs, with its eight tabs, and an agent's, with four; the pre-authorization tab has no count. */
 const PAGES = [
-	{ page: 'controller', search: '?agent=s-lead', ids: ['transcript', 'review', 'screen', 'ledger', 'sent', 'preauth', 'log'], counts: 4, prefix: 'tab-' },
-	{ page: 'agent', search: '?agent=s-plain', ids: ['transcript', 'screen', 'log'], counts: 1, prefix: 'agent-tab-' }
+	{ page: 'controller', search: '?agent=s-lead', ids: ['transcript', 'voice', 'review', 'screen', 'ledger', 'sent', 'preauth', 'log'], counts: 4, prefix: 'tab-' },
+	{ page: 'agent', search: '?agent=s-plain', ids: ['transcript', 'voice', 'screen', 'log'], counts: 1, prefix: 'agent-tab-' }
 ] as const;
 
 /** A new Chrome on `search`, `width` wide, the smallest text size set to `minFont` if given. */
@@ -192,9 +192,9 @@ for (const { page, search, ids, counts, prefix } of PAGES) {
 			// Every count in, as one arriving later widens its tab and can push the last one past the edge.
 			await tab.until(`document.querySelectorAll('.tabbar [role="tab"]').length === ${ids.length} && document.querySelectorAll('.tabbar [role="tab"] small').length === ${counts}`, 'the tab strip and its counts');
 			const shape = await strip();
-			// Only the controller's seven tabs may overflow, and only on a phone.
+			// Only the controller's eight tabs may overflow, and only on a phone.
 			const scrolls = shape.strip.scrollWidth > shape.strip.clientWidth;
-			if (width > 760 || page === 'agent') expect(scrolls).toBe(false);
+			if (width > 760 || page === 'agent') expect(shape.strip.scrollWidth).toBeLessThanOrEqual(shape.strip.clientWidth);
 			expect(shape.page).toBe(shape.window);
 			for (const entry of shape.tabs) {
 				expect(entry.lines).toBe(1);
@@ -211,8 +211,9 @@ for (const { page, search, ids, counts, prefix } of PAGES) {
 				expect(shownWhole(await strip(), ids.at(-1)!)).toBe(true);
 				expect((await strip()).page).toBe(shape.window);
 			} else {
-				// The tabs share the width equally.
-				for (const entry of shape.tabs) expect(entry.width).toBeCloseTo(shape.tabs[0].width, 0);
+				// The tabs share the width equally; one whose label and count do not fit its share is as wide as they are.
+				const share = Math.min(...shape.tabs.map((entry) => entry.width));
+				for (const entry of shape.tabs) expect(entry.width).toBeCloseTo(Math.max(share, entry.natural), 0);
 				expect(shape.tabs.at(-1)!.right).toBeCloseTo(shape.strip.right, 0);
 			}
 			await browser!.close();
@@ -243,7 +244,7 @@ test.skipIf(!CHROME)('counts that arrive after the last tab opened bring it back
 	// reports' and the ledger's, which come by other requests.
 	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/messages?controller=*' }, { urlPattern: '*/api/agents/log*' }] });
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
-	await tab.until(`document.querySelectorAll('.tabbar [role="tab"]').length === 7`, 'the tab strip');
+	await tab.until(`document.querySelectorAll('.tabbar [role="tab"]').length === 8`, 'the tab strip');
 	const release = async () => {
 		await tab.send('Fetch.disable');
 		for (const requestId of tab.paused.splice(0)) await tab.send('Fetch.continueRequest', { requestId }).catch(() => {});
