@@ -951,33 +951,50 @@ for (const [client, lat] of [['claude', '/lat 繼續'], ['codex', '$lat 繼續']
 
 for (const client of ['claude', 'codex', 'agy']) {
 	test(`${client}: started is not delivered: the client that dies before its first message fails with hcom's reason, and a press tries again (#1007)`, async () => {
-		const session = client === 'agy' ? AGY_SESSION : `s-dies-${client}`;
-		await closedPlain(session);
-		// An agy gets the text typed in, once it is seen to be back in its mode.
-		if (client === 'agy') agySaid(fixture.dir, session);
-		const agyClient = client === 'agy' ? {} : undefined;
-		const resumed = { name: 'aaaa', tool: client === 'agy' ? 'antigravity' : client, session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-dies' } };
-		fixture.setHcom({ agents: [], agyClient, resumed, prompt: { lost: true, afterMs: 1_500 } });
-		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
-		const message = async () => (await wakesOf(session))[0];
-		// Running, as hcom and Herdr say, and still not delivered.
-		await untilTold(async () => (await fixture.refresh(cookie)).agents.some((agent) => agent.id === session && agent.inHerdr), 10_000, 'the client running');
-		expect((await message()).message).toBe('waiting');
-		await untilTold(async () => (await message()).message === 'lost', 15_000, 'the message told lost');
-		expect((await message()).messageReason).toContain('database is locked');
-		await untilTold(async () => (await closedOf()).some((agent) => agent.id === session && agent.resume?.state === 'failed'), 10_000, 'the row to say it failed');
-		expect((await closedOf()).find((agent) => agent.id === session)!.resume).toMatchObject({ reason: expect.stringContaining('database is locked') });
-		expect(sentLog().some((line) => line.action === 'resume' && line.ok)).toBe(false);
-		expect(resumeCalls()).toHaveLength(1);
+		const sharedFixture = fixture;
+		const sharedCookie = cookie;
+		// agy needs time to resume, receive the prompt and be observed missing. Use the board's
+		// default launch window here while the shared fixture still exercises five-second timeouts.
+		const agyFixture = client === 'agy' ? await startFixture({ env: { TZ: 'UTC' } }) : null;
+		try {
+			if (agyFixture) {
+				fixture = agyFixture;
+				cookie = await fixture.login();
+			}
+			const session = client === 'agy' ? AGY_SESSION : `s-dies-${client}`;
+			await closedPlain(session);
+			// An agy gets the text typed in, once it is seen to be back in its mode.
+			if (client === 'agy') agySaid(fixture.dir, session);
+			const agyClient = client === 'agy' ? {} : undefined;
+			const resumed = { name: 'aaaa', tool: client === 'agy' ? 'antigravity' : client, session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-dies' } };
+			fixture.setHcom({ agents: [], agyClient, resumed, prompt: { lost: true, afterMs: client === 'agy' ? 5_500 : 1_500 } });
+			expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
+			const message = async () => (await wakesOf(session))[0];
+			// Running, as hcom and Herdr say, and still not delivered.
+			await untilTold(async () => (await fixture.refresh(cookie)).agents.some((agent) => agent.id === session && agent.inHerdr), 10_000, 'the client running');
+			expect((await message()).message).toBe('waiting');
+			await untilTold(async () => (await message()).message === 'lost', 15_000, 'the message told lost');
+			expect((await message()).messageReason).toContain('database is locked');
+			await untilTold(async () => (await closedOf()).some((agent) => agent.id === session && agent.resume?.state === 'failed'), 10_000, 'the row to say it failed');
+			expect((await closedOf()).find((agent) => agent.id === session)!.resume).toMatchObject({ reason: expect.stringContaining('database is locked') });
+			expect(sentLog().some((line) => line.action === 'resume' && line.ok)).toBe(false);
+			expect(resumeCalls()).toHaveLength(1);
 
-		// Slow, then there: the same text again counts for the second attempt alone.
-		fixture.setHcom({ agents: [], agyClient, resumed, prompt: { delayMs: 2_500 } });
-		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
-		expect((await message()).message).toBe('waiting');
-		await untilTold(async () => (await message()).message === 'delivered', 15_000, 'the message seen');
-		expect((await wakesOf(session)).map((wake) => wake.message)).toEqual(['delivered', 'lost']);
-		expect(resumeCalls()).toHaveLength(2);
-		await until(() => sentLog().some((line) => line.action === 'resume' && line.ok), 10_000, 'the resume to be logged');
+			// Slow, then there: the same text again counts for the second attempt alone.
+			fixture.setHcom({ agents: [], agyClient, resumed, prompt: { delayMs: 2_500 } });
+			expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
+			expect((await message()).message).toBe('waiting');
+			await untilTold(async () => (await message()).message === 'delivered', 15_000, 'the message seen');
+			expect((await wakesOf(session)).map((wake) => wake.message)).toEqual(['delivered', 'lost']);
+			expect(resumeCalls()).toHaveLength(2);
+			await until(() => sentLog().some((line) => line.action === 'resume' && line.ok), 10_000, 'the resume to be logged');
+		} finally {
+			if (agyFixture) {
+				fixture = sharedFixture;
+				cookie = sharedCookie;
+				await agyFixture.cleanup();
+			}
+		}
 	}, 60_000);
 }
 
