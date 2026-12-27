@@ -59,8 +59,12 @@ test.skipIf(!CHROME)('查看對話 opens the caller\'s conversation at its pd ru
 	await tab.navigate(`${fixture.url}/`);
 	// A click before the page has started does nothing.
 	await tab.started();
-	await tab.until(`document.querySelectorAll('.inbox .pd .card').length === 3`, 'the pd cards');
 	const look = (id: number) => `.pd [data-pd-request="${id}"] button.look`;
+	// The board can receive the cards before it receives the callers' roster.
+	await tab.until(
+		`document.querySelectorAll('.inbox .pd .card').length === 3 && !!document.querySelector('${look(3)}') && !!document.querySelector('${look(4)}')`,
+		'the three pd cards and both known callers’ conversation buttons'
+	);
 	// Only for callers the board knows; an unvouched one says the step may not be the right one.
 	expect(await tab.eval(`[3, 4, 5].map((id) => !!document.querySelector('.pd [data-pd-request="' + id + '"] button.look'))`)).toEqual([true, true, false]);
 	expect(await tab.eval(`document.querySelector('${look(4)}').title`)).toBe('可能不準：pd 沒有查證呼叫者');
@@ -123,6 +127,9 @@ async function atStep(id: number, name: string, asked: number, items: Record<str
 			await fixture.refresh(cookie);
 			await tab.until(`!!${card}`, 'the card by its time');
 			await tab.until(`!!${STEP}`, 'the step still shown');
+			// The card is in the DOM before the reading-place ResizeObserver adjusts the scroll.
+			// Measure after Chrome has had a rendering update to deliver that observer.
+			await tab.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
 		}
 	};
 }
