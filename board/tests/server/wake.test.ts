@@ -72,11 +72,13 @@ const injects = () => readLog<string[]>('inject-calls.jsonl');
 
 interface Agent {
 	name: string;
+	tool: string;
 	session_id: string | null;
 	launch_context: { pane_id?: string };
 }
-const agent = (name: string, sessionId: string | null, pane?: string): Agent => ({
+const agent = (name: string, sessionId: string | null, pane?: string, tool = 'claude'): Agent => ({
 	name,
+	tool,
 	session_id: sessionId,
 	launch_context: pane ? { pane_id: pane } : {}
 });
@@ -159,7 +161,7 @@ test('a running client gets the text typed into its input box, as is', async () 
 test('a leading /lat becomes $lat for Codex only, and nothing else is changed', async () => {
 	const claude = await ended('claude');
 	const codex = await ended('codex');
-	hcomPlan({ agents: [agent(claude.name, claude.id), agent(codex.name, codex.id)] });
+	hcomPlan({ agents: [agent(claude.name, claude.id), agent(codex.name, codex.id, undefined, 'codex')] });
 
 	expect((await wake(claude.id, '/lat 繼續做')).body.entry?.text).toBe('/lat 繼續做');
 	expect((await wake(codex.id, '/lat keep going')).body.entry?.text).toBe('$lat keep going');

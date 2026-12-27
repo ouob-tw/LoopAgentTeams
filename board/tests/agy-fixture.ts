@@ -23,7 +23,7 @@ export function guardAgy(home: string, on: boolean): void {
 /** An agy that runs without this board's resume having shown it: listed, in its pane, its process up. */
 export async function lateAgy(fixture: Fixture, { session, pane, name, args, says = {}, status = 'idle', cwd = process.cwd() }: { session: string; pane: string; name: string; args: string[]; says?: object; status?: string; cwd?: string }) {
 	fixture.setHcom({ agents: [] });
-	writeFileSync(join(fixture.dir, 'hcom-added.json'), JSON.stringify([{ name, session_id: session, status: 'listening', launch_context: { pane_id: pane } }]));
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), JSON.stringify([{ name, tool: 'antigravity', session_id: session, status: 'listening', launch_context: { pane_id: pane } }]));
 	const place = { pane_id: pane, tab_id: `${pane}-t`, workspace_id: 'wA', cwd: '/' };
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ agents: [{ ...place, agent: 'agy', agent_status: status }], panes: [place], tabs: [{ tab_id: place.tab_id, workspace_id: 'wA', label: 'x' }], workspaces: [{ workspace_id: 'wA', number: 1, label: 'proj' }] }));
 	const job = { ...says, board: fixture.dir, lists: fixture.dir, session, name, pane, hcomDir: join(fixture.dir, 'home/.hcom') };

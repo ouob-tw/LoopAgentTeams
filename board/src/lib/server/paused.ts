@@ -308,7 +308,7 @@ export async function pausedLinkRefusal(config: BoardConfig, id: string, name: s
 	if (!pause || isEventWait(pause) || !supportsPauseExit(pause.client)) return null;
 	const began = Date.now();
 	const list = await listAgents(config);
-	const target = list.ok ? list.agents.find((agent) => agent.name === name && agent.sessionId === id && isConnected(agent)) : undefined;
+	const target = list.ok ? list.agents.find((agent) => agent.name === name && agent.client === pause.client && agent.sessionId === id && isConnected(agent)) : undefined;
 	if (!target || typeof pause.stop_check === 'object' || Date.parse(pause.stop_check ?? pause.paused_at) >= began)
 		return '無法確認這段暫停的對話已恢復 HCOM 連線，沒有送出。';
 	const pane = target.pane ?? pause.pane;

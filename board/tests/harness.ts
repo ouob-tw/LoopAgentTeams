@@ -687,11 +687,11 @@ export async function startFixture(
 			writeFileSync(join(dir, 'helper.json'), JSON.stringify(plan));
 			// What the fake hcom lists unless a test plans otherwise: every controller ever bound runs.
 			const runningFile = join(dir, 'hcom-running.json');
-			const known: { name: string; session_id: string }[] = existsSync(runningFile) ? JSON.parse(readFileSync(runningFile, 'utf8')) : [];
+			const known: { name: string; session_id: string; tool: string }[] = existsSync(runningFile) ? JSON.parse(readFileSync(runningFile, 'utf8')) : [];
 			const listed = (plan.output as { controllers?: unknown } | undefined)?.controllers;
 			const controllers: HelperController[] = Array.isArray(listed) ? listed : [];
 			for (const binding of controllers) {
-				if (!known.some((agent) => agent.session_id === binding.session_id)) known.push({ name: binding.hcom_name, session_id: binding.session_id });
+				if (!known.some((agent) => agent.session_id === binding.session_id)) known.push({ name: binding.hcom_name, session_id: binding.session_id, tool: binding.client === 'agy' ? 'antigravity' : binding.client });
 			}
 			writeFileSync(runningFile, JSON.stringify(known));
 		},
