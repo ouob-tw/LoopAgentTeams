@@ -12,6 +12,8 @@ export interface LaunchResult {
 	reason: string | null;
 	/** The first message was held back and never went out, though the client may still come up. */
 	unsent?: true;
+	/** The still-unresolved agy launch the user may explicitly abandon. */
+	abandon?: string;
 }
 
 /** The one agent name the launch output's `Names:` line gives, or null. */
@@ -148,11 +150,12 @@ export async function launchAgent(
  *  after hcom's own flags. An agy one is resumed by `resumeAgy` only, once its checks are done. */
 export async function resumeAgent(
 	config: BoardConfig,
-	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; agyChecked?: true }
+	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; agyChecked?: true }
 ): Promise<LaunchResult> {
 	if (resume.client === 'agy' && !resume.agyChecked) return { outcome: 'failed', hcomName: null, reason: '看板還沒檢查這段 agy 對話的權限，沒有接回' };
 	const prompt = promptArgs(resume.prompt);
-	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), '--go', ...prompt, ...resume.extraArgs];
+	const folder = resume.folder ? ['--dir', resume.folder] : [];
+	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
@@ -163,6 +166,7 @@ export async function resumeAgent(
 /** One agent in hcom's list: the running ones and those still starting, bound or not. */
 export interface HcomAgent {
 	name: string;
+	tool?: string;
 	/** Null while the client has not reported its session yet. */
 	sessionId: string | null;
 	/** The Herdr pane it runs in, when hcom knows it. */
@@ -191,6 +195,8 @@ export function findAgent(agents: HcomAgent[], sessionId: string, names: (string
 
 export type AgentList = { ok: true; agents: HcomAgent[] } | { ok: false; reason: string };
 
+export const inactiveAgy = (agent: HcomAgent): boolean => agent.status === 'inactive' && agent.tool === 'antigravity';
+
 /** hcom's list of agents. Whether a client is still running is told by its session ID in it. */
 export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcomListTimeoutMs'>): Promise<AgentList> {
 	const run = await runCommand(config.hcomCommand, ['list', '--json'], { timeoutMs: config.hcomListTimeoutMs });
@@ -208,8 +214,9 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 	if (!valid) return { ok: false, reason: 'hcom 的 Agent 清單不是預期的格式' };
 	return {
 		ok: true,
-		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; created_at?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
+		agents: (parsed as { name: string; tool?: unknown; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; created_at?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
 			name: agent.name,
+			...(typeof agent.tool === 'string' && { tool: agent.tool }),
 			sessionId: agent.session_id || null,
 			pane: typeof agent.launch_context?.pane_id === 'string' ? agent.launch_context.pane_id : null,
 			status: typeof agent.status === 'string' ? agent.status : null,

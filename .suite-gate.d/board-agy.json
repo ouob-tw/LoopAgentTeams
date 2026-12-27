@@ -2,6 +2,15 @@
   "map": [
     {
       "paths": [
+        "board/src/lib/server/agy-input.ts",
+        "board/src/lib/server/agy-plan.ts",
+        "board/src/lib/server/agy-resume.ts",
+        "board/tests/server/agy-resume.test.ts"
+      ],
+      "tests": ["board/tests/server/agy-resume.test.ts"]
+    },
+    {
+      "paths": [
         "board/src/lib/server/agy-guard.ts"
       ],
       "tests": [

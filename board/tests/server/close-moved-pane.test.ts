@@ -35,7 +35,12 @@ beforeAll(async () => {
 	mkdirSync(join(fixture.dir, 'bin'));
 	// Named as the real programs; each keeps the files in HOLD open, when given.
 	for (const client of CLIENTS) {
-		writeFileSync(join(fixture.dir, 'bin', client), `for (const file of (process.env.HOLD ?? '').split(':').filter(Boolean)) require('node:fs').openSync(file, 'a'); console.log(process.pid); setInterval(() => {}, 1e6);`);
+		writeFileSync(join(fixture.dir, 'bin', client), `
+			for (const file of (process.env.HOLD ?? '').split(':').filter(Boolean)) require('node:fs').openSync(file, 'a');
+			if (+process.env.EXIT_DELAY_MS) process.once('SIGTERM', () => setTimeout(() => process.exit(), +process.env.EXIT_DELAY_MS));
+			console.log(process.pid);
+			setInterval(() => {}, 1e6);
+		`);
 	}
 	// As Codex's own: a Node program whose one child is the native program, with the same arguments
 	// (EXTRA: one more). The agy one stands for an agy with another under it.
@@ -93,9 +98,9 @@ function claudeRecord(pid: number, fields: object) {
 }
 /** A client under `hcom pty`, started with `args` and running `conversation` (null: nothing tells
  *  which), with `files` open too; `hidden`: the board does not see it yet. */
-async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false } = {}): Promise<{ pty: number; client: number }> {
+async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false, exitDelayMs = 0 } = {}): Promise<{ pty: number; client: number }> {
 	const held = [conversation && heldFile(client, conversation), ...files].filter(Boolean).join(':');
-	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held }, stdio: ['ignore', 'pipe', 'ignore'] });
+	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held, EXIT_DELAY_MS: String(exitDelayMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
 	ptys.push(pty);
 	let printed = '';
 	pty.stdout!.on('data', (chunk) => (printed += chunk));
@@ -115,19 +120,21 @@ async function delivered(client: Client, bound = true) {
 	fixture.list(bound ? [controller] : []);
 	fixture.setHcom({ agents: [] });
 }
-interface Shown { pane: string; client: Client; pty: number; session?: string; also?: number[] }
+interface Shown { pane: string; client: Client; pty: number; session?: string; also?: number[]; status?: 'idle' | 'working' }
+const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
 /** Herdr lists these agents, with no session unless given, all under the same title. */
 function setHerdr(shown: Shown[], extra: object = {}) {
 	const ids = [...shown.map(({ pane }) => pane), 'wB:p9'];
 	writeFileSync(
 		join(fixture.dir, 'herdr.json'),
 		JSON.stringify({
-			agents: shown.map(({ pane, client, session }) => ({ agent: client, agent_status: 'idle', cwd: controller.workspace, pane_id: pane, tab_id: `t-${pane}`, workspace_id: 'wB', terminal_title_stripped: 'hcom: mimi', ...(session && { agent_session: { value: session } }) })),
+			agents: shown.map(({ pane, client, session, status = 'idle' }) => ({ agent: client, agent_status: status, cwd: controller.workspace, pane_id: pane, tab_id: `t-${pane}`, workspace_id: 'wB', terminal_title_stripped: 'hcom: mimi', ...(session && { agent_session: { value: session } }) })),
 			panes: ids.map((pane) => ({ pane_id: pane, tab_id: `t-${pane}`, workspace_id: 'wB', cwd: controller.workspace })),
 			workspaces: [{ workspace_id: 'wB', number: 1, label: 'Beta' }],
 			tabs: ids.map((pane) => ({ tab_id: `t-${pane}`, workspace_id: 'wB', label: 'mimi' })),
 			processes: Object.fromEntries(shown.map(({ pane, client, pty, also = [] }) => [pane, { pane_id: pane, shell_pid: 1, foreground_process_group_id: pty, foreground_processes: [{ pid: pty, name: 'hcom', argv: ['/x/bin/hcom', 'pty', client] }, ...also.map((pid) => ({ pid, name: 'x', argv: ['x'] }))] }])),
 			endOnClose: Object.fromEntries(shown.map(({ pane, pty }) => [pane, pty])),
+			screens: Object.fromEntries(shown.filter(({ client }) => client === 'agy').map(({ pane }) => [pane, [agyScreen()]])),
 			...extra
 		})
 	);
@@ -264,7 +271,22 @@ test('a client that outlives its closed pane is told, and its card stays', async
 	expect(body.entry).toMatchObject({ route: 'herdr', pane: PANE, ok: false });
 	expect(closes()).toEqual([['pane', 'close', PANE]]);
 	expect(await onRoster()).toBe(true);
-}, 15_000);
+}, 30_000);
+
+test('a moved agy closes successfully when it takes three seconds to leave its closed pane', async () => {
+	await delivered('agy');
+	const own = await startClient('agy', [], controller.session_id, { exitDelayMs: 3_000 });
+	setHerdr([{ pane: PANE, client: 'agy', pty: own.pty }]);
+	const pending = close();
+	await until(() => closes().some((call) => call[2] === PANE), 8_000, 'the pane close request');
+	expect(alive(own.client)).toBe(true);
+	expect(fixture.listed().some((binding) => binding.session_id === controller.session_id)).toBe(true);
+	const result = await pending;
+	expect(result.status).toBe(200);
+	expect(result.body.entry).toMatchObject({ route: 'herdr', pane: PANE, ok: true, controllerClosed: true });
+	expect(alive(own.client)).toBe(false);
+	expect(fixture.listed().some((binding) => binding.session_id === controller.session_id)).toBe(false);
+}, 25_000);
 
 test('once closed, the conversation is on the 已關閉 list and can be brought back', async () => {
 	await delivered('agy');
@@ -610,4 +632,50 @@ test('a message that also chooses an effort is refused for a client running in a
 	expect(body.reason).toBe(WAKE_RUNNING_CHOICE_REASON);
 	expect(prompts()).toEqual([]);
 	expect(resumes()).toEqual([]);
+});
+
+test.each([
+	['working with an active claim in another pane', 'working', 'active', OLD_PANE, true],
+	['a draft with a listening claim in another pane', 'idle', 'listening', OLD_PANE, true],
+	['a draft with a same-pane claim that has no status', 'idle', undefined, PANE, false],
+	['a draft with a listening claim that has no pane', 'idle', 'listening', undefined, true]
+] as const)('R5 refuses to close agy in this state: %s', async (_scenario, status, hcomStatus, hcomPane, hasSession) => {
+	controller = fixture.bound('proj', 'mimi', { client: 'agy', session_id: randomUUID(), herdr_pane: OLD_PANE });
+	fixture.list([]);
+	const otherSession = randomUUID();
+	const own = await startClient('agy', [], controller.session_id);
+	const other = await startClient('agy', [], otherSession);
+	setHerdr([
+		{ pane: PANE, client: 'agy', pty: own.pty, status, session: hasSession ? controller.session_id : undefined },
+		{ pane: OLD_PANE, client: 'agy', pty: other.pty, session: otherSession }
+	], { screens: { [PANE]: [agyScreen(status === 'idle' ? 'unsent draft' : '')] } });
+	fixture.setHelper({ output: { controllers: [] }, trackedPid: { [controller.session_id]: ['none', 'none'] } });
+	fixture.setHcom({ agents: [{
+		name: 'vabo', tool: 'antigravity', session_id: controller.session_id, status: hcomStatus,
+		...(hcomPane && { launch_context: { pane_id: hcomPane } })
+	}] });
+	const result = await close();
+	expect(result.status).toBe(409);
+	expect(result.body.ok).toBe(false);
+	expect(result.body.reason).toContain(status === 'working' ? '正在工作' : '還沒送出的文字');
+	expect(result.body.reason).toContain('再按一次關閉');
+	expect(closes()).toEqual([]);
+	expect(lines('herdr-calls.jsonl').some((call) => call[0] === 'tab' && call[1] === 'create')).toBe(false);
+	expect(lines('hcom-calls.jsonl')).toEqual([]);
+	expect(alive(own.client)).toBe(true);
+	expect(alive(other.client)).toBe(true);
+});
+
+test('R5 preserves a draft that appears after the CMD tab opens', async () => {
+	await delivered('agy');
+	const own = await startClient('agy', [], controller.session_id);
+	alone(own.pty, () => ({ screens: { [PANE]: [agyScreen('unsent draft')] } }));
+	const result = await close();
+	expect(result.status).toBe(409);
+	expect(result.body.reason).toContain('還沒送出的文字');
+	expect(lines('herdr-calls.jsonl').some((call) => call[0] === 'tab' && call[1] === 'create')).toBe(true);
+	expect(closes().filter((call) => call[2] === PANE)).toEqual([]);
+	expect(panesNow()).toContain(PANE);
+	expect(panesNow()).not.toContain('wC:p-new3');
+	expect(alive(own.client)).toBe(true);
 });

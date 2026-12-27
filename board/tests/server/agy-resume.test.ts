@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
-import { jsonLines, NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { jsonLines, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const SKIP = '--dangerously-skip-permissions';
 const ASKS = ['--settings', '{"agentMode":""}'];
@@ -21,19 +21,22 @@ let session: string;
 let pane: string;
 let panes = 0;
 let home: string;
+let homeProject: string;
 let held: ReturnType<typeof Bun.spawn> | null = null;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_PEER_STATE_DIR: peerDir } });
+	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2', LAT_BOARD_PEER_STATE_DIR: peerDir } });
 	cookie = await fixture.login();
 	home = join(fixture.dir, 'home');
+	homeProject = join(home, 'proj');
+	mkdirSync(homeProject);
 }, 30_000);
 afterAll(() => {
 	rmSync(peerDir, { recursive: true, force: true });
 	return fixture?.cleanup();
 });
 beforeEach(() => {
-	for (const name of ['hcom.json', 'herdr.json', 'hcom-added.json', 'hcom-events.jsonl', 'hcom-calls.jsonl', 'inject-typed.jsonl', 'inject-calls.jsonl', 'inject.json', 'usage', 'transcripts']) rmSync(join(fixture.dir, name), { recursive: true, force: true });
+	for (const name of ['hcom.json', 'herdr.json', 'herdr-calls.jsonl', 'hcom-added.json', 'hcom-events.jsonl', 'hcom-calls.jsonl', 'inject-typed.jsonl', 'inject-calls.jsonl', 'inject.json', 'usage', 'transcripts', 'hcom-paused', 'agy-restart-args-reads', 'agy-restart-replay-read']) rmSync(join(fixture.dir, name), { recursive: true, force: true });
 	for (const link of readdirSync(join(fixture.dir, 'processes'))) rmSync(join(fixture.dir, 'processes', link));
 	session = randomUUID();
 	pane = `wA:p-new${++panes}`;
@@ -410,4 +413,959 @@ test('a second agy is never made beside one that still has the conversation open
 	expect((await wake()).status).toBe(409);
 	expect(calls('r')).toEqual([]);
 	expect(calls('kill')).toEqual([]);
+});
+
+const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
+
+function herdrChanges(fields: object) {
+	const file = join(fixture.dir, 'herdr.json');
+	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...fields }));
+}
+
+async function linkAction(action: 'pause' | 'unpause' | 'relink') {
+	const response = await fixture.fetch(`/api/agents/${action}`, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie
+	});
+	return response.json();
+}
+
+test('pausing agy with an unsent terminal draft leaves its link and input alone', async () => {
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: [] });
+	herdrChanges({ screens: { [pane]: [agyScreen('keep this draft')] } });
+	const result = await linkAction('pause');
+	expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(calls('stop')).toEqual([]);
+	expect(listed()).toHaveLength(1);
+});
+
+const prompts = () => jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).filter((args) => args[0] === 'agent' && args[1] === 'prompt');
+const pauseFile = () => join(fixture.dir, 'hcom-paused', `${session}.json`);
+
+async function pausable(status = 'idle', says: object = {}, cwd = homeProject) {
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan'], status, cwd, says: { staysUnlinked: true, ...says } });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	return held;
+}
+
+test('a paused agy stays visible without its HCOM record and accepts a new name in the moved pane', async () => {
+	const old = await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(existsSync(pauseFile())).toBe(true);
+	const moved = 'wB:p-moved';
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	const movedPlace = { pane_id: moved, tab_id: 'wB:t1', workspace_id: 'wB', cwd: '/' };
+	const back = { name: 'newname', session_id: session, status: 'listening', tool: 'antigravity', launch_context: { pane_id: pane } };
+	herdrChanges({
+		agents: [{ ...movedPlace, agent: 'agy', agent_status: 'idle' }],
+		panes: [movedPlace],
+		tabs: [{ tab_id: 'wB:t1', workspace_id: 'wB', label: 'moved' }],
+		workspaces: [{ workspace_id: 'wB', number: 2, label: 'moved' }],
+		processes: { [moved]: { ...herdr.processes[pane], pane_id: moved } },
+		screens: { [moved]: [agyScreen()] },
+		reconnect: { [moved]: back }
+	});
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'paused', herdr: { pane: moved } });
+	expect(await linkAction('unpause')).toMatchObject({ ok: true });
+	expect(prompts()).toEqual([['agent', 'prompt', moved, 'Run this shell command exactly and do nothing else: hcom start --as lead']]);
+	expect(jsonLines(join(fixture.dir, 'agy-model-input.jsonl'))).toContainEqual([moved, '/plan Run this shell command exactly and do nothing else: hcom start --as lead']);
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'linked', hcomName: 'newname' });
+	expect(old.exitCode).toBeNull();
+	expect(existsSync(pauseFile())).toBe(false);
+});
+
+test('a reconnect waiting for permission is typed once, and its late registration ends the pause', async () => {
+	await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	herdrChanges({ agyReconnectPermission: [pane] });
+	const results = await Promise.all([linkAction('unpause'), linkAction('unpause')]);
+	expect(results.every((result) => result.ok === false && result.reason.includes('結果不明'))).toBe(true);
+	expect(results[0].reason).toContain('詢問權限');
+	expect(prompts()).toEqual([['agent', 'prompt', pane, 'Run this shell command exactly and do nothing else: hcom start --as lead']]);
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('結果不明') });
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), JSON.stringify([{ name: 'late', session_id: session, status: 'listening', tool: 'antigravity' }]));
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'linked', hcomName: 'late' });
+	expect(existsSync(pauseFile())).toBe(false);
+});
+
+test('restart leaves a draft alone and waits for the exact old agy process before a bare resume', async () => {
+	const old = await pausable('idle', { exitDelayMs: 1_200 });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing conversation' }) + '\n');
+	herdrChanges({ screens: { [pane]: [agyScreen('keep the terminal draft')] }, exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(calls('r')).toEqual([]);
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+	const restart = linkAction('relink');
+	await until(() => prompts().some((args) => args[3] === '/exit'), 5_000, 'exit requested');
+	expect(old.exitCode).toBeNull();
+	expect(calls('r')).toEqual([]);
+	expect(await restart).toMatchObject({ ok: true });
+	expect(old.exitCode).toBe(0);
+	expect(given()).toEqual([['--mode', 'plan']]);
+	expect(calls('r')[0]).not.toContain('--hcom-prompt');
+	expect(calls('r')[0].slice(calls('r')[0].indexOf('--dir'), calls('r')[0].indexOf('--go'))).toEqual(['--dir', homeProject]);
+	expect(typed()).toEqual([]);
+	expect(existsSync(pauseFile())).toBe(false);
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+});
+
+test('busy or unidentifiable agy is refused before stopping HCOM', async () => {
+	await pausable('working');
+	expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.stringContaining('正在工作') });
+	herdrChanges({ processes: {} });
+	expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.any(String) });
+	expect(calls('stop')).toEqual([]);
+});
+
+test('a peer restart and an unguarded bypass both refuse an agy restart before /exit', async () => {
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan', SKIP], cwd: homeProject, says: { staysUnlinked: true } });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing conversation' }) + '\n');
+	const peer = join(peerDir, 'sent-log.jsonl');
+	const mark = { id: randomUUID(), kind: 'restart-mark', sessionId: session, op: 'restart', time: new Date().toISOString() };
+	appendFileSync(peer, JSON.stringify(mark) + '\n');
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('另一個看板') });
+	appendFileSync(peer, JSON.stringify({ ...mark, done: true }) + '\n');
+	guardAgy(home, false);
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: AGY_UNGUARDED_RESUME_REASON });
+	expect(calls('r')).toEqual([]);
+	expect(existsSync(pauseFile())).toBe(true);
+});
+
+test('a restart that may still start blocks a later wake from launching the same conversation again', async () => {
+	const old = await pausable();
+	const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane });
+	fixture.list([lead]);
+	fixture.report(session, { tag: 'DONE', summary: '做完', hcom_name: 'lead', client: 'agy', workspace: lead.workspace });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing conversation' }) + '\n');
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({ agents: [], exit: 2 });
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('重新啟動結果不明') });
+	expect((await wake()).status).toBe(409);
+	expect(calls('r')).toHaveLength(1);
+	expect(typed()).toEqual([]);
+});
+
+test('review C: an uncertain stop that resolves permits another pause after same-name reconnect', async () => {
+	await pausable();
+	fixture.setHcom({ agents: [], stop: { breaksList: { exit: 1 } } });
+	expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.stringContaining('結果不明') });
+	await fixture.stop();
+	const peer = await startFixture({ env: {
+		LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+		LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'),
+		LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir]),
+		LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2'
+	} });
+	try {
+		const peerCookie = await peer.login();
+		fixture.setHcom({ agents: [] });
+		expect((await peer.refresh(peerCookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('paused');
+		herdrChanges({ reconnect: { [pane]: { name: 'lead', session_id: session, status: 'listening', tool: 'antigravity', launch_context: { pane_id: pane } } } });
+		for (const action of ['unpause', 'pause']) {
+			const response = await peer.fetch(`/api/agents/${action}`, {
+				method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie: peerCookie
+			});
+			expect(await response.json()).toMatchObject({ ok: true });
+		}
+		expect(calls('stop')).toHaveLength(2);
+	} finally {
+		await peer.cleanup();
+		await fixture.start();
+	}
+}, 25_000);
+
+test('review B: a draft entered while resume reads HCOM is never submitted', async () => {
+	await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	fixture.setHcom({ agents: [], listDelayMs: 450 });
+	const reads = () => jsonLines(join(fixture.dir, 'herdr-list-calls.jsonl')).filter((args) => args[0] === 'pane' && args[1] === 'read').length;
+	const count = reads();
+	const action = linkAction('unpause');
+	await until(() => reads() > count, 6_000, 'input read');
+	await Bun.sleep(200);
+	herdrChanges({ screens: { [pane]: [agyScreen('new draft')] } });
+	expect(await action).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(existsSync(join(fixture.dir, 'herdr-calls.jsonl')) ? prompts() : []).toHaveLength(0);
+});
+
+for (const outside of [false, true]) {
+	test(`review ${outside ? 'E: outside HOME' : 'D: conflicting inactive HCOM entries'} is refused before exit`, async () => {
+		const old = await pausable('idle', {}, outside ? fixture.dir : homeProject);
+		expect(await linkAction('pause')).toMatchObject({ ok: true });
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+		if (!outside) fixture.setHcom({ agents: ['lead', 'other'].map((name) => ({ name, session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: pane } })) });
+		expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.any(String) });
+		expect(old.exitCode).toBeNull();
+		expect(calls('r')).toEqual([]);
+	});
+}
+
+test('review A: losing the host guard during the last HCOM check does not start a bypassing agy', async () => {
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan', SKIP], cwd: homeProject, says: { staysUnlinked: true } });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: held.pid, foreground: [] } } });
+	fixture.setHcom({ agents: [], removeGuardBeforeResume: true, exit: 2 });
+	expect(await linkAction('relink')).toMatchObject({ ok: false });
+	expect(readFileSync(join(home, '.gemini/config/hooks.json'), 'utf8')).toBe('{}');
+	expect(calls('r')).toHaveLength(0);
+});
+
+test.each([['without a pause', false], ['after pausing', true]] as const)('review D recovery: a failed native restart %s still offers 接回', async (_state, paused) => {
+	const old = await pausable();
+	if (paused) expect(await linkAction('pause')).toMatchObject({ ok: true });
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({ agents: [], exit: 1, stderr: 'test launch refused' });
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('等「已關閉」顯示這段對話再按「接回」') });
+	await untilTold(async () => (await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session), 7_000, 'closed agy');
+	expect(existsSync(pauseFile())).toBe(false);
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'))).toContainEqual(expect.objectContaining({ kind: 'agy-exit', sessionId: session }));
+	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+	const response = await fixture.fetch('/api/agents/closed/resume', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '' }), cookie
+	});
+	expect(await response.json()).toMatchObject({ ok: true });
+	expect(calls('r')).toHaveLength(2);
+	expect(typed()).toEqual([]);
+});
+
+test('a paused agy whose restart cannot confirm exit keeps its pause and starts nothing', async () => {
+	const old = await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('關閉結果不明') });
+	expect(old.exitCode).toBeNull();
+	expect(existsSync(pauseFile())).toBe(true);
+	expect(calls('r')).toHaveLength(0);
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')).some((line) => line.kind === 'agy-exit' && line.sessionId === session)).toBe(false);
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')).some((line) => line.kind === 'agy-exit-request' && line.sessionId === session)).toBe(true);
+	expect((await fixture.refresh(cookie)).closed.agents.some((row) => row.id === session)).toBe(false);
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('paused');
+}, 30_000);
+
+test.each(['board close', 'terminal close'])('an agy that ends while paused by %s leaves the pause list', async (how) => {
+	const old = await pausable();
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(existsSync(pauseFile())).toBe(true);
+	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	if (how === 'board close') {
+		herdrChanges({ endOnClose: { [pane]: old.pid } });
+		const reply = await fixture.fetch('/api/agents/close', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+		expect(await reply.json()).toMatchObject({ ok: true });
+	} else {
+		old.kill();
+		await old.exited;
+		herdrChanges({ agents: [], processes: {}, panes: [] });
+	}
+	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	const snapshot = await fixture.refresh(cookie);
+	expect(snapshot.agents.find((agent) => agent.id === session)?.hcom).not.toBe('paused');
+	expect(existsSync(pauseFile())).toBe(false);
+	expect(snapshot.closed.agents.some((agent) => agent.id === session)).toBe(true);
+}, 25_000);
+
+test('R2 sole inactive HCOM entry allows a disconnected agy to restart from HOME', async () => {
+	const old = await pausable('idle', { exitDelayMs: 1_200 });
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({
+		agents: [{ name: 'lead', session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: pane } }],
+		agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } }
+	});
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'none', status: 'idle' });
+	const restarting = linkAction('relink');
+	await until(() => prompts().some((args) => args[3] === '/exit'), 5_000, 'exit requested');
+	expect(old.exitCode).toBeNull();
+	expect(calls('stop')).toHaveLength(0);
+	expect(calls('r')).toHaveLength(0);
+	expect(await restarting).toMatchObject({ ok: true });
+	expect(await old.exited).toBe(0);
+	expect(calls('stop')).toHaveLength(1);
+	expect(calls('r')).toHaveLength(1);
+});
+
+test.each(['live', 'preview'])('R2 both boards hold an overdue restart until the %s board abandons it', async (abandoner) => {
+	const old = await pausable();
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	const peer = await startFixture({ env: {
+		LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATE_DIR: peerDir, LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+		LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', HOME: home, LAT_USAGE_DIR: join(fixture.dir, 'usage'),
+		LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), fixture.dir]),
+		LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'), LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+		LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+	} });
+	const resume = async (board: Fixture, login: string) => (await board.fetch('/api/agents/closed/resume', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '' }), cookie: login
+	})).json();
+	try {
+		const previewCookie = await peer.login();
+		expect((await peer.refresh(previewCookie)).agents.some((agent) => agent.id === session)).toBe(true);
+		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+		fixture.setHcom({ agents: [], exit: 2 });
+		expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('重新啟動結果不明') });
+		await untilTold(async () => (await peer.refresh(previewCookie)).closed.agents.some((agent) => agent.id === session), 7_000, 'preview closed card');
+		fixture.setHcom({ agents: [], exit: 1, stderr: 'a second launch was dispatched' });
+		const local = await resume(fixture, cookie);
+		const remote = await resume(peer, previewCookie);
+		expect(calls('r')).toHaveLength(1);
+		expect(local.ok).toBe(false);
+		expect(typeof local.abandon).toBe('string');
+		expect(remote.ok).toBe(false);
+		expect(remote.abandon).toBe(local.abandon);
+		const abandonBoard = abandoner === 'preview' ? peer : fixture;
+		const abandonCookie = abandoner === 'preview' ? previewCookie : cookie;
+		const retryBoard = abandoner === 'preview' ? fixture : peer;
+		const retryCookie = abandoner === 'preview' ? cookie : previewCookie;
+		const abandoned = await abandonBoard.fetch('/api/wake/abandon', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: session, wakeId: remote.abandon }), cookie: abandonCookie
+		});
+		expect(await abandoned.json()).toMatchObject({ ok: true });
+		fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+		expect(await resume(retryBoard, retryCookie)).toMatchObject({ ok: true });
+		expect(calls('r')).toHaveLength(2);
+	} finally {
+		await peer.cleanup();
+	}
+}, 40_000);
+
+test.each([['vanished', false], ['reused', true]] as const)('R3 inactive agy restart: %s old pane', async (_state, oldPanePresent) => {
+	const old = await pausable('idle', { exitDelayMs: 500 });
+	const oldPane = 'wOld:p-gone';
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	if (oldPanePresent) herdrChanges({ panes: [...herdr.panes, { pane_id: oldPane, workspace_id: 'wOld', tab_id: 'wOld:t1' }] });
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({
+		agents: [{ name: 'lead', session_id: session, status: 'inactive', tool: 'antigravity', launch_context: { pane_id: oldPane } }],
+		agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } }
+	});
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({ hcom: 'none', status: 'idle' });
+	expect(await linkAction('relink')).toMatchObject({ ok: !oldPanePresent });
+	expect(calls('stop')).toHaveLength(oldPanePresent ? 0 : 1);
+	expect(calls('r')).toHaveLength(oldPanePresent ? 0 : 1);
+	if (oldPanePresent) expect(old.exitCode).toBeNull();
+});
+
+test('R3 an unreadable peer log refuses agy wake and closed resume with retry guidance', async () => {
+	await closed([], { mode: 'plan' });
+	const log = join(peerDir, 'sent-log.jsonl');
+	rmSync(log, { force: true });
+	mkdirSync(log);
+	try {
+		const result = await wake();
+		expect(result.status).toBe(409);
+		expect(result.reason).toContain('讀不到');
+		expect(result.reason).toContain('再試');
+		const closedReply = await fixture.fetch('/api/agents/closed/resume', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '' }), cookie
+		});
+		expect(closedReply.status).toBe(409);
+		expect((await closedReply.json()).reason).toContain('讀不到');
+		expect(calls('r')).toHaveLength(0);
+	} finally {
+		rmSync(log, { recursive: true, force: true });
+	}
+});
+
+test.each(['clear', 'peer restart', 'overdue peer resume', 'unknown process'])('an ended paused agy with its shell open: %s', async (state) => {
+	const old = await pausable();
+	const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+	fixture.list([lead]);
+	fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	old.kill();
+	await old.exited;
+	herdrChanges({ agents: [], processes: {} });
+	const at = new Date(Date.now() - (state === 'overdue peer resume' ? 60_000 : 0)).toISOString();
+	const peerLog = join(peerDir, 'sent-log.jsonl');
+	if (state === 'peer restart') appendFileSync(peerLog, JSON.stringify({ kind: 'restart-mark', id: randomUUID(), time: at, sessionId: session, op: 'restart' }) + '\n');
+	if (state === 'overdue peer resume') appendFileSync(peerLog, JSON.stringify({
+		kind: 'agy-plan', id: randomUUID(), time: at, sessionId: session, mode: 'plan', skip: false, sandbox: false, settings: false
+	}) + '\n');
+	if (state === 'unknown process') {
+		const bin = join(fixture.dir, 'bin');
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, 'agy'), 'setInterval(() => {}, 1000);');
+		held = Bun.spawn([NODE, join(bin, 'agy')], { stdout: 'ignore', stderr: 'ignore' });
+		symlinkSync(`/proc/${held.pid}`, join(fixture.dir, 'processes', String(held.pid)));
+	}
+	await fixture.refresh(cookie);
+	const send = async (action: string) => {
+		const response = await fixture.fetch('/api/agents/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+		return { status: response.status, body: await response.json() };
+	};
+	if (state === 'clear') {
+		for (const action of ['unpause', 'relink']) {
+			const result = await send(action);
+			expect(result.status).toBe(409);
+			expect(result.body.reason).toContain('agy 已結束');
+			expect(result.body.reason).toContain('「關閉」');
+		}
+	}
+	const result = await send('close');
+	const herdrLog = join(fixture.dir, 'herdr-calls.jsonl');
+	expect(existsSync(herdrLog) ? jsonLines(herdrLog).filter((args) => args[1] === 'prompt' || args[1] === 'close') : []).toEqual([]);
+	expect(calls('r')).toHaveLength(0);
+	if (state === 'clear') {
+		expect(result.status).toBe(200);
+		expect(result.body.ok).toBe(true);
+		expect(result.body.reason).toContain('保留 Herdr 原本的窗格');
+		expect(existsSync(pauseFile())).toBe(false);
+		expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(true);
+		fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+		expect((await send('closed/resume')).body.ok).toBe(true);
+		expect(calls('r')).toHaveLength(1);
+	} else {
+		expect(result.body.ok).toBe(false);
+		expect(result.body.reason).toContain(state === 'unknown process' ? 'Herdr' : '進行');
+		expect(existsSync(pauseFile())).toBe(true);
+		expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(false);
+	}
+}, 25000);
+
+for (const unknown of [false, true]) {
+	test.each(['live', 'preview'])('R7 close during a restart from %s preserves the binding (unknown = ' + unknown + ')', async (starter) => {
+		const old = await pausable();
+		const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+		fixture.list([lead]);
+		fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+		expect(await linkAction('pause')).toMatchObject({ ok: true });
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+		const peer = await startFixture({ env: {
+			LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATE_DIR: peerDir, LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+			LAT_BOARD_LAUNCH_WAIT_SECONDS: '8', HOME: home, LAT_USAGE_DIR: join(fixture.dir, 'usage'),
+			LAT_BOARD_CLOCK_FILE: join(fixture.dir, 'clock'),
+			LAT_REPORTS_DIR: fixture.reportsDir, LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), fixture.dir]),
+			LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'), LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+			LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+			LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+		} });
+		try {
+			const peerCookie = await peer.login();
+			await peer.refresh(peerCookie);
+			const send = async (to: Fixture, login: string, action: string) => (await to.fetch('/api/agents/' + action, {
+				method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie: login
+			})).json();
+			const live = [fixture, cookie] as const;
+			const preview = [peer, peerCookie] as const;
+			const source = starter === 'live' ? live : preview;
+			const other = starter === 'live' ? preview : live;
+			const resumeBarrier = { ready: join(fixture.dir, session + '.ready'), release: join(fixture.dir, session + '.release') };
+			fixture.setHcom(unknown ? { agents: [], exit: 2 } : {
+				agents: [], resumeBarrier, agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } }
+			});
+			const restart = send(...source, 'relink');
+			try {
+				await until(() => calls('r').length === 1, 12_000, 'resume dispatched');
+				if (!unknown) await until(() => existsSync(resumeBarrier.ready), 3_000, 'resume waits at the launch barrier');
+				expect(existsSync(pauseFile())).toBe(false);
+				if (unknown) {
+					expect(await restart).toMatchObject({ ok: false, reason: expect.stringContaining('重新啟動結果不明') });
+					expect(await send(...source, 'close')).toMatchObject({ ok: false });
+				}
+				expect(await send(...other, 'close')).toMatchObject({ ok: false });
+			} finally {
+				writeFileSync(resumeBarrier.release, '');
+				const result = await restart;
+				if (!unknown) expect(result).toMatchObject({ ok: true });
+			}
+			expect(fixture.listed().some((entry) => entry.session_id === session)).toBe(true);
+			expect(calls('r')).toHaveLength(1);
+		} finally {
+			await peer.cleanup();
+		}
+	}, 45_000);
+}
+
+test.each(['ended', 'ended without stop event', 'unlisted live process', 'unknown process'])('R7 ordinary paused agy list: %s', async (state) => {
+	const old = await pausable();
+	const place = { pane_id: pane, tab_id: `${pane}-t`, workspace_id: 'wA', cwd: homeProject };
+	herdrChanges({ agents: [{ ...place, agent: 'agy', agent_status: 'idle' }], panes: [place] });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	if (state !== 'unlisted live process') {
+		old.kill();
+		await old.exited;
+	}
+	herdrChanges({ agents: [], processes: {} });
+	if (state === 'unknown process') {
+		const bin = join(fixture.dir, 'bin');
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, 'agy'), 'setInterval(() => {}, 1000);');
+		held = Bun.spawn([NODE, join(bin, 'agy')], { stdout: 'ignore', stderr: 'ignore' });
+		symlinkSync(`/proc/${held.pid}`, join(fixture.dir, 'processes', String(held.pid)));
+	}
+	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+	if (state !== 'ended without stop event') appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	const snapshot = await fixture.refresh(cookie);
+	const listed = snapshot.agents.find((agent) => agent.id === session);
+	const closed = snapshot.closed.agents.find((agent) => agent.id === session);
+	expect(Number(!!listed) + Number(!!closed)).toBe(1);
+	expect(existsSync(pauseFile())).toBe(true);
+	if (state === 'unlisted live process' || state === 'unknown process') {
+		expect(listed?.hcom).toBe('paused');
+		expect(closed).toBeUndefined();
+		return;
+	}
+	expect(closed?.controller).toBe(false);
+	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+	const reply = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+	expect(await reply.json()).toMatchObject({ ok: true });
+	expect(existsSync(pauseFile())).toBe(false);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);
+
+test.each([
+	['restart', 'ordinary', false], ['restart', 'controller', false], ['restart', 'ordinary', true],
+	['closed/resume', 'ordinary', true], ['wake', 'controller', true]
+] as const)('R8 direct Close after a board stops during %s (%s, peer=%p)', async (launch, role, fromPeer) => {
+	const old = await pausable();
+	fixture.list([]);
+	if (role === 'controller') {
+		const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+		fixture.list([lead]);
+		fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+	}
+	if (launch === 'restart') expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	if (launch === 'restart') {
+		herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	} else {
+		await fixture.refresh(cookie);
+		old.kill();
+		await old.exited;
+		writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+		herdrChanges({ agents: [], processes: {}, panes: [] });
+		const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+		appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	}
+	const backPane = 'wA:p-back';
+	const barrier = { ready: join(fixture.dir, session + '.ready'), release: join(fixture.dir, session + '.release') };
+	fixture.setHcom({ agents: [], resumeBarrier: barrier, agyClient: { staysUnlinked: true },
+		resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: backPane } } });
+	const dispatch = (launch === 'restart' ? linkAction('relink') :
+		launch === 'wake' ? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text: 'interrupted before sending' }) :
+		r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text: '' })).catch(() => null);
+	const readPlan = () => JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	let resumedPid: number | undefined;
+	let peer: Fixture | undefined;
+	try {
+		await until(() => existsSync(barrier.ready), 15_000, 'hcom r dispatched after old process exited');
+		await fixture.stop();
+		writeFileSync(barrier.release, '');
+		await dispatch;
+		await until(() => readPlan().processes?.[backPane]?.foreground_processes?.length, 5_000, 'resumed fixture agy');
+		resumedPid = readPlan().processes[backPane].foreground_processes[0].pid;
+		const panes = readPlan().panes;
+		const backPlace = panes.find((entry: { pane_id: string }) => entry.pane_id === backPane);
+		herdrChanges({ panes: [...panes, { ...backPlace, pane_id: 'wA:p-spare' }], screens: { [backPane]: [agyScreen()] }, endOnClose: { [backPane]: resumedPid } });
+		await fixture.start({ anyPort: true });
+		cookie = await fixture.login();
+		if (fromPeer) peer = await r8Preview();
+		const board = peer ?? fixture;
+		const login = peer ? await peer.login() : cookie;
+		const snapshot = await board.refresh(login);
+		expect(snapshot.agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+		expect(snapshot.closed.agents.some((agent) => agent.id === session)).toBe(false);
+		expect(await r8Request(board, login, '/api/agents/close', { session })).toMatchObject({ ok: true });
+		expect(calls('r')).toHaveLength(1);
+		if (launch === 'wake') expect(typed()).toEqual([]);
+		expect(fixture.listed().some((entry) => entry.session_id === session)).toBe(false);
+	} finally {
+		writeFileSync(barrier.release, '');
+		if (resumedPid && existsSync(join(fixture.dir, 'processes', String(resumedPid)))) {
+			try { process.kill(resumedPid, 'SIGTERM'); } catch {}
+		}
+		await peer?.cleanup();
+	}
+}, 55_000);
+
+for (const controller of [false, true]) {
+	for (const paused of [false, true]) {
+		test.each(['alive', 'gone', 'unknown'] as const)(`R8 snapshot placement (controller=${controller}, pause=${paused}): %s`, async (native) => {
+			fixture.list([]);
+			const old = await pausable();
+			const place = { pane_id: pane, tab_id: `${pane}-t`, workspace_id: 'wA', cwd: homeProject };
+			herdrChanges({ agents: [{ ...place, agent: 'agy', agent_status: 'idle' }], panes: [place] });
+			if (controller) {
+				const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+				fixture.list([lead]);
+				fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+			}
+			mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+			writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+			await fixture.refresh(cookie);
+			if (paused) expect(await linkAction('pause')).toMatchObject({ ok: true });
+			if (native !== 'alive') {
+				old.kill();
+				await old.exited;
+				writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+				herdrChanges({ agents: native === 'unknown' && !paused ? [{ ...place, agent: 'agy', agent_status: 'idle', agent_session: { value: session } }] : [], processes: {} });
+				if (native === 'unknown') {
+					const bin = join(fixture.dir, 'bin');
+					mkdirSync(bin, { recursive: true });
+					writeFileSync(join(bin, 'agy'), 'setInterval(() => {}, 1000);');
+					held = Bun.spawn([NODE, join(bin, 'agy')], { stdout: 'ignore', stderr: 'ignore' });
+					symlinkSync(`/proc/${held.pid}`, join(fixture.dir, 'processes', String(held.pid)));
+				} else {
+					const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+					appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+				}
+			}
+			for (const attempt of ['none', 'here', 'peer'] as const) {
+				const path = join(attempt === 'peer' ? peerDir : join(fixture.dir, 'board-state'), 'sent-log.jsonl');
+				const mark = { kind: 'restart-mark', id: randomUUID(), sessionId: session, op: 'restart', time: new Date().toISOString() };
+				if (attempt !== 'none') appendFileSync(path, JSON.stringify(mark) + '\n');
+				try {
+					const snapshot = await fixture.refresh(cookie);
+					const agent = snapshot.agents.find((row) => row.id === session && !row.controller);
+					const closed = snapshot.closed.agents.find((row) => row.id === session);
+					const bound = [...snapshot.controllers, ...snapshot.offRoster].find((row) => row.id === session);
+					const expected = native === 'gone' && (!paused || (!controller && attempt === 'none')) ? 'closed' :
+						controller ? 'controller' : paused ? 'paused' : 'agent';
+					// A closed controller can still appear on the roster, but its recovery is the closed card.
+					const placements = [agent && (agent.hcom === 'paused' ? 'paused' : 'agent'), closed && 'closed', bound && !closed && 'controller'].filter(Boolean);
+					expect({ attempt, placements }).toEqual({ attempt, placements: [expected] });
+					if (expected === 'closed' && paused) expect(closed?.endedWhilePaused).toBe(true);
+					if (expected === 'paused' && native !== 'alive') expect(agent?.pausedUnconfirmed).toBe(true);
+				} finally {
+					if (attempt !== 'none') appendFileSync(path, JSON.stringify({ ...mark, done: true }) + '\n');
+				}
+			}
+		}, 25_000);
+	}
+}
+
+const r8Request = async (board: Fixture, login: string, path: string, body: object) =>
+	(await board.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: login })).json();
+
+const r8Preview = () => startFixture({ env: {
+	LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATE_DIR: peerDir, LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+	LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2',
+	HOME: home, LAT_USAGE_DIR: join(fixture.dir, 'usage'), LAT_BOARD_CLOCK_FILE: join(fixture.dir, 'clock'),
+	LAT_REPORTS_DIR: fixture.reportsDir, LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), fixture.dir]),
+	LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'), LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+	LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+	LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir])
+} });
+
+for (const owner of ['live', 'preview'] as const) {
+	test.each(['active', 'missing', 'unknown', 'duplicate', 'wrong mode', 'verified', 'wake before plan'] as const)(`R8 recovery routes from a ${owner} operation: %s`, async (state) => {
+		const old = await pausable();
+		const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+		fixture.list([lead]);
+		fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+		const peer = await r8Preview();
+		let additional: ReturnType<typeof Bun.spawn> | undefined;
+		try {
+			const peerCookie = await peer.login();
+			const boards = [[fixture, cookie], [peer, peerCookie]] as const;
+			for (const [board, login] of boards) await board.refresh(login);
+			if (state === 'missing' || state === 'unknown' || state === 'wake before plan') {
+				old.kill();
+				await old.exited;
+				writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+				herdrChanges({ agents: [], processes: {} });
+				const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'lead', session_id: session, tool: 'antigravity', directory: homeProject } };
+				appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'lead', ts: new Date().toISOString(), type: 'life' }) + '\n');
+			}
+			if (state === 'unknown') {
+				const bin = join(fixture.dir, 'bin');
+				mkdirSync(bin, { recursive: true });
+				writeFileSync(join(bin, 'agy'), 'setInterval(() => {}, 1000);');
+				additional = Bun.spawn([NODE, join(bin, 'agy')], { stdout: 'ignore', stderr: 'ignore' });
+				symlinkSync(`/proc/${additional.pid}`, join(fixture.dir, 'processes', String(additional.pid)));
+			}
+			if (state === 'duplicate') {
+				additional = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan'], cwd: homeProject });
+				herdrChanges({ screens: { [pane]: [agyScreen()] } });
+			}
+			const dir = owner === 'live' ? join(fixture.dir, 'board-state') : peerDir;
+			const log = join(dir, 'sent-log.jsonl');
+			const id = randomUUID();
+			const time = new Date(Date.now() - 10_000).toISOString();
+			const lines = state === 'wake before plan'
+				? [{ kind: 'wake', id, time, controllerId: session, client: 'agy', hcomName: 'lead', route: 'resume', outcome: 'pending', text: '', pane: null, extraArgs: [] }]
+				: [{ kind: 'agy-plan', id, time, sessionId: session, mode: state === 'wrong mode' ? 'auto' : 'plan', skip: false, sandbox: false, settings: false }];
+			const ticks = Number(readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1)!.split(' ')[19]);
+			if (state === 'active')
+				appendFileSync(log, JSON.stringify({ kind: 'restart-mark', id: randomUUID(), time, sessionId: session, op: 'resume', owner: { pid: process.pid, ticks } }) + '\n');
+			for (const line of lines) appendFileSync(log, JSON.stringify(line) + '\n');
+
+			for (const [board, login] of boards) {
+				const action = (endpoint: string) => r8Request(board, login, '/api/agents/' + endpoint, { session, text: '' });
+				if (state !== 'verified') expect((await action('pause')).ok).toBe(false);
+				expect((await action('unpause')).ok).toBe(false);
+				expect((await action('relink')).ok).toBe(false);
+				expect((await action('closed/resume')).ok).toBe(false);
+				const wake = await r8Request(board, login, '/api/wake', { controllerId: session, text: 'check' });
+				expect(wake.ok).toBe(state === 'verified');
+				if (state === 'missing' || state === 'wake before plan') expect(wake.abandon).toBe(id);
+				if (state === 'active') {
+					expect(wake.abandon).toBeNull();
+					expect((await r8Request(board, login, '/api/wake/abandon', { controllerId: session, wakeId: id })).ok).toBe(false);
+				}
+				if (state !== 'verified' && state !== 'wrong mode') expect((await action('close')).ok).toBe(false);
+				expect(calls('r')).toHaveLength(0);
+				expect(calls('stop')).toHaveLength(0);
+			}
+			if (state === 'verified' || state === 'wrong mode') {
+				const board = owner === 'live' ? peer : fixture;
+				const login = owner === 'live' ? peerCookie : cookie;
+				expect((await r8Request(board, login, '/api/agents/close', { session })).ok).toBe(true);
+				expect(calls('r')).toHaveLength(0);
+			}
+			if (state === 'missing' || state === 'wake before plan') {
+				const board = owner === 'live' ? peer : fixture;
+				const login = owner === 'live' ? peerCookie : cookie;
+				expect((await r8Request(board, login, '/api/wake/abandon', { controllerId: session, wakeId: id })).ok).toBe(true);
+				fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+				expect(await wake('after explicit abandonment')).toMatchObject({ status: 200 });
+				expect(calls('r')).toHaveLength(1);
+			}
+		} finally {
+			additional?.kill();
+			await peer.cleanup();
+		}
+	}, 45_000);
+}
+
+test.each([false, true])('R8 a board stops during pause (HCOM stop took effect = %s)', async (stopped) => {
+	const old = await pausable();
+	fixture.list([]);
+	const peer = await r8Preview();
+	const barrier = { ready: join(fixture.dir, session + '.stop-ready'), release: join(fixture.dir, session + '.stop-release') };
+	try {
+		const peerCookie = await peer.login();
+		fixture.setHcom({ agents: [], stop: { barrier, ...(stopped ? {} : { stays: true }) } });
+		const pause = linkAction('pause').catch(() => null);
+		await until(() => existsSync(barrier.ready), 8_000, 'pause claimed before HCOM stop finishes');
+		const active = await r8Request(peer, peerCookie, '/api/agents/close', { session });
+		expect(active).toMatchObject({ ok: false, reason: expect.stringContaining('正在暫停通訊') });
+		await fixture.stop();
+		writeFileSync(barrier.release, '');
+		await pause;
+		if (stopped) await until(() => listed().length === 0, 5_000, 'stop took effect after the board exited');
+		await fixture.start({ anyPort: true });
+		cookie = await fixture.login();
+		await fixture.refresh(cookie);
+		const snapshot = await fixture.refresh(cookie);
+		expect(snapshot.agents.find((agent) => agent.id === session)?.hcom).toBe(stopped ? 'paused' : 'linked');
+		expect(old.exitCode).toBeNull();
+		expect(calls('r')).toHaveLength(0);
+		herdrChanges({ endOnClose: { [pane]: old.pid } });
+		expect((await r8Request(peer, peerCookie, '/api/agents/close', { session })).ok).toBe(true);
+		expect(calls('r')).toHaveLength(0);
+	} finally {
+		writeFileSync(barrier.release, '');
+		await peer.cleanup();
+	}
+}, 30_000);
+
+test.each([false, true])('R8 restart interrupted during native exit (pause = %p) can be resumed exactly once', async (paused) => {
+	fixture.list([]);
+	const old = await pausable('idle', { exitDelayMs: 1_500 });
+	const place = { pane_id: pane, tab_id: `${pane}-t`, workspace_id: 'wA', cwd: homeProject };
+	herdrChanges({ agents: [{ ...place, agent: 'agy', agent_status: 'idle' }], panes: [place] });
+	if (paused) expect(await linkAction('pause')).toMatchObject({ ok: true });
+	else writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	await fixture.refresh(cookie);
+	herdrChanges({ exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	const restart = linkAction('relink').catch(() => null);
+	await until(() => prompts().some((call) => call[3] === '/exit'), 8_000, 'restart has sent the exit');
+	await fixture.stop();
+	await restart;
+	await old.exited;
+	herdrChanges({ agents: [], processes: {} });
+	await fixture.start({ anyPort: true });
+	cookie = await fixture.login();
+	expect(calls('r')).toHaveLength(0);
+	expect((await fixture.refresh(cookie)).closed.agents.some((row) => row.id === session)).toBe(true);
+	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+	expect(await r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text: '' })).toMatchObject({ ok: true });
+	expect(calls('r')).toHaveLength(1);
+}, 35_000);
+
+test.each(['before-write', 'legacy before-write', 'after-stop-start', 'legacy after-stop-start', 'after-retry-and-reconnect'])('R11 interrupted pause recovery: %s', async (when) => {
+	fixture.list([]);
+	const old = await pausable();
+	const dir = join(fixture.dir, 'hcom-paused', 'agy-input');
+	const dormant = join(fixture.dir, 'hcom-paused', 'agy-pause', session + '.json');
+	const barrier = { ready: join(fixture.dir, session + '.stop-ready'), release: join(fixture.dir, session + '.stop-release') };
+	const early = when.endsWith('before-write');
+	const repeat = when === 'after-retry-and-reconnect';
+	if (repeat) {
+		const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: pane, workspace: homeProject });
+		fixture.list([lead]);
+		fixture.report(session, { tag: 'DONE', summary: 'existing', hcom_name: 'lead', client: 'agy', workspace: homeProject });
+	}
+	fixture.setHcom(early ? { agents: [], listDelayMs: 240 } : { agents: [], stop: { barrier } });
+	let peer: Fixture | undefined;
+	try {
+		const request = linkAction('pause').catch(() => null);
+		await until(() => early ? existsSync(dir) && readdirSync(dir).some((name) => name.startsWith(session) && name.includes('-pause-'))
+			: existsSync(barrier.ready), 15_000, 'pause has reserved or dispatched');
+		await fixture.stop();
+		await request;
+		if (when.startsWith('legacy')) {
+			const claim = join(dir, readdirSync(dir).find((name) => name.startsWith(session) && name.includes('-pause-'))!);
+			const { stage, ...legacy } = JSON.parse(readFileSync(claim, 'utf8'));
+			writeFileSync(claim, JSON.stringify(legacy));
+			rmSync(dormant, { force: true });
+		}
+		expect(calls('stop')).toHaveLength(early ? 0 : 1);
+		if (early) fixture.setHcom({ agents: [] });
+		await fixture.start({ anyPort: true });
+		cookie = await fixture.login();
+		for (let read = 0; read < 3; read++) {
+			expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+		}
+		expect(existsSync(pauseFile())).toBe(false);
+		if (early) {
+			expect(await linkAction('pause')).toMatchObject({ ok: true });
+			expect(calls('stop')).toHaveLength(1);
+			return;
+		}
+
+		peer = await r8Preview();
+		const peerCookie = await peer.login();
+		expect((await peer.refresh(peerCookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+		const back = { name: 'lead', session_id: session, status: 'listening', tool: 'antigravity', launch_context: { pane_id: pane } };
+		herdrChanges({ reconnect: { [pane]: back } });
+		if (repeat) {
+			expect(await r8Request(peer, peerCookie, '/api/wake', { controllerId: session, text: 'fixture wake while linked' })).toMatchObject({ ok: true });
+			expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('暫停通訊後') });
+			// B completes and the same native process reconnects under exactly the same name.
+			fixture.setHcom({ agents: [] });
+			expect(await r8Request(peer, peerCookie, '/api/agents/pause', { session })).toMatchObject({ ok: true });
+			expect(await linkAction('unpause')).toMatchObject({ ok: true });
+			expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+			expect((await peer.refresh(peerCookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+			expect(existsSync(dormant)).toBe(true);
+			fixture.setHcom({ agents: [], stop: { exit: 1 } });
+			expect(await linkAction('pause')).toMatchObject({ ok: false });
+			expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+		}
+		writeFileSync(barrier.release, '');
+		await until(() => listed().length === 0, 5_000, 'stop A finally disconnected the link');
+		for (const [board, login] of [[fixture, cookie], [peer, peerCookie]] as const) {
+			expect((await board.refresh(login)).agents.find((agent) => agent.id === session)?.hcom).toBe('paused');
+		}
+		expect(await r8Request(peer, peerCookie, '/api/agents/unpause', { session })).toMatchObject({ ok: true });
+		expect(old.exitCode).toBeNull();
+		expect(calls('r')).toHaveLength(0);
+		expect(prompts()).toHaveLength(repeat ? 2 : 1);
+		expect(existsSync(pauseFile())).toBe(false);
+		if (repeat) {
+			expect(await r8Request(peer, peerCookie, '/api/agents/close', { session })).toMatchObject({ ok: true });
+			// Fake HCOM closes the pane without ending the child. The fallback must outlive that result.
+			expect(existsSync(dormant)).toBe(true);
+			old.kill();
+			await old.exited;
+			await fixture.refresh(cookie);
+			expect(existsSync(dormant)).toBe(false);
+		}
+	} finally {
+		writeFileSync(barrier.release, '');
+		await peer?.cleanup();
+	}
+}, 45_000);
+
+test.each(['claude', 'codex'])('R11 refuses a peer wake ID for %s without agy evidence', async (client) => {
+	const id = randomUUID();
+	const wake = { kind: 'wake', id, time: new Date(Date.now() - 10_000).toISOString(), controllerId: session, client, hcomName: 'lead', route: 'resume', outcome: 'pending', text: '', pane: null, extraArgs: [] };
+	const peerLog = join(peerDir, 'sent-log.jsonl');
+	appendFileSync(peerLog, JSON.stringify(wake) + '\n');
+	expect(await r8Request(fixture, cookie, '/api/wake/abandon', { controllerId: session, wakeId: id })).toMatchObject({ ok: false });
+	const peer = await r8Preview();
+	try {
+		expect(await r8Request(peer, await peer.login(), '/api/wake/abandon', { controllerId: session, wakeId: id })).toMatchObject({ ok: true });
+	} finally {
+		await peer.cleanup();
+	}
+}, 25_000);
+
+test.each(['unpause', 'exit'] as const)('R11 interruption before a reserved %s sends input', async (operation) => {
+	const old = await pausable();
+	fixture.list([]);
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
+	const claims = join(fixture.dir, 'hcom-paused', 'agy-input');
+	const action = operation === 'exit' ? 'relink' : 'unpause';
+	fixture.setHcom({ agents: [], listDelayMs: 240 });
+	const request = linkAction(action).catch(() => null);
+	await until(() => readdirSync(claims).some((name) => name.startsWith(session) && name.includes(`-${operation}-`)), 15_000, 'reserved input');
+	await fixture.stop();
+	await request;
+	expect(existsSync(join(fixture.dir, 'herdr-calls.jsonl')) ? prompts() : []).toHaveLength(0);
+	expect(calls('r')).toHaveLength(0);
+	fixture.setHcom({ agents: [] });
+	await fixture.start({ anyPort: true });
+	cookie = await fixture.login();
+	const peer = await r8Preview();
+	try {
+		const peerCookie = await peer.login();
+		const back = { name: 'lead', session_id: session, status: 'listening', tool: 'antigravity', launch_context: { pane_id: pane } };
+		herdrChanges({ reconnect: { [pane]: back } });
+		expect(await r8Request(peer, peerCookie, '/api/agents/unpause', { session })).toMatchObject({ ok: true });
+		expect(prompts()).toHaveLength(1);
+		expect(old.exitCode).toBeNull();
+		expect(calls('r')).toHaveLength(0);
+	} finally {
+		await peer.cleanup();
+	}
+}, 35_000);
+
+test.each(['sending', undefined])('R11 a dead claim with stage %p never replays input and still permits Close', async (stage) => {
+	const old = await pausable();
+	fixture.list([]);
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	const saved = JSON.parse(readFileSync(pauseFile(), 'utf8'));
+	const { pid, ticks } = saved.agy_process;
+	const claims = join(fixture.dir, 'hcom-paused', 'agy-input');
+	const claim = join(claims, `${session}-${pid}-${ticks}-unpause-${Date.parse(saved.paused_at)}`);
+	writeFileSync(claim, JSON.stringify({ id: randomUUID(), owner: { pid: old.pid, ticks: ticks + 1 }, run: { pid, ticks }, stage, unknownAt: null }));
+	expect(await linkAction('unpause')).toMatchObject({ ok: false });
+	expect(await linkAction('relink')).toMatchObject({ ok: false });
+	expect(existsSync(join(fixture.dir, 'herdr-calls.jsonl')) ? prompts() : []).toHaveLength(0);
+	herdrChanges({ endOnClose: { [pane]: old.pid } });
+	expect(await r8Request(fixture, cookie, '/api/agents/close', { session })).toMatchObject({ ok: true });
+	expect(calls('r')).toHaveLength(0);
 });

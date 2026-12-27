@@ -18,6 +18,9 @@ const AGY_CONFIRM_MS = 20_000;
 /** With no answer to a 接回 by then, its outcome is unknown: past the server's own waits, which add up. */
 const RESUME_MS = 300_000;
 
+export const AGY_CONTROL_WAIT = Symbol('agy-control-wait');
+export type AgyControlWait = { unpause: number; relink: number };
+
 class AgentControl {
 	/** Operation record by session ID, newest first; an agent is missing until its record is loaded. */
 	log = $state<Record<string, AgentAction[]>>({});
@@ -81,7 +84,8 @@ class AgentControl {
 		// A switch's entry has the settings it went to; a relink is an action of its own.
 		const entry = answer && 'entry' in answer ? answer.entry : null;
 		const restarted = !!entry && ('to' in entry || ('action' in entry && entry.action === 'relink'));
-		return { ok: answer.ok, reason: answer.ok ? logNote || null : answer.reason + logNote, abandon, ...(restarted && { restarted }) };
+		const note = path === '/api/agents/close' ? answer.reason ?? '' : '';
+		return { ok: answer.ok, reason: answer.ok ? (note + logNote) || null : answer.reason + logNote, abandon, ...(restarted && { restarted }) };
 	}
 
 	/** The user's word that a resumed agy may be given messages as it is; `unknown` without an answer in time. */
@@ -105,21 +109,21 @@ class AgentControl {
 	}
 
 	/** Pause the agent's HCOM link, after the user confirmed it. */
-	pause(agentId: string): Promise<Outcome> {
-		return this.#post('/api/agents/pause', agentId, {});
+	pause(agentId: string, signal?: AbortSignal): Promise<Outcome> {
+		return this.#post('/api/agents/pause', agentId, {}, signal);
 	}
 
 	/** Restart one with no hcom hooks so it links; answers once it is back or that failed. */
-	async relink(agentId: string): Promise<Outcome> {
+	async relink(agentId: string, signal?: AbortSignal): Promise<Outcome> {
 		this.relinking[agentId] = true;
-		const outcome = await this.#post('/api/agents/relink', agentId, {});
+		const outcome = await this.#post('/api/agents/relink', agentId, {}, signal);
 		delete this.relinking[agentId];
 		return outcome;
 	}
 
 	/** Resume its paused HCOM link, after the user confirmed it; answers once it is back or the wait ran out. */
-	unpause(agentId: string): Promise<Outcome> {
-		return this.#post('/api/agents/unpause', agentId, {});
+	unpause(agentId: string, signal?: AbortSignal): Promise<Outcome> {
+		return this.#post('/api/agents/unpause', agentId, {}, signal);
 	}
 
 	/** Move the card's Herdr tab next to the tab `onto`, the one it was dropped on, in its workspace. */

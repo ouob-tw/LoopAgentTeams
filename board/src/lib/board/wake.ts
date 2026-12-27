@@ -53,6 +53,8 @@ export interface SentWake {
 	outcome: WakeOutcome;
 	/** Why it failed or was refused, or what hcom said about a resume not known to be ready. */
 	error: string | null;
+	/** Client requested by the resume, even when it sends no message. */
+	client?: string;
 	/** The client whose conversation record tells whether a resume's text arrived. Missing without a
 	 *  text, for a model switch, and on entries logged before that was looked up. */
 	messageClient?: string;

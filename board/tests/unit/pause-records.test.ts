@@ -110,6 +110,7 @@ test('only a session back on its link ends a pause: listed while starting or fai
 test('Claude runs the reconnect as a `!` line; Codex and others are asked in words', () => {
 	expect(reconnectText('claude', 'lino')).toBe('!hcom start --as lino');
 	expect(reconnectText('codex', 'coda')).toBe('Run this shell command exactly and do nothing else: hcom start --as coda');
+	expect(reconnectText('agy', 'lino')).toBe('Run this shell command exactly and do nothing else: hcom start --as lino');
 });
 
 test('the folder is LAT_HCOM_PAUSED_DIR when absolute, else under the XDG state home', () => {

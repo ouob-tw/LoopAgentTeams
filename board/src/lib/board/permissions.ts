@@ -71,6 +71,13 @@ export function inputBoxEmpty(client: string, screen: string): boolean {
 		// One line, between its two rules: a `❯` line lower in a longer draft is not the box's first.
 		return bottom >= 0 && lines[bottom - 1].trim() === '❯' && RULE.test(lines[bottom - 2]);
 	}
+	if (client === 'agy') {
+		while (lines.length && !lines.at(-1)?.trim()) lines.pop();
+		const visible = lines.map((line) => line.trimEnd());
+		const [top, input, bottom, footer] = visible.slice(-4);
+		// The plain screen cannot tell a mode hint apart from a draft that spells it out.
+		return top === bottom && /^─{8,}$/.test(top ?? '') && input === '>' && / · .+ · (?:5h|7d) /.test(footer ?? '');
+	}
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.
 	const box = lines.findLastIndex((line) => line.startsWith('›'));

@@ -392,6 +392,19 @@ test.each([
 	expect(marks.map((mark) => mark.kind === 'restart-mark' && !!mark.done)).toEqual([false, true]);
 });
 
+test("neither automation resume dispatches agy while the peer has an overdue launch", async () => {
+	const sessionId = 'db78c155-8675-4017-8e95-74fab2332169';
+	const host = boardAgentHost(loadConfig(), () => board);
+	agySaid(dir, sessionId, { mode: 'accept-edits' });
+	appendSent(peerDir, {
+		kind: 'agy-plan', id: 'overdue-automation', sessionId, time: new Date(Date.now() - 10 * 60_000).toISOString(),
+		mode: 'accept-edits', skip: false, sandbox: false, settings: false
+	});
+	expect(await host.resume(sessionId, 'agy', 'wA', '請修正')).toContain('前一次接回');
+	expect((await host.resumeController(sessionId, 'agy', 'wA', '接手')).reason).toContain('前一次接回');
+	expect(hcomRuns(sessionId).filter((line) => !line.includes('"events"'))).toEqual([]);
+});
+
 test("a task agent's fix round brings an agy back by the same check as a wake: its old process gone first, its mode kept, the message last (#1096)", async () => {
 	const sessionId = '0d3f7a52-6b1c-4c8e-9a47-51e2f8b6c930';
 	const host = boardAgentHost(loadConfig(), () => board);

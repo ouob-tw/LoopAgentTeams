@@ -117,6 +117,7 @@ async function waitAt(barrier) {
 }
 
 if (args[0] === 'list') {
+	if (plan.removeGuardBeforeResume && existsSync(join(dir, 'agy-restart-replay-read'))) write(join(dir, 'home/.gemini/config/hooks.json'), '{}');
 	appendFileSync(join(dir, 'hcom-list-calls.jsonl'), JSON.stringify(args) + '\n');
 	if (plan.listFail) {
 		process.stderr.write(plan.listFail.stderr ?? '');
@@ -175,6 +176,11 @@ if (args[0] === 'config') {
 }
 
 if (args[0] === 'events') {
+	if (plan.removeGuardBeforeResume && args.includes('--sql')) {
+		const file = join(dir, 'agy-restart-args-reads');
+		appendFileSync(file, '.');
+		if (readFileSync(file, 'utf8').length >= 2) write(join(dir, 'agy-restart-replay-read'), '');
+	}
 	appendFileSync(join(dir, 'hcom-events-calls.jsonl'), JSON.stringify(args) + '\n');
 	if (plan.eventsFail) {
 		process.stderr.write(plan.eventsFail.stderr ?? '');
@@ -325,6 +331,7 @@ if (args[0] === 'stop') {
 	process.stderr.write(`herdr-reuse: no pane ${process.env.HCOM_REUSE_PANE ?? '(HCOM_REUSE_PANE not set)'}\n`);
 	process.exitCode = 1;
 } else {
+	if (args[0] === 'r') await waitAt(plan.resumeBarrier);
 	if (args[0] === 'r' && plan.resumeDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.resumeDelayMs));
 	const call = readFileSync(log, 'utf8').trim().split('\n').length;
 	if (args[0] === 'r' && plan.resumed) write(addedFile, JSON.stringify([...added(), plan.resumed]));
@@ -364,7 +371,8 @@ if (args[0] === 'stop') {
 		const stored = JSON.parse(stops.at(-1)?.data.snapshot.launch_args || '[]');
 		const own = args.slice(args.indexOf('--go') + 1);
 		const job = { ...plan.agyClient, board, lists: dir, session: args[1], name: plan.resumed?.name, pane: resumedHerdr.pane_id, prompt: plan.prompt, hcomDir: process.env.HCOM_DIR || join(process.env.HOME ?? dir, '.hcom') };
-		spawn(process.execPath, [new URL('./fake-agy.mjs', import.meta.url).pathname, '--conversation', args[1], ...stored, ...own], { argv0: 'agy', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } }).unref();
+		const cwd = args.indexOf('--dir');
+		spawn(process.execPath, [new URL('./fake-agy.mjs', import.meta.url).pathname, '--conversation', args[1], ...stored, ...own], { argv0: 'agy', ...(cwd >= 0 && { cwd: args[cwd + 1] }), detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, FAKE_AGY: JSON.stringify(job) } }).unref();
 	}
 	const promptAt = args.indexOf('--hcom-prompt');
 	const up = plan.resumed ? plan.resumed.session_id && !plan.resumedExits : !plan.exit && !plan.sleepMs;

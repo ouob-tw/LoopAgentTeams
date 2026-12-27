@@ -752,7 +752,7 @@ export async function startFixture(
 			// One at a time: each sets the secret afresh so the code of the moment works again.
 			const done = logins.then(async () => {
 				if (!totpSecret) throw new Error('login: this fixture has no TOTP secret');
-				saveTotp(join(dir, 'board-state'), totpSecret, Date.now());
+				saveTotp(env.LAT_BOARD_STATE_DIR, totpSecret, Date.now());
 				const first = await fixture.tryLogin(options.password || PASSWORD, userAgent);
 				if (!first.ok) throw new Error(`login failed at the password: ${first.status}`);
 				const second = await fixture.tryCode(first.headers.getSetCookie()[0].split(';')[0], fixture.totpCode(), userAgent);
@@ -892,7 +892,13 @@ export async function startFixture(
 
 	fixture.list([]);
 	if (options.password !== null) await fixture.setPassword(options.password ?? PASSWORD);
-	if (totpSecret) saveTotp(join(dir, 'board-state'), totpSecret, Date.now());
+	if (totpSecret) {
+		// Preview tests may copy the original fixture state into a replacement directory.
+		const fixtureState = join(dir, 'board-state');
+		const now = Date.now();
+		saveTotp(fixtureState, totpSecret, now);
+		if (env.LAT_BOARD_STATE_DIR !== fixtureState) saveTotp(env.LAT_BOARD_STATE_DIR, totpSecret, now);
+	}
 	try {
 		await fixture.start();
 	} catch (error) {

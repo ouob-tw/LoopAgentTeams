@@ -47,6 +47,7 @@ if (!says.silent) {
 }
 
 const started = Date.now();
+if (says.exitDelayMs) process.once('SIGTERM', () => setTimeout(() => process.exit(), says.exitDelayMs));
 setInterval(() => {
 	let listed = false;
 	try {
@@ -54,7 +55,7 @@ setInterval(() => {
 	} catch {
 		// Gone with the test's plan.
 	}
-	if (!listed || Date.now() - started > 60_000) process.exit();
+	if ((!listed && !says.staysUnlinked) || Date.now() - started > 60_000) process.exit();
 	for (const line of typed().slice(taken)) {
 		taken++;
 		if (prompt.silent) continue;

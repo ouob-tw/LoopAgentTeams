@@ -23,13 +23,13 @@ class AgentClosing {
 
 	/** Why it cannot be closed now, or null when it can. A test device's lock comes first: it is
 	 *  the reason any other action on the agent is off too. Whether hcom reaches it decides which
-	 *  command closes it, so until that is known it is not closed (the server refuses it too). */
+	 *  command closes it. For agy the server can also verify the process holding the conversation. */
 	blocked(agent: Agent): string | null {
 		if (testDevice.locks(agent.id)) return TEST_DEVICE_NOT_OWNED;
 		if (!agent.inHerdr) return AGENT_NOT_IN_HERDR_CLOSE_REASON;
 		if (agent.switch) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (!agent.id) return AGENT_NO_SESSION_CLOSE_REASON;
-		if (agent.hcom === 'unknown') return AGENT_HCOM_UNKNOWN_REASON;
+		if (agent.hcom === 'unknown' && agent.client !== 'agy') return AGENT_HCOM_UNKNOWN_REASON;
 		return null;
 	}
 

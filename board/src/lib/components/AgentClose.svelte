@@ -5,11 +5,11 @@
 	// An agent with a switch left unfinished is pointed to the command line to continue or give it up
 	// instead; one Herdr no longer lists is shown only for that. A controller's information page
 	// closes its agent this way too.
-	import type { Snippet } from 'svelte';
+	import { getContext, type Snippet } from 'svelte';
 	import Info from '@lucide/svelte/icons/info';
 	import { AGENT_ACTION_LABEL, AGENT_HCOM_UNKNOWN_REASON, AGENT_NO_HOOKS_TEXT, AGENT_PAUSE_POINTS, agentCloseConfirmText } from '#lib/board/agent-actions.ts';
 	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
-	import { agentControl } from '#lib/board/agent-control.svelte.ts';
+	import { agentControl, AGY_CONTROL_WAIT, type AgyControlWait } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -19,17 +19,22 @@
 
 	/** `before` is shown in the button row, left of the close. */
 	let { agent, label = '關閉 Agent', before }: { agent: KnownAgent; label?: string; before?: Snippet } = $props();
+	const wait = getContext<AgyControlWait>(AGY_CONTROL_WAIT);
 
 	/** Agents whose close confirmation is open. */
 	let confirming = $state<Record<string, boolean>>({});
 	/** Agents with an action under way: no other is offered until it answers. */
-	let busy = $state<Record<string, boolean>>({});
+	let busy = $state<Record<string, 'pause' | 'unpause' | 'relink' | undefined>>({});
 	const locked = $derived(testDevice.locks(agent.id));
 	// The same conditions as the agent list's menu; why not is said by the notes below.
 	const closable = $derived(agentClosing.blocked(agent) === null);
 	const closing = $derived(agentClosing.closing(agent.id));
 
 	const linkable = $derived(!agent.noHooks && (agent.hcom === 'linked' || agent.hcom === 'paused'));
+	const agyRestart = $derived(agent.client === 'agy' && (agent.hcom === 'none' || agent.hcom === 'paused'));
+	const pausePoints = $derived(agent.client === 'agy'
+		? [...AGENT_PAUSE_POINTS.slice(0, 3), '原地恢復通訊。agy 自動用新名稱連上時，看板會更新名稱。']
+		: AGENT_PAUSE_POINTS);
 	// What a pause does shows after a tap on the icon, until a tap on it again or anywhere else; only
 	// for the agent it was opened for.
 	let infoFor = $state<string | null>(null);
@@ -60,26 +65,30 @@
 
 	/** Restart it so it links. It leaves the list meanwhile, so the notice is what shows the result. */
 	async function relink() {
-		const { id, name } = agent;
-		busy[id] = true;
-		const result = await agentControl.relink(id);
-		busy[id] = false;
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${name} 已重新啟動並接回 HCOM。` : (result.reason ?? '重新啟動失敗'));
+		const { id, name, client } = agent;
+		busy[id] = 'relink';
+		const result = await agentControl.relink(id, client === 'agy' && wait ? AbortSignal.timeout(wait.relink) : undefined);
+		delete busy[id];
+		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${name} 已重新啟動並接回 HCOM。` : client === 'agy' && result.unknown ? '重新啟動結果不明。請先到 Herdr 查看。' : (result.reason ?? '重新啟動失敗'));
 	}
 
 	/** Pause or resume its HCOM link; a resume answers once it is back, or the wait ran out. */
 	async function link(action: 'pause' | 'unpause') {
-		const { id, name } = agent;
-		busy[id] = true;
-		const result = await (action === 'pause' ? agentControl.pause(id) : agentControl.unpause(id));
-		busy[id] = false;
+		const { id, name, client } = agent;
+		busy[id] = action;
+		const signal = client === 'agy' ? AbortSignal.timeout(action === 'pause' ? 20_000 : (wait?.unpause ?? 60_000)) : undefined;
+		const result = await (action === 'pause' ? agentControl.pause(id, signal) : agentControl.unpause(id, signal));
+		delete busy[id];
 		const done = action === 'pause' ? `已暫停 ${name} 的 HCOM 通訊。` : `${name} 已恢復 HCOM 通訊。`;
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? `${action === 'pause' ? '暫停' : '恢復'}通訊失敗`));
+		const label = action === 'pause' ? '暫停' : '恢復';
+		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${done}${result.reason ?? ''}` : client === 'agy' && result.unknown ? `${label}通訊結果不明。請先到 Herdr 查看。` : (result.reason ?? `${label}通訊失敗`));
 	}
 </script>
 
 <section class="controls" aria-label="操作">
-	{#if !agent.inHerdr}
+	{#if agent.pausedUnconfirmed}
+		<p class="note">通訊仍暫停。請到 Herdr 確認 agy 的程序，或等正在進行的操作完成後再查看。</p>
+	{:else if !agent.inHerdr}
 		<p class="note">這個 Agent 已不在 Herdr 的清單上，因為模型切換未完成而保留在清單上；只能按下方輸入列模型旁的 ⚠ 繼續切換或放棄切換。</p>
 	{:else if agent.switch}
 		<p class="note">{AGENT_SWITCH_UNFINISHED_TEXT}：按下方輸入列模型旁的 ⚠ 處理。</p>
@@ -87,7 +96,7 @@
 		{#if locked}
 			<p class="note locked" data-note="test-device"><Lock size="1em" aria-hidden="true" />{TEST_DEVICE_NOT_OWNED}</p>
 		{:else if !closable}
-			<p class="note">{AGENT_HCOM_UNKNOWN_REASON}</p>
+			<p class="note">{agent.client === 'agy' && agent.hcom === 'unknown' ? '無法確認 agy 的 HCOM 連線。請先到 Herdr 查看。' : AGENT_HCOM_UNKNOWN_REASON}</p>
 		{/if}
 		{#if agent.noHooks}
 			<p class="note" data-note="no-hooks">{AGENT_NO_HOOKS_TEXT}</p>
@@ -101,16 +110,19 @@
 				</div>
 			</div>
 		{:else}
+			{#if agent.client === 'agy' && agent.hcom === 'paused' && linkable}
+				<p class="note">恢復通訊會使用 agy 的一個短回合，視權限模式而定，可能會在終端機詢問許可。重新啟動會接回同一段對話，無需模型回合。</p>
+			{/if}
 			<div class="actions">
 				{@render before?.()}
-				<button type="button" data-action="close" disabled={!closable || busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{label}</button>
-				{#if agent.noHooks}
-					<button type="button" data-action="relink" disabled={!closable || busy[agent.id] || closing} onclick={relink}>{busy[agent.id] ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
+				<button type="button" data-action="close" aria-busy={agent.client === 'agy' ? closing : undefined} disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{agent.client === 'agy' && closing ? '關閉中…' : label}</button>
+				{#if agent.noHooks || agyRestart || (agent.client === 'agy' && busy[agent.id] === 'relink')}
+					<button type="button" data-action="relink" aria-busy={agent.client === 'agy' ? busy[agent.id] === 'relink' : undefined} disabled={(!agyRestart && !closable) || !!busy[agent.id] || closing || (agent.client === 'agy' && locked)} onclick={relink}>{busy[agent.id] === 'relink' && agent.client === 'agy' ? '重新啟動中…' : busy[agent.id] && agent.client !== 'agy' ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
 				{/if}
 				{#if linkable}
 					{@const action = agent.hcom === 'linked' ? 'pause' : 'unpause'}
-					<button type="button" data-action={action} disabled={busy[agent.id] || closing || locked} onclick={() => link(action)}
-						>{busy[agent.id] ? '處理中…' : action === 'pause' ? '暫停通訊' : '恢復通訊'}</button
+					<button type="button" data-action={action} aria-busy={agent.client === 'agy' ? (busy[agent.id] === 'pause' || busy[agent.id] === 'unpause') : undefined} disabled={!!busy[agent.id] || closing || locked} onclick={() => link(action)}
+						>{busy[agent.id] && agent.client !== 'agy' ? '處理中…' : busy[agent.id] === 'pause' ? '正在暫停…' : busy[agent.id] === 'unpause' ? '正在恢復…' : action === 'pause' ? '暫停通訊' : '恢復通訊'}</button
 					>
 					<button
 						type="button"
@@ -127,7 +139,7 @@
 			</div>
 			{#if pauseInfo}
 				<ul id="pause-info-{agent.id}" class="pause-info" bind:this={infoList}>
-					{#each AGENT_PAUSE_POINTS as point (point)}<li>{point}</li>{/each}
+					{#each pausePoints as point (point)}<li>{point}</li>{/each}
 				</ul>
 			{/if}
 		{/if}
@@ -164,6 +176,9 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.4rem;
+	}
+	.actions button[aria-busy='true'] {
+		text-decoration: none;
 	}
 	/* The icon alone, its tap target as tall as the buttons beside it. */
 	button.info {

@@ -12,17 +12,23 @@ import { CLAUDE_MODE_LABEL, codexMode, permissionFixedBy, readClaudeScreen } fro
 import { markUnderWay } from './peer-records.ts';
 import { AGENT_OWN_PANE_RELINK_REASON, type AgentAction } from '../board/agent-actions.ts';
 import type { Agent } from '../board/types.ts';
-import { attempt } from './agent-control.ts';
+import { attempt, endedPauseReason } from './agent-control.ts';
+import { recordAgyExit } from './agy-plan.ts';
+import { agyAtInput, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
+import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
+import { eventWaitRead, eventRecordNow } from './event-wait.ts';
 import { readLaunchArgs, readTranscript } from './helper.ts';
 import { hasHoldTerminal, listAgents, resumeAgent, stopAgent, storedLaunchArgs } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readScreen, type PaneProcess } from './herdr.ts';
-import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause } from './paused.ts';
+import { agyPauseForInput, clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause } from './paused.ts';
 import { bypassArgs, codexKeepArgs } from './permission.ts';
 import { isClient, isIdleShell, judgeHooks, relinkable, relinking } from './process-hooks.ts';
-import { queued } from './send.ts';
+import { promptPane, queued } from './send.ts';
+import { check, resumeStoppedAgy } from './wake.ts';
+import { AGY_OUTSIDE_HOME_REASON, insideHome } from './trust-gate.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -149,10 +155,119 @@ async function whyNotBypass(board: Board, pane: string): Promise<string | null> 
 /** An argument as typed into a shell. */
 const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`);
 
+/** agy has its own hooks and its permission limits must survive an exit and resume. */
+async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string }> {
+	const { config } = board;
+	const refuse = (reason: string) => ({ route: null, reason } as const);
+	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName, true);
+	const opening = await reconcileAgyOperation(board, sessionId);
+	const blocked = otherBoard() ?? opening?.refuse ?? (await agyHeld(board, sessionId));
+	if (blocked) return refuse(blocked);
+	if (await eventWaitRead(board, sessionId)) return refuse('這段對話正在等待事件，沒有重新啟動。');
+	const listedAt = Date.now();
+	const old = await agyAtInput(board, sessionId);
+	if ('refuse' in old) return refuse(`${old.refuse}，沒有重新啟動。`);
+	if (old.name !== null) return refuse('它已連上 HCOM。暫停通訊後才能重新啟動並接回。');
+	const pause = await agyPauseForInput(config, sessionId, old);
+	if (config.preview && agent.hcom === 'paused' && !pause)
+		return refuse('無法確認暫停紀錄，沒有重新啟動。請重新整理後再試。');
+	if (!config.preview && pause?.agy_process && !settleAgyInput(config, sessionId, pause.agy_process, 'pause', pause.hcom_name, listedAt))
+		return refuse('暫停通訊仍在進行或結果不明。請先查看它的通訊狀態。');
+	const reconnecting = () => pause && agyInputPending(config, sessionId, old, 'unpause', String(Date.parse(pause.paused_at)));
+	const reconnectUnknown = '恢復通訊仍在進行或結果不明。請先到 Herdr 查看。';
+	if (reconnecting()) return refuse(reconnectUnknown);
+	const folder = agyWorkingFolder(old);
+	if (!folder) return refuse('讀不到 agy 的工作資料夾，沒有重新啟動。');
+	if (!insideHome(folder, config.trustFiles.home)) return refuse(AGY_OUTSIDE_HOME_REASON);
+	const previous = await check(board, sessionId, false, 'agy').catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+	if ('refuse' in previous) return refuse('abandon' in previous && previous.abandon ? '前一次接回的結果不明，請先到 Herdr 查看。' : previous.refuse);
+	if (previous.agent) return refuse('HCOM 仍有這段對話的連線或啟動紀錄，請先到 Herdr 查看。');
+	const transcript = await readTranscript(config, 'agy', sessionId);
+	if (!transcript.ok) return refuse(transcript.missing ? '它還沒有可接回的對話紀錄，沒有重新啟動。' : `讀不到對話紀錄，沒有重新啟動：${transcript.reason}`);
+	const before = await prepareAgyResume(board, sessionId, old);
+	if ('refuse' in before) return refuse(before.refuse);
+	let announced: ReturnType<typeof markUnderWay>;
+	try {
+		announced = markUnderWay(config, sessionId, 'restart', true);
+	} catch {
+		return refuse('無法留下操作紀錄，沒有重新啟動。');
+	}
+	let claim: ReturnType<typeof reserveAgyInput> | undefined;
+	let keepClaim = false;
+	relinking.add(sessionId);
+	try {
+		const ready = await agyAtInput(board, sessionId, { expected: old });
+		if ('refuse' in ready) return refuse(`${ready.refuse}，沒有重新啟動。`);
+		if (ready.pid !== old.pid || ready.ticks !== old.ticks || ready.name !== null) return refuse('它的程序或通訊狀態已變更，請查看後再試。');
+		const peer = otherBoard();
+		if (peer) return refuse(peer);
+		if (eventRecordNow(board, sessionId)) return refuse('這段對話正在等待事件，沒有重新啟動。');
+		const input = reserveAgyInput(config, sessionId, ready, 'exit');
+		if ('refuse' in input) return refuse(input.refuse);
+		claim = input;
+		if (reconnecting()) return refuse(reconnectUnknown);
+		const { pane, workspace } = ready;
+		const exit = await promptPane(board, sessionId, pane, '/exit', async () => {
+			const current = await agyAtInput(board, sessionId, { expected: ready });
+			if ('refuse' in current) return current.refuse;
+			if (eventRecordNow(board, sessionId)) return '這段對話正在等待事件。';
+			const refused = agyRestartRefusal(config, before, current, folder);
+			if (refused) return refused;
+			try {
+				recordAgyExit(config, sessionId, pause?.hcom_name ?? agent.hcomName ?? '', folder, { pid: current.pid, ticks: current.ticks });
+			} catch {
+				return '看板寫不進接回紀錄，請檢查紀錄目錄再試。';
+			}
+			return input.sending() ? null : '看板寫不進操作紀錄。';
+		});
+		const byHerdr = (reason: string) => ({ route: 'herdr' as const, reason, pane, text: '/exit' });
+		if (!exit.ok && !exit.timedOut && exit.code !== null) return byHerdr(`沒有送出關閉指令：${exit.reason}`);
+		keepClaim = true;
+		const gone = await agyGone(board, sessionId, ready);
+		if (gone) {
+			claim.unknown();
+			return byHerdr(`關閉結果不明，沒有啟動新的 agy。${gone}`);
+		}
+		keepClaim = false;
+		try {
+			recordAgyExit(config, sessionId, pause?.hcom_name ?? agent.hcomName ?? '', folder);
+		} catch {
+			return byHerdr(`原本的 agy 已結束，對話仍在。看板寫不進接回紀錄，請在原資料夾的終端機執行 command agy --conversation ${sessionId}，並使用原本的權限設定。`);
+		}
+		// Publish a way back before retiring the pause, even if the launch below never happens.
+		try {
+			if (pause) clearOrdinaryPause(config.pausedDir, sessionId, pause);
+		} catch {
+			return byHerdr('原本的 agy 已結束，接回紀錄已儲存，但清不掉暫停紀錄。請檢查看板是否能寫入暫停紀錄目錄，再重新整理。');
+		}
+		const ended = (reason: string) => `原本的 agy 已結束，對話仍在。${reason.replace(/。$/, '')}。`;
+		const closed = (reason: string) => ended(reason) + '排除原因後，等「已關閉」顯示這段對話再按「接回」。';
+		const after = await prepareAgyResume(board, sessionId);
+		if ('refuse' in after) return byHerdr(closed(after.refuse));
+		if (after.mode !== before.mode || after.skip !== before.skip || after.sandbox !== before.sandbox || after.settings !== before.settings)
+			return byHerdr(closed('最後的權限紀錄有變更，請先在 Herdr 確認。'));
+		const competing = otherBoard();
+		if (competing) return byHerdr(ended(competing));
+		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
+		const modelArgs = before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
+		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? '', modelArgs, announced.id);
+		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'
+			? '原本的 agy 已結束，對話仍在。重新啟動結果不明，請先到 Herdr 查看。'
+			: closed(resumed.error ?? '重新啟動失敗。');
+		return { route: 'hcom', reason, pane, text: '/exit' };
+	} finally {
+		if (!keepClaim && claim && 'release' in claim) claim.release();
+		relinking.delete(sessionId);
+		announced();
+		void board.refresh();
+	}
+}
+
 /** Restart the agent so it links (see the top of this file). */
 export function relinkAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'relink', null, async (agent): Promise<{ route: AgentAction['route']; reason: string | null; text?: string }> => {
+			if (agent.client === 'agy') return (await endedPauseReason(board, agentId, agent.client)) ?? relinkAgy(board, agent, agentId);
 			const { config } = board;
 			const otherBoard = () => board.peerBusy(agentId, agent.hcomName);
 			const there = otherBoard();
@@ -242,6 +357,6 @@ export function relinkAgent(board: Board, agentId: string) {
 				// However it ended, the page shows where it stands now.
 				await board.refresh();
 			}
-		})
+		}, () => endedPauseReason(board, agentId, 'agy'))
 	);
 }
