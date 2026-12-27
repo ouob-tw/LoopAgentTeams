@@ -2,7 +2,7 @@
 	import PreviewLock from './PreviewLock.svelte';
 	import { preview } from '#lib/board/preview.ts';
 	// One demo's page in the 示意頁 tab: its title and name, when it was published and how long it is
-	// kept, the share switch, copy-address and open-in-new-tab buttons, and the page itself in a
+	// kept, the share and 永久保存 switches, copy-address and open-in-new-tab buttons, and the page itself in a
 	// frame. The frame shows `/demo-preview/<name>/`, which only a logged-in browser may read and
 	// which the server sandboxes; the frame carries the same sandbox. Before it is put in, a HEAD
 	// request checks the preview can be read; a failed one, or a frame that has not loaded in 10
@@ -97,9 +97,9 @@
 		clearTimeout(copiedTimer);
 	});
 
-	async function toggle(event: Event & { currentTarget: HTMLInputElement }) {
+	async function toggle(event: Event & { currentTarget: HTMLInputElement }, what: 'shared' | 'keep') {
 		const box = event.currentTarget;
-		const ok = await demoPages.setShared(name, box.checked);
+		const ok = await demoPages.change(name, what === 'keep' ? { keep: box.checked } : { shared: box.checked });
 		if (!ok) box.checked = !box.checked;
 	}
 </script>
@@ -131,9 +131,19 @@
 					role="switch"
 					checked={page.shared}
 					disabled={demoPages.saving !== null || preview.on || testDevice.view !== null}
-					onchange={toggle}
+					onchange={(event) => void toggle(event, 'shared')}
 				/>
 				<span>公開分享{testDevice.view ? '（測試用裝置只能看，不能改）' : ''}</span>
+			</label>
+			<label class="switch">
+				<input
+					type="checkbox"
+					role="switch"
+					checked={page.expiresAt === null}
+					disabled={demoPages.saving !== null || preview.on || testDevice.view !== null}
+					onchange={(event) => void toggle(event, 'keep')}
+				/>
+				<span>永久保存</span>
 			</label>
 			<PreviewLock />
 			<button type="button" class="act copy" onclick={() => void copy()}>{copied === 'done' ? '已複製 ✓' : '複製網址'}</button>

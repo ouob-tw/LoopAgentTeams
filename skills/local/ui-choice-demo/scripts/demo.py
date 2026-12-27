@@ -398,9 +398,27 @@ def _shared_folders(state_dir):
         return None, f'{path}: {exc}'
 
 
+def _kept_names(state_dir):
+    """Names the board keeps for good. None when the list exists but cannot be read."""
+    path = Path(state_dir) / 'demo-keep.json'
+    try:
+        kept = json.loads(path.read_text(encoding='utf-8'))['kept']
+        if not isinstance(kept, list):
+            raise ValueError('kept must be a list')
+        return {name for name in kept if isinstance(name, str)}, None
+    except FileNotFoundError:
+        return set(), None
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+        return None, f'{path}: {exc}'
+
+
 def cleanup(site, now=None, state_dir=None):
     now = time.time() if now is None else now
     state_path = state_dir or _board_state_dir()
+    kept, error = _kept_names(state_path)
+    if kept is None:
+        print(f'demo: cannot read the keep list ({error}); nothing cleaned up', file=sys.stderr)
+        return []
     shared, error = _shared_folders(state_path)
     warning_key = str(state_path)
     if error and warning_key not in _SHARE_STATE_WARNINGS:
@@ -408,7 +426,7 @@ def cleanup(site, now=None, state_dir=None):
         print(f'demo: cannot read share state ({error}); using 14-day cleanup', file=sys.stderr)
     removed = []
     for d in site.iterdir() if site.is_dir() else []:
-        if not d.is_dir():
+        if not d.is_dir() or d.name in kept:
             continue
         age = now - d.stat().st_mtime
         try:

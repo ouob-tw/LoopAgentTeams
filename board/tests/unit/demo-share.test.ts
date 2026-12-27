@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isSharedDemo, setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
+import { isSharedDemo, setDemoKept, setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
 
 test('shares default off, survive rereading, and fail closed for a broken file', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'lat-demo-share-'));
@@ -71,6 +71,31 @@ test('published demos use the directory date and bounded HTML metadata, and foll
 			name: 'titled', title: 'New version', shared: false,
 			publishedAt: '2026-02-27T08:30:00.000Z', expiresAt: '2026-03-13T08:30:00.000Z'
 		});
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('a kept demo has no end, through a share and a new version; a broken keep file is not overwritten', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-demo-keep-'));
+	const state = join(dir, 'state');
+	const site = join(dir, 'site');
+	mkdirSync(state);
+	mkdirSync(join(site, 'first'), { recursive: true });
+	mkdirSync(join(site, 'second'));
+	const ends = () => Object.fromEntries(sharedDemoList(state, site).map((demo) => [demo.name, demo.expiresAt === null]));
+	try {
+		setDemoKept(state, 'first', true);
+		expect(ends()).toEqual({ first: true, second: false });
+		setDemoShared(state, site, 'first', true);
+		renameSync(join(site, 'first'), join(dir, 'previous'));
+		mkdirSync(join(site, 'first'));
+		expect(ends()).toEqual({ first: true, second: false });
+		setDemoKept(state, 'first', false);
+		expect(ends()).toEqual({ first: false, second: false });
+		writeFileSync(join(state, 'demo-keep.json'), '{broken');
+		expect(ends()).toEqual({ first: false, second: false });
+		expect(() => setDemoKept(state, 'first', true)).toThrow();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

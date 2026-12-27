@@ -49,6 +49,15 @@ class Routing(WriteCase):
         verdict = self.check('merge', '--branch', 'dev')  # no --commit
         self.assertTrue(all(verdict['reason_fixes']), verdict)
 
+    def test_missing_pre_merge_summary_fix_names_the_default_state_directory(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(passed=None)
+        result = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('missing or failed summary', result.stdout)
+        fix = next(line for line in result.stdout.splitlines() if line.startswith('Fix: '))
+        self.assertIn('紀錄必須在預設狀態資料夾產生。', fix)
+
     def test_mixed_reasons_ask_and_show_the_user_only_their_part(self):
         self.write(self.global_file, MERGE)
         self.write(self.project_file, '[actions.merge]\nallow = false\nsource = "P-1"\n')

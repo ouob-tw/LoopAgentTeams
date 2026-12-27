@@ -203,6 +203,15 @@ for (const width of WIDTHS) {
 		expect(await tab.eval<string>(`document.querySelector('[data-middle="demos"]').innerText`)).toContain('1');
 		expect(await tab.eval<string>(`document.querySelector('${DETAIL} .meta .badge').innerText`)).toBe('已公開');
 		expect(((await (await fixture.fetch('/api/demo-share', { cookie })).json()) as { demos: { name: string; shared: boolean }[] }).demos.find((d) => d.name === 'd1')?.shared).toBe(true);
+		// 永久保存: no end to the keeping time, the share as it was; off again brings the end back.
+		const keepSwitch = `[...document.querySelectorAll('${DETAIL} .switch')].find((label) => label.innerText.trim() === '永久保存').querySelector('input')`;
+		expect(await tab.eval<boolean>(`${keepSwitch}.checked`)).toBe(false);
+		await tab.eval(`${keepSwitch}.click()`);
+		await tab.until(`document.querySelector('${DETAIL} .keep').innerText === '已分享，永久保存' && ${keepSwitch}.checked`, 'kept for good');
+		if (process.env.LAT_BOARD_SHOTS) await shot(tab, `demo-keep-${width}`);
+		expect(await overflow(tab)).toBe(false);
+		await tab.eval(`${keepSwitch}.click()`);
+		await tab.until(`document.querySelector('${DETAIL} .keep').innerText.startsWith('已分享，保留至') && !${keepSwitch}.checked`, 'the end is back');
 		// A save in flight keeps the switch from a second press; the answer is adopted whole.
 		await tab.eval(`(() => { const fetch = window.fetch; window.fetch = (input, init) => String(input).includes('/api/demo-share') && init?.method === 'PUT' ? new Promise((resolve) => setTimeout(resolve, 700)).then(() => fetch(input, init)) : fetch(input, init); })()`);
 		await tab.eval(`document.querySelector('${switchOf}').click()`);
