@@ -700,7 +700,7 @@ export async function pauseLink(
 	pausing.add(record.session_id);
 	try {
 		if (agy) {
-			const ready = await agyAtInput(board, agentId, { expected: agy, requireGuard: true });
+			const ready = await agyAtInput(board, agentId, { expected: agy, requireGuard: true, requireListening: !!switching });
 			if ('refuse' in ready) return { route: null, reason: `${ready.refuse}，沒有暫停通訊。` };
 			if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
 			const invalid = switching?.beforeSend(ready);

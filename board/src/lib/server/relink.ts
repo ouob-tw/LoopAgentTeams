@@ -273,7 +273,10 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 			return sendingExit ? null : '看板寫不進操作紀錄。';
 		}, switching && { id: switching.id, markId: announced.id });
 		const byHerdr = (reason: string) => ({ route: 'herdr' as const, reason, pane, text: '/exit' });
-		if (!exit.ok && !exit.timedOut && exit.code !== null && !(switching && sendingExit)) return byHerdr(`沒有送出關閉指令：${exit.reason}`);
+		if (!exit.ok && !exit.timedOut && exit.code !== null && (!switching || !sendingExit || exit.code === 'agent_blocked')) {
+			switching?.stage('stop-failed');
+			return byHerdr(`沒有送出關閉指令：${exit.reason}`);
+		}
 		keepClaim = true;
 		const gone = await agyGone(board, sessionId, ready);
 		if (gone) {
@@ -302,9 +305,9 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		if (competing) return byHerdr(ended(competing));
 		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
 		switching?.stage('stopped');
-		const args = before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
-		if (switching) args.push(...choiceArgs('agy', switching.choice));
-		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? (switching ? agent.hcomName : '') ?? '', args, announced.id, switching);
+		const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
+		const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
+		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? (switching ? agent.hcomName : '') ?? '', extraArgs, announced.id, switching);
 		if (switching && resumed.outcome === 'started') switching.stage('done');
 		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'
 			? '原本的 agy 已結束，對話仍在。重新啟動結果不明，請先到 Herdr 查看。'

@@ -34,7 +34,7 @@ import { appendTo, readLines } from './sent-log.ts';
 import { appendStep, openSwitch, switchView } from './switch-record.ts';
 import { closeResume, openResume } from './resume-record.ts';
 import { modelOptionsNow } from './model-config.ts';
-import { completedAgySwitch, continueSwitch, finish, newEntry, startSwitch, type SwitchTarget } from './switch.ts';
+import { completedAgySwitch, continueSwitch, finish, newEntry, peerAgySwitch, startSwitch, type SwitchTarget } from './switch.ts';
 
 type Result<T> = { status: number; body: T };
 
@@ -67,13 +67,13 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
  */
 export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(agentId, () => announced(board, agentId, attempt(board, agentId, choice, requestedAt)));
+	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt)));
 }
 
 /** Give up the agent's open switch as a whole, once the user confirmed it: a line in the sent log,
  *  no hcom or Herdr command. Queued, so a stop or resume of it that is running ends first. */
 export function abandonAgentSwitch(board: Board, agentId: string): Promise<Result<SwitchResponse>> {
-	return queued(agentId, () => announced(board, agentId, abandon(board, agentId)));
+	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, abandon(board, agentId)));
 }
 
 /** Read the lists again once the switch answered, so the tab shows where it stands, and tell open

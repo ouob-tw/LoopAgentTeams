@@ -44,7 +44,11 @@
 	const resume = $derived(agentControl.resumeOf(agent));
 	const busy = $derived(asking[id] || resume?.state === 'resuming');
 	const controller = $derived(controllers.find((candidate) => candidate.id === id));
-	const agyPlain = $derived(!agent.controller && agent.client === 'agy');
+	const agy = $derived(agent.client === 'agy');
+	const agyPlain = $derived(!agent.controller && agy);
+	const chosen = $derived(agy
+		? { model: agentControl.closedAgyChoices[id]?.model ?? '', effort: agentControl.closedAgyChoices[id]?.effort ?? '' }
+		: { model: model[id] ?? '', effort: effort[id] ?? '' });
 	const chooses = $derived(agent.controller || agyPlain);
 	let agyOptions = $state<ClientOptions | null>(null);
 	let optionsFailed = $state(false);
@@ -58,7 +62,7 @@
 
 	async function bringBack(agent: ClosedAgent) {
 		const id = agent.id;
-		const wake = agent.controller ? wakeChoice(switching.status[id], model[id], effort[id]) : agyPlain ? { model: model[id] || null, effort: effort[id] || null } : {};
+		const wake = agent.controller && !agy ? wakeChoice(switching.status[id], model[id], effort[id]) : {};
 		asking[id] = true;
 		const outcome = await agentControl.resumeClosed(agent, wake);
 		delete asking[id];
@@ -117,17 +121,20 @@
 		<div class="wake" data-wake={id}>
 			{#if agent.controller}
 				<div class="pills">
-					<ModelPicker {controller} chosen={{ model: model[id] ?? '', effort: effort[id] ?? '' }} onchoose={(kind, value) => ((kind === 'model' ? model : effort)[id] = value)} />
+					<ModelPicker {controller} {chosen} onchoose={(kind, value) => {
+						if (agy) agentControl.chooseClosedAgy(id, kind, value);
+						else (kind === 'model' ? model : effort)[id] = value;
+					}} />
 				</div>
 			{:else if agyOptions}
 				<label>模型
-					<select bind:value={model[id]} disabled={busy}>
+					<select value={agentControl.closedAgyChoices[id]?.model ?? ''} onchange={(event) => agentControl.chooseClosedAgy(id, 'model', event.currentTarget.value)} disabled={busy}>
 						<option value="">沿用目前模型</option>
 						{#each agyOptions.models as value (value)}<option {value}>{modelShort(value)}</option>{/each}
 					</select>
 				</label>
 				<label>思考強度
-					<select bind:value={effort[id]} disabled={busy}>
+					<select value={agentControl.closedAgyChoices[id]?.effort ?? ''} onchange={(event) => agentControl.chooseClosedAgy(id, 'effort', event.currentTarget.value)} disabled={busy}>
 						<option value="">沿用目前強度</option>
 						{#each agyOptions.efforts as value (value)}<option {value}>{value}</option>{/each}
 					</select>

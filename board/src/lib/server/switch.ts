@@ -51,7 +51,7 @@ import { addHcomDir, codexMode, withoutPermissionFlags } from '../board/permissi
 import type { Controller } from '../board/types.ts';
 import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
 import { checkAgyChoice, reconcileAgyOperation, type AgyMode } from './agy-resume.ts';
-import { plansOf } from './agy-plan.ts';
+import { plansOf, retireUndispatchedSwitchResume } from './agy-plan.ts';
 import { relinkAgy, type AgySwitchRestart } from './relink.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
@@ -144,6 +144,14 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	return status;
 }
 
+export function peerAgySwitch(board: Board, sessionId: string): Result<SwitchResponse> | null {
+	const { config } = board;
+	const open = openSwitch(board.peerLog.lines(), sessionId, config.now(), config.launchWaitMs);
+	return open?.client === 'agy'
+		? answer(open, { reason: '請回到開始這次切換的看板，再按「繼續切換」或「放棄切換」。' }, null)
+		: null;
+}
+
 export function switchModel(board: Board, request: SwitchRequest): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
 	return queued(request.controllerId, () => attempt(board, request, requestedAt));
@@ -157,6 +165,8 @@ interface Outcome {
 }
 
 async function attempt(board: Board, request: SwitchRequest, requestedAt: number): Promise<Result<SwitchResponse>> {
+	const peer = peerAgySwitch(board, request.controllerId);
+	if (peer) return peer;
 	const config = board.config;
 	const found = await findController(board, request.controllerId);
 	// Where Herdr lists it, kept with the switch for the Herdr 分頁.
@@ -292,13 +302,14 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 		logged ? respondLogged(board, entry.id, { reason, abandon }, null) : finish(board, entry, { reason });
 
 	try {
-		if (continued && 'wakeId' in entry && typeof entry.wakeId === 'string' && entry.agyRun) {
+		if (continued && 'wakeId' in entry && typeof entry.wakeId === 'string' && entry.agyRun &&
+			!retireUndispatchedSwitchResume(config, target.id, entry.id, entry.wakeId)) {
 			const run = entry.agyRun;
 			const blocked = await reconcileAgyOperation(board, target.id, undefined, entry.id);
 			if (blocked?.active) return answer(blocked.refuse);
 			const plan = plansOf(config, target.id).last;
 			if (plan?.wakeId === entry.wakeId) {
-				const refusal = await checkAgyChoice(board, { ...run, mode: run.mode as AgyMode, sessionId: target.id }, choice, run.folder);
+				const refusal = await checkAgyChoice(board, { ...run, mode: run.mode as AgyMode, sessionId: target.id }, [...(run.modelArgs ?? []), ...modelArgs('agy', choice)], run.folder);
 				if (!refusal) {
 					stage('done');
 					return answer(null);

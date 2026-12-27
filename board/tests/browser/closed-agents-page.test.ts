@@ -623,3 +623,57 @@ for (const width of [1280, 390]) {
 		await tab.until(`(document.querySelector('.detail')?.innerText ?? '').includes('這個 Agent 已不在 Herdr 的清單上')`, 'the address saying it is gone');
 	}, TEST_MS);
 }
+
+test.skipIf(!CHROME).each(['agent', 'controller'])('1098 closed agy %s sends the selected pair with the first message', async (kind) => {
+	const session = '80c30a0e-403e-4a1b-b66e-fc42164fe006';
+	record(session);
+	if (kind === 'controller') {
+		const binding = fixture.bound('proj', 'mei', { session_id: session, client: 'agy', session_status: 'inactive' });
+		fixture.list([binding]);
+		fixture.report(session, { tag: 'DONE', summary: '完成', hcom_name: 'mei', client: 'agy', workspace: binding.workspace });
+	}
+	setHerdr([...LIVE, herdrAgent(session, 'wA', 'agy')]);
+	await fixture.refresh(cookie);
+	setHerdr(LIVE);
+	const stop = stopEvent(session, 'cli', Date.now(), 'mei');
+	stop.data.snapshot.tool = 'antigravity';
+	writeStops([stop]);
+	await fixture.refresh(cookie);
+	await visit(390);
+	await unfold();
+	await openClosed(session);
+	await tab.eval(`document.querySelector(${JSON.stringify(RESUME)}).click()`);
+	if (kind === 'controller') {
+		for (const [index, option] of ['gemini-4-hydrogen', 'low'].entries()) {
+			const part = `.detail .wake .picker .part:nth-of-type(${index + 1})[aria-disabled="false"]`;
+			await tab.until(`!!document.querySelector(${JSON.stringify(part)})`, 'the wake picker');
+			await tab.eval(`document.querySelector(${JSON.stringify(part)}).click()`);
+			await tab.until(`!!document.querySelector('.detail .wake [role=menuitemradio]')`, 'the picker options');
+			await tab.eval(`[...document.querySelectorAll('.detail .wake [role=menuitemradio]')].find(button => button.textContent.includes(${JSON.stringify(option)})).click()`);
+		}
+	} else {
+		await tab.until(`document.querySelectorAll('.detail .wake select').length === 2`, 'agy settings');
+		await tab.eval(`(() => {
+			const selects = document.querySelectorAll('.detail .wake select');
+			for (const [index, value] of ['gemini-4-hydrogen', 'low'].entries()) {
+				selects[index].value = value;
+				selects[index].dispatchEvent(new Event('change', { bubbles: true }));
+			}
+		})()`);
+	}
+	await tab.eval(`(() => {
+		const input = document.querySelector('.dock textarea');
+		input.value = '第一則訊息';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		const send = window.fetch;
+		window.fetch = (url, options) => {
+			if (String(url).endsWith('/api/agents/closed/resume')) window.agyResumeBody = JSON.parse(options.body);
+			return send(url, options);
+		};
+	})()`);
+	const sendButton = '.dock .send-slot button:not([disabled])';
+	await tab.until(`!!document.querySelector(${JSON.stringify(sendButton)})`, '接回並送出 is enabled');
+	await tab.eval(`document.querySelector(${JSON.stringify(sendButton)}).click()`);
+	await tab.until('!!window.agyResumeBody', 'the actual closed resume request');
+	expect(await tab.eval('window.agyResumeBody')).toMatchObject({ session, text: '第一則訊息', model: 'gemini-4-hydrogen', effort: 'low' });
+}, TEST_MS);

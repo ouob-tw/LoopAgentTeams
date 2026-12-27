@@ -300,6 +300,10 @@
 	 *  the server renders the wide form, so a phone rebuilds them once on load too. */
 	const narrow = new MediaQuery('(max-width: 760px)', false);
 	const id = $derived(recipient?.id ?? (toClosed && closed ? closed.id : ''));
+	const closedAgy = $derived(toClosed && closed?.client === 'agy' && closed.id === id);
+	const chosen = $derived(closedAgy
+		? { model: agentControl.closedAgyChoices[id]?.model ?? '', effort: agentControl.closedAgyChoices[id]?.effort ?? '' }
+		: { model: model[id] ?? '', effort: effort[id] ?? '' });
 	/** The page's own controller as Herdr lists it now, not another one an `@name` line names: its permission
 	 *  mode is switched as an agent's. */
 	const recipientAgent = $derived.by((): KnownAgent | undefined => {
@@ -571,8 +575,11 @@
 	<div class="pill-slot" inert={testLocked !== null}>
 		<ModelPicker
 			controller={recipient}
-			chosen={{ model: model[id] ?? '', effort: effort[id] ?? '' }}
-			onchoose={(kind, value) => ((kind === 'model' ? model : effort)[id] = value)}
+			{chosen}
+			onchoose={(kind, value) => {
+				if (closedAgy) agentControl.chooseClosedAgy(id, kind, value);
+				else (kind === 'model' ? model : effort)[id] = value;
+			}}
 		/>
 	</div>
 {/if}

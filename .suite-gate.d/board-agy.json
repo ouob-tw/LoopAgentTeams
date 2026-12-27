@@ -5,6 +5,7 @@
         "board/src/lib/server/agy-input.ts",
         "board/src/lib/server/agy-plan.ts",
         "board/src/lib/server/agy-resume.ts",
+        "board/tests/agy-switch-crash.cjs",
         "board/tests/server/agy-resume.test.ts"
       ],
       "tests": ["board/tests/server/agy-resume.test.ts"]

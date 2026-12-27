@@ -10,6 +10,7 @@ import { marked } from './peer-records.ts';
 import { readPause } from './paused.ts';
 import { agyAbsent } from './held-conversation.ts';
 import { openSwitch } from './switch-record.ts';
+import { wakesOf } from './wake-record.ts';
 import { closeResume, openResume } from './resume-record.ts';
 import { withLock } from './state-file.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
@@ -29,6 +30,7 @@ export interface AgyPlanLine extends AgyLimits {
 	time: string;
 	sessionId: string;
 	wakeId?: string;
+	tracksDispatch?: true;
 }
 
 /** `failed`: hcom started nothing. `closed`: its client was wrong, and is gone. */
@@ -47,7 +49,7 @@ export interface AgyLaunchMark {
 	id: string;
 	time: string;
 	sessionId: string;
-	by: 'seen' | 'abandoned';
+	by: 'dispatching' | 'seen' | 'abandoned';
 }
 
 /** Recovery for a restarted client without a stopped event. An exit requested before the
@@ -103,12 +105,14 @@ function sessionPlans(lines: readonly Line[], sessionId: string) {
 	const plans: AgyPlanLine[] = [];
 	const ends = new Map<string, AgyPlanEnd>();
 	const launched = new Set<string>();
+	const dispatching = new Set<string>();
 	const abandoned = new Set<string>();
 	for (const line of lines) {
 		if (line.kind === 'agy-plan' && line.sessionId === sessionId) plans.push(line);
 		if (line.kind === 'agy-plan-end' && line.sessionId === sessionId) ends.set(line.id, line);
 		if (line.kind === 'agy-launch-mark' && line.sessionId === sessionId) {
-			launched.add(line.id);
+			if (line.by === 'dispatching') dispatching.add(line.id);
+			else launched.add(line.id);
 			if (line.by === 'abandoned') abandoned.add(line.id);
 		}
 	}
@@ -116,7 +120,7 @@ function sessionPlans(lines: readonly Line[], sessionId: string) {
 	// One that started nothing says nothing of what runs, or ran.
 	const last = plans.findLast((plan) => ends.get(plan.id)?.by !== 'failed') ?? null;
 	const open = plans.filter((plan) => !ends.has(plan.id));
-	return { open, pending: open.filter((plan) => !launched.has(plan.id)), abandoned, last, end: (last && ends.get(last.id)) ?? null };
+	return { open, pending: open.filter((plan) => !launched.has(plan.id)), dispatching, abandoned, last, end: (last && ends.get(last.id)) ?? null };
 }
 
 type OperationStores = Stores & Pick<BoardConfig, 'launchWaitMs' | 'pausedDir'>;
@@ -194,7 +198,7 @@ export function openPlan(config: OperationStores, sessionId: string, { mode, ski
 		if (blocked) return blocked;
 		const { wakeId } = own;
 		const id = randomUUID();
-		appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date(config.now()).toISOString(), sessionId, mode, skip, sandbox, settings, ...(wakeId && { wakeId }) });
+		appendSent(config.stateDir, { kind: 'agy-plan', id, time: new Date(config.now()).toISOString(), sessionId, mode, skip, sandbox, settings, ...(wakeId && { wakeId }), ...(own.switchId && { tracksDispatch: true }) });
 		return { id };
 	});
 }
@@ -204,6 +208,28 @@ export function markAgyLaunch(config: Stores & Pick<BoardConfig, 'pausedDir'>, s
 		if (!plansOf(config, sessionId).pending.some((plan) => plan.id === id)) return false;
 		const time = new Date(config.now()).toISOString();
 		appendSent(config.stateDir, { kind: 'agy-launch-mark', id, time, sessionId, by });
+		return true;
+	});
+}
+
+/** A killed owner can leave a wake or reservation before the dispatch marker. Only those attempts
+ *  can be rolled back automatically. The marker itself never proves whether hcom actually ran. */
+export function retireUndispatchedSwitchResume(config: OperationStores, sessionId: string, switchId: string, wakeId: string): boolean {
+	return withLock(config.pausedDir, () => {
+		const now = config.now();
+		const lines = readLines(config.stateDir, now);
+		// The ordinary resume watcher can already have closed this wake after a timeout.
+		const wake = wakesOf(lines, now, config.launchWaitMs).find((entry) => entry.controllerId === sessionId && entry.id === wakeId);
+		if (!wake || wake.switchId !== switchId || wake.client !== 'agy') return false;
+		const operation = agyOperation(config, sessionId, { switchId });
+		if (operation?.active) return false;
+		const plan = lines.findLast((line): line is AgyPlanLine => line.kind === 'agy-plan' && line.sessionId === sessionId && line.wakeId === wakeId);
+		if (plan) {
+			const { dispatching, pending } = plansOf(config, sessionId);
+			if (!plan.tracksDispatch || dispatching.has(plan.id) || !pending.some(({ id }) => id === plan.id)) return false;
+			endPlans(config, sessionId, 'failed', plan.id);
+		}
+		if (wake.open) closeResume((line) => appendSent(config.stateDir, line), wakeId, 'failed', now, '接回尚未送出。');
 		return true;
 	});
 }
