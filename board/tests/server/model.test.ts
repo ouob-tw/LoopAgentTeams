@@ -1077,3 +1077,14 @@ test("a model of the host's settings is offered and taken for a switch and a wak
 		setModels(fixture, null);
 	}
 });
+
+test('native pair on wake: explicit effort keeps a native-only model and copy uses the same pair', async () => {
+	const target = await ended('codex');
+	lastTurn(target.id, { model: 'gpt-6.2-sol', effort: 'medium', time: new Date(Date.now() - 5000).toISOString() });
+	hcomPlan({});
+	const status = await offer(target.id);
+	expect(status.resumeCommand).toContain('gpt-6.2-sol');
+	expect(status.resumeCommand).toContain('medium');
+	expect((await wake(target.id, null, 'high')).status).toBe(200);
+	expect(resumes().at(-1)?.slice(-4)).toEqual(['-c', 'model="gpt-6.2-sol"', '-c', 'model_reasoning_effort="high"']);
+});

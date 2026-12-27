@@ -213,6 +213,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		}
 	} else if (command === 'pane read') {
 		const screens = plan.screens?.[args[2]];
+		if (plan.observeDraft && screens?.[0]?.includes('typed draft')) writeFileSync(join(dir, 'saw-draft'), '1');
 		const options = args.slice(3);
 		const option = (/** @type {string} */ name) => (options.includes(name) ? options[options.indexOf(name) + 1] : undefined);
 		const source = option('--source');
@@ -238,7 +239,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			stderr += JSON.stringify({ error: { code: 'pane_not_found', message: `pane ${args[2]} not found` } });
 			code = 1;
 		}
-		if (valid && source === 'detection' && legacyBanner && !/Claude Code v|OpenAI Codex \(v/.test(stdout)) {
+		if (valid && (source === 'detection' || source === 'recent') && legacyBanner && !/Claude Code v|OpenAI Codex \(v/.test(stdout)) {
 			if (code === 0) stdout = legacyBanner + '\n' + stdout;
 			else if (legacy !== 'existing-screen' && code === 1) {
 				code = 0;
@@ -248,6 +249,8 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 					: '\n› Ask Codex to do anything\n\n GPT-5 high · /project');
 			}
 		}
+		if (valid && option('--format') === 'ansi' && !plan.recent?.[args[2]] && (legacyClient === 'codex' || plan.nativeCodexStyle))
+			stdout = stdout.replace(/^› Ask Codex to do anything$/m, '› \x1b[2mAsk Codex to do anything\x1b[0m');
 	} else if (command === 'pane get') {
 		const scroll = plan.paneScroll?.[args[2]];
 		if (args.length !== 3) {

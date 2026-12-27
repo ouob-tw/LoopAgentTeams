@@ -166,7 +166,7 @@ export const whyNotEmpty = async (board: Board, client: string, pane: string): P
 
 /** The same, by kind. A Codex dialog cannot be told from a draft, so it is `unknown`. */
 export async function notEmptyNow(board: Board, client: string, pane: string, agyPrefix?: string): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
-	const screen = await readScreen(board.config, pane, 'detection');
+	const screen = await readInputScreen(board.config, client, pane);
 	if ('reason' in screen) return { kind: 'unread', why: `${screen.reason}，不知道它的輸入框是不是空的` };
 	const why = '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去';
 	if (client === 'agy') {
@@ -181,6 +181,11 @@ export async function notEmptyNow(board: Board, client: string, pane: string, ag
 	if (inputBoxEmpty(client, screen.text)) return null;
 	const atInput = client === 'claude' && readClaudeScreen(screen.text).mode !== null;
 	return { kind: atInput ? 'draft' : 'unknown', why };
+}
+
+/** Detection drops the dim style that distinguishes the Codex hint from identical typed words. */
+export function readInputScreen(config: Board['config'], client: string, pane: string) {
+	return client === 'codex' ? readPaneScreen(config, pane, 28) : readScreen(config, pane, 'detection');
 }
 
 /** What hcom's list says after `hcom stop`: off its link, still on it, or why that is not known. A

@@ -601,7 +601,7 @@ test('no pause and no resume by `hcom start` for one with no hooks', async () =>
 
 const codexArgv = ['node', '/home/u/.bun/bin/codex', '--profile', 'slim', 'resume', CODEX];
 const codexScreen = (box: string) => `  left.\n\n${box}\n\n  GPT-6-Astra low · ~/obsidian`;
-function codex(permission: object | null, stored?: string[], box = '› Ask Codex to do anything') {
+function codex(permission: object | null, stored?: string[], box = '› \x1b[2mAsk Codex to do anything\x1b[0m') {
 	setHerdr({ agents: [herdrAgent('idle', 'codex', CODEX)], processes: { [PANE]: clientProcess(plain, codexArgv) }, screens: { [PANE]: [codexScreen(`› an earlier message\n\n${box}`)] } });
 	fixture.setHcom(hcomPlan({}, 'codex', CODEX));
 	conversation(CODEX);

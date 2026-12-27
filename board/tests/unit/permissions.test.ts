@@ -158,7 +158,8 @@ test('an input box is empty only when it shows what an empty one shows', () => {
 	expect(inputBoxEmpty('claude', claude('text\n❯'))).toBe(false);
 	expect(inputBoxEmpty('claude', 'no box here')).toBe(false);
 	const codex = (box: string) => `› an earlier message\n\n${box}\n\n  GPT-6 low · ~/x`;
-	expect(inputBoxEmpty('codex', codex('› Ask Codex to do anything'))).toBe(true);
+	expect(inputBoxEmpty('codex', codex('› \x1b[2mAsk Codex to do anything\x1b[0m'))).toBe(true);
+	expect(inputBoxEmpty('codex', codex('› Ask Codex to do anything'))).toBe(false);
 	expect(inputBoxEmpty('codex', codex('›'))).toBe(true);
 	expect(inputBoxEmpty('codex', codex('› a draft'))).toBe(false);
 	// A draft that starts with a new line.

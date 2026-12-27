@@ -63,7 +63,8 @@ import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
 import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
 import { bypassArgs } from './permission.ts';
-import { closePane, listHerdrAgents, paneExists, paneTab, readScreen, splitPane } from './herdr.ts';
+import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
+import { readInputScreen } from './client-exit.ts';
 import { switchPlace } from './agents.ts';
 import { queued } from './send.ts';
 import { appendTo, readLines } from './sent-log.ts';
@@ -455,7 +456,7 @@ async function restartTracked(board: Board, controller: SwitchTarget, entry: Sen
 		return finish(board, entry, { reason: ready.refuse });
 	}
 	if (!entry.to.permission && (controller.client === 'claude' || controller.client === 'codex')) {
-		const screen = ready.agent.pane ? await readScreen(board.config, ready.agent.pane, 'detection') : null;
+		const screen = ready.agent.pane ? await readInputScreen(board.config, controller.client, ready.agent.pane) : null;
 		if (!screen || 'reason' in screen || !nativeComposerEmpty(controller.client, screen.text)) {
 			await dropHold(board, hold);
 			return finish(board, entry, { reason: '無法確認輸入框是空的，請到 Herdr 查看。' });

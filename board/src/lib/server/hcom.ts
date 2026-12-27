@@ -149,20 +149,32 @@ export async function launchAgent(
 	return result.hcomName ? { ...result, hcomName: full(result.hcomName) } : result;
 }
 
+type NativeResume = { resolved: NonNullable<Awaited<ReturnType<typeof pairForResume>>>; args: string[] };
+
+/** Resolve the native pair before the caller's final check for a competing resume or event. */
+export async function prepareNativeResume(
+	config: BoardConfig, client: string, sessionId: string, extraArgs: string[], choice?: ModelChoice
+): Promise<NativeResume | null> {
+	let inherited: Promise<string[] | null> | undefined;
+	const saved = () => inherited ??= storedLaunchArgs(config, sessionId, client);
+	const resolved = await pairForResume(config, client, sessionId, choice, saved);
+	if (!resolved) return null;
+	const launch = client === 'codex' ? (await saved() ?? []) : [];
+	return { resolved, args: nativePairArgs(resolved.client, resolved.pair, [...launch, ...extraArgs]) };
+}
+
 /** Resume the conversation with this session ID in a new Herdr tab of the workspace, or in
  *  `intoPane`, with this first message (none when it is empty). `extraArgs` go to the client,
  *  after hcom's own flags. An agy one is resumed by `resumeAgy` only, once its checks are done. */
 export async function resumeAgent(
 	config: BoardConfig,
-	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; choice?: ModelChoice; intoPane?: string; folder?: string; agyChecked?: true }
+	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; native?: NativeResume | null; intoPane?: string; folder?: string; agyChecked?: true }
 ): Promise<LaunchResult> {
 	if (resume.client === 'agy' && !resume.agyChecked) return { outcome: 'failed', hcomName: null, reason: '看板還沒檢查這段 agy 對話的權限，沒有接回' };
 	const prompt = promptArgs(resume.prompt);
 	const folder = resume.folder ? ['--dir', resume.folder] : [];
-	const resolved = await pairForResume(config, resume.client, resume.sessionId, resume.choice);
-	const carried = resolved ? nativePairArgs(resolved.client, resolved.pair, [
-		...(resolved.client === 'codex' ? (await storedLaunchArgs(config, resume.sessionId, resume.client) ?? []) : []), ...resume.extraArgs
-	]) : [];
+	const resolved = resume.native?.resolved;
+	const carried = resume.native?.args ?? [];
 	const dispatched = config.now();
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs, ...carried];
 	const run = await runCommand(config.hcomCommand, args, {
@@ -170,7 +182,7 @@ export async function resumeAgent(
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
 	const result = launchResult(run, '接回');
-	if (!resolved || result.outcome !== 'started') return result;
+	if (!resolved?.recorded || result.outcome !== 'started') return result;
 	try {
 		const fresh = recordedModelChoice(config, resolved.client, resume.sessionId);
 		if (fresh?.switchId === resolved.recorded.switchId && fresh.time === resolved.recorded.time)

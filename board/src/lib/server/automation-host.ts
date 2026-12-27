@@ -14,7 +14,7 @@ import type { AgentHost, AutomationAgentTarget, Cut, EventAttempt } from './auto
 import type { Board } from './board.ts';
 import { backgroundGoesOn } from './claude-background.ts';
 import type { BoardConfig } from './config.ts';
-import { killAgent, launchBlocked, listAgents, resumeAgent, sendMessage, stopAgent } from './hcom.ts';
+import { killAgent, launchBlocked, listAgents, prepareNativeResume, resumeAgent, sendMessage, stopAgent } from './hcom.ts';
 import { readProvider, readTranscript } from './helper.ts';
 import { agyTerminalInPane, automationWorkspace, readScreen } from './herdr.ts';
 import { startLaunch } from './launch.ts';
@@ -90,6 +90,8 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = [], event?: EventAttempt, folder?: string) {
 		const agy = client === 'agy' ? await prepareAgyResume(board(), sessionId) : null;
 		if (agy && 'refuse' in agy) return { refused: agy.refuse };
+		const native = agy ? null : await prepareNativeResume(config, client, sessionId, extraArgs);
+		if (event && !event.current()) return { refused: '事件任務已變更，請重新整理。' };
 		const busy = board().peerBusy(sessionId, null, client === 'agy');
 		if (busy) return { refused: busy };
 		let done: ReturnType<typeof markUnderWay>;
@@ -100,7 +102,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		}
 		const resumed = agy
 			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs], markId: done.id, event, folder: event?.folder ?? folder })
-			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs });
+			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs, native });
 		// One that may still come up is left announced, for the launch wait.
 		if (agy || resumed.outcome === 'started' || resumed.outcome === 'failed') done();
 		return resumed;

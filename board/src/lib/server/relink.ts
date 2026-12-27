@@ -24,7 +24,7 @@ import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, wh
 import { isOwnPane } from './config.ts';
 import { eventWaitRead, eventRecordNow } from './event-wait.ts';
 import { readLaunchArgs, readTranscript } from './helper.ts';
-import { hasHoldTerminal, listAgents, resumeAgent, stopAgent, storedLaunchArgs } from './hcom.ts';
+import { hasHoldTerminal, listAgents, prepareNativeResume, resumeAgent, stopAgent, storedLaunchArgs } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readScreen, type PaneProcess } from './herdr.ts';
 import { agyPauseForInput, clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause } from './paused.ts';
 import { bypassArgs, codexKeepArgs } from './permission.ts';
@@ -419,11 +419,12 @@ export function relinkAgent(board: Board, agentId: string, permissionClient?: 'c
 				}
 				const gone = await waitForExit(board, pane, agent.client);
 				if (gone !== true) return { route: 'herdr', reason: `送出 /exit 後等了 ${EXIT_WAIT_MS / 1000} 秒，窗格還不能開新程序（${gone}），沒有啟動新程序；/exit 可能還排著，請到 Herdr 看它的畫面。`, text: '/exit' };
+				const native = await prepareNativeResume(config, agent.client, agentId, extraArgs);
 				// The wait for its exit was long: nothing is awaited between this look and `hcom r`.
 				const begun = otherBoard();
 				if (begun) return { route: 'herdr', reason: `${begun}舊程序已結束，沒有啟動新程序。${wayBack}`, text };
 				mayCome = true;
-				const resumed = await resumeAgent(config, { client: agent.client, sessionId: agentId, herdrWorkspace: agent.herdr.workspace, prompt: '', extraArgs, intoPane: pane });
+				const resumed = await resumeAgent(config, { client: agent.client, sessionId: agentId, herdrWorkspace: agent.herdr.workspace, prompt: '', extraArgs, intoPane: pane, native });
 				if (resumed.outcome === 'failed') mayCome = false;
 				if (resumed.outcome === 'failed') return { route: 'hcom', reason: `舊程序已結束，但新程序沒有啟動：${resumed.reason}。${wayBack}`, text };
 				const back = await waitForLink(board, agentId, pane);
