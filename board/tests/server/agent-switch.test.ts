@@ -2,7 +2,7 @@
 // unfinished and giving it up. Herdr, hcom and the helper are fakes: `hcom kill` takes the agent
 // and its pane out of the fake Herdr, `hcom r` can put them back; nothing real is stopped or resumed.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AgentAction } from '../../src/lib/board/agent-actions.ts';
@@ -288,6 +288,36 @@ test('native model switch: both boards share the claim with other writes and mod
 		await other.cleanup();
 		for (const file of ['sent-log.jsonl', 'native-prompt-reached', 'native-prompt-release'])
 			rmSync(file.endsWith('.jsonl') ? join(peerDir, file) : join(fixture.dir, file), { force: true });
+	}
+}, 30_000);
+
+test('native model switch: a failed final log append leaves the acknowledged command pending and reports the write error', async () => {
+	const command = '/model gpt-6.1-sol --reasoning=high';
+	const acknowledged = '• Model changed to gpt-6.1-sol high for this session only\n' + codexIdle;
+	const child = nativePlan('s-codex', codexIdle, [{ action: 'agent prompt ' + command, screen: acknowledged }]);
+	const reached = join(fixture.dir, 'native-log-prompt-reached');
+	const release = join(fixture.dir, 'native-log-prompt-release');
+	const state = join(fixture.dir, 'board-state', 'sent-log.jsonl');
+	const planPath = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+	plan.barriers = { 'agent prompt': { ready: reached, release } };
+	writeFileSync(planPath, JSON.stringify(plan));
+	const switching = change('s-codex', null, 'high');
+	try {
+		await until(() => existsSync(reached), 5000, 'the command reached Herdr');
+		chmodSync(state, 0o400);
+		writeFileSync(release, '');
+		const result = await switching;
+		expect(result).toMatchObject({ status: 500, body: { ok: false, entry: { state: 'sent' }, logError: expect.any(String) } });
+		expect(herdrActs().filter((args) => args[0] === 'agent').map((args) => args.at(-1))).toEqual([command]);
+	} finally {
+		if (existsSync(state)) chmodSync(state, 0o600);
+		writeFileSync(release, '');
+		await switching;
+		child.kill();
+		await child.exited;
+		rmSync(reached, { force: true });
+		rmSync(release, { force: true });
 	}
 }, 30_000);
 
