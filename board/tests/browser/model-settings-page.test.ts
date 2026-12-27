@@ -115,7 +115,7 @@ for (const width of [375, 1280]) {
 		await visit(width);
 		const marks = () => tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} [data-model-item] .mark')].map((mark) => mark.textContent.trim())`);
 		expect(new Set(await marks())).toEqual(new Set(['預設']));
-		expect((await marks()).length).toBe(15);
+		expect((await marks()).length).toBe(16);
 		expect(await shown('models.opus')).toEqual({ model: 'claude-opus-5-6', mark: '預設', buttons: [] });
 		await frames(`${width}-1-defaults`);
 		await tab.eval(`document.querySelector('${PANEL} [data-routes]').scrollIntoView()`);
