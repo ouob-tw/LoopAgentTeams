@@ -41,7 +41,7 @@ import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, inactiveAgy, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
 import { blockingAgyResume, prepareAgyResume, reconcileAgyOperation, resumeAgy, type AgyPlan } from './agy-resume.ts';
-import { abandonAgyLaunch } from './agy-plan.ts';
+import { abandonAgyLaunch, hasAgyAbandonEvidence } from './agy-plan.ts';
 import { markUnderWay } from './peer-records.ts';
 import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
@@ -82,6 +82,11 @@ export function abandonResume(board: Board, controllerId: string, wakeId: string
 				closeResume(appendTo(stateDir), wakeId, 'abandoned', now);
 			} else {
 				if (open?.id !== wakeId && lines.some((line) => line.kind === 'wake' && line.controllerId === controllerId && line.id === wakeId)) return alreadyClosed;
+				try {
+					if (!hasAgyAbandonEvidence(board.config, controllerId, wakeId)) return alreadyClosed;
+				} catch {
+					return { status: 409, body: { ok: false, reason: '讀不到接回紀錄，沒有放棄。請先到 Herdr 查看，等看板能讀取紀錄後再試。', logError: null } };
+				}
 				const agy = await reconcileAgyOperation(board, controllerId);
 				if (!agy) return alreadyClosed;
 				if (agy.active || (!agy.pending && !agy.wake))

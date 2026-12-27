@@ -36,6 +36,17 @@ export function agySessionInPane(foreground: { pid: number }[]): string | null {
 	}
 }
 
+/** Whether this exact agy run still holds only the saved conversation. */
+export function agyHoldsSession(run: ProcessRun, sessionId: string): boolean {
+	try {
+		if (!stillRuns(run)) return false;
+		const { open } = conversationsOf(run, { id: sessionId, client: 'agy' }, '');
+		return open.length === 1 && open[0] === sessionId && stillRuns(run);
+	} catch {
+		return false;
+	}
+}
+
 /** What a client process is to the conversation: `holds` it open (and maybe others too, `open`), has
  *  only `other` ones open, is the `launcher` of a Codex (`launcherOf`), or a
  *  `service` with no saved conversation of its own (`codex exec --ephemeral`, and `codex app-server`,

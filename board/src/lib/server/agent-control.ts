@@ -31,7 +31,7 @@ import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResp
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
-import { clearOrdinaryPause, clearPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
+import { clearOrdinaryPause, clearPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, pausing, readPause, readPauses, rememberAgyPause, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
@@ -684,7 +684,8 @@ export function pauseAgent(board: Board, agentId: string) {
 			// One record per session: a pause's would take the place of its 事件等待 record, closed or
 			// still running, and its event task would no longer bring it back.
 			if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
-			const token = agy && reserveAgyInput(config, agentId, agy, 'pause', name);
+			const token = agy && withLock(config.pausedDir, () =>
+				reserveAgyInput(config, agentId, agy, 'pause', name, () => rememberAgyPause(config.pausedDir, record)));
 			if (token && 'refuse' in token) return { route: null, reason: token.refuse };
 			let keepToken = false;
 			pausing.add(record.session_id);
@@ -698,9 +699,22 @@ export function pauseAgent(board: Board, agentId: string) {
 				}
 				try {
 					record.stop_check = { pid: process.pid, ticks: startTicks(process.pid).ticks };
-					writePause(config.pausedDir, record);
+					if (agy) {
+						withLock(config.pausedDir, () => {
+							if (isEventWait(readPause(config.pausedDir, record.session_id))) throw new Error('這段對話正在等待事件');
+							writePause(config.pausedDir, record);
+						});
+					} else writePause(config.pausedDir, record);
 				} catch (error) {
 					return { route: null, reason: `暫停紀錄寫不進去，沒有暫停通訊：${(error as Error).message}` };
+				}
+				if (token && !token.sending()) {
+					try {
+						withLock(config.pausedDir, () => clearOrdinaryPause(config.pausedDir, record.session_id, record));
+					} catch {
+						// The next fresh read can reconcile the pause after storage is writable again.
+					}
+					return { route: null, reason: '看板寫不進操作紀錄，沒有暫停通訊。' };
 				}
 				const stop = await stopAgent(config, name);
 				const after = await afterStop(board, record.session_id, stop);
@@ -710,7 +724,8 @@ export function pauseAgent(board: Board, agentId: string) {
 				}
 				if (after !== 'linked' || keepToken) {
 					try {
-						finishPauseCheck(config.pausedDir, record);
+						if (agy) withLock(config.pausedDir, () => finishPauseCheck(config.pausedDir, record));
+						else finishPauseCheck(config.pausedDir, record);
 					} catch (error) {
 						return { route: 'hcom', reason: `暫停紀錄更新失敗：${(error as Error).message}。請查看通訊狀態。` };
 					}
@@ -720,7 +735,8 @@ export function pauseAgent(board: Board, agentId: string) {
 				if (keepToken) return { route: 'hcom', reason: '暫停結果不明。請先查看它的通訊狀態。' };
 				if (after === 'linked') {
 					try {
-						clearPause(config.pausedDir, record.session_id);
+						if (agy) clearReconnectedAgyPause(config.pausedDir, record);
+						else clearPause(config.pausedDir, record.session_id);
 					} catch {
 						// Still on its link, so a later read removes it.
 					}
@@ -794,7 +810,10 @@ export function unpauseAgent(board: Board, agentId: string) {
 			const act = await promptPane(board, agentId, pane, text, agy ? async () => {
 				const ready = await agyAtInput(board, agentId, { expected: agy, reclaimName: name, requireGuard: true });
 				if ('refuse' in ready) return ready.refuse;
-				return eventRecordNow(board, agentId) ? EVENT_WAIT_REASON : agyOperation(config, agentId)?.refuse ?? null;
+				if (eventRecordNow(board, agentId)) return EVENT_WAIT_REASON;
+				const opening = agyOperation(config, agentId);
+				if (opening) return opening.refuse;
+				return token && !token.sending() ? '看板寫不進操作紀錄。' : null;
 			} : undefined);
 			if (agy && !act.ok && act.code === 'agy_held') {
 				token?.release();
@@ -811,8 +830,8 @@ export function unpauseAgent(board: Board, agentId: string) {
 			}
 			token?.release();
 			try {
-				if (!agy || readPauses(config.pausedDir).get(record.session_id)?.paused_at === record.paused_at)
-					clearPause(config.pausedDir, record.session_id);
+				if (agy) clearReconnectedAgyPause(config.pausedDir, record);
+				else clearPause(config.pausedDir, record.session_id);
 			} catch {
 				// Back on its link, so a later read removes it.
 			}

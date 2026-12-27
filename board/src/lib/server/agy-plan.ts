@@ -162,6 +162,7 @@ export function settleObservedAgyLaunch(config: OperationStores, sessionId: stri
 
 export function abandonAgyLaunch(config: OperationStores, sessionId: string, id: string): boolean {
 	return withLock(config.pausedDir, () => {
+		if (!hasAgyAbandonEvidence(config, sessionId, id)) return false;
 		const operation = agyOperation(config, sessionId);
 		if (!operation || operation.active) return false;
 		const plan = plansOf(config, sessionId).pending.find((plan) => plan.id === operation.pending && (plan.id === id || plan.wakeId === id));
@@ -172,6 +173,14 @@ export function abandonAgyLaunch(config: OperationStores, sessionId: string, id:
 		if (wake) closeResume((line) => appendSent(config.stateDir, line), wake, 'abandoned', now);
 		return true;
 	});
+}
+
+/** A peer wake can be abandoned only when the record or its agy plan identifies this attempt. */
+export function hasAgyAbandonEvidence(config: Stores, sessionId: string, id: string): boolean {
+	const lines = [...readLines(config.stateDir, config.now()), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
+	return lines.some((line) =>
+		(line.kind === 'agy-plan' && line.sessionId === sessionId && (line.id === id || line.wakeId === id)) ||
+		(line.kind === 'wake' && line.controllerId === sessionId && line.id === id && (line.client === 'agy' || line.messageClient === 'agy')));
 }
 
 /** Read both logs and reserve before dispatch, under the boards' shared state directory lock. */

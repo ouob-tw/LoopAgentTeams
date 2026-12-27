@@ -200,8 +200,9 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		const peer = otherBoard();
 		if (peer) return refuse(peer);
 		if (eventRecordNow(board, sessionId)) return refuse('這段對話正在等待事件，沒有重新啟動。');
-		claim = reserveAgyInput(config, sessionId, ready, 'exit');
-		if ('refuse' in claim) return refuse(claim.refuse);
+		const input = reserveAgyInput(config, sessionId, ready, 'exit');
+		if ('refuse' in input) return refuse(input.refuse);
+		claim = input;
 		if (reconnecting()) return refuse(reconnectUnknown);
 		const { pane, workspace } = ready;
 		const exit = await promptPane(board, sessionId, pane, '/exit', async () => {
@@ -215,7 +216,7 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 			} catch {
 				return '看板寫不進接回紀錄，請檢查紀錄目錄再試。';
 			}
-			return null;
+			return input.sending() ? null : '看板寫不進操作紀錄。';
 		});
 		const byHerdr = (reason: string) => ({ route: 'herdr' as const, reason, pane, text: '/exit' });
 		if (!exit.ok && !exit.timedOut && exit.code !== null) return byHerdr(`沒有送出關閉指令：${exit.reason}`);
