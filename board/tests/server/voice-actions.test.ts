@@ -200,6 +200,24 @@ test('a question is known from the start of the talk or from the first tool that
 	expect(fixture.helperArgs('answer')).toHaveLength(2);
 }, 40_000);
 
+for (const between of ['in the call', 'after it broke off'] as const) {
+	test(`a question asked and changed on the board with no tool run meanwhile, the change ${between}, is left to the user`, async () => {
+		const { fixture, cookie } = await board();
+		const call = await begin(fixture, cookie);
+		await shopAsks(fixture, cookie, {}, question({ id: 'Q-8', title: '要整理備份嗎？' }));
+		if (between !== 'in the call') await hangUp(fixture, cookie, call);
+		await shopAsks(fixture, cookie, {}, question({ id: 'Q-8', title: '要刪除備份嗎？', revision: 2, section_sha256: 'd'.repeat(64) }), question({ id: 'Q-9', title: '新的一題' }));
+		await begin(fixture, cookie, call.key);
+		const answers = await speak(fixture, '都回答', [READ, shopAnswer('Q-8', 2), shopAnswer('Q-9', 1)]);
+		expect(answers[1]).toMatchObject({ ok: false, reason: expect.stringContaining('這一題剛才改過') });
+		expect(answers[2].state).toBe('done');
+		// A talk of its own begins with what the board has then.
+		await hangUp(fixture, cookie, await begin(fixture, cookie));
+		await begin(fixture, cookie);
+		expect((await speak(fixture, '現在回答', [READ, shopAnswer('Q-8', 2)]))[1].state).toBe('done');
+	}, 40_000);
+}
+
 test('a question put back as it was stays with the user, and one answered elsewhere is told as answered, with nowhere to go', async () => {
 	const { fixture, cookie, heard } = await board();
 	const { section_sha256 } = fixture.listed().find((entry) => entry.session_id === 's-shop')!.questions[0];

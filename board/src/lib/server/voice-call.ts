@@ -4,7 +4,7 @@
 // until the next 開始說話 or a restart, and never goes into the log.
 import { randomUUID } from 'node:crypto';
 import { VOICE_ACTION_TEXT, VOICE_FAILED_TEXT, VOICE_TAKEN_TEXT, type VoiceEnd, type VoiceLine, type VoicePageNews, type VoicePhase, type VoiceStarted, type VoiceView } from '../board/voice-call.ts';
-import { everyController, type BoardSnapshot } from '../board/types.ts';
+import { everyController, type BoardSnapshot, type InboxItem } from '../board/types.ts';
 import { shortName } from '../board/agents.ts';
 import type { BoardConfig } from './config.ts';
 import type { BoardCaller } from './inner-request.ts';
@@ -167,6 +167,8 @@ export interface VoiceCalls {
 	news(news: VoicePageNews, deviceId: string): boolean;
 	/** 結束, by the page that has it; `reason` when its connection broke. False when it is not its call. */
 	end(key: string, deviceId: string, reason?: string | null): boolean;
+	/** What the board has just published: a question's every version is met here, whatever the tools read. */
+	published(inbox: InboxItem[]): void;
 	/** End the call of a device that is no longer logged in. */
 	checkDevice(): void;
 	/** The board stops. */
@@ -397,11 +399,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		current[running]++;
 		changed();
 		try {
-			if (tool.kind === 'read') return await runRead(current, tool, args, deadline);
-			const result = await runWrite(current, turnId, tool, args, deadline);
-			// What was done is told of whether or not this can be read.
-			await inTime(deadline, look(current, AbortSignal.timeout(config.toolMs)).catch(() => null), () => null);
-			return result;
+			return tool.kind === 'write' ? await runWrite(current, turnId, tool, args, deadline) : await runRead(current, tool, args, deadline);
 		} catch (error) {
 			log('ERROR', 'board.voice', 'voice_tool_failed', { tool: name, exc_type: (error as Error).name });
 			return { ok: false, reason: '看板出錯' };
@@ -421,12 +419,9 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			clearTimeout(timer);
 		}
 	}
-	/** Note the questions as the board has them now; why not, when it cannot be read. */
-	async function look(current: Call, signal: AbortSignal): Promise<string | null> {
-		const board = await snapshotOf({ board: current.board, signal });
-		if (!board.ok) return board.reason;
-		remember(current.seen, board.value.inbox);
-		return null;
+	function list(current: Call, key: string): void {
+		const question = current.seen.get(key);
+		if (question) question.listed = true;
 	}
 	async function runRead(current: Call, tool: VoiceReadTool, args: Record<string, unknown>, deadline: number): Promise<ReadResult> {
 		const line = add('read', tool.label);
@@ -435,18 +430,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			if (call === current) replace(line, { ...line, kind: 'read-failed', reason });
 			return { ok: false as const, reason };
 		};
-		// What it reads may tell of any question in any words: as it was before, or asked meanwhile.
-		const read = async (): Promise<ReadResult> => {
-			const before = await look(current, abort.signal);
-			if (before) return { ok: false, reason: before };
-			const result = await tool.run(args, { board: current.board, signal: abort.signal });
-			const after = await look(current, abort.signal);
-			if (after) return { ok: false, reason: after };
-			if (result.ok && tool.name === 'board_status') for (const question of current.seen.values()) question.listed = true;
-			return result;
-		};
 		try {
-			const result = await inTime<ReadResult>(deadline, read(), () => {
+			const result = await inTime<ReadResult>(deadline, tool.run(args, { board: current.board, signal: abort.signal, listed: (key) => list(current, key) }), () => {
 				abort.abort();
 				return { ok: false, reason: LATE_TEXT };
 			});
@@ -664,6 +649,10 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			}
 			finish(current, reason === null ? { kind: 'over', reason: null } : { kind: 'lost', reason }, reason === null ? 'hung_up' : 'page_lost');
 			return true;
+		},
+		published(inbox) {
+			const seen = (call ?? last)?.seen;
+			if (seen) remember(seen, inbox);
 		},
 		checkDevice() {
 			// An unreadable device list ends nothing by itself, as for the streams.

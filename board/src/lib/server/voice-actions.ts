@@ -39,7 +39,7 @@ export interface SeenQuestion {
 	title: string;
 	kind: 'single' | 'multi' | 'text';
 	options: { letter: string; label: string }[];
-	/** The version it had when this conversation first met it, on the board or in a tool's answer. */
+	/** The version it had when the board first published it in this conversation, or before it. */
 	first: string;
 	/** It has had another since. The user may have heard any of them, and which cannot be told: it is
 	 *  not answered by voice in this conversation, even if it is put back. */
@@ -234,7 +234,6 @@ const answerQuestion: VoiceWriteTool = {
 		const questionId = text(args.question_id);
 		const board = await context.snapshot();
 		if (!board.ok) return { ask: `看板讀不到，什麼都沒做：${board.reason}` };
-		remember(context.seen, board.value.inbox);
 		const seen = context.seen.get(questionKey(controllerId, questionId));
 		if (!seen) return { ask: '看板沒有這一題，請先用 board_status 讀題目' };
 		const controller = everyController(board.value).find((entry) => entry.id === controllerId);

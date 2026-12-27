@@ -7,7 +7,7 @@ import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type Agen
 import { lastSegment, shortName } from '../board/agents.ts';
 import { agyTerminalLabel } from '../board/permissions.ts';
 import type { BoardCaller } from './inner-request.ts';
-import { boardRead, named, VOICE_ACTIONS, type VoiceWriteTool } from './voice-actions.ts';
+import { boardRead, named, questionKey, VOICE_ACTIONS, type VoiceWriteTool } from './voice-actions.ts';
 import type { ActionResult } from './voice-results.ts';
 
 export type ReadResult = { ok: true; data: unknown } | { ok: false; reason: string };
@@ -25,6 +25,8 @@ export interface ActionReport {
 export interface VoiceToolContext {
 	board: BoardCaller;
 	signal: AbortSignal;
+	/** The backend is given this question, by `questionKey`: it may answer it from now on. */
+	listed(key: string): void;
 }
 
 export interface VoiceReadTool {
@@ -94,6 +96,7 @@ const boardStatus: VoiceReadTool = {
 		const questions = waiting.map((item) => {
 			const n = (nth.get(item.controllerId) ?? 0) + 1;
 			nth.set(item.controllerId, n);
+			context.listed(questionKey(item.controllerId, item.question.id));
 			return {
 				controller: lastSegment(item.hcomName),
 				controller_id: item.controllerId,
