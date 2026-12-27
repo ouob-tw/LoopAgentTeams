@@ -52,7 +52,10 @@ for (const width of [390, 1280]) {
 		await tab.eval(`document.querySelector('.dock .cmd .send-slot button[aria-label="送出"]').click()`);
 		await tab.until(shows('進行中'), 'working right after the send');
 		lists(board, lead, { lead: 'active', worker: 'listening' });
-		await reads(lead.session_id, 'working');
+		// A poll started before the send was confirmed can already return "working", but
+		// it cannot settle the send. Keep this turn active through a read started after the send.
+		const afterSend = await board.refresh(cookie);
+		expect(afterSend.agents.find((entry) => entry.id === lead.session_id)?.status).toBe('working');
 		lists(board, lead, { lead: 'listening', worker: 'active' });
 		await reads('s-worker', 'working');
 		await reads(lead.session_id, 'idle');
