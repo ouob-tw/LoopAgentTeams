@@ -193,6 +193,34 @@ export function agyAbsent(config: BoardConfig, id: string): boolean {
 	}
 }
 
+/** A native Claude or Codex run known to hold this conversation in the pane now. */
+export async function pausedClientRun(config: BoardConfig, target: Target, pane: string): Promise<ProcessRun | undefined> {
+	const info = await paneProcess(config, pane);
+	if ('reason' in info) return;
+	try {
+		const pids = new Set(info.foreground.flatMap(({ pid }) => tree(pid)));
+		const holders = [...pids].flatMap((pid) => {
+			const argv = argvOf(pid);
+			if (!isClient(argv, target.client)) return [];
+			const run = look(pid, argv, target, config.claudeSessionsDir);
+			return run.state === 'holds' ? [{ pid, ticks: run.ticks }] : [];
+		});
+		if (holders.length === 1 && stillRuns(holders[0])) return holders[0];
+	} catch {
+		// The pause can still proceed without a process it can later prove has exited.
+	}
+}
+
+/** The original run has exited. A different run that could hold the same conversation vetoes recovery. */
+export function noClientHolds(config: BoardConfig, target: Target): boolean {
+	try {
+		return [...clientsOnHost(target, config).values()].every(({ state }) =>
+			state === 'other' || state === 'launcher' || state === 'service');
+	} catch {
+		return false;
+	}
+}
+
 /** The pane the conversation runs in, and the runs that end with it. `linked`: hcom's entries of it. */
 export interface HeldClient {
 	pane: string;
