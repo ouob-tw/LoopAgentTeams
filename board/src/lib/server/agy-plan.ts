@@ -50,6 +50,13 @@ export interface AgyLaunchMark {
 	time: string;
 	sessionId: string;
 	by: 'dispatching' | 'seen' | 'abandoned';
+	/** Actual CLI overrides at dispatch, including values inherited from HCOM's stored arguments. */
+	pair?: AgyDispatchPair;
+}
+
+export interface AgyDispatchPair {
+	model: string | null;
+	effort: string | null;
 }
 
 /** Recovery for a restarted client without a stopped event. An exit requested before the
@@ -105,13 +112,13 @@ function sessionPlans(lines: readonly Line[], sessionId: string) {
 	const plans: AgyPlanLine[] = [];
 	const ends = new Map<string, AgyPlanEnd>();
 	const launched = new Set<string>();
-	const dispatching = new Set<string>();
+	const dispatching = new Map<string, AgyDispatchPair | undefined>();
 	const abandoned = new Set<string>();
 	for (const line of lines) {
 		if (line.kind === 'agy-plan' && line.sessionId === sessionId) plans.push(line);
 		if (line.kind === 'agy-plan-end' && line.sessionId === sessionId) ends.set(line.id, line);
 		if (line.kind === 'agy-launch-mark' && line.sessionId === sessionId) {
-			if (line.by === 'dispatching') dispatching.add(line.id);
+			if (line.by === 'dispatching') dispatching.set(line.id, line.pair);
 			else launched.add(line.id);
 			if (line.by === 'abandoned') abandoned.add(line.id);
 		}
@@ -203,11 +210,11 @@ export function openPlan(config: OperationStores, sessionId: string, { mode, ski
 	});
 }
 
-export function markAgyLaunch(config: Stores & Pick<BoardConfig, 'pausedDir'>, sessionId: string, id: string, by: AgyLaunchMark['by']): boolean {
+export function markAgyLaunch(config: Stores & Pick<BoardConfig, 'pausedDir'>, sessionId: string, id: string, by: AgyLaunchMark['by'], pair?: AgyDispatchPair): boolean {
 	return withLock(config.pausedDir, () => {
 		if (!plansOf(config, sessionId).pending.some((plan) => plan.id === id)) return false;
 		const time = new Date(config.now()).toISOString();
-		appendSent(config.stateDir, { kind: 'agy-launch-mark', id, time, sessionId, by });
+		appendSent(config.stateDir, { kind: 'agy-launch-mark', id, time, sessionId, by, ...(pair && { pair }) });
 		return true;
 	});
 }
@@ -226,8 +233,9 @@ export function retireUndispatchedSwitchResume(config: OperationStores, sessionI
 		const plan = lines.findLast((line): line is AgyPlanLine => line.kind === 'agy-plan' && line.sessionId === sessionId && line.wakeId === wakeId);
 		if (plan) {
 			const { dispatching, pending } = plansOf(config, sessionId);
-			if (!plan.tracksDispatch || dispatching.has(plan.id) || !pending.some(({ id }) => id === plan.id)) return false;
-			endPlans(config, sessionId, 'failed', plan.id);
+			if (!plan.tracksDispatch || dispatching.has(plan.id)) return false;
+			if (pending.some(({ id }) => id === plan.id)) endPlans(config, sessionId, 'failed', plan.id);
+			else if (!lines.some((line) => line.kind === 'agy-plan-end' && line.id === plan.id && line.by === 'failed')) return false;
 		}
 		if (wake.open) closeResume((line) => appendSent(config.stateDir, line), wakeId, 'failed', now, '接回尚未送出。');
 		return true;

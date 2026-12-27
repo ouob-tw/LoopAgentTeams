@@ -50,7 +50,7 @@ import {
 import { addHcomDir, codexMode, withoutPermissionFlags } from '../board/permissions.ts';
 import type { Controller } from '../board/types.ts';
 import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
-import { checkAgyChoice, reconcileAgyOperation, type AgyMode } from './agy-resume.ts';
+import { checkAgyChoice, reconcileAgyOperation } from './agy-resume.ts';
 import { plansOf, retireUndispatchedSwitchResume } from './agy-plan.ts';
 import { relinkAgy, type AgySwitchRestart } from './relink.ts';
 import type { Board } from './board.ts';
@@ -307,16 +307,17 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 			const run = entry.agyRun;
 			const blocked = await reconcileAgyOperation(board, target.id, undefined, entry.id);
 			if (blocked?.active) return answer(blocked.refuse);
-			const plan = plansOf(config, target.id).last;
+			const { last: plan, dispatching } = plansOf(config, target.id);
 			if (plan?.wakeId === entry.wakeId) {
-				const refusal = await checkAgyChoice(board, { ...run, mode: run.mode as AgyMode, sessionId: target.id }, [...(run.modelArgs ?? []), ...modelArgs('agy', choice)], run.folder);
+				const pair = dispatching.get(plan.id);
+				const refusal = pair ? await checkAgyChoice(board, plan, pair, run.folder) : '找不到送出時的模型與思考強度紀錄';
 				if (!refusal) {
 					stage('done');
 					return answer(null);
 				}
 				return answer(`接回結果不明：${refusal}。請到 Herdr 查看。`, blocked?.pending ?? blocked?.wake);
 			}
-			if (blocked) return answer(blocked.refuse, blocked.pending ?? blocked.wake);
+			return answer(blocked?.refuse ?? '接回結果不明：找不到這次接回的紀錄。請到 Herdr 查看。', blocked?.pending ?? blocked?.wake);
 		}
 
 		if (!offered((await modelOptionsNow(config)).options.agy, entry.to, 'agy')) return answer(NOT_OFFERED_REASON);

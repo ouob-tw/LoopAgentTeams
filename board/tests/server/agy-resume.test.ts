@@ -382,7 +382,7 @@ for (const [limit, args] of [['sandbox', ['--sandbox']], ['settings', ['--settin
 	}, 20_000);
 }
 
-test('the same check holds for 接回 of a closed agent', async () => {
+async function closedOrdinaryAgy() {
 	await closed([], null);
 	// Listed as closed once the board has seen it in Herdr and it has gone.
 	fixture.list([]);
@@ -394,6 +394,10 @@ test('the same check holds for 接回 of a closed agent', async () => {
 	await fixture.refresh(cookie);
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [], panes: [], tabs: [] }));
 	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toEqual([session]);
+}
+
+test('the same check holds for 接回 of a closed agent', async () => {
+	await closedOrdinaryAgy();
 	const resume = async () => {
 		const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '/lat 繼續\n- 第一點', model: 'gemini-4-hydrogen', effort: 'low' }), cookie });
 		return { status: response.status, reason: (await response.json()).reason as string | null };
@@ -1701,3 +1705,76 @@ test('1098 chosen Wake does not inject when HCOM reports the replacement is acti
 	expect(typed()).toEqual([]);
 	expect(calls('r')).toHaveLength(1);
 });
+
+for (const route of ['agent', 'controller']) {
+	test.each(['model', 'effort'])('1098 saved HCOM %s is required on late ' + route + ' Continue', async (inherited) => {
+		await switchableAgy();
+		fixture.setHcom({ agents: [], exit: 2 });
+		const change = (choice: { model: string | null; effort: string | null }) => route === 'agent'
+			? agentSwitch(choice)
+			: r8Request(fixture, cookie, '/api/model', { controllerId: session, ...choice });
+		const modelOnly = inherited === 'effort';
+		const choice = { model: modelOnly ? 'gemini-4-hydrogen' : null, effort: modelOnly ? null : 'low' };
+		expect(await change(choice)).toMatchObject({ ok: false });
+		expect(given()).toEqual([modelOnly ? ['--model', 'gemini-4-hydrogen'] : ['--effort', 'low']]);
+		const pair = { model: choice.model ?? 'gemini-4-neon', effort: choice.effort ?? 'high' };
+		const sent = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		expect(sent).toContainEqual(expect.objectContaining({ kind: 'agy-launch-mark', by: 'dispatching', pair }));
+		const wrong = { model: modelOnly ? pair.model : 'gemini-4-carbon', effort: modelOnly ? 'low' : pair.effort };
+		held = await lateAgy(fixture, { session, pane: 'wA:p-late-hcom-pair', name: 'lead', cwd: homeProject, args: ['--mode', 'plan', '--model', wrong.model, '--effort', wrong.effort] });
+		expect(await change({ model: null, effort: null })).toMatchObject({ ok: false, reason: expect.stringContaining('模型') });
+		expect(calls('r')).toHaveLength(1);
+	}, 35_000);
+}
+
+const occupiedAgy = [
+	['draft', '還沒送出的文字'], ['working', '正在工作'], ['blocked', '需要你到終端機確認']
+] as const;
+
+for (const route of ['Wake', 'closed resume']) {
+	test.each(occupiedAgy)(`1098 ${route} keeps the message when the final HCOM read overlaps %s`, async (status, reason) => {
+		if (route === 'Wake') await closed([], { mode: 'plan' }, undefined, homeProject);
+		else {
+			await closedOrdinaryAgy();
+			agySaid(fixture.dir, session, { mode: 'plan' });
+		}
+		herdrChanges({ screens: { [pane]: [agyScreen()] } });
+		const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+		fixture.setHcom({ ...plan, listDelayMs: 300 });
+		const reads = () => jsonLines(join(fixture.dir, 'external-calls.jsonl')).filter((args) =>
+			args[1] === 'pane' && args[2] === 'read' && args[3] === pane && args.includes('detection')).length;
+		const listReads = () => jsonLines(join(fixture.dir, 'hcom-list-calls.jsonl')).length;
+		const initialReads = reads();
+		const text = '先保留這則訊息';
+		const request = route === 'Wake'
+			? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice })
+			: r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice });
+		await until(() => reads() > initialReads, 17_000, 'initial agy input read');
+		const afterScreen = listReads();
+		await until(() => listReads() > afterScreen, 5_000, 'next HCOM list');
+		if (status === 'draft') herdrChanges({ screens: { [pane]: [agyScreen('剛輸入的草稿')] } });
+		else {
+			const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+			herdrChanges({ agents: herdr.agents.map((agent: object) => ({ ...agent, agent_status: status })) });
+		}
+		expect(await request).toMatchObject({ ok: false, reason: expect.stringContaining(reason) });
+		const sent = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		expect(sent).toContainEqual(expect.objectContaining({ kind: 'wake', controllerId: session, text }));
+		expect(typed()).toEqual([]);
+		expect(calls('r')).toHaveLength(1);
+	}, 45_000);
+}
+
+test.each(['holds', 'changed'])('1098 chosen Wake rechecks before Enter when the literal option prefix %s', async (prefix) => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { sleepMs: 800 } }));
+	const request = r8Request(fixture, cookie, '/api/wake', { controllerId: session, text: '--help', ...agyChoice });
+	await until(() => typed().length === 1, 17_000, 'HCOM typed the first character without Enter');
+	const same = prefix === 'holds';
+	herdrChanges({ screens: { [pane]: [agyScreen(same ? '-' : '-another draft')] } });
+	const result = await request;
+	expect(result).toMatchObject(same ? { ok: true } : { ok: false, entry: { text: '--help' }, reason: expect.stringContaining('還沒送出的文字') });
+	expect(typed()).toEqual(same ? ['-', '-help'] : ['-']);
+	expect(calls('r')).toHaveLength(1);
+}, 35_000);

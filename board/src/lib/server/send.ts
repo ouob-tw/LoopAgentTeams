@@ -89,12 +89,12 @@ export async function promptPane(board: Board, sessionId: string, pane: string, 
 }
 
 /** The same, telling a definite failure from one that is not known. */
-export async function tryInject(config: BoardConfig, hcomName: string, text: string): Promise<InputFailure | null> {
-	for (const args of injectCalls(text)) {
-		const failure = await runInject(config, hcomName, args);
-		if (failure) return failure;
-	}
-	return null;
+export async function tryInject(config: BoardConfig, hcomName: string, text: string, beforeRemainder?: (prefix: string) => Promise<string | null>): Promise<InputFailure | null> {
+	const [first, remainder] = injectCalls(text);
+	const failure = await runInject(config, hcomName, first);
+	if (failure || !remainder) return failure;
+	const reason = beforeRemainder ? await beforeRemainder(first[0]) : null;
+	return reason ? { reason, unsure: false } : runInject(config, hcomName, remainder);
 }
 
 // Two messages typed into one input box at the same time would mix, and two wakes could resume

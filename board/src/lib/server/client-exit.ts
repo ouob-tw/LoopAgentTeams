@@ -136,14 +136,14 @@ export async function busyNow(board: Board, sessionId: string, pane: string): Pr
 
 /** Why `/exit` must not be typed now: `herdr agent prompt` would submit a draft with it. Null when
  *  the input box is seen to be empty. */
-export const whyNotEmpty = async (board: Board, client: string, pane: string): Promise<string | null> => (await notEmptyNow(board, client, pane))?.why ?? null;
+export const whyNotEmpty = async (board: Board, client: string, pane: string, expectedAgyInput = ''): Promise<string | null> => (await notEmptyNow(board, client, pane, expectedAgyInput))?.why ?? null;
 
 /** The same, by kind. `draft` only for a Claude at its input box; a Codex with a dialog open cannot be
  *  told from one with a draft, so it is `unknown`. */
-export async function notEmptyNow(board: Board, client: string, pane: string): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
+export async function notEmptyNow(board: Board, client: string, pane: string, expectedAgyInput = ''): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
 	const screen = await readScreen(board.config, pane, 'detection');
 	if ('reason' in screen) return { kind: 'unread', why: `${screen.reason}，不知道它的輸入框是不是空的` };
-	if (inputBoxEmpty(client, screen.text)) return null;
+	if (inputBoxEmpty(client, screen.text, expectedAgyInput)) return null;
 	const atInput = client === 'claude' && readClaudeScreen(screen.text).mode !== null;
 	return { kind: atInput ? 'draft' : 'unknown', why: '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去' };
 }

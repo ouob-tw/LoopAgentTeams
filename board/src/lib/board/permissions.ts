@@ -62,9 +62,9 @@ function claudeInputBottom(lines: string[]): number {
 	return -1;
 }
 
-/** Whether the screen shows the client's input box with nothing typed in it. A box not recognised,
- *  or one showing anything but what an empty one shows, is not empty: it may hold a draft. */
-export function inputBoxEmpty(client: string, screen: string): boolean {
+/** Whether the screen shows an empty input box (or exactly the prefix just typed into agy).
+ *  A box not recognised, or containing other text, may hold a draft. */
+export function inputBoxEmpty(client: string, screen: string, expectedAgyInput = ''): boolean {
 	const lines = screen.split('\n');
 	if (client === 'claude') {
 		const bottom = claudeInputBottom(lines);
@@ -76,7 +76,7 @@ export function inputBoxEmpty(client: string, screen: string): boolean {
 		const visible = lines.map((line) => line.trimEnd());
 		const [top, input, bottom, footer] = visible.slice(-4);
 		// The plain screen cannot tell a mode hint apart from a draft that spells it out.
-		return top === bottom && /^─{8,}$/.test(top ?? '') && input === '>' && / · .+ · (?:5h|7d) /.test(footer ?? '');
+		return top === bottom && /^─{8,}$/.test(top ?? '') && input === (expectedAgyInput ? `> ${expectedAgyInput}` : '>') && / · .+ · (?:5h|7d) /.test(footer ?? '');
 	}
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.

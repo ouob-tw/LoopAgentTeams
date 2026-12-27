@@ -439,6 +439,17 @@ const isListedAgent = (value: unknown): value is ListedAgent =>
 		(field) => typeof (value as Record<string, unknown>)?.[field] === 'string'
 	);
 
+/** A fresh terminal status without workspace labels or another HCOM lookup after the read. */
+export async function agyStatusInPane(config: BoardConfig, pane: string, sessionId: string): Promise<string | null> {
+	const reply = await socketRequest(config, 'agent.list', {});
+	if ('reason' in reply) return null;
+	const agents = (reply.result as Record<string, unknown> | null)?.agents;
+	if (!Array.isArray(agents) || !agents.every(isListedAgent)) return null;
+	const rows = agents.filter((agent) => agent.pane_id === pane && agent.agent === 'agy');
+	const reported = rows[0]?.agent_session?.value;
+	return rows.length === 1 && (!reported || reported === sessionId) ? rows[0].agent_status : null;
+}
+
 /** How long the session IDs hcom gave for agy panes are used before hcom's list is read again,
  *  and how soon after one read another may run for a pane it did not cover. */
 const AGY_SESSIONS_MS = 2_000;
