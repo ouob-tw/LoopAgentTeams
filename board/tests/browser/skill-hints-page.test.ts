@@ -122,6 +122,7 @@ test.skipIf(!CHROME)("the command line hints the recipient's own skills: `/` for
 	await shows(['/project-one', '/user-one', '/zz-a-very-long-skill-name-that-the-list-still-shows-in-full']);
 		await fits();
 	expect(await evaluate<string>(`document.querySelector('[role="listbox"][aria-label="Skill"]').textContent`)).toContain('User skill.');
+	expect(await evaluate<string>(`document.querySelector('[role="listbox"][aria-label="Skill"]').textContent`)).not.toContain('不列出外掛附帶的技能');
 	expect(await evaluate<string>(`document.querySelector('[role="listbox"][aria-label="Skill"]').textContent`)).not.toContain('More words');
 	await type('us');
 	await shows(['/user-one']);
@@ -446,7 +447,14 @@ test.skipIf(!CHROME)('agy is hinted where its message begins: the command line a
 		await type('@gem /');
 		await shows(AGY_NAMES);
 		await fits();
+		expect(await evaluate<string>(`document.querySelector('[role="listbox"][aria-label="Skill"] .note').textContent`)).toBe('不列出外掛附帶的技能');
 		await shot(tab(), `agy-line-${size.width}`);
+		await type('no-match');
+		await until(`${NOTE} === '不列出外掛附帶的技能'`, 'the plugin note when no skill matches');
+		await press('Escape');
+		await until(`!${NOTE}`, 'the plugin note closed by Esc');
+		await clear(LINE);
+		await type('@gem /');
 		await type('gem');
 		await shows(['/gem-user']);
 		await press('Enter');
@@ -475,7 +483,7 @@ test.skipIf(!CHROME)('agy is hinted where its message begins: the command line a
 			await shows(AGY_NAMES);
 			await fits();
 			await shot(tab(), `agy-new-${form}-${size.width}`);
-			await tab().pointerClick('[role="listbox"][aria-label="Skill"] li:nth-child(2) button');
+			await tab().pointerClick('[role="listbox"][aria-label="Skill"] [role="option"][id$="-skill-1"] button');
 			expect(await valueOf(box)).toBe('/gem-user ');
 			await evaluate(`document.querySelector('input[type=radio][value="claude"]').click()`);
 		}

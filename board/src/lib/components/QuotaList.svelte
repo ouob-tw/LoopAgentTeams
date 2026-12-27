@@ -85,6 +85,8 @@
 		</p>
 		{#if account.signIn && account.resetKey}
 			<button type="button" class="primary sign-in" disabled={!quota?.codex.ok || preview.on || codexLogin.open || codexLogin.sending} onclick={() => logIn(account.resetKey!)}>重新登入</button>
+		{:else if client === 'agy'}
+			<p class="age">Antigravity 帳號無法在看板切換</p>
 		{/if}
 		{#if ownAge || (account.unreadable && account.windows.length)}
 			<p class="age" class:stale={ownAge && isStale(account.observedAt, now, client)}>
