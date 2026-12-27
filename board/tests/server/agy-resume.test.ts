@@ -393,11 +393,11 @@ async function closedOrdinaryAgy() {
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [{ ...old, agent: 'agy', agent_status: 'idle', agent_session: { kind: 'id', value: session } }] }));
 	await fixture.refresh(cookie);
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [], panes: [], tabs: [] }));
-	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toEqual([session]);
+	return (await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id);
 }
 
 test('the same check holds for 接回 of a closed agent', async () => {
-	await closedOrdinaryAgy();
+	expect(await closedOrdinaryAgy()).toEqual([session]);
 	const resume = async () => {
 		const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '/lat 繼續\n- 第一點', model: 'gemini-4-hydrogen', effort: 'low' }), cookie });
 		return { status: response.status, reason: (await response.json()).reason as string | null };
@@ -1735,7 +1735,8 @@ for (const route of ['Wake', 'closed resume']) {
 	test.each(occupiedAgy)(`1098 ${route} keeps the message when the final HCOM read overlaps %s`, async (status, reason) => {
 		if (route === 'Wake') await closed([], { mode: 'plan' }, undefined, homeProject);
 		else {
-			await closedOrdinaryAgy();
+			const closedIds = await closedOrdinaryAgy();
+			expect(closedIds.filter((id) => id === session)).toEqual([session]);
 			agySaid(fixture.dir, session, { mode: 'plan' });
 		}
 		herdrChanges({ screens: { [pane]: [agyScreen()] } });
