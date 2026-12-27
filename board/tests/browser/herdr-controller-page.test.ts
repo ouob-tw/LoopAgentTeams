@@ -7,8 +7,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import type { HelperQuestion, InboxReport } from '../../src/lib/board/types.ts';
-import { hcomStartedProcess, jsonLines, question, sleep, startFixture, type Fixture } from '../harness.ts';
+import { jsonLines, NODE, question, sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, type Browser, type Tab } from '../browser.ts';
+import { startTime, withOwner } from '../with-owner.ts';
 
 
 
@@ -505,10 +506,34 @@ test.skipIf(!CHROME)("the controller's information page is as it was: no operati
 
 test.skipIf(!CHROME)("a running controller's information page closes it after a confirmation, and pauses and resumes its HCOM link at once", async () => {
 	const pausedDir = join(fixture.dir, 'hcom-paused');
-	const lead = hcomStartedProcess('wA:p-s-lead');
+	const pane = 'wA:p-s-lead';
+	const script = join(fixture.dir, 'claude');
+	writeFileSync(script, "console.log('ready'); setInterval(() => {}, 60000);");
+	const [command, args] = withOwner([NODE, script]);
+	const client = Bun.spawn([command, ...args], { stdout: 'pipe', env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
+	const sessions = join(fixture.dir, 'home', '.claude', 'sessions');
+	const sessionFile = join(sessions, `${client.pid}.json`);
 	const info = `document.querySelector('.detail [aria-label="暫停通訊說明"]')`;
 	const infoShown = `!!document.querySelector('.detail .pause-info')`;
 	try {
+		const ready = client.stdout.getReader();
+		try {
+			expect(new TextDecoder().decode((await ready.read()).value)).toBe('ready\n');
+		} finally {
+			ready.releaseLock();
+		}
+		const procStart = startTime(client.pid);
+		expect(procStart).toBeDefined();
+		mkdirSync(sessions, { recursive: true });
+		writeFileSync(sessionFile, JSON.stringify({ sessionId: 's-lead', procStart }));
+		const herdr = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(herdr, 'utf8'));
+		writeFileSync(herdr, JSON.stringify({
+			...plan,
+			processes: { [pane]: { pane_id: pane, shell_pid: null, foreground_process_group_id: client.pid,
+				foreground_processes: [{ pid: client.pid, argv: [NODE, script] }] } },
+			reconnect: { [pane]: hcomAgent('lead', 's-lead') }
+		}));
 		await visit(390, '?controller=s-lead');
 		await tab.until(`${leadPage} && !!document.querySelector('.detail [data-action="pause"]')`, 'the information page');
 		expect(await tab.eval(`!!document.querySelector('.detail [data-action="unpause"]')`)).toBe(false);
@@ -546,13 +571,13 @@ test.skipIf(!CHROME)("a running controller's information page closes it after a 
 		expect(await tab.eval(`document.querySelector('.detail .profile').innerText`)).toContain('暫停通訊');
 		expect(await tab.eval(FITS)).toBe(true);
 		// The resume is done at once too: the reconnect line typed into its pane puts it back on hcom.
-		const plan = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
-		writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...plan, processes: { 'wA:p-s-lead': lead.info }, reconnect: { 'wA:p-s-lead': hcomAgent('lead', 's-lead') } }));
 		await tab.eval(`document.querySelector('.detail [data-action="unpause"]').click()`);
 		await tab.until(`document.querySelector('.dock').innerText.includes('lead 已恢復 HCOM 通訊')`, 'the resume notice');
 		expect(await tab.eval(`!!document.querySelector('.detail .confirm')`)).toBe(false);
 	} finally {
-		lead.child.kill();
+		if (client.exitCode === null) client.kill();
+		await client.exited;
+		rmSync(sessionFile, { force: true });
 		rmSync(pausedDir, { recursive: true, force: true });
 		fixture.setHcom({ agents: HCOM_AGENTS });
 		setHerdr(LISTED);
