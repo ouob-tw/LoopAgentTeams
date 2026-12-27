@@ -302,9 +302,67 @@ test('a question asked again after a late hand-off of another sentence is handed
 	expect(sent).toEqual(['海報做到哪了', '有幾題在等我']);
 });
 
+test('a repeat whose two hand-offs run in backend turns of their own, the first in other words: twice in all, not three times (seed 34, round 1842)', () => {
+	for (const transcriptAfter of [100, 600, 1_100]) {
+		const { book, sent, wait } = setup();
+		const { ran, act } = doing(book);
+		book.heard('跟海報說先等一下');
+		wait(1_100);
+		expect(sent).toHaveLength(1);
+		book.started('own_1', { utterance: 1 });
+		void act('own_1', 'send');
+		wait(1_900);
+		book.handoff('item_a', ['換句話說']);
+		book.link({ item: 'item_a', turn: 'turn_1' });
+		book.started('codex_a', { handoff: 'item_a' });
+		wait(600);
+		book.handoff('item_b', ['跟海報說先等一下']);
+		book.started('codex_b', { handoff: 'item_b' });
+		wait(200);
+		void act('codex_a', 'send');
+		wait(transcriptAfter);
+		book.heard('跟海報說先等一下');
+		book.link({ item: 'item_b', turn: 'turn_2' });
+		book.link({ turn: 'turn_2', text: '跟海報說先等一下' });
+		void act('codex_b', 'send');
+		wait(5_000);
+		expect(ran.length).toBeLessThanOrEqual(2);
+		expect(sent).toHaveLength(1);
+	}
+});
+
+test('an action not run again says whether another sentence may have been left undone', async () => {
+	const { book, wait } = setup();
+	const { act } = doing(book);
+	const told: boolean[] = [];
+	const again = (turn: string) => book.once(turn, 'send', async () => 'x', (unsure) => told.push(unsure));
+	book.heard('跟海報說先等一下');
+	book.link({ turn: 'turn_a', text: '跟海報說先等一下' });
+	wait(1_200);
+	book.started('own_1', { utterance: 1 });
+	void act('own_1', 'send');
+	// The same sentence, known by its IDs: nothing is left undone.
+	book.handoff('item_1', ['告訴海報等等']);
+	book.link({ item: 'item_1', turn: 'turn_a' });
+	book.started('codex_1', { handoff: 'item_1' });
+	await again('codex_1');
+	expect(told).toEqual([false]);
+	// Another sentence that asks for the same thing in other words, with the first as what came before.
+	book.heard('再跟他說一次');
+	book.link({ turn: 'turn_b', text: '再跟他說一次' });
+	book.handoff('item_2', ['跟海報說先等一下', '再跟他說一次']);
+	book.link({ item: 'item_2', turn: 'turn_b' });
+	book.started('codex_2', { handoff: 'item_2' });
+	await again('codex_2');
+	expect(told).toEqual([false, true]);
+});
+
 test('any order, wording and loss: no sentence a hand-off carried is handed on after it, none has its action run twice, none is left out untold', () => {
-	// A fixed seed: the same cases each time.
-	let seed = 1120;
+	// Fixed seeds, the same cases each time: one whole run, and single rounds that once went wrong.
+	for (const [seed, only] of [[1120, null], [14, 1054], [22, 1227], [22, 2303], [32, 372], [34, 1842]] as const) tryOrders(seed, only);
+}, 20_000);
+function tryOrders(first: number, only: number | null): void {
+	let seed = first;
 	const random = () => {
 		seed = (seed + 0x6d2b79f5) | 0;
 		let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -313,7 +371,7 @@ test('any order, wording and loss: no sentence a hand-off carried is handed on a
 	};
 	const upTo = (most: number) => Math.floor(random() * most);
 	const TEXTS = ['跟海報說先等一下', '商店那題選 A', '有幾題在等我'];
-	for (let round = 0; round < 2_500; round++) {
+	for (let round = 0; round < (only === null ? 2_500 : only + 1); round++) {
 		let now = 1_000;
 		const book = new UtteranceBook(() => now);
 		const events: { at: number; what: string; run(): void }[] = [];
@@ -360,6 +418,7 @@ test('any order, wording and loss: no sentence a hand-off carried is handed on a
 			acted = Math.max(acted + 50, at + 500 + upTo(1_500));
 			on(acted, `act ${i + 1}`, () => bundle.forEach((entry) => act(`codex_${i}`, entry)));
 		}
+		if (only !== null && round !== only) continue;
 		events.sort((a, b) => a.at - b.at);
 		for (const last = events.at(-1)!.at + 9_000; now < last; now += 50) {
 			while (events.length && events[0].at <= now) {
@@ -378,9 +437,9 @@ test('any order, wording and loss: no sentence a hand-off carried is handed on a
 		}
 		for (const [i, at] of heardAt.entries()) if (!sent.has(i + 1) && !carried.has(i + 1) && lostAt < at) wrong.push(`sentence ${i + 1} left out untold`);
 		for (const [text, count] of runs) if (count > said.filter((entry) => entry === text).length) wrong.push(`${text} ran ${count} times`);
-		if (wrong.length) throw new Error(`round ${round}: ${wrong.join('; ')}\n${trace.join('\n')}`);
+		if (wrong.length) throw new Error(`seed ${first}, round ${round}: ${wrong.join('; ')}\n${trace.join('\n')}`);
 	}
-});
+}
 
 test('a call that broke off is not run again by the same sentence', async () => {
 	const { book } = setup();

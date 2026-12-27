@@ -139,6 +139,16 @@ export class UtteranceBook {
 			const alike = this.#heard.filter((entry) => words(entry.text) === said && this.#tellers(entry).some((handoff) => told.includes(handoff)));
 			if (alike.length > Math.max(...told.map((handoff) => handoff.words.filter((entry) => entry === said).length))) lost = true;
 		}
+		// Taken by its words alone, while the hand-off may as well be the late one of the same words the
+		// board had handed on before: then this one is left out.
+		for (const utterance of this.#heard) {
+			const taker = utterance.state === 'open' ? this.#taker(utterance.n) : undefined;
+			if (!taker || taker.own !== utterance.n || this.#byId(taker) !== undefined || utterance.n <= taker.heard || now - taker.at < UNSURE_MS) continue;
+			const said = words(utterance.text);
+			if (!this.#heard.some((entry) => entry.n <= taker.heard && entry.state === 'sent' && words(entry.text) === said && taker.at - entry.at <= OPEN_MS && !this.#taker(entry.n) && !this.#other(taker, entry.n))) continue;
+			utterance.state = 'unsure';
+			lost = true;
+		}
 		const held = new Set(this.#candidates(unknown.filter((handoff) => !handoff.guess)).map((utterance) => utterance.n));
 		const send = this.#heard.find((utterance) => utterance.state === 'open' && now - utterance.at >= BACKSTOP_MS && !held.has(utterance.n) && !this.#taker(utterance.n));
 		if (send) send.state = 'sent';
@@ -148,9 +158,11 @@ export class UtteranceBook {
 	/**
 	 * Run a change a backend turn asked for, unless one of the turn's sentences already ran it with
 	 * the same `key` (the tool and its arguments): then that first outcome is given again. Another
-	 * sentence, the same words said again too, runs it again.
+	 * sentence, the same words said again too, runs it again. It never runs more often than there are
+	 * sentences it could be for. `repeated` is told when it is not run: `unsure` when another
+	 * sentence may have asked for it, which is then left undone.
 	 */
-	once<T>(turnId: string, key: string, run: () => Promise<T>): Promise<T> {
+	once<T>(turnId: string, key: string, run: () => Promise<T>, repeated?: (unsure: boolean) => void): Promise<T> {
 		if (!this.#causes.has(turnId)) this.started(turnId, { handoff: turnId });
 		const causes = this.#causes.get(turnId)!;
 		/** The turn's sentences, and all it may have been told of. */
@@ -197,12 +209,57 @@ export class UtteranceBook {
 		const again = sure ? [...firm].find((n) => !owners.has(n) && !other(said(n)) && [...known].some((owner) => said(owner) && said(owner) === said(n))) : undefined;
 		const mine = causes.some((cause) => 'handoff' in cause && owners.has(cause.handoff));
 		const next = sure && !mine && unheard !== undefined && !other(unheard) && [...known].some((owner) => said(owner) === unheard);
-		if (before.length && again === undefined && !next) return before[0].result as Promise<T>;
+		const room = this.#room(key, causes);
+		if ((before.length && again === undefined && !next) || !room) {
+			repeated?.(room);
+			return (before[0] ?? this.#done.find((done) => done.key === key)!).result as Promise<T>;
+		}
 		const result = run();
 		result.catch(() => undefined);
 		const one = again ?? (next ? undefined : [...numbers][0]);
 		this.#done.push({ key, causes: [...causes], except: new Set([...numbers].filter((n) => n !== one && (next || said(n) === said(one ?? '')))), result });
 		return result;
+	}
+
+	/** Whether each run of this change so far, and one more for these causes, can be for a sentence of
+	 *  its own. */
+	#room(key: string, causes: Cause[]): boolean {
+		const runs = [...this.#done.filter((done) => done.key === key).map((done) => this.#could(done.causes)), this.#could(causes)];
+		const taken = new Map<number, number>();
+		const place = (run: number, tried: Set<number>): boolean => {
+			for (const n of runs[run]) {
+				if (tried.has(n)) continue;
+				tried.add(n);
+				const holder = taken.get(n);
+				if (holder !== undefined && !place(holder, tried)) continue;
+				taken.set(n, run);
+				return true;
+			}
+			return false;
+		};
+		return runs.every((_, run) => place(run, new Set()));
+	}
+
+	/** Every sentence a turn with these causes could act for, one whose transcript is still to come too. */
+	#could(causes: Cause[]): Set<number> {
+		const could = new Set<number>();
+		for (const cause of causes) {
+			if ('utterance' in cause) {
+				could.add(cause.utterance);
+				continue;
+			}
+			const handoff = this.#handoffs.get(cause.handoff);
+			for (const n of handoff?.carried ?? []) could.add(n);
+			if (handoff && handoff.own !== null) {
+				could.add(handoff.own);
+				continue;
+			}
+			const heard = handoff?.heard ?? this.#heard.length;
+			for (const { n } of this.#heard) if (n <= heard && !(handoff && this.#other(handoff, n))) could.add(n);
+			const next = this.#heard[heard];
+			if (!handoff || ((next?.at ?? this.#now()) - handoff.at <= EARLY_MS && !this.#other(handoff, heard + 1))) could.add(heard + 1);
+		}
+		return could;
 	}
 
 	/** The sentences a change was done for, and the hand-offs that led to it; `sure`: only those known. */
@@ -288,7 +345,7 @@ export class UtteranceBook {
 			if (earlier === handoff) break;
 			after = Math.max(after, earlier.own ?? 0, ...earlier.carried, ...earlier.context);
 		}
-		const same = this.#heard.filter(({ n, text }) => n > after && n <= handoff.heard + 1 && words(text) === last && !this.#other(handoff, n) && ![...this.#handoffs.values()].some((entry) => entry !== handoff && (entry.own === n || entry.carried.has(n))));
+		const same = this.#heard.filter(({ n, text, at }) => n > after && (n <= handoff.heard || (n === handoff.heard + 1 && at - handoff.at <= EARLY_MS)) && words(text) === last && !this.#other(handoff, n) && ![...this.#handoffs.values()].some((entry) => entry !== handoff && (entry.own === n || entry.carried.has(n))));
 		const fits = same.filter(({ n }) => handoff.words.slice(0, -1).every((before, i, all) => words(this.#heard[n - 1 - all.length + i]?.text ?? '') === before));
 		// One finished after the hand-off came is its own, even when what came before was heard otherwise.
 		return (fits.length ? fits : same.filter(({ n }) => n > handoff.heard)).map(({ n }) => n);
