@@ -46,16 +46,20 @@ export async function listen(fixture: Fixture, cookie: string) {
 	return heard;
 }
 
+/** A call and the key of the page that began it. */
+export type Mine = VoiceStarted & { key: string };
+
 /** Begin a call as a page does, and connect it. */
-export async function begin(fixture: Fixture, cookie: string, resume: string | null = null): Promise<VoiceStarted> {
-	const response = await post(fixture, cookie, '/api/voice-call', { offer: OFFER, resume });
+export async function begin(fixture: Fixture, cookie: string, resume: string | null = null): Promise<Mine> {
+	const key = crypto.randomUUID();
+	const response = await post(fixture, cookie, '/api/voice-call', { offer: OFFER, key, resume });
 	if (!response.ok) throw new Error(`voice call: ${response.status} ${await response.text()}`);
-	const started = (await response.json()) as VoiceStarted;
+	const started = { ...((await response.json()) as VoiceStarted), key };
 	await page(fixture, cookie, started, { connected: true });
 	return started;
 }
-export const page = (fixture: Fixture, cookie: string, { callId, key }: VoiceStarted, news: object = {}) => post(fixture, cookie, '/api/voice-call/page', { callId, key, ...news });
-export const hangUp = (fixture: Fixture, cookie: string, { callId, key }: VoiceStarted) => post(fixture, cookie, '/api/voice-call', { callId, key }, 'DELETE');
+export const page = (fixture: Fixture, cookie: string, { callId, key }: Mine, news: object = {}) => post(fixture, cookie, '/api/voice-call/page', { callId, key, ...news });
+export const hangUp = (fixture: Fixture, cookie: string, { key }: Mine) => post(fixture, cookie, '/api/voice-call', { key }, 'DELETE');
 
 /** The conversation, each line with its kind. */
 export const texts = (view: { lines: { kind: string; text: string }[] } | undefined) => view?.lines.map((line) => `${line.kind}:${line.text}`) ?? [];

@@ -48,7 +48,7 @@ async function snapshotOf(context: VoiceToolContext): Promise<{ ok: true; value:
 	return result;
 }
 
-/** How a controller is told apart by voice: its short name and its project. */
+/** How a controller is told apart by voice: its short name. */
 export const controllerName = (controller: Pick<Controller, 'hcomName'>) => lastSegment(controller.hcomName);
 
 const boardStatus: VoiceTool = {

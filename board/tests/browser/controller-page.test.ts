@@ -124,7 +124,7 @@ test.skipIf(!CHROME)('the tabs: conversation first, report count, switched by cl
 	await tab.eval(key('ArrowRight'));
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-transcript"]'`, 'the conversation, wrapped round');
 	await tab.eval(key('ArrowRight'));
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel, after the conversation');
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-voice"]'`, 'the voice panel, after the conversation');
 	await tab.eval(key('ArrowLeft'));
 	await tab.eval(key('ArrowLeft'));
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-preauth"]'`, 'the pre-authorization panel, wrapped back');
@@ -166,7 +166,7 @@ test.skipIf(!CHROME)("at a phone's width the tabs share the width and nothing sc
 		return { tabs, content: strip.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), gap: parseFloat(style.columnGap) || 0 };
 	})()`);
 	const { tabs } = shape;
-	expect(tabs).toHaveLength(6);
+	expect(tabs).toHaveLength(7);
 	// The tabs fill the strip, or overflow it by no more than their labels need, and share it;
 	// one whose label and count do not fit its share is as wide as they are.
 	const needed = tabs.reduce((sum, entry) => sum + entry.natural, 0) + shape.gap * (tabs.length - 1);

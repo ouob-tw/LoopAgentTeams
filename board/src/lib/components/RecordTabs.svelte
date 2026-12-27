@@ -113,8 +113,8 @@
 		align-items: center;
 		gap: 0.35rem;
 		white-space: nowrap;
-		/* Narrow enough that a controller's seven tabs fit the content column of a 1280px window. */
-		padding: 0.4rem 0.45rem;
+		/* Narrow enough that a controller's eight tabs fit the content column of a 1280px window, a call's wave too. */
+		padding: 0.4rem 0.2rem;
 		border: 0;
 		border-bottom: 2px solid transparent;
 		border-radius: 0;

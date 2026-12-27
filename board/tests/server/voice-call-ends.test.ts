@@ -2,12 +2,14 @@
 // fake Codex: taken over, connected again, every end without a process left, and who gets nothing.
 import { afterEach, expect, test } from 'bun:test';
 import { linePass, morariPass, NODE, sleep, until, type Fixture } from '../harness.ts';
-import { alive, allGone, begin, hangUp, listen, OFFER, page, post, sent, step, texts, voicePids, voiceBoard } from '../voice-call-fixture.ts';
+import { alive, allGone, begin, hangUp, listen, OFFER, page, post, sent, setVoice, step, texts, voicePids, voiceBoard } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
 afterEach(async () => {
 	await Promise.all(fixtures.splice(0).map((fixture) => fixture.cleanup()));
 });
+/** A page's own key, as the browser makes it. */
+const KEY = 'c0ffee00-0000-4000-8000-000000000000';
 const board = (env?: Record<string, string>, plan?: object) => voiceBoard(fixtures, env, plan);
 
 test('one call at a time: another page takes over, the first loses control, and only the new one can speak for it', async () => {
@@ -50,6 +52,29 @@ test('connecting again after a break keeps the conversation and tells the new se
 	// Someone without that call's key begins a new conversation.
 	await begin(fixture, cookie, 'guess');
 	await until(() => heard.latest()?.phase === 'listening' && texts(heard.latest()).length === 0, 3_000, 'a new conversation');
+});
+
+test('a try to connect again that fails keeps the conversation for the next try', async () => {
+	const { fixture, cookie, heard } = await board();
+	const first = await begin(fixture, cookie);
+	step(fixture, { said: 'user', text: '有幾題' }, { emit: { method: 'thread/realtime/closed', params: { reason: 'transport_closed' } } });
+	await until(() => heard.latest()?.end, 3_000, 'the break');
+	setVoice(fixture, { refuse: "You've hit your usage limit." });
+	for (let tries = 0; tries < 2; tries++) expect((await post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: crypto.randomUUID(), resume: first.key })).status).toBe(502);
+	setVoice(fixture, {});
+	await begin(fixture, cookie, first.key);
+	await until(() => heard.latest()?.phase === 'listening', 3_000, 'connected again');
+	expect(texts(heard.latest())).toEqual(['user:有幾題']);
+});
+
+test('ending a call that is still connecting stops its Codex at once', async () => {
+	const { fixture, cookie } = await board({}, { noAnswer: true });
+	const starting = post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: KEY });
+	await until(() => sent(fixture, 'thread/realtime/start').length === 1, 5_000, 'the call begun');
+	expect((await post(fixture, cookie, '/api/voice-call', { key: KEY }, 'DELETE')).status).toBe(200);
+	await allGone(fixture);
+	expect((await starting).status).toBe(502);
+	expect((await post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: 'short' })).status).toBe(400);
 });
 
 test('every end leaves no Codex process: the page silent, nobody speaking, no connection, Codex gone, the board stopped', async () => {
@@ -95,14 +120,14 @@ test('a call that cannot begin says why and leaves nothing running', async () =>
 		[{}, { LAT_BOARD_VOICE_CALL_COMMAND: JSON.stringify([NODE, '-e', 'console.log("not json")']) }, '語音連線失敗']
 	] as const) {
 		const { fixture, cookie, heard } = await board(env, plan);
-		const response = await post(fixture, cookie, '/api/voice-call', { offer: OFFER });
+		const response = await post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: KEY });
 		expect([response.status, (await response.json()).reason]).toEqual([502, reason]);
 		await until(() => heard.latest()?.end, 2_000, 'the end');
 		expect(heard.latest()!.end).toEqual({ kind: 'lost', reason });
 		await allGone(fixture);
 	}
 	const { fixture, cookie } = await board();
-	expect((await post(fixture, cookie, '/api/voice-call', { offer: 'x' })).status).toBe(400);
+	expect((await post(fixture, cookie, '/api/voice-call', { offer: 'x', key: KEY })).status).toBe(400);
 	expect(voicePids(fixture)).toEqual([]);
 }, 60_000);
 
@@ -115,7 +140,7 @@ test('nobody without a login hears or controls anything: no login, a revoked dev
 	await until(() => texts(heard.latest()).length === 1, 3_000, 'a line');
 
 	const { callId, key } = started;
-	const asks: [string, string, object][] = [['POST', '/api/voice-call', { offer: OFFER, resume: key }], ['POST', '/api/voice-call/page', { callId, key, muted: true }], ['DELETE', '/api/voice-call', { callId, key }]];
+	const asks: [string, string, object][] = [['POST', '/api/voice-call', { offer: OFFER, key: KEY, resume: key }], ['POST', '/api/voice-call/page', { callId, key, muted: true }], ['DELETE', '/api/voice-call', { key }]];
 	const seen: string[] = [];
 	for (const [method, path, body] of asks) {
 		const init = { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
@@ -141,7 +166,7 @@ test('nobody without a login hears or controls anything: no login, a revoked dev
 	await allGone(fixture);
 	await until(() => heard.unpaired && heard.ended, 5_000, 'its stream closed');
 	expect((await page(fixture, cookie, started)).status).toBe(401);
-	expect((await post(fixture, cookie, '/api/voice-call', { offer: OFFER })).status).toBe(401);
+	expect((await post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: KEY })).status).toBe(401);
 	await until(() => other.latest()?.end, 3_000, 'the end told');
 	expect(other.latest()!.end!.kind).toBe('over');
 }, 40_000);

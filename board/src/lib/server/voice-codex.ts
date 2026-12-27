@@ -73,6 +73,9 @@ export interface VoiceCodex {
 	stop(now?: boolean): Promise<void>;
 }
 
+/** Codex's own words for the log: without what follows a URL's `?`, and cut short. */
+const logged = (text: unknown) => String(text ?? '').replace(/\?\S*/g, '').slice(0, 300);
+
 export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 	const { events } = options;
 	// Its own empty folder: no project's instructions are found from it.
@@ -112,7 +115,7 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 		if (over || stopping) return;
 		over = true;
 		// Codex's own words on why, never the conversation.
-		log('WARNING', 'board.voice', 'voice_call_lost', { cause, reason, code: error?.codexErrorInfo, detail: error?.message?.replace(/\?\S*/g, '').slice(0, 300) });
+		log('WARNING', 'board.voice', 'voice_call_lost', { cause, reason, code: error?.codexErrorInfo, detail: logged(error?.message) });
 		kill();
 		refused(new Error(reason));
 		for (const request of waiting.values()) request.reject(new Error(reason));
@@ -153,7 +156,7 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 			waiting.delete(message.id);
 			if (!asked) return;
 			if (message.error) {
-				log('WARNING', 'board.voice', 'voice_request_failed', { code: message.error.code, detail: String(message.error.message ?? '').replace(/\?\S*/g, '').slice(0, 300) });
+				log('WARNING', 'board.voice', 'voice_request_failed', { code: message.error.code, detail: logged(message.error.message) });
 				asked.reject(new Error(voiceReason(message.error)));
 			} else asked.resolve(message.result ?? {});
 			return;
@@ -184,7 +187,7 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 				const { id, status, error, items } = params.turn;
 				const reply = items?.findLast((item: { type: string }) => item.type === 'agentMessage')?.text ?? replies.get(id) ?? '';
 				replies.delete(id);
-				if (status === 'failed') log('WARNING', 'board.voice', 'voice_turn_failed', { code: error?.codexErrorInfo, detail: String(error?.message ?? '').replace(/\?\S*/g, '').slice(0, 300) });
+				if (status === 'failed') log('WARNING', 'board.voice', 'voice_turn_failed', { code: error?.codexErrorInfo, detail: logged(error?.message) });
 				return events.turnEnded(id, reply.trim(), status === 'completed' ? null : status === 'interrupted' ? '查看中斷' : voiceReason(error, '助理後端出錯，無法查看看板'));
 			}
 			case 'thread/realtime/error':

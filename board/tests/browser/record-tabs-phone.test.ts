@@ -194,7 +194,7 @@ for (const { page, search, ids, counts, prefix } of PAGES) {
 			const shape = await strip();
 			// Only the controller's eight tabs may overflow, and only on a phone.
 			const scrolls = shape.strip.scrollWidth > shape.strip.clientWidth;
-			if (width > 760 || page === 'agent') expect(scrolls).toBe(false);
+			if (width > 760 || page === 'agent') expect(shape.strip.scrollWidth).toBeLessThanOrEqual(shape.strip.clientWidth);
 			expect(shape.page).toBe(shape.window);
 			for (const entry of shape.tabs) {
 				expect(entry.lines).toBe(1);
@@ -211,8 +211,9 @@ for (const { page, search, ids, counts, prefix } of PAGES) {
 				expect(shownWhole(await strip(), ids.at(-1)!)).toBe(true);
 				expect((await strip()).page).toBe(shape.window);
 			} else {
-				// The tabs share the width equally.
-				for (const entry of shape.tabs) expect(entry.width).toBeCloseTo(shape.tabs[0].width, 0);
+				// The tabs share the width equally; one whose label and count do not fit its share is as wide as they are.
+				const share = Math.min(...shape.tabs.map((entry) => entry.width));
+				for (const entry of shape.tabs) expect(entry.width).toBeCloseTo(Math.max(share, entry.natural), 0);
 				expect(shape.tabs.at(-1)!.right).toBeCloseTo(shape.strip.right, 0);
 			}
 			await browser!.close();
@@ -243,7 +244,7 @@ test.skipIf(!CHROME)('counts that arrive after the last tab opened bring it back
 	// reports' and the ledger's, which come by other requests.
 	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/messages?controller=*' }, { urlPattern: '*/api/agents/log*' }] });
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
-	await tab.until(`document.querySelectorAll('.tabbar [role="tab"]').length === 7`, 'the tab strip');
+	await tab.until(`document.querySelectorAll('.tabbar [role="tab"]').length === 8`, 'the tab strip');
 	const release = async () => {
 		await tab.send('Fetch.disable');
 		for (const requestId of tab.paused.splice(0)) await tab.send('Fetch.continueRequest', { requestId }).catch(() => {});

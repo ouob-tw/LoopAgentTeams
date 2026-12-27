@@ -38,7 +38,7 @@ test('the hand-off comes before the transcript: nothing is sent again', () => {
 	const { book, sent, wait } = setup();
 	book.handoff('item_1', ['跟海報說先等一下']);
 	book.link({ item: 'item_1', turn: 'turn_a' });
-	book.link({ n: 1, turn: 'turn_a' });
+	book.link({ turn: 'turn_a', text: '跟海報說,先等一下' });
 	book.heard(' 跟海報說,先等一下 ');
 	wait(5_000);
 	expect(sent).toEqual([]);
@@ -68,7 +68,7 @@ test('a hand-off after the board handed it on, in other words: the same action d
 	const { book, sent, wait } = setup();
 	const { ran, act } = doing(book);
 	book.heard('跟海報說先等一下');
-	book.link({ n: 1, turn: 'turn_a' });
+	book.link({ turn: 'turn_a', text: '跟海報說先等一下' });
 	wait(1_200);
 	expect(sent).toHaveLength(1);
 	book.started('codex_1', { utterance: 1 });
@@ -106,9 +106,9 @@ test('one hand-off covers two sentences: neither is handed on again', () => {
 test('the same sentence said twice runs twice, once for each', async () => {
 	const { book, wait } = setup();
 	const { ran, act } = doing(book);
-	for (const [n, item, turn, codex] of [[1, 'item_1', 'turn_a', 'codex_1'], [2, 'item_2', 'turn_b', 'codex_2']] as const) {
+	for (const [item, turn, codex] of [['item_1', 'turn_a', 'codex_1'], ['item_2', 'turn_b', 'codex_2']] as const) {
 		book.heard('跟海報說先等一下');
-		book.link({ n, turn });
+		book.link({ turn, text: '跟海報說先等一下' });
 		book.handoff(item, ['跟海報說先等一下']);
 		book.link({ item, turn });
 		book.started(codex, { handoff: item });
@@ -123,7 +123,7 @@ test('small talk without a hand-off, then a sentence handed off before its trans
 	const { book, sent, wait } = setup();
 	const { ran, act } = doing(book);
 	book.heard('今天天氣不錯');
-	book.link({ n: 1, turn: 'turn_a' });
+	book.link({ turn: 'turn_a', text: '今天天氣不錯' });
 	wait(700);
 	book.handoff('item_2', ['跟主控說先等一下']);
 	book.link({ item: 'item_2', turn: 'turn_b' });
@@ -132,7 +132,7 @@ test('small talk without a hand-off, then a sentence handed off before its trans
 	wait(500);
 	// The small talk is handed on (the backend skips it); the early hand-off was not taken for it.
 	expect(sent).toEqual(['今天天氣不錯']);
-	book.link({ n: 2, turn: 'turn_b' });
+	book.link({ turn: 'turn_b', text: '跟主控說先等一下' });
 	book.heard('跟主控說先等一下');
 	wait(6_000);
 	expect(sent).toEqual(['今天天氣不錯']);
@@ -178,6 +178,17 @@ test('a call that broke off is not run again by the same sentence', async () => 
 	await expect(book.once('codex_1', 'x', async () => { throw new Error('down'); })).rejects.toThrow('down');
 	// What a thrown call did is not known: its first outcome stands.
 	await expect(book.once('codex_1', 'x', async () => 'ran')).rejects.toThrow('down');
+});
+
+test('a finished turn the page never told of does not shift the ones after it', () => {
+	const { book, sent, wait } = setup();
+	book.heard('今天天氣不錯');
+	book.heard('商店那題選 A');
+	book.link({ turn: 'turn_b', text: '商店那題選 A' });
+	book.handoff('item_1', ['處理商店的題目']);
+	book.link({ item: 'item_1', turn: 'turn_b' });
+	wait(6_000);
+	expect(sent).toEqual(['今天天氣不錯']);
 });
 
 test('nothing but punctuation is no sentence', () => {

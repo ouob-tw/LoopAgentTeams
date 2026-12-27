@@ -112,7 +112,7 @@ test('a hand-off by its IDs alone is known for its sentence; one that comes afte
 	// Other words than the transcript, earlier than it.
 	await page(fixture, cookie, started, { links: [{ item: 'item_1', turn: 'turn_a' }] });
 	step(fixture, { handoff: 'item_1', words: ['查待辦'] }, { said: 'user', text: '有幾題在等我' });
-	await page(fixture, cookie, started, { links: [{ n: 1, turn: 'turn_a' }] });
+	await page(fixture, cookie, started, { links: [{ turn: 'turn_a', text: '有幾題在等我' }] });
 	await sleep(2_000);
 	expect(sent(fixture, 'turn/start')).toEqual([]);
 	step(fixture, { said: 'user', text: '海報做完了沒' });
@@ -142,6 +142,30 @@ test('the backend failing, out of quota or silent is told and said, and the call
 	}
 	expect(sent(fixture, 'turn/interrupt')).toHaveLength(1);
 }, 40_000);
+
+test('a hand-off Codex starts no turn for is told as unanswered; one added to a turn being asked for is not', async () => {
+	const { fixture, cookie, heard } = await board({ LAT_BOARD_VOICE_CALL_TURN_SECONDS: '1' }, { startDelayMs: 400, turns: { 海報: { delayMs: 500, reply: '海報做完了。' } } });
+	await begin(fixture, cookie);
+	step(fixture, { said: 'user', text: '海報做完了沒' });
+	await until(() => sent(fixture, 'turn/start').length === 1, 3_000, 'the hand-on');
+	step(fixture, { handoff: 'item_1', words: ['海報做完了沒'] });
+	await until(() => texts(heard.latest()).includes('assistant:海報做完了。'), 6_000, 'the answer');
+	await sleep(1_500);
+	expect(texts(heard.latest()).some((line) => line.startsWith('note:'))).toBe(false);
+	step(fixture, { handoff: 'item_2', words: ['有幾題'], noTurn: true });
+	await until(() => heard.latest()?.phase === 'checking', 1_000, 'checking');
+	await until(() => texts(heard.latest()).includes('note:助理後端沒有回應，請再說一次。'), 4_000, 'the missing turn');
+}, 30_000);
+
+test('an answer the user speaks over is said again after', async () => {
+	const { fixture, cookie, heard } = await board({}, { silentSays: 1, turns: { 有幾題: { reply: '有三題在等你。' } } });
+	await begin(fixture, cookie);
+	step(fixture, { said: 'user', text: '有幾題在等我' });
+	await until(() => sent(fixture, 'thread/realtime/appendSpeech').length === 1, 4_000, 'the answer given');
+	// Dropped by the voice, which answers what the user says over it.
+	step(fixture, { handoff: 'item_2', words: ['順便看海報'] }, { said: 'user', text: '順便看海報' }, { said: 'assistant', text: '我看看' });
+	await until(() => texts(heard.latest()).includes('assistant:有三題在等你。'), 6_000, 'the answer after all');
+});
 
 test('a board that does not answer in time is a failed read', async () => {
 	const { fixture, cookie, heard } = await board({ LAT_BOARD_VOICE_CALL_TOOL_SECONDS: '0.5' }, { turns: { 進度: { tools: [{ name: 'read_progress', args: { target: 'kilo' } }], reply: '讀取失敗。' } } });

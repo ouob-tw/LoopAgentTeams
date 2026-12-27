@@ -95,6 +95,8 @@ interface Turn {
 interface Call {
 	id: string;
 	key: string;
+	/** The key it was to connect again with: good for another try until this one is connected. */
+	resumed: string | null;
 	deviceId: string;
 	codex: VoiceCodex;
 	board: BoardCaller;
@@ -107,14 +109,14 @@ interface Call {
 	spoke: number;
 	/** The line each side is saying now, and when it last went on. */
 	talking: { user: Talk | null; assistant: Talk | null };
-	/** How often the voice has begun to speak. */
-	voiced: number;
+	/** How often each side has begun to speak. */
+	began: { user: number; assistant: number };
 	turns: Map<string, Turn>;
 	/** A turn of the board's own being asked for; turns that start meanwhile wait to be told apart. */
 	asking: Promise<void> | null;
 	held: string[];
 	/** Hand-offs whose turn has not started. */
-	unbound: string[];
+	unbound: { item: string; at: number }[];
 	writes: number;
 	reads: number;
 	saying: Promise<void>;
@@ -124,16 +126,18 @@ interface Talk {
 	line: VoiceLine;
 	raw: string;
 	at: number;
+	/** Nothing more came for a while, nor the word that it finished: it still may. */
+	stale: boolean;
 }
 
 export interface VoiceCalls {
 	view(): VoiceView;
 	/** 開始說話, or 重新連線 with the `resume` key of the call that broke off. Ends any other call. */
-	start(request: { offer: string; resume: string | null; deviceId: string; board: BoardCaller; snapshot: BoardSnapshot }): Promise<{ ok: true; value: VoiceStarted } | { ok: false; reason: string }>;
+	start(request: { offer: string; key: string; resume: string | null; deviceId: string; board: BoardCaller; snapshot: BoardSnapshot }): Promise<{ ok: true; value: VoiceStarted } | { ok: false; reason: string }>;
 	/** Word from the page that has the call; false when it no longer has it. */
 	news(news: VoicePageNews, deviceId: string): boolean;
 	/** 結束, by the page that has it; `reason` when its connection broke. False when it is not its call. */
-	end(callId: string, key: string, deviceId: string, reason?: string | null): boolean;
+	end(key: string, deviceId: string, reason?: string | null): boolean;
 	/** End the call of a device that is no longer logged in. */
 	checkDevice(loggedIn: (deviceId: string) => boolean): void;
 	/** The board stops. */
@@ -147,16 +151,17 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	let lastLine = 0;
 	let call: Call | null = null;
 	/** The call that ended last, for its page to connect again. */
-	let last: { id: string; key: string; deviceId: string; end: VoiceEnd } | null = null;
+	let last: { id: string; keys: (string | null)[]; deviceId: string; end: VoiceEnd } | null = null;
 	let closed = false;
 	let told = 0;
 	let telling: ReturnType<typeof setTimeout> | undefined;
 
+	const talks = (current: Call, role: 'user' | 'assistant') => !!current.talking[role] && !current.talking[role].stale;
 	const phaseOf = (current: Call): VoicePhase => {
 		if (!current.connected) return 'connecting';
-		if (current.talking.assistant) return 'speaking';
+		if (talks(current, 'assistant')) return 'speaking';
 		if (current.writes) return 'acting';
-		if (current.reads || [...current.turns.values()].some((turn) => !turn.own || turn.busy)) return 'checking';
+		if (current.reads || current.unbound.length || [...current.turns.values()].some((turn) => !turn.own || turn.busy)) return 'checking';
 		return 'listening';
 	};
 	const view = (): VoiceView => ({
@@ -196,7 +201,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	function finish(current: Call, end: VoiceEnd, cause: string, atOnce = false): void {
 		if (call !== current) return;
 		call = null;
-		last = { id: current.id, key: current.key, deviceId: current.deviceId, end };
+		last = { id: current.id, keys: [current.key, current.connected ? null : current.resumed], deviceId: current.deviceId, end };
 		clearInterval(current.ticker);
 		lines = lines.filter((line) => line.kind !== 'read');
 		log('INFO', 'board.voice', 'voice_call_ended', { call_id: current.id, cause, seconds: Math.round((now() - current.begun) / 1000) });
@@ -208,15 +213,16 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	function delta(current: Call, role: 'user' | 'assistant', text: string): void {
 		current.spoke = now();
 		const talk = current.talking[role];
+		if (!talk || talk.stale) current.began[role]++;
 		if (!talk) {
-			if (role === 'assistant') current.voiced++;
 			// Nothing to show yet: a line begins with the first word.
 			if (!text.trim()) return;
-			current.talking[role] = { line: add(role, toTraditionalChars(text.trim())), raw: text, at: now() };
+			current.talking[role] = { line: add(role, toTraditionalChars(text.trim())), raw: text, at: now(), stale: false };
 			return;
 		}
 		talk.raw += text;
 		talk.at = now();
+		talk.stale = false;
 		talk.line = replace(talk.line, { ...talk.line, text: toTraditionalChars(talk.raw.trim()) });
 	}
 	function said(current: Call, role: 'user' | 'assistant', text: string): void {
@@ -230,7 +236,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 		changed();
 	}
 
-	const quiet = (current: Call) => !current.talking.user && !current.talking.assistant && now() - current.spoke >= QUIET_MS;
+	const quiet = (current: Call) => !talks(current, 'user') && !talks(current, 'assistant') && now() - current.spoke >= QUIET_MS;
 	const until = async (current: Call, done: () => boolean, ms: number) => {
 		for (const end = now() + ms; call === current && !done() && now() < end; ) await new Promise((resolve) => setTimeout(resolve, TICK_MS / 2));
 		return done();
@@ -243,9 +249,11 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 			for (let tries = 0; tries < SAY_TRIES && call === current; tries++) {
 				await until(current, () => quiet(current), 60_000);
 				if (call !== current) return;
-				const before = current.voiced;
+				const { user, assistant } = current.began;
 				await current.codex.say(SAY_MARK + words).catch(() => undefined);
-				if (await until(current, () => current.voiced > before, SAY_WAIT_MS)) return;
+				await until(current, () => current.began.assistant > assistant || current.began.user > user, SAY_WAIT_MS);
+				// The user spoke first: what the voice says next answers that, and this was dropped.
+				if (current.began.assistant > assistant && current.began.user === user) return;
 			}
 			if (call !== current) return;
 			log('WARNING', 'board.voice', 'voice_reply_unspoken', { call_id: current.id });
@@ -261,8 +269,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	}
 	/** A turn Codex began for a hand-off. */
 	function bind(current: Call, id: string): void {
-		const item = current.unbound.shift();
-		if (item) current.book.started(id, { handoff: item });
+		const handoff = current.unbound.shift();
+		if (handoff) current.book.started(id, { handoff: handoff.item });
 		startTurn(current, id, false);
 	}
 	function handOn(current: Call, utterance: { n: number; text: string }): void {
@@ -274,6 +282,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 					current.book.started(id, { utterance: utterance.n });
 					startTurn(current, id, true);
 					for (const held of current.held.splice(0)) if (held !== id) bind(current, held);
+					// One that came while this turn was asked for was added to it.
+					for (const { item } of current.unbound.splice(0)) current.book.started(id, { handoff: item });
 				},
 				() => {
 					if (call !== current) return;
@@ -298,10 +308,10 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 		if (!reply || reply.toLowerCase().replace(/[.。]$/, '') === SKIP) return;
 		if (turn.own) return say(current, reply);
 		// The voice says a hand-off's result by itself; said for it when it does not.
-		const before = current.voiced;
+		const before = current.began.assistant;
 		const talk = current.talking.assistant;
 		const at = now();
-		void until(current, () => current.voiced > before || (!!talk && talk.at > at), SAY_WAIT_MS + 500).then((spoken) => {
+		void until(current, () => current.began.assistant > before || (!!talk && talk.at > at), SAY_WAIT_MS + 500).then((spoken) => {
 			if (!spoken && call === current) say(current, reply);
 		});
 	}
@@ -359,8 +369,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 		if (at - current.spoke >= config.idleMs) return finish(current, { kind: 'over', reason: VOICE_IDLE_TEXT }, 'idle');
 		for (const role of ['user', 'assistant'] as const) {
 			const talk = current.talking[role];
-			if (!talk || at - talk.at < TALK_MS) continue;
-			current.talking[role] = null;
+			if (!talk || talk.stale || at - talk.at < TALK_MS) continue;
+			talk.stale = true;
 			changed();
 		}
 		for (const [id, turn] of current.turns) {
@@ -369,9 +379,13 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 			current.codex.interrupt(id);
 			trouble(current, SILENT_TEXT);
 		}
+		if (current.unbound.length && at - current.unbound[0].at >= config.turnMs) {
+			current.unbound.shift();
+			trouble(current, SILENT_TEXT);
+		}
 		// While the backend works, a sentence can still get its hand-off, and a turn asked for would be
 		// added to the one running.
-		if (!current.connected || current.asking || current.turns.size) return;
+		if (!current.connected || current.asking || current.turns.size || current.unbound.length) return;
 		const { send, lost } = current.book.due();
 		if (lost) trouble(current, AGAIN_TEXT);
 		if (send) handOn(current, send);
@@ -381,9 +395,9 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 
 	return {
 		view,
-		async start({ offer, resume, deviceId, board, snapshot }) {
+		async start({ offer, key, resume, deviceId, board, snapshot }) {
 			if (closed) return { ok: false, reason: VOICE_FAILED_TEXT };
-			const again = resume !== null && !call && last?.key === resume && last.deviceId === deviceId;
+			const again = resume !== null && !call && !!last?.keys.includes(resume) && last.deviceId === deviceId;
 			if (call) finish(call, { kind: 'over', reason: VOICE_TAKEN_TEXT }, 'taken_over');
 			if (!again) lines = [];
 			const history = again ? lines.filter((line) => line.kind === 'user' || line.kind === 'assistant').slice(-HISTORY_LINES).map((line) => ({ role: line.kind as 'user' | 'assistant', text: line.text.slice(0, HISTORY_CHARS) })) : [];
@@ -411,7 +425,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 							// Codex adds it to a turn that runs, or starts one for it.
 							const running = [...current.turns.keys()].at(-1);
 							if (running) current.book.started(running, { handoff: item });
-							else current.unbound.push(item);
+							else current.unbound.push({ item, at: now() });
+							changed();
 						}),
 					turnStarted: (id) =>
 						here(() => {
@@ -426,7 +441,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 			});
 			call = current = {
 				id: randomUUID(),
-				key: randomUUID(),
+				key,
+				resumed: again ? resume : null,
 				deviceId,
 				codex,
 				board,
@@ -437,7 +453,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 				beat: at,
 				spoke: at,
 				talking: { user: null, assistant: null },
-				voiced: 0,
+				began: { user: 0, assistant: 0 },
 				turns: new Map(),
 				asking: null,
 				held: [],
@@ -453,7 +469,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 				const sdp = await codex.answer;
 				// The page counts as there while it waited for this.
 				current.beat = now();
-				return { ok: true, value: { callId: current.id, key: current.key, sdp } };
+				return { ok: true, value: { callId: current.id, sdp } };
 			} catch (error) {
 				// Ended meanwhile by something else: that is why.
 				return { ok: false, reason: (last?.id === current.id ? last.end.reason : null) ?? (error as Error).message };
@@ -475,8 +491,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 			for (const link of links ?? []) current.book.link(link);
 			return true;
 		},
-		end(callId, key, deviceId, reason = null) {
-			const current = mine(callId, key, deviceId);
+		end(key, deviceId, reason = null) {
+			const current = call && mine(call.id, key, deviceId);
 			if (!current) return false;
 			finish(current, reason === null ? { kind: 'over', reason: null } : { kind: 'lost', reason }, reason === null ? 'hung_up' : 'page_lost');
 			return true;

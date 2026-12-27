@@ -163,7 +163,7 @@ test("computer: the tab comes after the conversation, shows the screen in colour
 
 test('phone: the 按鍵 button, only on the 終端 tab, shows every key in its place; taps go in order and the panel stays; another tab gives the line back', async () => {
 	await visit({ width: 390, height: 844, phone: true });
-	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 3`, 'the tabs');
+	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 4`, 'the tabs');
 	// Not on the conversation tab: no key panel, and no 按鍵 button.
 	expect(await tab.eval(`${MENU} === null && ${TOGGLE} === null`)).toBe(true);
 	await openScreen();

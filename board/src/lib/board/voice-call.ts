@@ -45,22 +45,21 @@ export interface VoiceView {
 
 export const EMPTY_VOICE: VoiceView = { revision: 0, callId: null, phase: 'off', muted: false, lines: [], end: null };
 
-/** The answer to 開始說話: the call, the key only this page gets, and the voice's side of the connection. */
+/** The answer to 開始說話: the call and the voice's side of the connection. */
 export interface VoiceStarted {
 	callId: string;
-	key: string;
 	sdp: string;
 }
 
 /** What the page that has the call tells the server, at least every `VOICE_BEAT_MS`: that it is
- *  still there, and the IDs that tell which sentence a hand-off came from (never what was said). */
+ *  still there, and what tells which sentence a hand-off came from. `key` is the one it began with. */
 export interface VoicePageNews {
 	callId: string;
 	key: string;
 	/** Its connection to the voice stands. */
 	connected?: boolean;
 	muted?: boolean;
-	links?: ({ item: string; turn: string } | { n: number; turn: string })[];
+	links?: ({ item: string; turn: string } | { turn: string; text: string })[];
 }
 
 export const VOICE_BEAT_MS = 5_000;

@@ -38,14 +38,16 @@ interface Trouble {
 interface Line {
 	stream: MediaStream | null;
 	peer: RTCPeerConnection | null;
+	/** This page's hold on the call; no other page is told it. */
+	key: string;
+	/** The server was asked to begin it. */
+	asked: boolean;
 	started: VoiceStarted | null;
 	beat?: ReturnType<typeof setInterval>;
 	dropped?: ReturnType<typeof setTimeout>;
 	/** Gives up on a connection that does not come. */
 	late?: ReturnType<typeof setTimeout>;
 	heard: number;
-	/** How many sentences of the user the voice has finished. */
-	sentences: number;
 	links: NonNullable<VoicePageNews['links']>;
 	sending: boolean;
 }
@@ -94,8 +96,9 @@ class VoiceCall {
 		if (!line?.started) return;
 		line.heard = performance.now();
 		// Another page has the call now, or it ended on the server.
-		if (view.callId !== line.started.callId) this.#over(line, { reason: VOICE_TAKEN_TEXT, resume: null, lost: false });
-		else if (view.end) this.#over(line, view.end.reason === null ? null : { reason: view.end.reason, resume: line.started.key, lost: view.end.kind === 'lost' });
+		if (view.callId === null) this.#over(line, { reason: '看板已重新啟動', resume: null, lost: true });
+		else if (view.callId !== line.started.callId) this.#over(line, { reason: VOICE_TAKEN_TEXT, resume: null, lost: false });
+		else if (view.end) this.#over(line, view.end.reason === null ? null : { reason: view.end.reason, resume: line.key, lost: view.end.kind === 'lost' });
 	}
 
 	async start(): Promise<void> {
@@ -104,7 +107,7 @@ class VoiceCall {
 		this.trouble = null;
 		this.muted = false;
 		this.mine = true;
-		const line: Line = (this.#line = { stream: null, peer: null, started: null, heard: performance.now(), sentences: 0, links: [], sending: false });
+		const line: Line = (this.#line = { stream: null, peer: null, key: crypto.randomUUID(), asked: false, started: null, heard: performance.now(), links: [], sending: false });
 		// Made while the button's click still counts, or a phone may refuse to play.
 		const sound = (this.#sound ??= new Audio());
 		sound.autoplay = true;
@@ -134,17 +137,18 @@ class VoiceCall {
 		await peer.setLocalDescription(await peer.createOffer());
 		await gathered(peer);
 		if (this.#line !== line) return;
+		line.asked = true;
 		const result = await request<VoiceStarted>('/api/voice-call', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ offer: peer.localDescription!.sdp, resume })
+			body: JSON.stringify({ offer: peer.localDescription!.sdp, key: line.key, resume })
 		});
 		if (!result.ok) {
 			if (result.kind === 'network') throw new Failed('連不到看板');
 			throw new Failed((result.body as { reason?: string } | null)?.reason ?? VOICE_FAILED_TEXT);
 		}
 		line.started = result.value;
-		if (this.#line !== line) return void this.#tellEnd(result.value, null);
+		if (this.#line !== line) return void this.#tellEnd(line.key, null);
 		line.heard = performance.now();
 		line.beat = setInterval(() => void this.#news(line), VOICE_BEAT_MS);
 		await peer.setRemoteDescription({ type: 'answer', sdp: result.value.sdp });
@@ -182,16 +186,16 @@ class VoiceCall {
 		else if (state === 'disconnected') line.dropped = setTimeout(() => this.#lose(line, '語音連線中斷'), DROPPED_MS);
 	}
 
-	/** The voice's own events: only the IDs that tie a hand-off to its sentence are passed on. */
+	/** The voice's own events: only what ties a hand-off to its sentence is passed on. */
 	#hear(line: Line, data: unknown): void {
-		let event: { type?: string; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string } };
+		let event: { type?: string; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string; transcript?: string } };
 		try {
 			event = JSON.parse(String(data));
 		} catch {
 			return;
 		}
 		if (event.type === 'delegation.created' && event.item?.id && event.item.user_bidi_turn_id) line.links.push({ item: event.item.id, turn: event.item.user_bidi_turn_id });
-		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id) line.links.push({ n: ++line.sentences, turn: event.turn.id });
+		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id && event.turn.transcript) line.links.push({ turn: event.turn.id, text: event.turn.transcript });
 		else return;
 		void this.#news(line);
 	}
@@ -200,7 +204,8 @@ class VoiceCall {
 	async #news(line: Line, more: Partial<VoicePageNews> = {}): Promise<void> {
 		if (this.#line !== line || !line.started) return;
 		const links = line.links.splice(0);
-		const { callId, key } = line.started;
+		const { callId } = line.started;
+		const { key } = line;
 		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, ...more } satisfies VoicePageNews) });
 		if (this.#line !== line) return;
 		if (result.ok) return void (line.heard = performance.now());
@@ -244,18 +249,19 @@ class VoiceCall {
 	/** The call broke off here: the server is told, and the page may connect again. */
 	#lose(line: Line, reason: string, resume: string | null = null): void {
 		if (this.#line !== line) return;
-		const key = line.started?.key ?? resume;
+		// Until it began, the call before is the one to go on with.
+		const key = line.started ? line.key : resume;
 		this.#drop(line, reason);
 		this.trouble = { reason, resume: key, lost: key !== null };
 	}
 
 	#drop(line: Line, reason: string | null, leaving = false): void {
 		this.#over(line, null);
-		if (line.started) this.#tellEnd(line.started, reason, leaving);
+		if (line.asked) this.#tellEnd(line.key, reason, leaving);
 	}
 
-	#tellEnd({ callId, key }: VoiceStarted, reason: string | null, keepalive = true): void {
-		void request('/api/voice-call', { method: 'DELETE', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, ...(reason ? { reason } : {}) }) });
+	#tellEnd(key: string, reason: string | null, keepalive = true): void {
+		void request('/api/voice-call', { method: 'DELETE', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, ...(reason ? { reason } : {}) }) });
 	}
 
 	#over(line: Line, trouble: Trouble | null): void {

@@ -5,7 +5,7 @@
 // same change twice, whatever number of backend turns it led to.
 //
 // The sure link is by IDs only the page sees (its data channel): a hand-off's item names the user
-// turn it came from, and the user turns finish in the order of the transcripts. Without them the
+// turn it came from, and a finished user turn has the transcript's own words. Without them the
 // hand-off's words are compared with the transcripts'. When neither tells, nothing is handed on:
 // rather one thing too few than one twice.
 
@@ -54,6 +54,8 @@ export class UtteranceBook {
 	/** The user turn a hand-off's item names, and the number of each finished user turn. */
 	#turnOfItem = new Map<string, string>();
 	#numberOfTurn = new Map<string, number>();
+	/** Finished user turns whose transcript has not come. */
+	#finished: { turn: string; words: string }[] = [];
 	/** What led to each backend turn; more than one when the voice added to a running turn. */
 	#causes = new Map<string, Cause[]>();
 	#done: Done[] = [];
@@ -77,10 +79,10 @@ export class UtteranceBook {
 		this.#settle();
 	}
 
-	/** An ID the page saw: the user turn of a hand-off's item, or of the n-th finished sentence. */
-	link(link: { item: string; turn: string } | { n: number; turn: string }): void {
+	/** An ID the page saw: the user turn of a hand-off's item, or a finished user turn with its words. */
+	link(link: { item: string; turn: string } | { turn: string; text: string }): void {
 		if ('item' in link) this.#turnOfItem.set(link.item, link.turn);
-		else this.#numberOfTurn.set(link.turn, link.n);
+		else if (words(link.text) && !this.#numberOfTurn.has(link.turn)) this.#finished.push({ turn: link.turn, words: words(link.text) });
 		this.#settle();
 	}
 
@@ -173,6 +175,12 @@ export class UtteranceBook {
 
 	/** Give each hand-off its sentences as far as IDs or words now tell. */
 	#settle(): void {
+		this.#finished = this.#finished.filter((done) => {
+			const numbered = new Set(this.#numberOfTurn.values());
+			const utterance = this.#heard.find((entry) => !numbered.has(entry.n) && words(entry.text) === done.words);
+			if (utterance) this.#numberOfTurn.set(done.turn, utterance.n);
+			return !utterance;
+		});
 		for (const handoff of this.#handoffs.values()) {
 			if (handoff.of.size && !handoff.guessed) continue;
 			const turn = this.#turnOfItem.get(handoff.item);

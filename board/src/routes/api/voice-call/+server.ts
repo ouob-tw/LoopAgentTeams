@@ -12,9 +12,12 @@ export const POST: RequestHandler = async (event) => {
 	const body = await event.request.json().catch(() => null);
 	const offer = body?.offer;
 	if (typeof offer !== 'string' || !offer.startsWith('v=0') || offer.length > MAX_OFFER) return json({ error: 'invalid_offer', reason: '瀏覽器沒有給出通話資料' }, { status: 400 });
+	// Made by the page, so that it can end a call it has no answer about yet; nobody else is told it.
+	if (typeof body.key !== 'string' || !/^[\w-]{32,100}$/.test(body.key)) return json({ error: 'invalid_key' }, { status: 400 });
 	const board = getBoard();
 	const started = await board.voiceCalls.start({
 		offer,
+		key: body.key,
 		resume: typeof body.resume === 'string' ? body.resume : null,
 		deviceId: event.locals.device!.id,
 		board: boardCaller(event),
@@ -27,5 +30,5 @@ export const POST: RequestHandler = async (event) => {
 export const DELETE: RequestHandler = async ({ request, locals }) => {
 	const body = await request.json().catch(() => null);
 	const reason = typeof body?.reason === 'string' ? body.reason.slice(0, 100) : null;
-	return getBoard().voiceCalls.end(String(body?.callId), String(body?.key), locals.device!.id, reason) ? json({ ok: true }) : json({ error: 'not_yours' }, { status: 409 });
+	return getBoard().voiceCalls.end(String(body?.key), locals.device!.id, reason) ? json({ ok: true }) : json({ error: 'not_yours' }, { status: 409 });
 };

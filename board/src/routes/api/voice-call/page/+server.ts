@@ -4,6 +4,8 @@ import { getBoard } from '#lib/server/board.ts';
 import type { RequestHandler } from './$types';
 
 const MAX_LINKS = 50;
+/** One sentence's transcript. */
+const MAX_TEXT = 10_000;
 const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200;
 
 /** Word from the page that has the call: that it is there, connected or muted, and the IDs that tie
@@ -14,7 +16,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	const links = (Array.isArray(body.links) ? body.links.slice(0, MAX_LINKS) : []).flatMap((link: Record<string, unknown> | null): NonNullable<VoicePageNews['links']> => {
 		if (!id(link?.turn)) return [];
 		if (id(link.item)) return [{ item: link.item, turn: link.turn }];
-		return Number.isSafeInteger(link.n) && (link.n as number) > 0 ? [{ n: link.n as number, turn: link.turn }] : [];
+		return typeof link.text === 'string' && link.text.length <= MAX_TEXT ? [{ turn: link.turn, text: link.text }] : [];
 	});
 	const news: VoicePageNews = {
 		callId: body.callId,
