@@ -4,7 +4,8 @@
 // `sessions/<pid>.json` (all seen with running clients, 2026-12). A command line that names the
 // conversation is no proof, as a client can go on to another one; but such a process may have it, so
 // it stops a close, and so does a client nothing tells the conversation of: only what is shown counts,
-// and what cannot be told is never taken for ended. Only /proc/<pid>/cmdline, stat, children and fd are read, never environ.
+// and what cannot be told is never taken for ended. Process reads use /proc command lines, status,
+// start times, child lists and file descriptors.
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { TIME_ZONE } from '../board/automation.ts';
@@ -68,6 +69,7 @@ const CODEX_ROLLOUT = new RegExp(`^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\
 
 /** Whether an error only says that the process ended meanwhile. */
 const ended = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
+const denied = (error: unknown) => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '');
 
 /** The conversations this process has open, by the client's own files, and whether one of its files
  *  names `id` in a way not known. Throws when they cannot be read or are not as known. */
@@ -130,9 +132,9 @@ export function isEphemeral(argv: string[]): boolean {
 /** The client this process is the launcher of: Codex's program under Node or Bun, whose one child is
  *  the native Codex with the very same arguments (as all 20 running here were, 2026-12-22). Undefined
  *  for any other process, whatever runs under it. */
-function launcherOf({ pid, argv }: ClientProcess, found: Map<number, ClientProcess>): number | undefined {
+function launcherOf({ pid, argv }: ClientProcess, found: Map<number, ClientProcess>, childPids?: number[]): number | undefined {
 	if (!['node', 'bun'].includes(basename(argv[0])) || basename(argv[1] ?? '') !== 'codex') return undefined;
-	const children = readdirSync(`/proc/${pid}/task`).flatMap((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).map(Number));
+	const children = childPids ?? readdirSync(`/proc/${pid}/task`).flatMap((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).map(Number));
 	const child = children.length === 1 ? found.get(children[0]) : undefined;
 	return child && basename(child.argv[0]) === 'codex' && JSON.stringify(child.argv.slice(1)) === JSON.stringify(argv.slice(2)) ? child.pid : undefined;
 }
@@ -155,6 +157,9 @@ function look(pid: number, argv: string[], target: Target, claudeSessionsDir: st
 	return { ...run, open: [], state: target.client === 'codex' && (isAppServer(argv) || isEphemeral(argv)) ? 'service' : 'unknown' };
 }
 
+const processUid = (pid: number): number =>
+	Number(/^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1]);
+
 /** Every process of this client on the host, this user's. Throws when that cannot be told. */
 function clientsOnHost(target: Target, { claudeSessionsDir, processesDir }: BoardConfig): Map<number, ClientProcess> {
 	const found = new Map<number, ClientProcess>();
@@ -165,7 +170,7 @@ function clientsOnHost(target: Target, { claudeSessionsDir, processesDir }: Boar
 		try {
 			const argv = argvOf(pid);
 			if (!isClient(argv, target.client)) continue;
-			const owner = Number(/^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1]);
+			const owner = processUid(pid);
 			if (owner === uid) found.set(pid, look(pid, argv, target, claudeSessionsDir));
 		} catch (error) {
 			if (!ended(error)) throw error;
@@ -193,18 +198,70 @@ export function agyAbsent(config: BoardConfig, id: string): boolean {
 	}
 }
 
+/** A thread can end after the task list is read while the process and its other threads run on. */
+function pauseChildren(pid: number): number[] {
+	const dir = `/proc/${pid}/task`;
+	return readdirSync(dir).flatMap((thread) => {
+		try {
+			return readFileSync(join(dir, thread, 'children'), 'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
+		} catch (error) {
+			if (!ended(error)) throw error;
+			return [];
+		}
+	});
+}
+
+function pauseArgv(pid: number, descendant: boolean): string[] | null {
+	try {
+		return argvOf(pid);
+	} catch (error) {
+		if (!descendant || !denied(error)) throw error;
+		// An inaccessible process of another user cannot hold this user's session. An inaccessible
+		// process whose owner we cannot establish could still be a client.
+		const owner = processUid(pid);
+		if (Number.isSafeInteger(owner) && process.getuid && owner !== process.getuid()) return null;
+		throw error;
+	}
+}
+
 /** A native Claude or Codex run known to hold this conversation in the pane now. */
 export async function pausedClientRun(config: BoardConfig, target: Target, pane: string): Promise<ProcessRun | undefined> {
 	const info = await paneProcess(config, pane);
 	if ('reason' in info) return;
 	try {
-		const pids = new Set(info.foreground.flatMap(({ pid }) => tree(pid)));
-		const holders = [...pids].flatMap((pid) => {
-			const argv = argvOf(pid);
-			if (!isClient(argv, target.client)) return [];
-			const run = look(pid, argv, target, config.claudeSessionsDir);
-			return run.state === 'holds' ? [{ pid, ticks: run.ticks }] : [];
-		});
+		const foreground = new Set(info.foreground.map(({ pid }) => pid));
+		const pending = new Set(foreground);
+		const candidates = new Map<number, ClientProcess>();
+		const children = new Map<number, number[]>();
+		for (const pid of pending) {
+			const descendant = !foreground.has(pid);
+			try {
+				const argv = pauseArgv(pid, descendant);
+				if (!argv) continue;
+				const candidate = isClient(argv, target.client);
+				let childPids: number[];
+				try {
+					childPids = pauseChildren(pid);
+				} catch (error) {
+					if (descendant && !candidate && denied(error)) continue;
+					throw error;
+				}
+				for (const child of childPids) pending.add(child);
+				if (candidate) {
+					candidates.set(pid, look(pid, argv, target, config.claudeSessionsDir));
+					children.set(pid, childPids);
+				}
+			} catch (error) {
+				if (!ended(error)) throw error;
+			}
+		}
+		const holders: ProcessRun[] = [];
+		for (const run of candidates.values()) {
+			if (!stillRuns(run)) continue;
+			if (run.state === 'holds') holders.push({ pid: run.pid, ticks: run.ticks });
+			else if (run.state !== 'other' && run.state !== 'service' &&
+				!(target.client === 'codex' && launcherOf(run, candidates, children.get(run.pid)))) return;
+		}
 		if (holders.length === 1 && stillRuns(holders[0])) return holders[0];
 	} catch {
 		// The pause can still proceed without a process it can later prove has exited.
