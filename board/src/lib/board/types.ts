@@ -359,7 +359,7 @@ export interface Agent {
 	/** Whether Herdr's list has it. One it does not is listed only while a model switch of it is
 	 *  open, from what the switch kept; nothing but continuing or giving up that switch is done to it. */
 	inHerdr: boolean;
-	/** Agy has a pause record but its process or an operation is still unconfirmed. */
+	/** A pause record stands in for an agent Herdr no longer lists. */
 	pausedUnconfirmed?: true;
 	/** Its open model switch, to continue or give up; null when it has none. */
 	switch: AgentSwitch | null;
