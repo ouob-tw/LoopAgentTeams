@@ -122,7 +122,8 @@ export async function switchNative(
 	// The sole identified session must be idle before an unsupported version can take the restart path.
 	if (version && !supportsNativeModel(client, version) && (runs.length || agent.processBound) &&
 		['idle', 'done'].includes(observed[0].status)) return { fallback: true };
-	if (!version || !runs.length) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
+	if (!runs.length) return deny('無法確認原本的程序還在，請到 Herdr 查看。', true);
+	if (!version) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
 	const choice = await actions.pair(entry.from);
 	const pair = choice?.pair;
 	if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))

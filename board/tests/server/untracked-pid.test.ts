@@ -1433,10 +1433,12 @@ test('no PID in hcom\'s record and its pane\'s processes or its record cannot be
 			await claude();
 			arrange();
 			pidRecord('none');
+			// The first switch refuses missing Herdr process evidence before querying HCOM's stored PID.
+			const early = starts === '讀不到它的 Herdr 窗格程序：' && again === '再切換一次';
 			await refusedUnchanged(act, (reason) => {
 				expect(reason).toStartWith(starts);
 				expect(reason).toEndWith(`，沒有${name}；${retry(again)}。`);
-			});
+			}, early ? 0 : 2);
 			rmSync(join(fixture.dir, 'transcripts', `${SESSION}.fail`), { force: true });
 		}
 	}
