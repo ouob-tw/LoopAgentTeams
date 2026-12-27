@@ -2,7 +2,7 @@
 // stop` takes the agent off the fake hcom's list and leaves its pane; a Herdr prompt to a pane listed
 // under `reconnect` puts it back, as typing `hcom start --as` does. Pause records go to the
 // fixture's own folder, never the one LAT's watcher reads.
-import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, BoardSnapshot } from '../../src/lib/board/types.ts';
@@ -14,6 +14,7 @@ let cookie: string;
 let pausedDir: string;
 /** Every agent here was started through hcom; its pane's process says so. */
 const started = hcomStartedProcess('');
+const nativeClients: Bun.Subprocess[] = [];
 
 beforeAll(async () => {
 	fixture = await startFixture({
@@ -31,6 +32,12 @@ beforeAll(async () => {
 afterAll(async () => {
 	started.child.kill();
 	await fixture.cleanup();
+});
+afterEach(async () => {
+	for (const child of nativeClients.splice(0)) {
+		if (child.exitCode === null) child.kill();
+		await child.exited;
+	}
 });
 beforeEach(async () => {
 	for (const file of ['herdr-calls.jsonl', 'herdr.json', 'hcom.json', 'hcom-calls.jsonl', 'hcom-added.json']) rmSync(join(fixture.dir, file), { force: true });
@@ -70,6 +77,32 @@ function setHerdr(sessions: string[], extra: object = {}, status: Record<string,
 }
 const herdrPlan = () => JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
 const hcomPlan = () => JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+
+/** A native holder in the fake Herdr pane, so sends can verify the actual conversation. */
+async function nativeHolds(session: string, client: 'claude' | 'codex' = 'claude') {
+	const script = join(fixture.dir, client);
+	const rollout = join(fixture.dir, `rollout-2026-12-26T08-00-00-${session}.jsonl`);
+	writeFileSync(script, "if (process.argv[2]) require('node:fs').openSync(process.argv[2], 'a'); console.log('ready'); setInterval(() => {}, 60000)");
+	const child = Bun.spawn([NODE, script, ...(client === 'codex' ? [rollout] : [])],
+		{ stdout: 'pipe', env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
+	nativeClients.push(child);
+	const ready = child.stdout.getReader();
+	expect(new TextDecoder().decode((await ready.read()).value)).toBe('ready\n');
+	ready.releaseLock();
+	if (client === 'claude') {
+		const stat = readFileSync(`/proc/${child.pid}/stat`, 'latin1');
+		const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+		const dir = join(fixture.dir, 'home', '.claude', 'sessions');
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, `${child.pid}.json`), JSON.stringify({ sessionId: session, procStart }));
+	}
+	const plan = herdrPlan();
+	plan.processes[pane(session)] = {
+		...started.info, pane_id: pane(session), foreground_process_group_id: child.pid,
+		foreground_processes: [{ pid: child.pid, argv: [NODE, script] }]
+	};
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(plan));
+}
 
 const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
 /** The Herdr commands that act on something, not the lists every read makes nor the pane list. */
@@ -317,28 +350,37 @@ test('when the list read again shows it still linked, its record is removed', as
 });
 
 test('resuming types the reconnect line into its pane and is done once the same session is back under its name', async () => {
+	const codexSession = 'fc0e3e76-4bed-40b0-9e0e-882a6429a0d1';
+	const plan = herdrPlan();
+	plan.agents = plan.agents.map((agent: ReturnType<typeof herdrAgent>) => agent.agent === 'codex'
+		? { ...agent, agent_session: { kind: 'id', value: codexSession }, pane_id: pane(codexSession) } : agent);
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(plan));
+	fixture.setHcom({ agents: [hcomAgent('lino', 's-linked'), hcomAgent('coda', codexSession)] });
 	await act('pause', 's-linked');
-	await act('pause', 's-codex');
+	await act('pause', codexSession);
+	await nativeHolds('s-linked');
+	await nativeHolds(codexSession, 'codex');
 	writeFileSync(
 		join(fixture.dir, 'herdr.json'),
-		JSON.stringify({ ...herdrPlan(), reconnect: { [pane('s-linked')]: hcomAgent('lino', 's-linked'), [pane('s-codex')]: hcomAgent('coda', 's-codex') } })
+		JSON.stringify({ ...herdrPlan(), reconnect: { [pane('s-linked')]: hcomAgent('lino', 's-linked'), [pane(codexSession)]: hcomAgent('coda', codexSession) } })
 	);
 	const claude = await act('unpause', 's-linked');
 	expect(claude.status).toBe(200);
 	expect(claude.body).toMatchObject({ ok: true, entry: { action: 'unpause', route: 'herdr', text: '!hcom start --as lino' } });
-	const codex = await act('unpause', 's-codex');
+	const codex = await act('unpause', codexSession);
 	expect(codex.body).toMatchObject({ ok: true, entry: { text: 'Run this shell command exactly and do nothing else: hcom start --as coda' } });
 	expect(herdrCalls()).toEqual([
 		['agent', 'prompt', pane('s-linked'), '!hcom start --as lino'],
-		['agent', 'prompt', pane('s-codex'), 'Run this shell command exactly and do nothing else: hcom start --as coda']
+		['agent', 'prompt', pane(codexSession), 'Run this shell command exactly and do nothing else: hcom start --as coda']
 	]);
 	expect(records()).toEqual([]);
 	expect((await agent('s-linked'))?.hcom).toBe('linked');
-	expect((await agent('s-codex'))?.hcom).toBe('linked');
+	expect((await agent(codexSession))?.hcom).toBe('linked');
 });
 
 test('the same name under another session is not the agent back: the record stays', async () => {
 	await act('pause', 's-linked');
+	await nativeHolds('s-linked');
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdrPlan(), reconnect: { [pane('s-linked')]: hcomAgent('lino', 's-other') } }));
 	const result = await act('unpause', 's-linked');
 	expect(result.status).toBe(502);
@@ -354,6 +396,7 @@ test('the same name under another session is not the agent back: the record stay
 
 test('a resume whose line does not bring it back, or does not get in, says why and keeps the record', async () => {
 	await act('pause', 's-linked');
+	await nativeHolds('s-linked');
 	// Typed, but it never shows in hcom's list.
 	const silent = await act('unpause', 's-linked');
 	expect(silent.status).toBe(502);
@@ -377,6 +420,7 @@ test('a resume whose line does not bring it back, or does not get in, says why a
 
 test('a resume whose list cannot be read while it waits cannot be told, and keeps the record', async () => {
 	await act('pause', 's-linked');
+	await nativeHolds('s-linked');
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdrPlan(), reconnect: { [pane('s-linked')]: hcomAgent('lino', 's-linked') } }));
 	// The lists read before typing (the board's own read, then the check) work; every one after the line went in fails.
 	const plan = hcomPlan();
@@ -413,6 +457,7 @@ test('a record ends when its session is back by hand, when the agent is closed, 
 
 test('a paused agent is typed into through Herdr, and that does not resume it', async () => {
 	await act('pause', 's-linked');
+	await nativeHolds('s-linked');
 	const response = await fixture.fetch('/api/agents/send', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
@@ -436,6 +481,7 @@ test('a paused controller stays on the roster as running, marked paused, with it
 	expect(controller).toMatchObject({ status: 'waiting', running: true, paused: true, pendingCount: 1 });
 	expect(snapshot.inbox.some((item) => item.kind === 'question' && item.title === '要哪個？')).toBe(true);
 	expect(snapshot.agents.find((candidate) => candidate.id === 's-linked')).toMatchObject({ hcom: 'paused', controller: true });
+	await nativeHolds('s-linked');
 
 	const response = await fixture.fetch('/api/messages', {
 		method: 'POST',
@@ -449,6 +495,7 @@ test('a paused controller stays on the roster as running, marked paused, with it
 
 test('while hcom\'s list cannot be read, a paused agent is still typed into through Herdr', async () => {
 	await act('pause', 's-linked');
+	await nativeHolds('s-linked');
 	fixture.setHcom({ ...hcomPlan(), listFail: { exit: 1, stderr: 'down' } });
 	expect((await agent('s-linked'))?.hcom).toBe('unknown');
 	const response = await fixture.fetch('/api/agents/send', {

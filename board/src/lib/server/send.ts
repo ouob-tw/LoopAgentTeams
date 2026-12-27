@@ -16,6 +16,7 @@ import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
 import { agentCommand, type HerdrAct } from './herdr.ts';
 import { isPaused, runsWithoutHooks } from './model.ts';
+import { pausedInputRefusal, pausedLinkRefusal } from './paused.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
 
@@ -79,13 +80,21 @@ async function runInject(config: BoardConfig, hcomName: string, args: string[]):
  * first whether it is an agy the board resumed and has not checked yet (`agyHeld`).
  */
 export async function inject(board: Board, sessionId: string, hcomName: string, text: string): Promise<string | null> {
-	return (await agyHeld(board, sessionId)) ?? (await tryInject(board.config, hcomName, text))?.reason ?? null;
+	return (await agyHeld(board, sessionId)) ?? (await pausedLinkRefusal(board.config, sessionId, hcomName)) ??
+		(await tryInject(board.config, hcomName, text))?.reason ?? null;
 }
 
 /** The same through Herdr, for a client hcom's input does not reach. */
-export async function promptPane(board: Board, sessionId: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>, switching?: { id: string; markId?: string }): Promise<HerdrAct> {
-	const held = (await agyHeld(board, sessionId, switching?.id, switching?.markId)) ?? (beforeTyping ? await beforeTyping() : null);
-	return held ? { ok: false, timedOut: false, code: 'agy_held', reason: held } : agentCommand(board.config, ['prompt', pane, text]);
+export async function promptPane(
+	board: Board, sessionId: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>,
+	options?: { pausedClient?: string; switching?: { id: string; markId?: string } }
+): Promise<HerdrAct> {
+	const held = await agyHeld(board, sessionId, options?.switching?.id, options?.switching?.markId);
+	if (held) return { ok: false, timedOut: false, code: 'agy_held', reason: held };
+	const refused = await pausedInputRefusal(board.config, sessionId, pane, options?.pausedClient);
+	if (refused) return { ok: false, timedOut: false, code: 'pause_unverified', reason: refused };
+	const final = beforeTyping ? await beforeTyping() : null;
+	return final ? { ok: false, timedOut: false, code: 'agy_held', reason: final } : agentCommand(board.config, ['prompt', pane, text]);
 }
 
 /** The same, telling a definite failure from one that is not known. */
@@ -159,7 +168,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 		const pane = listed?.herdr.pane || binding.herdr_pane;
 		typedAt = Date.now();
 		typing(id, { sessionId: controllerId, text, at: typedAt });
-		const act = await promptPane(board, controllerId, pane, text);
+		const act = await promptPane(board, controllerId, pane, text, undefined, { pausedClient: isPaused(sources, controllerId) ? binding.client : undefined });
 		reason = act.ok ? null : `${listed?.noHooks ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
 		status = reason ? 502 : 200;
 	} else {

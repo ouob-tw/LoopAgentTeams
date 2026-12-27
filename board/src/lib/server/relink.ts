@@ -271,7 +271,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 			}
 			sendingExit = input.sending();
 			return sendingExit ? null : '看板寫不進操作紀錄。';
-		}, switching && { id: switching.id, markId: announced.id });
+		}, { switching: switching && { id: switching.id, markId: announced.id } });
 		const byHerdr = (reason: string) => ({ route: 'herdr' as const, reason, pane, text: '/exit' });
 		if (!exit.ok && !exit.timedOut && exit.code !== null && (!switching || !sendingExit || exit.code === 'agent_blocked')) {
 			switching?.stage('stop-failed');
