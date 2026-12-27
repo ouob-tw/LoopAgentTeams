@@ -227,7 +227,7 @@ uv run --no-project python <skill>/scripts/agy-hook.py install
 ```
 
 - 寫入 `~/.gemini/config/hooks.json`（`--config-dir` 可改），每個 hook 一個具名項目；不是本工具寫的項目（如 `hcom-lifecycle`）原樣保留，同名但不是本工具寫的會拒絕。寫入前備份為同目錄的 `hooks.json.agy-hook-backup-*`。`uninstall` 只移除本工具寫的項目；在項目上設的 `"enabled": false` 重跑 install 會保留。
-- agy 的看板提問由看板的 `board-ask.py install --client agy` 登記。Herdr 管理自己的狀態回報。LAT 的使用者提示掛在 `PreInvocation`（每輪只看第一次），Stop 只在模型正常結束時接手。LAT 在新程序的第一則提示認出接回的對話，對話壓縮後須重新讀取規則。
+- agy 的看板提問由看板的 `board-ask.py install --client agy` 登記。Herdr 管理自己的狀態回報。LAT 的使用者提示掛在 `PreInvocation`（每輪只看第一次），Stop 只在模型正常結束時接手。LAT 主控在接回 agy 對話或手動執行 `/compact` 後，會在下一則提示重讀規則與工作總表。兩件事同時發生時只重讀一次，失敗時等下一則提示再試。
 - 新開的 agy session 才會載入。
 
 **登入驗證碼交接**（`captcha-handoff`，只有 agy 有；程式在 `hcom-spawn/scripts/captcha-handoff.py`）：agy 因登入頁的圖形驗證碼停下時，hook 在背景開 Codex 接手，Codex 不能用就改開 Claude。agy 畫面會出現一行「已交給誰、Agent 名稱」，結果由 hcom 送回同一個對話並叫醒 agy；接手者回報後會被關閉。
