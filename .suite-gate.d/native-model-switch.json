@@ -6,7 +6,8 @@
         "board/src/lib/server/native-model-switch.ts",
         "board/src/lib/server/model-resume.ts",
         "board/tests/fixtures/claude-effort-picker.txt",
-        "board/tests/fixtures/claude-model-picker.txt"
+        "board/tests/fixtures/claude-model-picker.txt",
+        "board/tests/fixtures/native-model-captures.json"
       ],
       "tests": [
         "board/tests/server/agent-switch.test.ts",

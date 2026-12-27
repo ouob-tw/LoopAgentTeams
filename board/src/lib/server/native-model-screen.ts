@@ -29,18 +29,20 @@ export function supportsNativeModel(client: NativeClient, version: string): bool
 }
 
 const PICKER_FOOTER = {
-	model: /^↑\/↓ to navigate · s to use this session only · enter to save · esc to cancel$/,
-	effort: /^←\/→ to adjust · s to use this session only · enter to save · esc to cancel$/
+	model: /^(?:↑\/↓ to navigate · )?s to use this session only · enter to save · esc to cancel$/,
+	effort: /^(?:←\/→ to adjust · )?s to use this session only · enter to save · esc to cancel$/
 };
 
 export function claudePicker(screen: string, kind: PickerKind): Picker | null {
 	const rows = screen.trimEnd().split('\n');
-	if (!PICKER_FOOTER[kind].test(rows.at(-1)?.trim() ?? '')) return null;
+	const footer = PICKER_FOOTER[kind];
+	const footerRows = footer.test(rows.at(-1)?.trim() ?? '') ? 1 : 2;
+	if (!footer.test(rows.slice(-footerRows).map((row) => row.trim()).join(' '))) return null;
 	const heading = rows.findLastIndex((row) => row.trim() === (kind === 'model' ? 'Select model' : 'Effort'));
 	if (heading < 0) return null;
-	const menu = rows.slice(heading + 1, -1);
+	const menu = rows.slice(heading + 1, -footerRows);
 	const shape = menu.map((row) => row.trim().replace(/^❯\s*/, '')
-		.replace(/[─▲]{8,}/, '─').replace(/^◐ .* effort .*←\/→ to adjust$/, '◐ effort')).join('\n');
+		.replace(/[─▲]{8,}/, '─').replace(/^[○◐●◉]\s+\w+ effort(?: \([^)]*\))? ←\/→ to adjust$/, '◐ effort')).join('\n');
 	if (kind === 'effort') {
 		const marker = menu.find((row) => /─+▲|▲─+/.test(row));
 		const labels = menu.find((row) => /\blow\s+medium\s+high\s+xhigh\s+max\b/.test(row));

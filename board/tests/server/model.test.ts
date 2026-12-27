@@ -963,6 +963,7 @@ test('a wake does not resume a client a switch stopped without seeing it gone, a
 	expect((await change(target.id, null, 'high')).body.entry).toMatchObject({ state: 'stop-unknown' });
 	// Out of hcom's list, but its pane is still open in Herdr.
 	hcomPlan({ agents: [] });
+	herdrPanes([{ workspace_id: 'wP', cwd: target.workspace, pane_id: target.pane }]);
 
 	const refused = await wake(target.id, null, null);
 	expect(refused.status).toBe(409);
@@ -1071,6 +1072,7 @@ test("a model of the host's settings is offered and taken for a switch and a wak
 		expect(resumes().at(-1)).toContain('claude-opus-9');
 		const gone = await running('claude');
 		hcomPlan({ agents: [] });
+		herdrPanes([{ workspace_id: 'wP', cwd: gone.workspace, pane_id: 'wP:shell' }]);
 		fixture.list([]);
 		fixture.report(gone.id, { tag: 'DONE', hcom_name: gone.name, client: 'claude', workspace: gone.workspace, summary: '交付' });
 		await fixture.refresh(cookie);

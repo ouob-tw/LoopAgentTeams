@@ -1188,17 +1188,44 @@ test('native model switch: captured Claude effort confirmation survives its chan
 	}
 }, 30_000);
 
-test('native model switch: captured Codex pair and effort-only confirmations', async () => {
-	const child = nativePlan('s-codex', nativeCaptures.codexBefore, [
-		{ action: 'agent prompt /model gpt-6-luna --reasoning=high', screen: nativeCaptures.codexLunaHigh },
-		{ action: 'agent prompt /model gpt-6-luna --reasoning=medium', screen: nativeCaptures.codexLunaMedium }
+for (const [width, before, paired, effort] of [
+	['wide', 'codexBefore', 'codexLunaHigh', 'codexLunaMedium'],
+	['narrow', 'codexNarrowBefore', 'codexNarrowPairAck', 'codexNarrowEffortAck']
+] as const) {
+	test(`native model switch: captured Codex pair and effort-only confirmations, ${width}`, async () => {
+		const child = nativePlan('s-codex', nativeCaptures[before], [
+			{ action: 'agent prompt /model gpt-6-luna --reasoning=high', screen: nativeCaptures[paired] },
+			{ action: 'agent prompt /model gpt-6-luna --reasoning=medium', screen: nativeCaptures[effort] }
+		]);
+		try {
+			setModels(fixture, '[uses]\nreview-codex = "gpt-6-luna"\n');
+			expect((await change('s-codex', 'gpt-6-luna', 'high')).body.entry).toMatchObject({ state: 'done' });
+			expect((await change('s-codex', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+		} finally {
+			setModels(fixture, null);
+			child.kill();
+			await child.exited;
+		}
+	}, 30_000);
+}
+
+test('native model switch: captured narrow Claude model and both effort actions', async () => {
+	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
+		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
+		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowModelAck },
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow },
+		{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortMedium },
+		{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortHigh },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowPairAck },
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortAgain },
+		{ action: 'pane send-keys left', screen: nativeCaptures.claudeNarrowMediumAgain },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
 	]);
 	try {
-		setModels(fixture, '[uses]\nreview-codex = "gpt-6-luna"\n');
-		expect((await change('s-codex', 'gpt-6-luna', 'high')).body.entry).toMatchObject({ state: 'done' });
-		expect((await change('s-codex', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+		expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).body.entry).toMatchObject({ state: 'done' });
+		expect((await change('s-claude', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
 	} finally {
-		setModels(fixture, null);
 		child.kill();
 		await child.exited;
 	}
