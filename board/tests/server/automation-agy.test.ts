@@ -205,16 +205,23 @@ test('the bound startup quota modal ends the attempt without prompt, account swi
 	expect(runner.child.exitCode).toBeNull();
 }, 30_000);
 
-for (const [why, shown, status] of [['draft', screen('leave this draft'), 'idle'], ['permission', APPROVAL, 'blocked'], ['work', screen(), 'working']] as const) {
+for (const [why, shown, status] of [
+	['draft', screen('leave this draft'), 'idle'],
+	['multiline draft', screen('leave this first line\n  and second line'), 'working'],
+	['unreadable draft', screen('leave this first line\nand this incomplete frame'), 'working'],
+	['permission', APPROVAL, 'blocked'],
+	['work', screen(), 'working']
+] as const) {
 	test(`the time limit preserves drafts and stops a verified Antigravity at ${why}`, async () => {
 		const b = await board({ limit: 1 });
 		const runner = await b.holder();
 		await b.reaches((run) => run.agyPrompt?.confirmed === true);
-		b.show(FIRST, shown, status, why !== 'draft');
+		const draft = why.includes('draft');
+		b.show(FIRST, shown, status, !draft);
 		b.fixture.setClock(Date.now() + 61_000);
 		const timed = await b.reaches((run) => run.status !== 'running');
 		expect(timed).toMatchObject({ status: 'timeout', reason: expect.stringContaining('無法確認是否額度用完') });
-		if (why === 'draft') {
+		if (draft) {
 			expect(timed.closeError).toContain('草稿');
 			expect(runner.child.exitCode).toBeNull();
 		} else {

@@ -454,12 +454,15 @@ with os.fdopen(os.pidfd_open(pid)) as handle:
 
 async function agyTerminationRefusal(board: Board, sessionId: string, pane: string): Promise<string | null> {
 	const status = await busyNow(board, sessionId, pane);
-	const input = await notEmptyNow(board, 'agy', pane, { mode: () => readAgyState(board.config, sessionId)?.mode });
+	const input = await notEmptyNow(board, 'agy', pane);
 	if (!input) return null;
 	if (input.kind === 'unknown') {
 		const shown = await readScreen(board.config, pane, 'detection');
-		if ('text' in shown && agyInputText(shown.text) === null &&
-			(status?.kind === 'working' || status?.kind === 'blocked' || agyQuotaMenu(shown.text))) return null;
+		if ('text' in shown && agyInputText(shown.text) === null) {
+			const lastRows = shown.text.trimEnd().split('\n').slice(-2);
+			const looksLikeInput = lastRows.some((line) => /^\s*─{8,}\s*$/.test(line));
+			if (agyQuotaMenu(shown.text) || (!looksLikeInput && (status?.kind === 'working' || status?.kind === 'blocked'))) return null;
+		}
 	}
 	return '無法確認 Antigravity 沒有未送出的草稿，沒有關閉。請到 Herdr 保存或處理輸入框後再關閉。';
 }
@@ -504,7 +507,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			if (agent.client === 'agy' && (agy || await closeAgyByProcess(board, agent))) {
 				const controller = userClose && await closesAsController(board, agentId);
 				const { helperError } = await board.sources();
-				if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
+				if (controller && helperError && !agy?.terminate) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
 				const pause = userClose ? ordinaryPauseOf(board, agentId, agent.client) : undefined;
 				if (pause && pausedProcessGone(board, pause, agyAbsent)) return closePause(pause, agent.folder, controller);
 				return queued(HERDR_CLOSES, () => closeByProcess(board, { id: agentId, client: agent.client, workspace: agent.folder },
@@ -637,9 +640,9 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 		const reason = await agyCloseInputRefusal(board, target.id, pane);
 		if (reason) return { route: null, reason };
 	}
-	const kept = await keepWorkspaceOpen(config, pane, controller.workspace);
+	const kept = owned?.terminate ? { opened: false, pane: null } : await keepWorkspaceOpen(config, pane, controller.workspace);
 	if ('reason' in kept) return { route: null, reason: `${kept.reason}，沒有關閉，以免工作區跟著關掉。` };
-	const cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
+	let cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
 	const refused = async (why: string): Promise<ActionResult> => {
 		const tookBack = kept.pane ? await takeBackTab(board, kept.pane) : !kept.opened;
 		return { route: null, reason: why + (tookBack ? '' : cmdTabNote) };
@@ -678,6 +681,9 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 		if ('reason' in after) return after.missing ? { route: 'herdr', pane, ...await finish() } : failed(`原本的 Antigravity 已停止，但讀不到窗格；請到 Herdr 查看。`);
 		if (!after.foreground.every((entry) => entry.pid === after.shellPid || (entry.pid === pid && originalAgyExited(pid, ticks))))
 			return failed('原本的 Antigravity 已停止，但窗格已在執行其他程序；請到 Herdr 查看。');
+		const keptAfterStop = await keepWorkspaceOpen(config, pane, controller.workspace);
+		if ('reason' in keptAfterStop) return failed(`原本的 Antigravity 已停止，但${keptAfterStop.reason}，沒有關閉窗格，以免工作區跟著關掉。`);
+		if (keptAfterStop.opened) cmdTabNote = '（已先開好 CMD 分頁，它會留在工作區裡）';
 	}
 	const act = await closePane(config, pane);
 	if (!act.ok) return failed(herdrReason(act, 'close'));
