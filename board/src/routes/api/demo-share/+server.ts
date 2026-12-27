@@ -2,7 +2,7 @@ import { error, json } from '@sveltejs/kit';
 import { getBoard } from '#lib/server/board.ts';
 import { viewedStateDir } from '#lib/server/config.ts';
 import { demoFolderId, isDemoName } from '#lib/server/demo.ts';
-import { setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
+import { setDemoKept, setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
 import { removeRequest, requestState } from '#lib/server/demo-share-requests.ts';
 import { log } from '#lib/server/log.ts';
 import type { RequestHandler } from './$types';
@@ -25,16 +25,29 @@ const PASS_HELD = {
 	unknown: { error: 'share_request_unknown', reason: '看板無法確認這個示意頁有沒有等待中的分享請求，沒有公開。' }
 } as const;
 
-/** Share one demo or stop sharing it (demo-share.ts); the next request to it follows. Sharing one
+/** With `keep`: keep one demo for good, or let it be cleaned up again (demo-share.ts). With `shared`:
+ *  share one demo or stop sharing it; the next request to it follows. Sharing one
  *  also settles an agent's request to share it (demo-share-requests.ts), so the Morari pass may share
  *  only a demo sure to have none waiting: approving one takes the user's passkey (ADR 0017). */
 export const PUT: RequestHandler = async ({ request, locals }) => {
-	const body: { name?: unknown; shared?: unknown } | null = await request.json().catch(() => null);
-	if (!isDemoName(body?.name) || typeof body.shared !== 'boolean') error(400, '示意頁分享的改動格式不對');
+	const body: { name?: unknown; shared?: unknown; keep?: unknown } | null = await request.json().catch(() => null);
+	const keep = body?.keep;
+	if (!isDemoName(body?.name) || (keep === undefined ? typeof body.shared !== 'boolean' : typeof keep !== 'boolean' || body.shared !== undefined))
+		error(400, '示意頁設定的改動格式不對');
 	const { config } = getBoard();
 	const folder = demoFolderId(config.demoSiteDir, body.name);
 	if (folder === null) error(404, '沒有這個示意頁');
-	if (locals.viaPass && body.shared) {
+	if (typeof keep === 'boolean') {
+		try {
+			setDemoKept(config.stateDir, body.name, keep);
+		} catch (cause) {
+			error(500, `示意頁永久保存設定存不進去：${(cause as Error).message}`);
+		}
+		log('INFO', 'board.demo', 'demo_keep_changed', { name: body.name, keep });
+		return answer();
+	}
+	const shared = body.shared as boolean;
+	if (locals.viaPass && shared) {
 		const state = requestState(config, body.name);
 		if (state !== 'none') {
 			log('INFO', 'board.demo', 'demo_share_held', { name: body.name, request: state });
@@ -42,15 +55,15 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 		}
 	}
 	try {
-		setDemoShared(config.stateDir, config.demoSiteDir, body.name, body.shared, folder);
+		setDemoShared(config.stateDir, config.demoSiteDir, body.name, shared, folder);
 	} catch (cause) {
 		error(500, `示意頁分享設定存不進去：${(cause as Error).message}`);
 	}
 	try {
-		if (body.shared && removeRequest(config.demoRequestsDir, body.name)) void getBoard().refresh();
+		if (shared && removeRequest(config.demoRequestsDir, body.name)) void getBoard().refresh();
 	} catch {
 		// Left as it is: a request for a shared demo is not listed (demo-share-requests.ts).
 	}
-	log('INFO', 'board.demo', 'demo_share_changed', { name: body.name, shared: body.shared });
+	log('INFO', 'board.demo', 'demo_share_changed', { name: body.name, shared });
 	return answer();
 };

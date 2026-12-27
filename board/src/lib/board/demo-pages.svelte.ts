@@ -30,8 +30,9 @@ class DemoPages {
 		} else if (!(!result.ok && result.unpaired)) this.status = 'failed';
 	}
 
-	/** Turn a demo's share on or off; false, with the list as it was, when it did not go through. */
-	async setShared(name: string, shared: boolean): Promise<boolean> {
+	/** Turn a demo's share, or its keeping for good, on or off; false, with the list as it was, when it
+	 *  did not go through. */
+	async change(name: string, to: { shared: boolean } | { keep: boolean }): Promise<boolean> {
 		if (this.saving !== null) return false;
 		this.saving = name;
 		this.saveError = null;
@@ -39,7 +40,7 @@ class DemoPages {
 		const result = await request<{ demos: DemoPage[] }>('/api/demo-share', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ name, shared })
+			body: JSON.stringify({ name, ...to })
 		});
 		this.saving = null;
 		if (result.ok && Array.isArray(result.value.demos)) {
