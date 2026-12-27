@@ -1,9 +1,10 @@
 // A delivered controller is sent to and works again (#1017): 進行中 from the moment the message is
 // accepted until it and the agents it launched have stopped, then 已交付; LAT is not started again.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import type { WakeResponse } from '../../src/lib/board/wake.ts';
 import { delivered, lists, recordLaunch, recordTurn, type Client } from '../delivered-working-fixture.ts';
 import { jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let board: Fixture;
@@ -16,6 +17,10 @@ afterAll(() => board?.cleanup());
 
 const post = (path: string, body: object) =>
 	fetch(`${board.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: board.url, cookie }, body: JSON.stringify(body) });
+
+async function expectStatus(response: Response, status: number): Promise<void> {
+	expect(response.status, response.status === status ? undefined : await response.text()).toBe(status);
+}
 
 /** A page's stream, and every status of the controller it was given, the same in a row once. */
 function follow(id: string) {
@@ -35,7 +40,7 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 		const { page, now, of, seen, reads } = follow(lead.session_id);
 		await until(() => now() === 'delivered', 5_000, 'delivered');
 
-		expect((await post('/api/messages', { controllerId: lead.session_id, text: '再改一下' })).status).toBe(200);
+		await expectStatus(await post('/api/messages', { controllerId: lead.session_id, text: '再改一下' }), 200);
 		// Neither list has it at work yet, for a few polls.
 		await until(() => now() === 'working', 1_000, 'working at once');
 		await sleep(1_000);
@@ -58,6 +63,8 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 		const input = () => jsonLines(join(board.dir, 'inject-typed.jsonl'));
 		const typedBeforeWake = input().length;
 		lists(board, lead, { lead: null, worker: 'listening' }, {
+			// agy's transcript can lag behind the wake response and the running status.
+			...(client === 'agy' ? { prompt: { delayMs: 2_000 } } : {}),
 			resumeDelayMs: 5_000, resumed: { name: 'lead', session_id: lead.session_id, status: client === 'agy' ? 'listening' : 'active', created_at: Date.now() / 1000, launch_context: { pane_id: pane } },
 			resumedHerdr: { agent: client, agent_status: client === 'agy' ? 'unknown' : 'working', pane_id: pane, ...(client === 'agy' ? { cwd: lead.workspace, tab_id: 'wA:t-new', workspace_id: 'wA' } : { agent_session: { kind: 'id', value: lead.session_id } }) }
 		});
@@ -76,15 +83,20 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 			row.agent_status = status;
 			writeFileSync(herdrFile, JSON.stringify(herdr));
 		};
+		let agyPid: number | null = null;
 		if (client === 'agy') {
 			// agy starts without its prompt. Herdr is unknown, then idle; work begins after typing.
-			await until(() => readHerdr().processes?.[pane], 12_000, 'the resumed agy process');
+			agyPid = await until<number>(() => readHerdr().processes?.[pane]?.foreground_process_group_id, 12_000, 'the resumed agy PID');
 			expect(readHerdr().agents.find((agent: { pane_id: string }) => agent.pane_id === pane).agent_status).toBe('unknown');
 			expect(input()).toHaveLength(typedBeforeWake);
 			setPaneStatus('idle');
 		}
 		const answer = await waking;
-		expect(answer.status, await answer.clone().text()).toBe(200);
+		await expectStatus(answer, 200);
+		const body = await answer.text();
+		const { entry } = JSON.parse(body) as WakeResponse;
+		const wakeId = entry?.id;
+		expect(wakeId, body).toBeDefined();
 		if (client === 'agy') {
 			expect(input().slice(typedBeforeWake)).toEqual([{ text: '再改一下', enter: true }]);
 			const hcomFile = join(board.dir, 'hcom-added.json');
@@ -95,17 +107,21 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 			setPaneStatus('working');
 		}
 		await until(() => of()?.running === true, 5_000, 'its client back');
-		await sleep(700);
+		const sentLog = join(board.dir, 'board-state', 'sent-log.jsonl');
+		await until(() => jsonLines(sentLog).some((line) =>
+			line.kind === 'resume-message' && line.wakeId === wakeId && line.result === 'delivered'
+		), 10_000, `the board to confirm delivery of wake ${wakeId}`);
 		expect(seen()).toEqual(['delivered', 'working']);
 		page.close();
 
 		lists(board, lead, { lead: null, worker: 'listening' }, { exit: 1, stderr: 'no terminal' });
 		// The fake keeps what a resume added in a file of its own.
 		await Bun.file(join(board.dir, 'hcom-added.json')).delete().catch(() => {});
+		if (agyPid !== null) await until(() => !existsSync(`/proc/${agyPid}`), 5_000, `the resumed agy (${agyPid}) to exit`);
 		await board.refresh(cookie);
 		const failing = follow(lead.session_id);
 		await until(() => failing.now() === 'delivered', 5_000, 'closed again');
-		expect((await post('/api/wake', { controllerId: lead.session_id, text: '再改一下' })).status).toBe(502);
+		await expectStatus(await post('/api/wake', { controllerId: lead.session_id, text: '再改一下' }), 502);
 		await until(() => failing.now() === 'delivered', 2_000, 'delivered after the failure');
 		failing.page.close();
 		expect(jsonLines(join(board.dir, 'hcom-calls.jsonl')).length).toBeGreaterThan(0);
@@ -154,7 +170,7 @@ for (const [client, herdr] of [['claude', true], ['codex', true], ['agy', true],
 		await until(() => now() === 'delivered', 5_000, 'delivered');
 		const statusReads = () => jsonLines(join(board.dir, 'hcom-events-calls.jsonl')).filter((args: string[]) => args.includes('status')).length;
 
-		expect((await post('/api/messages', { controllerId: lead.session_id, text: '好嗎' })).status).toBe(200);
+		await expectStatus(await post('/api/messages', { controllerId: lead.session_id, text: '好嗎' }), 200);
 		await until(() => now() === 'working', 5_000, 'working at once');
 		recordTurn(board, lead);
 		// Well inside the 15 seconds a message is waited for without any sign.
@@ -167,7 +183,7 @@ for (const [client, herdr] of [['claude', true], ['codex', true], ['agy', true],
 		});
 		await board.refresh(cookie);
 		await until(() => of()?.running === false, 5_000, 'its client closed');
-		expect((await post('/api/wake', { controllerId: lead.session_id, text: '好嗎' })).status).toBe(200);
+		await expectStatus(await post('/api/wake', { controllerId: lead.session_id, text: '好嗎' }), 200);
 		await until(() => now() === 'working' && of()?.running === true, 8_000, 'back, not at work yet');
 		// Listed and idle, its turn still to come: it stays.
 		await sleep(1_000);
@@ -195,7 +211,7 @@ test('a resume whose client ends before it has the message puts 已交付 back, 
 	await board.refresh(cookie);
 	const { page, now, of, seen } = follow(lead.session_id);
 	await until(() => now() === 'delivered', 5_000, 'delivered');
-	expect((await post('/api/wake', { controllerId: lead.session_id, text: '會丟掉' })).status).toBe(200);
+	await expectStatus(await post('/api/wake', { controllerId: lead.session_id, text: '會丟掉' }), 200);
 	await until(() => of()?.running === true, 5_000, 'its client back');
 	expect(now()).toBe('working');
 	await until(() => now() === 'delivered', 15_000, 'its message lost');
@@ -204,7 +220,7 @@ test('a resume whose client ends before it has the message puts 已交付 back, 
 	lists(board, lead, { lead: null, worker: 'listening' }, { ...back, prompt: { silent: true } });
 	const statusReads = () => jsonLines(join(board.dir, 'hcom-events-calls.jsonl')).filter((args: string[]) => args.includes('status')).length;
 	const before = statusReads();
-	expect((await post('/api/wake', { controllerId: lead.session_id, text: '還沒讀' })).status).toBe(200);
+	await expectStatus(await post('/api/wake', { controllerId: lead.session_id, text: '還沒讀' }), 200);
 	await until(() => of()?.running === true, 5_000, 'its client back');
 	await sleep(4_000);
 	expect(now()).toBe('working');

@@ -771,7 +771,7 @@ def confirm(path, table):
     if path[0] == 'uses':
         use = path[1]
         wanted = [(table['uses'][use]['client'], table['uses'][use]['model'],
-                   [] if use == 'review-codex' else ['low'])]
+                   [] if use in ('review-codex', 'voice-call') else ['low'])]
     elif path[0] == 'models':
         wanted = [(ALIAS_CLIENT[path[1]], table['models'][path[1]], efforts_of(table, path[1]))]
     else:  # a route brings in no model, but may ask a Codex model for another effort

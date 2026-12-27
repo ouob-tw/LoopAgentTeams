@@ -4,6 +4,7 @@
 	// their IDs alone, as one strip is on the screen at a time.
 	import type { Snippet } from 'svelte';
 	import TranslateToggle from './TranslateToggle.svelte';
+	import VoiceWave from './VoiceWave.svelte';
 
 	let {
 		tabs,
@@ -77,7 +78,7 @@
 				tabindex={tab === entry.id ? 0 : -1}
 				onclick={() => (tab = entry.id)}
 			>
-				{entry.label}{#if entry.count !== null}<small>{entry.count}</small>{/if}
+				{entry.label}{#if entry.id === 'voice'}<VoiceWave />{/if}{#if entry.count !== null}<small>{entry.count}</small>{/if}
 			</button>
 		{/each}
 	</div>
@@ -112,8 +113,8 @@
 		align-items: center;
 		gap: 0.35rem;
 		white-space: nowrap;
-		/* Narrow enough that a controller's seven tabs fit the content column of a 1280px window. */
-		padding: 0.4rem 0.45rem;
+		/* Narrow enough that a controller's eight tabs fit the content column of a 1280px window, a call's wave too. */
+		padding: 0.4rem 0.2rem;
 		border: 0;
 		border-bottom: 2px solid transparent;
 		border-radius: 0;

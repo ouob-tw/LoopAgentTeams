@@ -629,6 +629,8 @@ export async function startFixture(
 		LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-helper.mjs'), dir]),
 		// Every read asks hcom which clients still run; never the real one.
 		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-hcom.mjs'), dir]),
+		// A call with the voice assistant speaks to a fake Codex (fake-voice-codex.mjs); never the real one.
+		LAT_BOARD_VOICE_CALL_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-voice-codex.mjs'), dir]),
 		// What is typed into a client goes to a log; never to the real hcom.
 		LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-inject.mjs'), dir]),
 		// Every read lists Herdr's agents too; never the real Herdr's.
