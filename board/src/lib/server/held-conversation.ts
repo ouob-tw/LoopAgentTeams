@@ -49,7 +49,7 @@ export function agyHoldsSession(run: ProcessRun, sessionId: string): boolean {
 }
 
 /** What a client process is to the conversation: `holds` it open (and maybe others too, `open`), has
- *  only `other` ones open, is the `launcher` of a Codex (`launcherOf`), or a
+ *  only `other` ones open (or is an agy at a fresh prompt), is the `launcher` of a Codex (`launcherOf`), or a
  *  `service` with no saved conversation of its own (`codex exec --ephemeral`, and `codex app-server`,
  *  which opens the file of one it runs like any other). `named`: only its command line or an unknown file of its names it.
  *  `unknown`: nothing tells which it runs. */
@@ -73,7 +73,7 @@ const denied = (error: unknown) => ['EACCES', 'EPERM'].includes((error as NodeJS
 
 /** The conversations this process has open, by the client's own files, and whether one of its files
  *  names `id` in a way not known. Throws when they cannot be read or are not as known. */
-function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, claudeSessionsDir: string): { open: string[]; named: boolean } {
+function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, claudeSessionsDir: string): { open: string[]; named: boolean; agyDatabase?: boolean } {
 	if (client === 'claude') {
 		let text: string;
 		try {
@@ -89,6 +89,7 @@ function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, cla
 	}
 	const open = new Set<string>();
 	let named = false;
+	let agyDatabase = false;
 	for (const fd of readdirSync(`/proc/${pid}/fd`)) {
 		let path: string;
 		try {
@@ -98,13 +99,14 @@ function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, cla
 			throw error;
 		}
 		const name = basename(path);
+		if (client === 'agy' && basename(dirname(path)) === 'conversations' && /\.db(?:-(?:wal|shm|journal))?(?: \(deleted\))?$/.test(name)) agyDatabase = true;
 		const kept = client === 'agy' ? basename(dirname(path)) === 'presence' : name.startsWith('rollout-');
 		const found = kept ? (client === 'agy' ? AGY_LOCK : CODEX_ROLLOUT).exec(name)?.[1] : undefined;
 		if (found) open.add(found);
 		else if (kept) throw new Error('它開著的檔案不是預期的格式');
 		else if (path.includes(id)) named = true;
 	}
-	return { open: [...open], named };
+	return { open: [...open], named, agyDatabase };
 }
 
 /** A Codex command line from its first word after Codex's own options on. With an option not known here
@@ -141,14 +143,20 @@ function launcherOf({ pid, argv }: ClientProcess, found: Map<number, ClientProce
 
 function look(pid: number, argv: string[], target: Target, claudeSessionsDir: string): ClientProcess {
 	const run = { pid, ticks: startTicks(pid).ticks, argv };
-	const byName = argv.includes(target.id);
+	const agy = target.client === 'agy';
+	const byName = argv.includes(target.id) || (agy && argv.some((arg) => /^--?(?:conversation|resume|r)=/.test(arg) && arg.slice(arg.indexOf('=') + 1) === target.id));
 	try {
-		const { open, named } = conversationsOf(run, target, claudeSessionsDir);
+		const { open, named, agyDatabase } = conversationsOf(run, target, claudeSessionsDir);
 		// What was read is this run's only when the PID is still its own.
 		if (startTicks(pid).ticks !== run.ticks) return { ...run, open: [], state: 'unknown' };
 		if (open.includes(target.id)) return { ...run, open, state: 'holds' };
-		if (named) return { ...run, open, state: 'named' };
+		if (named || (agy && byName)) return { ...run, open, state: 'named' };
 		if (open.length) return { ...run, open, state: 'other' };
+		// agy 1.6.4 keeps a presence lock once it has a conversation, including one chosen in /resume.
+		// A native launch with no selector and readable descriptors for neither file can be idle here.
+		if (agy && !agyDatabase && basename(argv[0]) === 'agy' &&
+			!argv.slice(1).some((arg) => /^--?(?:c|continue|conversation|r|resume|remote-agent)(?:=|$)/.test(arg)))
+			return { ...run, open, state: 'other' };
 	} catch (error) {
 		if (ended(error)) throw error;
 		return { ...run, open: [], state: byName ? 'named' : 'unknown' };
@@ -329,16 +337,16 @@ export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldCl
  * or why neither can be told. What only hcom or Herdr still lists does not count here: the wake has
  * asked them itself.
  */
-export async function findRunning(board: Board, target: Target): Promise<HeldClient | { gone: true } | { unsure: string }> {
+export async function findRunning(board: Board, target: Target, ending?: ProcessRun): Promise<HeldClient | { gone: true } | { unsure: string }> {
 	if (!CLIENTS.includes(target.client)) return { gone: true };
-	const found = await find(board, target, null);
+	const found = await find(board, target, null, ending);
 	return 'refuse' in found ? { unsure: found.why } : found;
 }
 
 const NOT_SEEN = '找不到它的程序';
 
 /** `act` null: for a message. `why` is the reason alone, without what a close tells to do. */
-async function find(board: Board, target: Target, act: Act | null): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
+async function find(board: Board, target: Target, act: Act | null, ending?: ProcessRun): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
 	const { config } = board;
 	const refuse = (why: string, next = RETRY) => ({ refuse: act ? tell(why, act, next) : why, why });
 	if (!CLIENTS.includes(target.client)) return { why: '看板認不出這個 client 在跑哪段對話', refuse: `看板認不出 ${target.client || '這個 client'} 在跑哪段對話，所以沒有關閉。請自己結束它；回報滿 7 天封存後，卡片會自己離開。` };
@@ -376,7 +384,8 @@ async function find(board: Board, target: Target, act: Act | null): Promise<Held
 	} catch (error) {
 		return refuse(`看不出它的程序還在不在（${(error as Error).message}）`);
 	}
-	const clients = [...onHost.values()];
+	const clients = [...onHost.values()].filter(({ state, open, pid, ticks }) =>
+		!(state === 'holds' && open.length === 1 && ending?.pid === pid && ending.ticks === ticks));
 	const holders = clients.filter(({ state }) => state === 'holds');
 	/** A process as the user can recognise it. */
 	const about = ({ pid }: ProcessRun) => {

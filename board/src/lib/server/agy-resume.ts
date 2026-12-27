@@ -359,7 +359,7 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 	const { config } = board;
 	if (beforeExit ? !(await recoverAgyPermission(config, sessionId, beforeExit)) : agyPermissionUnconfirmed(config, sessionId))
 		return { refuse: agyPermissionRecovery(sessionId) };
-	const runs = !beforeExit && await agyGone(board, sessionId);
+	const runs = beforeExit ? await otherAgyRefusal(board, sessionId, beforeExit) : await agyGone(board, sessionId);
 	if (runs) return { refuse: runs };
 	const state = leftIn(config, sessionId);
 	if (state && 'refuse' in state) return state;
@@ -393,6 +393,12 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 	const mode = agyModeArgs(stored, state.mode);
 	if (mode === null) return { refuse: `看板無法還原這段對話的權限模式（啟動時另外給了 --settings），沒有接回；請${byHand(sessionId)}。` };
 	return { sessionId, mode: state.mode, skip: state.skip, sandbox: state.sandbox, settings: state.settings, args: [...(state.skip && !told.skip ? ['--dangerously-skip-permissions'] : []), ...mode, ...modelArgs] };
+}
+
+async function otherAgyRefusal(board: Board, sessionId: string, ending: ProcessRun): Promise<string | null> {
+	const other = await findRunning(board, { id: sessionId, client: 'agy' }, ending);
+	if ('gone' in other) return null;
+	return 'unsure' in other ? other.unsure : '這段對話已在另一個 agy 執行，沒有接回。';
 }
 
 /** The record from this launch, allowing the recorder's one-second timestamp precision. */
@@ -452,6 +458,29 @@ function agyHasModelArgs(run: ProcessRun, expected: AgyDispatchPair): boolean {
 
 function matchesModelArgs(actual: Map<string, string>, expected: Map<string, string>): boolean {
 	return ['model', 'effort'].every((flag) => !expected.has(flag) || expected.get(flag) === actual.get(flag));
+}
+
+async function checkAgyReplay(config: BoardConfig, plan: AgyPlan, extraArgs: readonly string[], choice: ModelChoice): Promise<AgyDispatchPair | { refuse: string }> {
+	if (!offered((await modelOptionsNow(config)).options.agy, choice, 'agy')) return { refuse: NOT_OFFERED_REASON };
+	const stored = await storedLaunchArgs(config, plan.sessionId, 'agy');
+	const replay = [...(stored ?? []), ...extraArgs];
+	const args = flagsOf(replay);
+	if (!stored || !matchesModelArgs(args, flagsOf(extraArgs))) return { refuse: '無法確認 HCOM 會套用所選模型與思考強度，沒有接回。' };
+	const { skip, sandbox, settings } = limitsOf(replay);
+	if (skip !== plan.skip || sandbox !== plan.sandbox || settings !== plan.settings || agyModeArgs(replay, plan.mode)?.length !== 0)
+		return { refuse: '接回的權限設定有變更，沒有啟動 agy。' };
+	return dispatchPair(args);
+}
+
+/** After HCOM disconnects, use the same checks as dispatch while the original process still runs. */
+export async function agyBeforeRestartExit(board: Board, sessionId: string, old: RunningAgy, extraArgs: string[], choice?: ModelChoice): Promise<string | null> {
+	const checked = await prepareAgyResume(board, sessionId, old);
+	if ('refuse' in checked) return checked.refuse;
+	if (chose(choice)) {
+		const replay = await checkAgyReplay(board.config, checked, [...checked.args, ...extraArgs], choice);
+		if ('refuse' in replay) return replay.refuse;
+	}
+	return null;
 }
 
 export async function checkAgyChoice(
@@ -634,16 +663,9 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 		extraArgs = [...refreshed.args, ...extraArgs.slice(plan.args.length)];
 	}
 	if (chose(choice)) {
-		if (!offered((await modelOptionsNow(config)).options.agy, choice, 'agy')) return preflightRefused(NOT_OFFERED_REASON);
-		const stored = await storedLaunchArgs(config, plan.sessionId, 'agy');
-		const replay = [...(stored ?? []), ...extraArgs];
-		const args = flagsOf(replay);
-		const expected = flagsOf(extraArgs);
-		if (!stored || !matchesModelArgs(args, expected)) return preflightRefused('無法確認 HCOM 會套用所選模型與思考強度，沒有接回。');
-		const { skip, sandbox, settings } = limitsOf(replay);
-		if (skip !== plan.skip || sandbox !== plan.sandbox || settings !== plan.settings || agyModeArgs(replay, plan.mode)?.length !== 0)
-			return preflightRefused('接回的權限設定有變更，沒有啟動 agy。');
-		expectedModelArgs = dispatchPair(args);
+		const checked = await checkAgyReplay(config, plan, extraArgs, choice);
+		if ('refuse' in checked) return preflightRefused(checked.refuse);
+		expectedModelArgs = checked;
 	}
 	const beforeDispatch = await findRunning(board, { id: plan.sessionId, client: 'agy' });
 	if (!('gone' in beforeDispatch)) return preflightRefused('無法確認這段對話的 agy 已經結束，沒有接回。');
