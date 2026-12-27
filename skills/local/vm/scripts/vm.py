@@ -117,7 +117,6 @@ BOOT_WINDOW = dt.timedelta(minutes=10)
 STOP_FAILED_NOTIFY_EVERY = dt.timedelta(minutes=10)
 LOCK_WAIT_SECONDS = 600
 WATCH_INTERVAL_SECONDS = 30
-PRESENT_SECONDS = 30  # how old the watcher's list of agents may be when its round starts
 
 MACHINES_FILE = 'machines.yaml'
 OLD_MACHINES_FILE = 'machines.json'
@@ -1255,7 +1254,6 @@ class Store:
         self.hosts_broken = None  # why host.yaml could not be read, when it could not
         self.avd_list = {}  # the avds section of the last machines.yaml read
         self.held = 0  # how many locked() blocks of this process are open
-        self.later = []  # what to do once the lock is free: calls to hcom, which may hang
         self.unreported = False  # whether a lease changed since the last report to hcom
         self.reporter = None  # the watcher's Event that makes its own thread report at once
 
@@ -1470,21 +1468,6 @@ class Store:
         with open(self.root / LOG_FILE, 'a') as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
-    def after_unlock(self, call):
-        """Run call() now, or once this process has let go of the lock: a hanging hcom must not
-        keep other vm actions waiting."""
-        if self.held:
-            self.later.append(call)
-        else:
-            call()
-
-    def unlocked(self):
-        if self.unreported:
-            self.unreported = False
-            report_claims(self.root)
-        while self.later:
-            self.later.pop(0)()
-
     def locked(self, wait=LOCK_WAIT_SECONDS):
         return Lock(self.root / LOCK_FILE, wait, self)
 
@@ -1518,8 +1501,9 @@ class Lock:
         self.owner.held -= 1
         fcntl.flock(self.handle, fcntl.LOCK_UN)
         self.handle.close()
-        if not self.owner.held:
-            self.owner.unlocked()
+        if self.owner.unreported and not self.owner.held:  # outside the lock: hcom may hang
+            self.owner.unreported = False
+            report_claims(self.owner.root)
 
 
 # ---------------------------------------------------------------- outside world
@@ -2017,9 +2001,9 @@ def hcom_scope(args, text, end):
 
 
 def report_claims(root):
-    """Tell hcom the complete current leases; it compares and writes only a difference. False
-    when that failed: hcom only displays them, so it never fails the action, and the watcher
-    sends them again. Has its own lock, so the last report always read the leases last."""
+    """Tell hcom the complete current leases; it compares and writes only a difference.
+    hcom only displays them, so a failure never fails the action, and the watcher sends them
+    again. Has its own lock, so the last report always read the leases last."""
     end = time.monotonic() + HCOM_CLAIM_SECONDS
     try:
         with open(root / CLAIMS_LOCK_FILE, 'a') as lock:
@@ -2036,12 +2020,10 @@ def report_claims(root):
             code, said = hcom_scope(['sync', '--source', 'vm'], text, end)
             if code and "Unknown command 'scope'" not in said:  # that is hcom up to 0.7.31
                 raise OSError((said.strip().splitlines() or [f'exit {code}'])[-1][:300])
-        return True
-    except (RealHostBlocked, FileNotFoundError):  # no hcom to tell
-        return True
+    except (RealHostBlocked, FileNotFoundError):
+        pass  # no hcom to tell
     except Exception as exc:  # noqa: BLE001 - a display never fails a borrow
         print(f'vm：警告：借用沒有同步到 hcom（{exc}），看守會再補。', file=sys.stderr, flush=True)
-        return False
 
 
 def keep_claims_reported(root, interval, changed):
@@ -2054,9 +2036,6 @@ def keep_claims_reported(root, interval, changed):
 
 
 class Hcom:
-    def __init__(self, store):
-        self.store = store
-
     def _run(self, args):
         try:
             return subprocess.run(command('VM_HCOM', 'hcom') + args, capture_output=True,
@@ -2065,9 +2044,9 @@ class Hcom:
             return subprocess.CompletedProcess(args, 1, '', str(exc))
 
     def send(self, name, text):
-        """Send a message, after the vm lock is released when this process holds it."""
-        self.store.after_unlock(lambda: self._run(
-            ['send', f'@{name}', '--from', 'vm', '--intent', 'inform', '--', text]))
+        """True when hcom accepted the message."""
+        return self._run(['send', f'@{name}', '--from', 'vm', '--intent', 'inform',
+                          '--', text]).returncode == 0
 
     def agents(self):
         """Agents alive on HCOM (their list entries); None when hcom could not be asked."""
@@ -3224,11 +3203,6 @@ def new_lease(who, purpose, current, hours, powered_on_at):
             'session_id': None if who == HUMAN else caller_session()}
 
 
-def lease_identity(lease):
-    """What stays the same for as long as it is the same borrowing."""
-    return lease['borrower'], lease['borrowed_at']
-
-
 def android_fields(info, port, extra):
     """The lease fields of an emulator lease, keyed by ANDROID_FIELDS."""
     return {'kind': ANDROID, 'avd': info['avd'], 'avd_home': info['avd_home'],
@@ -3579,7 +3553,7 @@ class Vm:
         ROOT['path'] = str(root)
         self.store = Store(root)
         self.docker = docker or Docker()
-        self.hcom = hcom or Hcom(self.store)
+        self.hcom = hcom or Hcom()
         self.android = android or Android()
         self._hosts = {}  # Host objects of this command (of this watcher round)
         self._androids = {}  # Android objects of other hosts, likewise
@@ -3908,14 +3882,10 @@ class Vm:
         """Tell the borrower and its orchestrator over HCOM (never the user)."""
         if lease.get('human'):
             return
-        borrower = lease['borrower']
-
-        def tell():
-            self.hcom.send(borrower, text)
-            boss = self.hcom.orchestrator(borrower)
-            if boss:
-                self.hcom.send(boss, f'{text}（借用者 {borrower}）')
-        self.store.after_unlock(tell)
+        self.hcom.send(lease['borrower'], text)
+        boss = self.hcom.orchestrator(lease['borrower'])
+        if boss:
+            self.hcom.send(boss, f'{text}（借用者 {lease["borrower"]}）')
 
     def record_server(self, key, leases, pid, started):
         leases[key]['adb_pid'], leases[key]['adb_started_at'] = pid, started
@@ -5399,53 +5369,39 @@ class Vm:
     def reclaim(self, name, to_human, hours, purpose, avd=None):
         hours = hours_or_refuse(hours)
         key = target(name, avd)
-        told = None  # the lease whose borrower was told; only that one is taken back
-        while True:
-            with self.store.locked():
-                lease = self._reclaimable(key, to_human)
-                if told and lease_identity(lease) != lease_identity(told):
-                    raise Refused(f'{key} 在通知借用者時已換成另一筆借用，沒有收回。用 vm list '
-                                  f'{command_name(key)} 確認後再試。')
-                if told or lease.get('human'):
-                    return self._reclaim(key, lease, to_human, hours, purpose)
-            # Outside the lock, since hcom may hang, and before anything is taken away.
-            self.hcom.send(lease['borrower'], f'vm：使用者強制收回了你借的 {key}，'
-                           f'機器將{"轉給使用者" if to_human else "關機"}。請停止使用這台機器。')
-            told = lease
-
-    def _reclaimable(self, key, to_human):
-        machines, lease = self.store.machines(), self.store.leases().get(key)
-        if not is_android(key):
-            machine_or_refuse(machines, key)
-        if not lease:
-            raise Refused(f'{key} 沒有人借用，直接用 vm borrow --human {command_name(key)} '
-                          '<用途>。')
-        if not to_human:
-            self.unit(key, lease, machines).running()  # an unreachable host refuses before
-            # anyone is told
-        return lease
-
-    def _reclaim(self, key, lease, to_human, hours, purpose):
-        """Take the lease back, under the lock its caller holds."""
-        machines, leases, current = self.store.machines(), self.store.leases(), now()
-        self.end_tunnels(key, HUMAN, '強制收回')
-        self.store.log('reclaim', key, lease['borrower'], '轉給使用者' if to_human else '關機', HUMAN)
-        if to_human:
-            kept = {k: v for k, v in lease.items() if k in ANDROID_FIELDS}
-            leases[key] = {**new_lease(HUMAN, purpose or '強制收回', current, hours,
-                                       lease.get('powered_on_at')), **kept}
-            expires = parse(leases[key]['expires_at'])
-            self.store.save_leases(leases)
-            return f'{key} 已轉給使用者，到期 {taipei(expires)}。'
-        unit = self.unit(key, lease, machines)
-        if unit.running():  # checked again right before acting
-            if not stop_machine(self.store, unit, key, lease, self.hcom, '強制收回', True, HUMAN):
-                raise Refused(f'{key} 關機失敗，借用保留，看守程式會每輪重試；'
-                              f'用 vm list {command_name(key)} 看結果。')
-        else:
-            leases.pop(key)
-            self.store.save_leases(leases)
-            self.store.log('release', key, lease['borrower'], '強制收回（未在執行）', HUMAN)
+        with self.store.locked():
+            machines, leases, current = self.store.machines(), self.store.leases(), now()
+            if not is_android(key):
+                machine_or_refuse(machines, key)
+            lease = leases.get(key)
+            if not lease:
+                raise Refused(f'{key} 沒有人借用，直接用 vm borrow --human {command_name(key)} '
+                              '<用途>。')
+            what = '轉給使用者' if to_human else '關機'
+            unit = None if to_human else self.unit(key, lease, machines)
+            if not to_human:
+                unit.running()  # an unreachable host refuses before anyone is told
+            self.end_tunnels(key, HUMAN, '強制收回')
+            if not lease.get('human'):
+                self.hcom.send(lease['borrower'], f'vm：使用者強制收回了你借的 {key}，'
+                               f'機器將{what}。請停止使用這台機器。')
+            self.store.log('reclaim', key, lease['borrower'], what, HUMAN)
+            if to_human:
+                kept = {k: v for k, v in lease.items() if k in ANDROID_FIELDS}
+                leases[key] = {**new_lease(HUMAN, purpose or '強制收回', current, hours,
+                                           lease.get('powered_on_at')), **kept}
+                expires = parse(leases[key]['expires_at'])
+                self.store.save_leases(leases)
+                return f'{key} 已轉給使用者，到期 {taipei(expires)}。'
+            if unit.running():  # checked again right before acting
+                if not stop_machine(self.store, unit, key, lease, self.hcom, '強制收回', True,
+                                    HUMAN):
+                    raise Refused(f'{key} 關機失敗，借用保留，看守程式會每輪重試；'
+                                  f'用 vm list {command_name(key)} 看結果。')
+            else:
+                leases.pop(key)
+                self.store.save_leases(leases)
+                self.store.log('release', key, lease['borrower'], '強制收回（未在執行）', HUMAN)
         return f'{key} 已收回並關機。'
 
     # ------------------------------------------------------------ host commands
@@ -5626,13 +5582,10 @@ class Vm:
         """One watcher round, entirely inside the lock and on freshly read files. Each host
         is asked afresh: one found unreachable is not asked again this round."""
         self._hosts, self._androids = {}, {}
-        present, asked = None, time.monotonic()
-        if any(not lease.get('human') for lease in self.store.leases().values()):
-            present = self.hcom.present()  # before the lock: hcom may hang
         with self.store.locked():
-            if time.monotonic() - asked > PRESENT_SECONDS:
-                present = None  # an agent may have come back since: judge nobody this round
             stopped_now = self._low_memory()
+            present = None
+            asked = False
             machines, leases = self.store.machines(), self.store.leases()
             procs = self.android.processes()
             names = sorted(set(machines) | {k for k in leases if is_android(k)}
@@ -5694,6 +5647,8 @@ class Vm:
                     self._end(name, unit, lease, running, '到期')
                     continue
                 if not lease.get('human'):
+                    if not asked:
+                        present, asked = self.hcom.present(), True
                     if self._absent(name, unit, lease, running, present, current):
                         continue
                     if not lease.get('warned') and current >= expires - WARN_BEFORE:

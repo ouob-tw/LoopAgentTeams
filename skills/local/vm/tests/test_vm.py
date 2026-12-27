@@ -820,88 +820,22 @@ class HcomClaimTests(VmCase):
             watcher.wait()
 
 
-class HungHcomTests(VmCase):
-    """An hcom that does not answer never keeps other vm actions waiting for the vm lock."""
-
-    def hcom_mode(self, mode):
-        (self.tmp / 'hcom-mode').write_text(mode)
-
-    def while_hanging(self, command, *action, when=None, who=None):
-        """Run the action; while its `hcom <command>` hangs, another agent borrows and returns."""
-        mark = self.tmp / f'hanging-{command}'
-        proc = self.spawn(*action, when=when, who=who)
-        try:
-            deadline = time.monotonic() + 20
-            while not mark.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(mark.exists(), f'hcom {command} was not called')
-            with open(self.root / '.lock', 'a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when it is held
-            self.ok('borrow', 'mac', 'y', who='bebe')
-            self.ok('return', 'mac', who='bebe')
-            self.assertIsNone(proc.poll(), f'hcom {command} no longer hung')
-        finally:
-            proc.kill()
-            proc.wait()
-
-    def test_the_report_of_a_borrow(self):
-        self.hcom_mode('hang-scope')
-        proc = self.spawn('borrow', 'win', 'x')
-        mark = self.tmp / 'hanging-scope'
-        while not mark.exists() and proc.poll() is None:
-            time.sleep(0.01)
-        with open(self.root / '.lock', 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertIsNone(proc.poll())
-        self.assertEqual(set(self.leases()), {'win'})
-        self.assertEqual(proc.wait(), 0)
-
-    def test_the_watchers_agent_list(self):
-        self.ok('borrow', 'win', 'x')
-        self.hcom_mode('hang')
-        self.while_hanging('list', 'watch', '--once')
-
-    def test_the_watchers_reminder(self):
-        self.ok('borrow', 'win', 'x')
-        self.hcom_mode('hang-send')
-        self.while_hanging('send', 'watch', '--once', when=at(hours=2, minutes=55))
-        self.assertTrue(self.leases()['win']['warned'])
-
-    def test_the_notice_of_a_reclaim(self):
-        self.ok('borrow', 'win', 'x')
-        self.hcom_mode('hang-send')
-        self.while_hanging('send', 'reclaim', 'win', '--stop')
-        self.assertEqual(set(self.leases()), {'win'})  # stopped only after the notice
-
-    def in_process(self, when):
-        patched = mock.patch.dict(os.environ, self.env(None, when), clear=True)
-        patched.start()
-        self.addCleanup(patched.stop)
-        self.addCleanup(vm.ROOT.__setitem__, 'path', None)
-        return vm.Vm(self.root)
-
-    def test_a_reclaim_leaves_a_lease_that_changed_hands_during_the_notice(self):
-        self.ok('borrow', 'win', 'x')
-        found = self.in_process(at(minutes=1))
-
-        def meanwhile(name, text):
-            self.ok('return', 'win', who='aaaa')
-            self.ok('borrow', 'win', 'mine now', who='bebe', when=at(minutes=1))
-        with mock.patch.object(found.hcom, 'send', side_effect=meanwhile), \
-                self.assertRaises(vm.Refused):
-            found.reclaim('win', False, None, None)
-        self.assertEqual(self.leases()['win']['borrower'], 'bebe')
-        self.assertTrue(self.running('busi-vm-win'))
-
-    def test_an_agent_list_read_long_before_the_lock_takes_nothing_back(self):
-        self.ok('borrow', 'win', 'x', '--hours', '5')
-        self.set_present('bebe')
-        self.watch(at(minutes=1))
-        found = self.in_process(at(minutes=40))
-        with mock.patch.object(vm, 'PRESENT_SECONDS', -1):
-            found.watch_once()
-        self.assertEqual(set(self.leases()), {'win'})
-        found.watch_once()
+class HungReportTests(VmCase):
+    def test_a_report_to_a_hung_hcom_keeps_nobody_waiting_for_the_vm_lock(self):
+        (self.tmp / 'hcom-mode').write_text('hang-scope')
+        for action, who in ((['borrow', 'win', 'x'], 'aaaa'), (['return', 'win'], 'aaaa')):
+            with self.subTest(action[0]):
+                mark = self.tmp / 'hanging-scope'
+                mark.unlink(missing_ok=True)
+                proc = self.spawn(*action, who=who)
+                while not mark.exists() and proc.poll() is None:
+                    time.sleep(0.01)
+                with open(self.root / '.lock', 'a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when it is held
+                    self.assertIsNone(proc.poll(), 'hcom no longer hung')
+                self.ok('borrow', 'mac', 'y', who='bebe')
+                self.ok('return', 'mac', who='bebe')
+                self.assertEqual(proc.wait(), 0)
         self.assertEqual(self.leases(), {})
 
 
