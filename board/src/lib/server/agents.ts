@@ -55,6 +55,7 @@ interface AgentRoster {
 	 *  Herdr's workspaces to show and, when Herdr's list is not this read's, why. */
 	/** Whether some agent awaits another read, a second after its first, to tell whether hcom is behind: one is due soon. */
 	confirming(): boolean;
+	agyHcomBehind(sessionId: string, pane: string, name: string): boolean;
 	update(
 		herdr: HerdrAgentList,
 		hcom: AgentList,
@@ -82,10 +83,14 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 	 *  hcom marks a turn over from the client's stop hook, which an Esc interrupt does not run, so hcom
 	 *  can say `active` long after the turn ended; one read of Herdr saying so could be Herdr lagging
 	 *  at a turn's start instead, so it takes two reads apart. */
-	let lagging = new Map<string, { since: number; reads: number; list: unknown; confirmed: boolean }>();
+	let lagging = new Map<string, { since: number; reads: number; list: unknown; confirmed: boolean; pane: string; name: string }>();
 
 	return {
 		confirming: () => [...lagging.values()].some((entry) => !entry.confirmed),
+		agyHcomBehind(sessionId, pane, name) {
+			const entry = lagging.get(`agy:${sessionId}`);
+			return !!entry?.confirmed && entry.pane === pane && entry.name === name;
+		},
 		update(herdr, hcom, controllers, switches, paused = new Map(), hookless = new Set()) {
 			if (herdr.ok) {
 				lastHerdr = herdr.agents;
@@ -93,20 +98,21 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 			}
 			const listed = lastHerdr ?? [];
 			if (hcom.ok) pairings = new Map(listed.map((agent) => [pairingKey(agent), pair(agent, hcom.agents)]));
-			const nextLagging = new Map<string, { since: number; reads: number; list: unknown; confirmed: boolean }>();
+			const nextLagging = new Map<string, { since: number; reads: number; list: unknown; confirmed: boolean; pane: string; name: string }>();
 			/** hcom says the turn goes on and Herdr says it is over, on two reads at least `LAG_MS` apart. Lists
 			 *  that could not both be read this time count as neither: the last verdict stands. */
 			const hcomBehind = (agent: HerdrAgent, linked: HcomAgent): boolean => {
 				if (linked.status !== 'active') return false;
 				const key = pairingKey(agent);
 				let entry = lagging.get(key);
+				if (agent.client === 'agy' && entry && (entry.pane !== agent.pane || entry.name !== linked.name)) entry = undefined;
 				if (herdr.ok && hcom.ok) {
 					if (agent.status !== 'idle' && agent.status !== 'done') return false;
 					// One list read counts once, however often the roster is rebuilt from it.
 					if (entry?.list !== herdr) {
 						const since = entry?.since ?? now();
 						const reads = (entry?.reads ?? 0) + 1;
-						entry = { since, reads, list: herdr, confirmed: reads >= 2 && now() - since >= LAG_MS };
+						entry = { since, reads, list: herdr, pane: agent.pane, name: linked.name, confirmed: reads >= 2 && now() - since >= LAG_MS };
 					}
 				}
 				if (!entry) return false;

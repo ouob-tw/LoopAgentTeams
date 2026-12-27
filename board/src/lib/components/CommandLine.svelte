@@ -314,7 +314,7 @@
 	/** Whose permission mode the options pop-up switches: the open agent, or the page's controller. */
 	const permissionAgent = $derived.by((): KnownAgent | undefined => {
 		const one = toAgent ? agent : recipientAgent;
-		return one?.client === 'claude' || one?.client === 'codex' ? one : undefined;
+		return one?.client === 'claude' || one?.client === 'codex' || one?.client === 'agy' ? one : undefined;
 	});
 	// A wake's only option left to show is giving up the previous resume.
 	const wakeOptions = $derived((waking || toClosed) && !!abandonable[id]);

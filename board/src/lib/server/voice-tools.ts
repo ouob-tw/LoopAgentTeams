@@ -3,8 +3,9 @@
 // `write` changes something: the call runs it once per spoken sentence (voice-utterances.ts), so a
 // new one only has to be added to the list with that kind.
 import type { TranscriptUpdate } from '../board/transcript.ts';
-import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type BoardSnapshot, type Controller } from '../board/types.ts';
+import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type Agent, type BoardSnapshot, type Controller } from '../board/types.ts';
 import { lastSegment, shortName } from '../board/agents.ts';
+import { agyTerminalLabel } from '../board/permissions.ts';
 import type { BoardCaller } from './inner-request.ts';
 
 export type VoiceToolResult = { ok: true; data: unknown } | { ok: false; reason: string };
@@ -51,6 +52,18 @@ async function snapshotOf(context: VoiceToolContext): Promise<{ ok: true; value:
 /** How a controller is told apart by voice: its short name. */
 export const controllerName = (controller: Pick<Controller, 'hcomName'>) => lastSegment(controller.hcomName);
 
+function terminalStatus(agent?: Agent): string | null {
+	return agent?.client === 'agy' && agent.inHerdr ? agyTerminalLabel(agent.agyTerminal) : null;
+}
+
+function controllerStatus(board: BoardSnapshot, controller: Controller): string {
+	const agent = controller.client === 'agy' ? board.agents.find((row) =>
+		row.id === controller.id && row.client === controller.client && row.inHerdr) : undefined;
+	return terminalStatus(agent) ?? STATUS_LABEL[controller.status];
+}
+
+const agentStatus = (agent: Agent) => terminalStatus(agent) ?? AGENT_STATUS_LABEL[agent.status];
+
 const boardStatus: VoiceTool = {
 	name: 'board_status',
 	description: '讀看板現況：等使用者回答的題目（含選項）與題數、所有主控和一般 Agent 的名稱與狀態。',
@@ -89,12 +102,12 @@ const boardStatus: VoiceTool = {
 					id: controller.id,
 					name: controllerName(controller),
 					project: controller.project,
-					status: STATUS_LABEL[controller.status],
+					status: controllerStatus(board, controller),
 					waiting_questions: controller.pendingCount,
 					latest: cut(phaseText(controller), 200),
 					...(controller.duty ? { duty: cut(controller.duty.text, 200) } : {})
 				})),
-				agents: board.agents.filter((agent) => !agent.controller && agent.id).map((agent) => ({ id: agent.id, name: shortName(agent), status: AGENT_STATUS_LABEL[agent.status], folder: agent.folder.split('/').at(-1) })),
+				agents: board.agents.filter((agent) => !agent.controller && agent.id).map((agent) => ({ id: agent.id, name: shortName(agent), status: agentStatus(agent), folder: agent.folder.split('/').at(-1) })),
 				...(board.errors.length ? { could_not_read: board.errors.map((error) => cut(error, 200)) } : {})
 			}
 		};
@@ -102,16 +115,16 @@ const boardStatus: VoiceTool = {
 };
 
 /** The controller or agent a call names: by its ID, or by a name only one has. */
-function named(board: BoardSnapshot, wanted: string): { id: string; controller: boolean } | { reason: string } {
+function named(board: BoardSnapshot, wanted: string): { id: string; client: string; controller: boolean } | { reason: string } {
 	const controllers = everyController(board);
 	const agents = board.agents.filter((agent) => agent.id && !agent.controller);
 	const same = (name: string) => name.toLowerCase() === wanted.trim().toLowerCase();
-	const found = new Map<string, boolean>();
-	for (const controller of controllers) if (controller.id === wanted || same(controller.hcomName) || same(controllerName(controller))) found.set(controller.id, true);
-	for (const agent of agents) if (!found.has(agent.id!) && (agent.id === wanted || same(agent.name) || same(shortName(agent)))) found.set(agent.id!, false);
+	const found = new Map<string, { client: string; controller: boolean }>();
+	for (const controller of controllers) if (controller.id === wanted || same(controller.hcomName) || same(controllerName(controller))) found.set(controller.id, { client: controller.client, controller: true });
+	for (const agent of agents) if (!found.has(agent.id!) && (agent.id === wanted || same(agent.name) || same(shortName(agent)))) found.set(agent.id!, { client: agent.client, controller: false });
 	// A project's name will do when one controller works in it.
-	if (!found.size) for (const controller of controllers) if (same(controller.project)) found.set(controller.id, true);
-	if (found.size === 1) return [...found].map(([id, controller]) => ({ id, controller }))[0];
+	if (!found.size) for (const controller of controllers) if (same(controller.project)) found.set(controller.id, { client: controller.client, controller: true });
+	if (found.size === 1) return [...found].map(([id, entry]) => ({ id, ...entry }))[0];
 	return { reason: found.size ? '有好幾個同名的，請說是哪個專案' : '看板上沒有這個主控或 Agent' };
 }
 
@@ -139,13 +152,14 @@ const agentProgress: VoiceTool = {
 		]);
 		const page = talk.ok ? talk.value : { ok: false as const, reason: talk.reason };
 		if (!page.ok && !(reports?.ok && reports.value.reports.length)) return { ok: false, reason: page.reason };
-		const controller = everyController(board.value).find((entry) => entry.id === target.id);
-		const agent = board.value.agents.find((entry) => entry.id === target.id);
+		const matches = (entry: Pick<Agent, 'id' | 'client'>) => entry.id === target.id && entry.client === target.client;
+		const controller = target.controller ? everyController(board.value).find(matches) : undefined;
+		const agent = target.controller ? undefined : board.value.agents.find(matches);
 		return {
 			ok: true,
 			data: {
 				name: controller ? controllerName(controller) : agent ? shortName(agent) : args.target,
-				status: controller ? STATUS_LABEL[controller.status] : agent ? AGENT_STATUS_LABEL[agent.status] : null,
+				status: controller ? controllerStatus(board.value, controller) : agent ? agentStatus(agent) : null,
 				...(controller?.duty ? { duty: controller.duty.text } : {}),
 				...(reports ? (reports.ok ? { reports: reports.value.reports.slice(0, REPORTS).map(({ time, tag, summary }) => ({ time, tag, summary: cut(summary, 300) })) } : { reports_unread: reports.reason }) : {}),
 				...(page.ok

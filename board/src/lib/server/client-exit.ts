@@ -3,7 +3,7 @@
 // input box is empty, and a Claude shows that box, not a dialog, with no background subagents left.
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
+import { agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON, type AgyMode } from '../board/permissions.ts';
 import { screenLines } from '../board/screen.ts';
 import type { Board } from './board.ts';
 import type { ExternalResult } from './external.ts';
@@ -135,13 +135,17 @@ export async function busyNow(board: Board, sessionId: string, pane: string): Pr
 	return status === 'idle' || status === 'done' ? null : { kind: 'unknown', why: 'Herdr 說不出它現在的狀態，不確定它有沒有在工作' };
 }
 
-type AgyInput = { prefix?: string; planMode: () => boolean };
-const PLAN_HINT = 'Plan mode: research & plan only (shift+tab to cycle)';
+type AgyInput = { prefix?: string; mode: () => AgyMode | null | undefined };
+const AGY_HINTS: Partial<Record<AgyMode, string>> = {
+	'accept-edits': 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+	auto: 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+	plan: 'Plan mode: research & plan only (shift+tab to cycle)'
+};
 const AGY_INPUT_ROWS = 4;
 
 /** In agy 1.6.4 the untouched hint is colour 8. The same words typed as a draft use the default
  *  colour. Herdr's detection source drops the style, so verify it at the bottom using recent ANSI. */
-async function agyPlanInput(board: Board, pane: string, agy: AgyInput): Promise<'empty' | 'draft' | 'unknown'> {
+async function agyHintInput(board: Board, pane: string, agy: AgyInput): Promise<'empty' | 'draft' | 'unknown'> {
 	const screen = await readPaneScreen(board.config, pane, AGY_INPUT_ROWS);
 	if ('reason' in screen) return 'unknown';
 	const lines = screenLines(screen.text.trimEnd());
@@ -149,7 +153,10 @@ async function agyPlanInput(board: Board, pane: string, agy: AgyInput): Promise<
 	if (input === null) return 'unknown';
 	if (input === '') return 'empty';
 	const hint = lines.at(-3)?.at(-1);
-	if (input === PLAN_HINT && hint?.text === PLAN_HINT && hint.style === 'color:var(--ansi-8)') return agy.planMode() ? 'empty' : 'unknown';
+	if (hint?.text === input && hint.style === 'color:var(--ansi-8)') {
+		const mode = agy.mode();
+		return mode && AGY_HINTS[mode] === input ? 'empty' : 'unknown';
+	}
 	return 'draft';
 }
 
@@ -166,7 +173,7 @@ export async function notEmptyNow(board: Board, client: string, pane: string, ag
 		const input = agyInputText(screen.text);
 		if (input === null) return { kind: 'unknown', why };
 		if (input === (agy?.prefix ?? '')) return null;
-		const kind = agy && agy.prefix === undefined && input === PLAN_HINT ? await agyPlanInput(board, pane, agy) : 'draft';
+		const kind = agy && agy.prefix === undefined && Object.values(AGY_HINTS).includes(input) ? await agyHintInput(board, pane, agy) : 'draft';
 		return kind === 'empty' ? null : { kind, why };
 	}
 	if (inputBoxEmpty(client, screen.text)) return null;

@@ -26,6 +26,7 @@
 	import VoiceWave from './VoiceWave.svelte';
 	import UsageLine from './UsageLine.svelte';
 	import type { Usage } from '#lib/board/usage.ts';
+	import { AGY_TERMINAL_WAIT, AGY_TERMINAL_UNKNOWN, permissionKey } from '#lib/board/permissions.ts';
 	import { ASKING_STATUS_TEXT, type BoardAsk } from '#lib/board/board-asks.ts';
 
 	let { agent, asks = [] }: { agent: KnownAgent; /** Its board asks, oldest first. */ asks?: BoardAsk[] } = $props();
@@ -33,7 +34,7 @@
 	/** As the conversation's live feed last told; shown only while Herdr lists it. Claude's mode is
 	 *  the one its screen showed when last read: its record only has it from the next prompt on. */
 	let usage = $state<Usage | null>(null);
-	const screenMode = $derived(agentControl.permission[agent.id]?.client === 'claude' ? agentControl.permission[agent.id].current : null);
+	const screenMode = $derived(agentControl.permission[permissionKey('claude', agent.id)]?.client === 'claude' ? agentControl.permission[permissionKey('claude', agent.id)].current : null);
 	const shownUsage = $derived(agent.inHerdr ? (usage && screenMode ? { ...usage, permission: { mode: screenMode } } : usage) : null);
 
 	// Shown or not as on a controller's information page, the same choice for both.
@@ -65,7 +66,7 @@
 	$effect(() => {
 		if (!folded) unfolded = false;
 	});
-	const statusText = $derived(agent.asking ? ASKING_STATUS_TEXT : AGENT_STATUS_LABEL[agent.status]);
+	const statusText = $derived(agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status]);
 
 	function tabKeys(event: KeyboardEvent) {
 		const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];

@@ -6,9 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { VOICE_TOOLS } from '../../src/lib/server/voice-tools.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
-import { jsonLines, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { jsonLines, NODE, question, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const SKIP = '--dangerously-skip-permissions';
 const ASKS = ['--settings', '{"agentMode":""}'];
@@ -1966,3 +1967,422 @@ test('1098 a closed resume keeps the message when the plan hint words were typed
 	expect(typed()).toEqual([]);
 	expect(calls('r')).toHaveLength(1);
 }, 20_000);
+
+const permissionPath = '/api/agents/permission';
+const agyPermission = async () => (await fixture.fetch(`${permissionPath}?session=${session}&client=agy`, { cookie })).json();
+const pickAgyMode = async (mode = 'accept-edits', board = fixture, auth = cookie) => {
+	const response = await board.fetch(permissionPath, {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, mode, client: 'agy' }), cookie: auth
+	});
+	return { status: response.status, ...(await response.json()) };
+};
+const modeKeys = () => {
+	const file = join(fixture.dir, 'herdr-calls.jsonl');
+	return existsSync(file) ? jsonLines(file).filter((args: string[]) => args[0] === 'agent' && args[1] === 'send-keys') : [];
+};
+async function modeFixture(input = '', status = 'idle', staysUnlinked = false) {
+	const agy = await lateAgy(fixture, { session, pane, name: 'lead', args: [], status, says: { staysUnlinked } });
+	held = agy;
+	herdrChanges({ screens: { [pane]: [agyScreen(input)] } });
+	agySaid(fixture.dir, session, { pid: agy.pid, mode: 'request-review' });
+	await fixture.refresh(cookie);
+	return agy.pid;
+}
+
+test('agy permission preview shows the recorder mode and skip independently without keys', async () => {
+	await modeFixture();
+	expect(await agyPermission()).toMatchObject({
+		client: 'agy', current: 'request-review', skip: false, terminal: 'clear',
+		modes: [
+			{ id: 'request-review' }, { id: 'accept-edits' }, { id: 'auto' }, { id: 'plan' }
+		]
+	});
+	expect(modeKeys()).toEqual([]);
+});
+
+test('agy mode switch confirms each step with the recorder, even when the screen does not name the mode', async () => {
+	const pid = await modeFixture();
+	const switched = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8_000, 'first Shift+Tab');
+	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+	await until(() => modeKeys().length === 2, 8_000, 'second Shift+Tab');
+	agySaid(fixture.dir, session, { pid, mode: 'auto' });
+	expect(await switched).toMatchObject({ status: 200, ok: true, entry: { permission: { presses: 2, mode: 'auto', outcome: 'reached' } } });
+	expect(await agyPermission()).toMatchObject({ current: 'auto', skip: false });
+	const again = await pickAgyMode('auto');
+	expect(again).toMatchObject({ status: 200, entry: { permission: { presses: 0, outcome: 'already' } } });
+	expect(modeKeys()).toHaveLength(2);
+}, 25_000);
+
+for (const [title, mode] of [['unreadable', null], ['unexpected', 'plan'], ['late', 'request-review']] as const) {
+	test(`agy stops after one key when its recorder is ${title}`, async () => {
+		const pid = await modeFixture();
+		const switched = pickAgyMode('auto');
+		await until(() => modeKeys().length === 1, 8_000, 'first Shift+Tab');
+		agySaid(fixture.dir, session, { pid, mode });
+		expect(await switched).toMatchObject({ ok: false, reason: expect.any(String) });
+		expect(modeKeys()).toHaveLength(1);
+		if (title !== 'unexpected') {
+			expect(await pickAgyMode()).toMatchObject({ ok: false });
+			expect(modeKeys()).toHaveLength(1);
+		}
+	}, 20_000);
+}
+
+for (const [title, input, status] of [['draft', 'keep me', 'idle'], ['busy', '', 'working'], ['dialog', '', 'blocked'], ['unknown', '', 'unknown']]) {
+	test(`agy refuses a permission switch at a ${title} without sending a key`, async () => {
+		await modeFixture(input, status);
+		expect(await pickAgyMode()).toMatchObject({ ok: false, reason: expect.any(String) });
+		expect(modeKeys()).toEqual([]);
+	});
+}
+
+const agyDialog = [
+	'─'.repeat(45), 'Requesting permission for:', '   /usr/bin/printf LAT_APPROVAL_PROBE',
+	'Run this command?', '> 1. Yes, run command', '  2. Yes, and always allow in this conversation',
+	'  3. Yes, and always allow', '  4. No, cancel',
+	'  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command', 'esc to cancel   Gemini Helium · low · ⚑ 1 needs you'
+].join('\n');
+
+test('agy permission preview shows a fresh dialog mark and clears it when the dialog closes', async () => {
+	await modeFixture();
+	herdrChanges({ screens: { [pane]: [agyDialog] } });
+	expect(await agyPermission()).toMatchObject({ terminal: 'waiting' });
+	const file = join(fixture.dir, 'herdr.json');
+	const { agents } = JSON.parse(readFileSync(file, 'utf8'));
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	expect(await agyPermission()).toMatchObject({ terminal: 'clear' });
+	herdrChanges({ agents: agents.map((agent: object) => ({ ...agent, agent_status: 'unknown' })), screens: { [pane]: ['partial repaint'] } });
+	expect(await agyPermission()).toMatchObject({ terminal: 'unknown' });
+});
+
+test('agy treats a grey mode hint as empty but refuses the same words typed as a draft', async () => {
+	const pid = await modeFixture();
+	const hint = 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)';
+	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+	herdrChanges({ screens: { [pane]: [agyScreen(hint)] }, recent: { [pane]: agyScreen(hint) } });
+	expect(await pickAgyMode('auto')).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(modeKeys()).toEqual([]);
+	herdrChanges({ recent: { [pane]: agyScreen(`\x1b[38;5;8m${hint}\x1b[0m`) } });
+	const switched = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8_000, 'press at the untouched hint');
+	agySaid(fixture.dir, session, { pid, mode: 'auto' });
+	expect(await switched).toMatchObject({ ok: true });
+}, 20_000);
+
+test('an agy and a Claude with the same session ID both offer auto on their own permission routes', async () => {
+	const pid = await modeFixture();
+	const { agents, screens } = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	const claude = { ...agents[0], agent: 'claude', agent_session: { value: session }, pane_id: 'wA:p-claude' };
+	herdrChanges({ agents: [claude, ...agents], screens: { ...screens, [claude.pane_id]: ['unreadable Claude'] } });
+	await fixture.refresh(cookie);
+	expect(await agyPermission()).toMatchObject({ client: 'agy', current: 'request-review' });
+	expect((await fixture.fetch(`${permissionPath}?session=${session}`, { cookie })).status).toBe(404);
+	expect(await r8Request(fixture, cookie, permissionPath, { session, mode: 'auto' })).toMatchObject({ ok: false });
+	expect(modeKeys()).toEqual([]);
+	const switched = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8_000, 'key in the agy pane');
+	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+	await until(() => modeKeys().length === 2, 8_000, 'second key in the agy pane');
+	agySaid(fixture.dir, session, { pid, mode: 'auto' });
+	expect(await switched).toMatchObject({ ok: true });
+	expect(modeKeys()).toEqual(Array(2).fill(['agent', 'send-keys', pane, 'shift+tab']));
+}, 25_000);
+
+for (const [title, screen] of [['draft', agyScreen('keep this draft')], ['dialog', agyDialog], ['unreadable frame', 'drawing']]) {
+	test(`agy rechecks for a ${title} before a second mode press`, async () => {
+		const pid = await modeFixture();
+		const switched = pickAgyMode('auto');
+		await until(() => modeKeys().length === 1, 8_000, 'initial key');
+		herdrChanges({ screens: { [pane]: [screen] } });
+		agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+		expect(await switched).toMatchObject({ ok: false, entry: { permission: { mode: 'accept-edits', presses: 1 } } });
+		expect(modeKeys()).toHaveLength(1);
+	}, 20_000);
+}
+
+test('the preview board cannot press or pause while the live board is confirming an agy key', async () => {
+	const pid = await modeFixture();
+	const barrier = { ready: join(fixture.dir, session + '-key-ready'), release: join(fixture.dir, session + '-key-release') };
+	herdrChanges({ barriers: { 'agent send-keys': barrier } });
+	const peer = await r8Preview();
+	try {
+		const peerCookie = await peer.login();
+		await peer.refresh(peerCookie);
+		const switched = pickAgyMode();
+		await until(() => existsSync(barrier.ready), 8_000, 'first key reached Herdr');
+		const [competing, pause] = await Promise.all([
+			pickAgyMode('auto', peer, peerCookie),
+			r8Request(peer, peerCookie, '/api/agents/pause', { session })
+		]);
+		expect(competing).toMatchObject({ ok: false });
+		expect(pause).toMatchObject({ ok: false });
+		agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+		writeFileSync(barrier.release, '');
+		expect(await switched).toMatchObject({ ok: true });
+		expect(modeKeys()).toHaveLength(1);
+		expect(calls('stop')).toEqual([]);
+	} finally {
+		writeFileSync(barrier.release, '');
+		await peer.cleanup();
+	}
+}, 25_000);
+
+test('an agy that closed after the key cannot be pressed a second time', async () => {
+	await modeFixture();
+	const switched = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8_000, 'key dispatched');
+	held?.kill();
+	await held?.exited;
+	expect(await switched).toMatchObject({ ok: false, entry: { permission: { presses: 1 } } });
+	expect(modeKeys()).toHaveLength(1);
+}, 20_000);
+
+for (const stage of ['permission reserved', 'permission before press', 'permission confirmed'] as const) {
+	test(`agy mode claim recovers after the board exits at ${stage}`, async () => {
+		const pid = await modeFixture();
+		const armed = join(peerDir, 'crash-armed.json');
+		const reached = join(peerDir, 'crash-reached.json');
+		rmSync(reached, { force: true });
+		writeFileSync(armed, JSON.stringify({ boundary: stage }));
+		const initial = pickAgyMode('auto').catch(() => null);
+		let stopped = false;
+		try {
+			if (stage === 'permission confirmed') {
+				await until(() => modeKeys().length === 1, 8000, 'first key before confirmation');
+				agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+			}
+			await until(() => existsSync(reached), 8000, stage);
+			await fixture.stop();
+			stopped = true;
+			await initial;
+			await fixture.start();
+			stopped = false;
+			if (stage === 'permission before press') {
+				expect(await pickAgyMode()).toMatchObject({ ok: false, reason: expect.stringContaining('結果不明') });
+				expect(modeKeys()).toEqual([]);
+				return;
+			}
+			const next = pickAgyMode(stage === 'permission confirmed' ? 'accept-edits' : 'request-review');
+			expect(await next).toMatchObject({ ok: true, entry: { permission: { outcome: 'already', presses: 0 } } });
+			expect(modeKeys()).toHaveLength(stage === 'permission confirmed' ? 1 : 0);
+		} finally {
+			rmSync(armed, { force: true });
+			rmSync(reached, { force: true });
+			if (stopped) await fixture.start();
+		}
+	}, 25000);
+}
+
+test('a late agy status record after board restart settles the expected step without replay', async () => {
+	const pid = await modeFixture();
+	const initial = pickAgyMode('auto').catch(() => null);
+	await until(() => modeKeys().length === 1, 8000, 'key dispatched');
+	await fixture.stop();
+	await initial;
+	await fixture.start();
+	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+	expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('尚未確認') });
+	expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('尚未確認') });
+	expect(await pickAgyMode()).toMatchObject({ ok: false, reason: expect.stringContaining('已確認上次按鍵') });
+	expect(await pickAgyMode()).toMatchObject({ ok: true, entry: { permission: { outcome: 'already', presses: 0 } } });
+	expect(modeKeys()).toHaveLength(1);
+}, 25000);
+
+test('the agy roster clears a dialog on a newer light poll even if an older full read finishes later', async () => {
+	await modeFixture();
+	herdrChanges({ screens: { [pane]: [agyDialog] } });
+	const terminal = (snapshot: Awaited<ReturnType<Fixture['refresh']>> | undefined) =>
+		snapshot?.agents.find((agent) => agent.id === session)?.agyTerminal;
+	expect(terminal(await fixture.refresh(cookie))).toBe('waiting');
+	const stream = fixture.watch(cookie);
+	const barrier = { ready: join(fixture.dir, session + '-read-ready'), release: join(fixture.dir, session + '-read-release') };
+	herdrChanges({ barriers: { 'pane read': barrier } });
+	const older = fixture.refresh(cookie);
+	try {
+		await until(() => existsSync(barrier.ready), 6000, 'older terminal read waiting');
+		herdrChanges({ barriers: {}, screens: { [pane]: [agyScreen()] } });
+		await until(() => terminal(stream.latest()) === 'clear', 10000, 'next light terminal poll clears waiting');
+	} finally {
+		writeFileSync(barrier.release, '');
+		await older;
+	}
+	expect(terminal(stream.latest())).toBe('clear');
+	stream.close();
+}, 25000);
+
+test('R1 an unconfirmed key bars Wake after the agy exits despite an older valid mode', async () => {
+	await closed([], { mode: 'auto' }, undefined, homeProject);
+	const pid = await modeFixture();
+	agySaid(fixture.dir, session, { pid, mode: 'auto' });
+	const operation = pickAgyMode('plan');
+	await until(() => modeKeys().length === 1, 8000, 'one key before the missed record');
+	herdrChanges({ screens: { [pane]: [agyScreen(planHint)] } });
+	expect(await operation).toMatchObject({ ok: false });
+	const preview = await agyPermission();
+	held?.kill();
+	await held?.exited;
+	writeFileSync(join(fixture.dir, 'hcom-added.json'), '[]');
+	herdrChanges({ agents: [], panes: [], tabs: [], processes: {}, screens: {} });
+	back();
+	await fixture.refresh(cookie);
+	expect(await wake('Do not deliver')).toMatchObject({ status: 409, reason: expect.stringContaining(`agy --conversation ${session}`) });
+	expect(given()).toEqual([]);
+	expect(typed()).toEqual([]);
+	expect(preview).toMatchObject({ current: null, lastSwitch: expect.stringContaining('自動') });
+
+	// A new manual launch of the same conversation establishes its own permission record.
+	pane = 'wA:p-manual-r1';
+	const fresh = await modeFixture('', 'idle', true);
+	expect(fresh).not.toBe(pid);
+	expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('尚未確認') });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(await agyPermission()).toMatchObject({ current: 'request-review' });
+}, 25000);
+
+test('R1 fresh linked work prevents a key even when Herdr still shows an idle box', async () => {
+	await modeFixture();
+	const path = join(fixture.dir, 'hcom-added.json');
+	const agents = JSON.parse(readFileSync(path, 'utf8'));
+	writeFileSync(path, JSON.stringify(agents.map((agent: object) => ({ ...agent, status: 'active' }))));
+	expect(await pickAgyMode()).toMatchObject({ ok: false, reason: expect.stringContaining('尚未閒置') });
+	expect(modeKeys()).toEqual([]);
+}, 15000);
+
+test('R1 a wrapped approval remains visible and a newer input clears retained approval text', async () => {
+	await modeFixture();
+	const wrapped = agyDialog.replace('LAT_APPROVAL_PROBE', Array(12).fill('wrapped command argument').join('\n'));
+	herdrChanges({ screens: { [pane]: [wrapped] } });
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.agyTerminal).toBe('waiting');
+	expect(await agyPermission()).toMatchObject({ terminal: 'waiting' });
+	herdrChanges({ screens: { [pane]: [agyDialog + '\n' + agyScreen()] } });
+	expect(await agyPermission()).toMatchObject({ terminal: 'clear' });
+}, 15000);
+
+test('R1 a stable post-press unexpected mode stops switching and releases other controls', async () => {
+	const pid = await modeFixture();
+	const operation = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8000, 'one key');
+	const second = (Math.floor(Date.now() / 1000) + 1) * 1000;
+	await until(() => Date.now() >= second, 2000, 'a recorder second after dispatch');
+	agySaid(fixture.dir, session, { pid, mode: 'plan' });
+	expect(await operation).toMatchObject({ ok: false, entry: { permission: { mode: 'plan', presses: 1 } } });
+	expect(await pickAgyMode('plan')).toMatchObject({ ok: true, entry: { permission: { outcome: 'already' } } });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(modeKeys()).toHaveLength(1);
+}, 20000);
+
+
+test('R1 repeating the old mode in a newer recorder entry does not settle an unknown press', async () => {
+	const pid = await modeFixture();
+	const operation = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8000, 'one key');
+	const second = (Math.floor(Date.now() / 1000) + 1) * 1000;
+	await until(() => Date.now() >= second, 2000, 'a recorder second after dispatch');
+	agySaid(fixture.dir, session, { pid, mode: 'request-review' });
+	expect(await operation).toMatchObject({ ok: false });
+	expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('一般') });
+	expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.stringContaining('上次切換') });
+	expect(modeKeys()).toHaveLength(1);
+}, 20000);
+
+test('R1 a new choice reconciles a post-timeout unexpected mode without another key', async () => {
+	const pid = await modeFixture();
+	const operation = pickAgyMode('auto');
+	await until(() => modeKeys().length === 1, 8000, 'one key');
+	expect(await operation).toMatchObject({ ok: false });
+	agySaid(fixture.dir, session, { pid, mode: 'plan' });
+	expect(await pickAgyMode('plan')).toMatchObject({ ok: false, reason: expect.stringContaining('其他模式') });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(modeKeys()).toHaveLength(1);
+}, 20000);
+
+test('R1 a linked agy with established HCOM lag can still switch at its empty prompt', async () => {
+	const pid = await modeFixture();
+	const path = join(fixture.dir, 'hcom-added.json');
+	const agents = JSON.parse(readFileSync(path, 'utf8'));
+	writeFileSync(path, JSON.stringify(agents.map((agent: object) => ({ ...agent, status: 'active' }))));
+	await untilTold(async () => (await fixture.refresh(cookie)).agents.some((agent) =>
+		agent.id === session && agent.status === 'idle' && agent.statusSource === 'hcom'), 6000, 'the roster confirms HCOM lag');
+	const operation = pickAgyMode();
+	await until(() => modeKeys().length === 1, 8000, 'a key in the idle prompt');
+	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+	expect(await operation).toMatchObject({ ok: true });
+}, 20000);
+
+for (const action of ['pause', 'restart', 'model switch'] as const) {
+	test(`R2 a late different mode can be reconciled directly by ${action}`, async () => {
+		const old = await switchableAgy();
+		if (action === 'restart') expect(await linkAction('pause')).toMatchObject({ ok: true });
+		agySaid(fixture.dir, session, { pid: old.pid, mode: 'request-review' });
+		const operation = pickAgyMode('auto');
+		await until(() => modeKeys().length === 1, 8000, 'one uncertain key');
+		expect(await operation).toMatchObject({ ok: false });
+		agySaid(fixture.dir, session, { pid: old.pid, mode: 'plan' });
+		expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('計畫') });
+
+		const direct = action === 'model switch' ? await agentSwitch() : await linkAction(action === 'restart' ? 'relink' : 'pause');
+		expect(direct).toMatchObject({ ok: true });
+		expect(modeKeys()).toHaveLength(1);
+		if (action !== 'pause') {
+			expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+			expect(calls('r')).toHaveLength(1);
+		}
+	}, 30000);
+}
+
+for (const mode of ['request-review', null]) {
+	test(`R2 direct Pause leaves a late ${mode ?? 'unreadable'} record unresolved`, async () => {
+		const pid = await modeFixture();
+		const operation = pickAgyMode('auto');
+		await until(() => modeKeys().length === 1, 8000, 'one uncertain key');
+		expect(await operation).toMatchObject({ ok: false });
+		agySaid(fixture.dir, session, { pid, mode });
+		expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.stringContaining('上次切換') });
+		expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.any(String) });
+		expect(modeKeys()).toHaveLength(1);
+		expect(calls('stop')).toEqual([]);
+	}, 20000);
+}
+
+for (const controller of [false, true]) {
+	test(`merge voice tools follow terminal approval for an agy ${controller ? 'controller' : 'agent'}`, async () => {
+		if (controller) await closed([], { mode: 'request-review' });
+		await modeFixture();
+		const other = fixture.bound('other', 'other', { questions: [question({ title: '保留這一題' })] });
+		fixture.list([...fixture.listed(), other]);
+		fixture.setHcom({ agents: [{ name: other.hcom_name, tool: 'claude', session_id: other.session_id, status: 'listening' }] });
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({
+			kind: 'user', text: '讀取狀態', time: new Date().toISOString()
+		}) + '\n');
+		const context: Parameters<(typeof VOICE_TOOLS)[number]['run']>[1] = {
+			signal: new AbortController().signal,
+			async board(method, path) {
+				const response = await fixture.fetch(path, { method, cookie });
+				return { status: response.status, body: await response.json() };
+			}
+		};
+		const statusTool = VOICE_TOOLS.find((tool) => tool.name === 'board_status')!;
+		const progressTool = VOICE_TOOLS.find((tool) => tool.name === 'read_progress')!;
+		const states = [
+			[agyDialog, '等你到終端機確認'],
+			['partial repaint', '無法判斷終端機狀態'],
+			[agyScreen(), controller ? '已交付' : '閒置']
+		];
+		for (const [screen, label] of states) {
+			herdrChanges({ screens: { [pane]: [screen] } });
+			await fixture.refresh(cookie);
+			const status = await statusTool.run({}, context);
+			const progress = await progressTool.run({ target: session }, context);
+			expect(status).toMatchObject({ ok: true, data: {
+				waiting_question_count: 1, waiting_questions: [expect.objectContaining({ title: '保留這一題' })],
+				[controller ? 'controllers' : 'agents']: expect.arrayContaining([expect.objectContaining({
+					id: session, status: label, ...(controller && { waiting_questions: 0 })
+				})])
+			} });
+			expect(status.ok && status.data).not.toHaveProperty('agent_prompts_waiting');
+			expect(progress).toMatchObject({ ok: true, data: { status: label } });
+		}
+	}, 30000);
+}
