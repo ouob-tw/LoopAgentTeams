@@ -417,6 +417,22 @@ test('繼續切換 recovers a switch an earlier board left stop-failed, also aft
 	expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
 }, 30_000);
 
+test('放棄切換 closes a restart switch kept by an earlier board without touching the client', async () => {
+	await claude();
+	oldFailure();
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+
+	const { status, body } = await post<SwitchResponse>('/api/agents/model/abandon', {});
+	expect(status).toBe(200);
+	expect(body.entry).toMatchObject({ id: 'ada44c6f', route: 'restart', state: 'abandoned', open: false });
+	expect(alive(running.client)).toBe(true);
+	expect(hcomCalls()).toEqual([]);
+	const mutations = ['pane split', 'pane close', 'pane send-keys', 'pane send-text', 'agent prompt', 'agent send-keys'];
+	expect(herdrActs().filter((call) => mutations.includes(call.slice(0, 2).join(' ')))).toEqual([]);
+}, 30_000);
+
 test('繼續切換 after the user ran hcom stop by hand ends the client still running, and only then resumes', async () => {
 	await claude();
 	oldFailure();

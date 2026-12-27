@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { AGENT_HCOM_UNKNOWN_REASON } from '../../src/lib/board/agent-actions.ts';
 import { AGENT_FIXED_MODEL_REASON, AGENT_HCOM_UNKNOWN_SWITCH_REASON, AGENT_NOT_LINKED_SWITCH_REASON, LOCK_UNKNOWN_TEXT } from '../../src/lib/board/models.ts';
 import { BYPASS_RESTART_NOTE, PERMISSION_NOT_LINKED_REASON } from '../../src/lib/board/permissions.ts';
-import { moveFakeWorkspace, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
+import { legacyModelProcesses, moveFakeWorkspace, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 import { allowHangUp } from '../hang-up.ts';
 
 
@@ -35,6 +35,7 @@ const ACTIONS_OPEN = `window.actionsOpen = 0; { const send = window.fetch; windo
 const FITS = `document.documentElement.scrollWidth <= window.innerWidth`;
 
 let fixture: Fixture;
+let stopLegacyProcesses: (() => Promise<void>) | undefined;
 let cookie: string;
 const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-inject-'));
 /** Herdr's socket, which moves a tab in the fake Herdr's tab list the way Herdr would, and logs
@@ -130,6 +131,7 @@ beforeAll(async () => {
 	fixture = await startFixture({
 		env: { LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]), HERDR_SOCKET_PATH: socketPath }
 	});
+	stopLegacyProcesses = legacyModelProcesses(fixture.dir);
 	cookie = await fixture.login();
 	const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
 	fixture.list([lead]);
@@ -151,6 +153,7 @@ afterEach(async () => {
 	expect(moved).toEqual([]);
 });
 afterAll(async () => {
+	await stopLegacyProcesses?.();
 	await fixture?.cleanup();
 	socket?.close();
 	rmSync(injectDir, { recursive: true, force: true });
@@ -562,13 +565,13 @@ test.skipIf(!CHROME)('a close Herdr refuses says why and leaves the agent on its
 	}
 }, TEST_MS);
 
-/** A Claude linked to hcom and listening, with every agent's pane in Herdr, for a model switch. */
+/** A proven older Claude linked to hcom and listening, for the restart-based model switch. */
 const LINKED = herdrAgent('s-link', { status: 'idle' });
 function setLinked(hcom: object = {}) {
 	// It has had a turn, so a switch resumes its conversation.
 	record('s-link', ['你好', '好的']);
 	const agents = [...AGENTS, LINKED];
-	setHerdr(agents, { panes: agents.map((agent) => ({ pane_id: agent.pane_id, workspace_id: agent.workspace_id, cwd: agent.cwd })) });
+	setHerdr(agents, { legacyModelSwitch: 'claude', panes: agents.map((agent) => ({ pane_id: agent.pane_id, workspace_id: agent.workspace_id, cwd: agent.cwd })) });
 	fixture.setHcom({
 		agents: [
 			{ name: 'lead', session_id: 's-lead', status: 'active' },
@@ -756,14 +759,14 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 
 		// Back, and no turn yet: what the switch sent, the effort the one before used.
 		await tab.until(`document.querySelector(${JSON.stringify(part('model'))})?.title.includes('claude-sonnet-5-6')`, 'the model sent');
-		expect(await partTitle('model')).toContain('已送出切換，等下一回合確認');
+		expect(await partTitle('model')).toContain('已送出，待確認');
 		expect(await partTitle('effort')).toContain('medium');
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(part('model'))}).classList.contains('waiting')`)).toBe(true);
 
 		// Its first turn after the switch, which the conversation's live feed reads: that turn now.
 		current('claude-sonnet-5-6', 'medium', new Date(Date.now() + 1000).toISOString());
 		record('s-link', ['你好', '好的', '繼續', '收到']);
-		await tab.until(`!document.querySelector(${JSON.stringify(part('model'))}).title.includes('等下一回合確認')`, 'the new turn');
+		await tab.until(`!document.querySelector(${JSON.stringify(part('model'))}).title.includes('已送出，待確認') && !document.querySelector(${JSON.stringify(part('model'))}).classList.contains('waiting')`, 'the new turn');
 		expect(await partTitle('model')).toContain('claude-sonnet-5-6');
 	} finally {
 		rmSync(join(fixture.dir, 'transcripts', 's-link.current.json'), { force: true });
