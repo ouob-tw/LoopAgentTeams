@@ -2308,3 +2308,38 @@ test('R1 a linked agy with established HCOM lag can still switch at its empty pr
 	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
 	expect(await operation).toMatchObject({ ok: true });
 }, 20000);
+
+for (const action of ['pause', 'restart', 'model switch'] as const) {
+	test(`R2 a late different mode can be reconciled directly by ${action}`, async () => {
+		const old = await switchableAgy();
+		if (action === 'restart') expect(await linkAction('pause')).toMatchObject({ ok: true });
+		agySaid(fixture.dir, session, { pid: old.pid, mode: 'request-review' });
+		const operation = pickAgyMode('auto');
+		await until(() => modeKeys().length === 1, 8000, 'one uncertain key');
+		expect(await operation).toMatchObject({ ok: false });
+		agySaid(fixture.dir, session, { pid: old.pid, mode: 'plan' });
+		expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('計畫') });
+
+		const direct = action === 'model switch' ? await agentSwitch() : await linkAction(action === 'restart' ? 'relink' : 'pause');
+		expect(direct).toMatchObject({ ok: true });
+		expect(modeKeys()).toHaveLength(1);
+		if (action !== 'pause') {
+			expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+			expect(calls('r')).toHaveLength(1);
+		}
+	}, 30000);
+}
+
+for (const mode of ['request-review', null]) {
+	test(`R2 direct Pause leaves a late ${mode ?? 'unreadable'} record unresolved`, async () => {
+		const pid = await modeFixture();
+		const operation = pickAgyMode('auto');
+		await until(() => modeKeys().length === 1, 8000, 'one uncertain key');
+		expect(await operation).toMatchObject({ ok: false });
+		agySaid(fixture.dir, session, { pid, mode });
+		expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.stringContaining('上次切換') });
+		expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.any(String) });
+		expect(modeKeys()).toHaveLength(1);
+		expect(calls('stop')).toEqual([]);
+	}, 20000);
+}

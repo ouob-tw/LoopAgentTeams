@@ -15,7 +15,7 @@ import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
 import { AGY_MODE_LABEL as MODES, isAgyMode, type AgyMode } from '../board/permissions.ts';
-import { agyPermissionUnconfirmed, reserveAgyInput, settleAgyPermissions } from './agy-input.ts';
+import { agyPermissionUnconfirmed, reconcileAgyPress, reserveAgyInput, settleAgyPermissions } from './agy-input.ts';
 import { modelOptionsNow } from './model-config.ts';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
@@ -234,6 +234,7 @@ export async function agyAtInput(board: Board, sessionId: string, control?: Cont
 	const { expected } = control ?? {};
 	if (expected && (found.pid !== expected.pid || found.ticks !== expected.ticks || found.pane !== expected.pane || found.name !== expected.name))
 		return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
+	if (!control?.permissionPress && !(await recoverAgyPermission(board.config, sessionId, found))) return { refuse: agyPermissionRecovery(sessionId) };
 	const first = await terminalInputRefusal(board, sessionId, found.pane, control?.inputPrefix);
 	if (first) return first;
 	if (control?.requireListening || control?.permissionPress) {
@@ -255,7 +256,7 @@ export async function agyAtInput(board: Board, sessionId: string, control?: Cont
 		}
 	}
 	if (!stillRuns(found)) return { refuse: '原本的 agy 已結束' };
-	if (!control?.permissionPress && !recoverAgyPermission(board.config, sessionId, found)) return { refuse: agyPermissionRecovery(sessionId) };
+	if (!control?.permissionPress && agyPermissionUnconfirmed(board.config, sessionId)) return { refuse: agyPermissionRecovery(sessionId) };
 	return found;
 }
 
@@ -335,8 +336,12 @@ export const agyPermissionRecovery = (sessionId: string) =>
 	`上次切換權限的結果不明。請先在終端機確認模式。若原程序已關閉，請${byHand(sessionId)}，並確認權限模式後再使用看板。`;
 
 /** Verify the replacement's own recorded limits before letting it supersede an unresolved press. */
-export function recoverAgyPermission(config: BoardConfig, sessionId: string, holder: RunningAgy): boolean {
+export async function recoverAgyPermission(config: BoardConfig, sessionId: string, holder: ProcessRun): Promise<boolean> {
 	if (!agyPermissionUnconfirmed(config, sessionId)) return true;
+	if (!agyHoldsSession(holder, sessionId)) return false;
+	const same = await reconcileAgyPress(config, sessionId, holder, () => currentAgyState(config, sessionId, holder));
+	if (!agyPermissionUnconfirmed(config, sessionId)) return true;
+	if (same === 'pending') return false;
 	const state = currentAgyState(config, sessionId, holder);
 	if (!state || state.sandbox === null || state.settings === null) return false;
 	try {
@@ -351,7 +356,7 @@ export function recoverAgyPermission(config: BoardConfig, sessionId: string, hol
 /** Everything that must hold before hcom resumes an agy conversation. Nothing is started or ended here. */
 export async function prepareAgyResume(board: Board, sessionId: string, beforeExit?: RunningAgy): Promise<AgyPlan | { refuse: string }> {
 	const { config } = board;
-	if (beforeExit ? !recoverAgyPermission(config, sessionId, beforeExit) : agyPermissionUnconfirmed(config, sessionId))
+	if (beforeExit ? !(await recoverAgyPermission(config, sessionId, beforeExit)) : agyPermissionUnconfirmed(config, sessionId))
 		return { refuse: agyPermissionRecovery(sessionId) };
 	const runs = !beforeExit && await agyGone(board, sessionId);
 	if (runs) return { refuse: runs };

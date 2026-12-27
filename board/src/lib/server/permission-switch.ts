@@ -34,7 +34,7 @@ import {
 } from '../board/permissions.ts';
 import type { Agent, KnownAgent } from '../board/types.ts';
 import { AGENT_GONE_REASON, attempt } from './agent-control.ts';
-import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput } from './agy-input.ts';
+import { agyPermissionUnconfirmed, agyPressResult, reconcileAgyPress, reserveAgyInput } from './agy-input.ts';
 import { agyAtInput, agyPermissionRecovery, agyStateForRun, currentAgyState, findAgy, recoverAgyPermission } from './agy-resume.ts';
 import { agyOperation } from './agy-plan.ts';
 import { relinkAgent } from './relink.ts';
@@ -233,17 +233,16 @@ export function switchAgyPermission(board: Board, sessionId: string, target: Agy
 		const run = await findAgy(board, sessionId, true);
 		if (!('pane' in run)) return stop('unsure' in run ? run.unsure : AGENT_GONE_REASON);
 		if (run.pane !== agent.herdr.pane || isOwnPane(config, run.pane)) return stop('agy 的窗格已變更，請重新選擇。');
-		const pending = agyInputPending(config, sessionId, run, 'permission');
-		if (!pending && !recoverAgyPermission(config, sessionId, run))
-			return stop(agyPermissionRecovery(sessionId));
-		const first = currentAgyState(config, sessionId, run);
-		if (pending) await sleep(SHOW_POLL_MS);
-		const state = pending ? currentAgyState(config, sessionId, run) : first;
+		const read = () => currentAgyState(config, sessionId, run);
+		const settled = await reconcileAgyPress(config, sessionId, run, read);
+		if (settled === 'expected') return stop('已確認上次按鍵的結果，請重新選擇要切換的模式。');
+		if (settled === 'unexpected') return stop('上次按鍵切到了其他模式，請重新選擇。');
+		if (settled === 'pending' || !(await recoverAgyPermission(config, sessionId, run))) return stop(agyPermissionRecovery(sessionId));
+		const state = read();
 		if (!state || timedOut()) return stop(AGY_UNREAD);
-		const stable = !!first && state.mode === first.mode && state.skip === first.skip && state.at >= first.at;
 		mode = state.mode;
 		seen.push(mode);
-		const claim = reserveAgyInput(config, sessionId, run, 'permission', undefined, undefined, { ...state, stable });
+		const claim = reserveAgyInput(config, sessionId, run, 'permission');
 		if ('refuse' in claim) return stop(claim.refuse);
 		let unconfirmed = false;
 		try {
@@ -261,8 +260,8 @@ export function switchAgyPermission(board: Board, sessionId: string, target: Agy
 				if (!latest || latest.mode !== mode || latest.skip !== state.skip || latest.at < before.at) return stop(AGY_UNREAD);
 				const blocked = agyOperation(config, sessionId);
 				if (blocked) return stop(blocked.refuse);
-				const pressedAt = Date.now();
-				if (!claim.sending({ mode: next, skip: state.skip, at: pressedAt })) return stop('無法寫入按鍵紀錄，請檢查看板的紀錄目錄。');
+				const expected = { mode: next, skip: state.skip, at: Date.now() };
+				if (!claim.sending(expected)) return stop('無法寫入按鍵紀錄，請檢查看板的紀錄目錄。');
 				unconfirmed = true;
 				presses++;
 				const act = await agentCommand({ ...config, herdrTimeoutMs: Math.min(config.herdrTimeoutMs, remaining) }, ['send-keys', run.pane, 'shift+tab']);
@@ -271,24 +270,23 @@ export function switchAgyPermission(board: Board, sessionId: string, target: Agy
 					return stop(unconfirmed ? '無法確認 Shift+Tab 是否送達，請到終端機查看。' : AGY_TERMINAL_WAIT);
 				}
 				const until = Math.min(deadline, Date.now() + SHOW_WAIT_MS);
-				let unexpected: AgyMode | null = null;
+				let previous: ReturnType<typeof read> = null;
 				for (;;) {
-					const observed = currentAgyState(config, sessionId, run);
+					const observed = read();
 					if (!observed || observed.skip !== state.skip || observed.at < latest.at) {
 						mode = null;
 						return stop(AGY_UNREAD);
 					}
-					const expected = observed.mode === next && observed.at >= Math.floor(pressedAt / 1_000) * 1_000;
-					const changed = observed.mode !== mode && observed.mode !== next && observed.at > pressedAt;
-					if (expected || (changed && unexpected === observed.mode)) {
+					const outcome = agyPressResult(expected, observed, previous ?? undefined);
+					if (outcome) {
 						mode = observed.mode;
 						seen.push(mode);
 						if (!claim.confirmed()) return stop('已讀到新模式，但無法更新按鍵紀錄，請到終端機查看。');
 						unconfirmed = false;
-						if (!expected) return stop(`切換後讀到「${AGY_MODE_LABEL[mode]}」，請重新選擇要切換的模式。`);
+						if (outcome === 'unexpected') return stop(`切換後讀到「${AGY_MODE_LABEL[mode]}」，請重新選擇要切換的模式。`);
 						break;
 					}
-					unexpected = changed ? observed.mode : null;
+					previous = observed;
 					if (Date.now() >= until) return stop('無法確認切換結果，請到終端機確認目前的模式。');
 					await sleep(Math.min(SHOW_POLL_MS, until - Date.now()));
 				}

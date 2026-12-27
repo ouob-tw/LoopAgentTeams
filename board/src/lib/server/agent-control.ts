@@ -21,8 +21,8 @@ import { everyController, type Agent, type Controller } from '../board/types.ts'
 import type { Board } from './board.ts';
 import { afterStop, busyNow, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyHeld, findAgy, readAgyState, reconcileAgyOperation } from './agy-resume.ts';
-import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
+import { agyAtInput, agyHeld, agyPermissionRecovery, findAgy, readAgyState, reconcileAgyOperation, recoverAgyPermission } from './agy-resume.ts';
+import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
@@ -458,6 +458,11 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 					controller ? () => finishController(agent.client) : async () => ({ reason: null }), true));
 			}
 			const pane = agent.herdr.pane;
+			if (agent.client === 'agy' && agyPermissionUnconfirmed(board.config, agentId)) {
+				const run = await findAgy(board, agentId, true);
+				if (!('pane' in run) || run.pane !== pane || !(await recoverAgyPermission(board.config, agentId, run)))
+					return { route: null, reason: agyPermissionRecovery(agentId) };
+			}
 			const refusal = closeRefusal(board, agent);
 			if (refusal) return { route: null, reason: refusal };
 			const name = agent.hcom === 'linked' ? agent.hcomName! : null;
@@ -570,6 +575,9 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 		return { route: null, ...(guardAgyInput ? { reason: tell('它的程序剛剛結束了', CLOSE_ACT, RETRY) } : await finish()) };
 	}
 	const { pane } = found;
+	if (target.client === 'agy' && agyPermissionUnconfirmed(config, target.id) &&
+		(found.processes.length !== 1 || !(await recoverAgyPermission(config, target.id, found.processes[0]))))
+		return { route: null, reason: agyPermissionRecovery(target.id) };
 	if (guardAgyInput) {
 		const reason = await agyCloseInputRefusal(board, target.id, pane);
 		if (reason) return { route: null, reason };

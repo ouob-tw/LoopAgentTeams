@@ -79,14 +79,47 @@ export function settleAgyPermissions(config: Config, sessionId: string, holder: 
 	}
 }
 
-function settledMode(expected: ModeRecord, observed: ModeRecord, stable: boolean): boolean {
-	if (observed.skip !== expected.skip) return false;
-	if (observed.mode === expected.mode) return observed.at >= Math.floor(expected.at / 1_000) * 1_000;
+const MODE_POLL_MS = 150;
+type ModeResult = 'expected' | 'unexpected';
+
+export function agyPressResult(expected: ModeRecord, observed: ModeRecord, previous?: ModeRecord): ModeResult | undefined {
+	if (observed.skip !== expected.skip) return;
+	if (observed.mode === expected.mode)
+		return observed.at >= Math.floor(expected.at / 1_000) * 1_000 ? 'expected' : undefined;
 	const prior = AGY_MODES[(AGY_MODES.indexOf(expected.mode) + AGY_MODES.length - 1) % AGY_MODES.length];
-	return stable && observed.mode !== prior && observed.at > expected.at;
+	if (observed.mode !== prior && observed.at > expected.at && previous?.mode === observed.mode &&
+		previous.skip === observed.skip && previous.at > expected.at && observed.at >= previous.at) return 'unexpected';
 }
 
-export function reserveAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle?: string, beforeReserve?: () => void, mode?: ModeRecord & { stable?: boolean }): { refuse: string } | { sending(expected?: ModeRecord): boolean; confirmed(): boolean; release(): void; unknown(): void } {
+/** Explicit controls can observe a completed press left by the same agy. Never take it from a live sender. */
+export async function reconcileAgyPress(config: Config, sessionId: string, holder: ProcessRun, read: () => ModeRecord | null): Promise<ModeResult | 'pending' | 'none'> {
+	const file = claimFile(config, sessionId, holder, 'permission');
+	if (!file) return 'pending';
+	try {
+		const previous = readClaim(file);
+		if (!previous || !pending(previous)) return 'none';
+		if (previous.stage !== 'sending' || !previous.expected || (previous.unknownAt === null && stillRuns(previous.owner)))
+			return 'pending';
+		const first = read();
+		if (!first) return 'pending';
+		if (!agyPressResult(previous.expected, first)) await new Promise((resolve) => setTimeout(resolve, MODE_POLL_MS));
+		return withLock(directory(config), () => {
+			const current = readClaim(file);
+			if (!current || !pending(current)) return 'none';
+			if (current.id !== previous.id || current.stage !== 'sending' || !current.expected ||
+				(current.unknownAt === null && stillRuns(current.owner)) || !stillRuns(holder)) return 'pending';
+			const observed = read();
+			const result = observed && agyPressResult(current.expected, observed, first);
+			if (!result) return 'pending';
+			unlinkSync(file);
+			return result;
+		});
+	} catch {
+		return 'pending';
+	}
+}
+
+export function reserveAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle?: string, beforeReserve?: () => void): { refuse: string } | { sending(expected?: ModeRecord): boolean; confirmed(): boolean; release(): void; unknown(): void } {
 	const file = claimFile(config, sessionId, run, operation, cycle);
 	if (!file) return { refuse: '無法辨識這段 agy 對話。' };
 	const id = randomUUID();
@@ -94,12 +127,6 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 		const refused = withLock(directory(config), () => {
 			const old = readClaim(file);
 			if (old && pending(old) && !(operation === 'pause' && !stillRuns(old.owner))) {
-				if (operation === 'permission' && (old.unknownAt !== null || !stillRuns(old.owner)) &&
-					mode && old.expected && settledMode(old.expected, mode, mode.stable === true)) {
-					unlinkSync(file);
-					return mode.mode === old.expected.mode ? '已確認上次按鍵的結果，請重新選擇要切換的模式。'
-						: '上次按鍵切到了其他模式，請重新選擇。';
-				}
 				return operation === 'permission' ? '上次切換仍在進行或結果不明。請到終端機查看，無法確認時請手動關閉並接回原對話。'
 					: '上一次操作仍在進行或結果不明。請先到 Herdr 查看。';
 			}
