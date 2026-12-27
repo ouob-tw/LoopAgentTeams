@@ -18,6 +18,7 @@ import time
 
 from _journal import locked
 import lat_ledger
+import lat_scope
 from lat_session import _bindings, session_path, write
 
 HERE = Path(__file__).parents[1]
@@ -734,6 +735,7 @@ def monitor(args):
                     or active.get('agent') != owner):
                 state['running'] = False
                 write(path, state)
+                lat_scope.reconcile(record)
                 return
             if active['ledger'] != record['ledger']:
                 # A new dispatch may have raced this process's last poll and lost the lock.
@@ -798,6 +800,7 @@ def monitor(args):
                 state['failure'] = str(error) or repr(error)
                 state['failures'] = state.get('failures', 0) + 1
             write(path, state)
+            lat_scope.reconcile(record)
             repair(record, state, path)
             if args.once:
                 return

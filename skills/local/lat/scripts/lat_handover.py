@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import lat_ledger
+import lat_scope
 from lat_session import CLIENTS, board_unbind, session_path, write
 
 
@@ -97,6 +98,10 @@ def retire(path, record, target, agent, count):
                   ended_at_utc=datetime.now(timezone.utc).isoformat())
     write(path, record)
     board_unbind(record['session_id'])
+    # Now, not at the end of the command: --close-self ends this process before that.
+    lat_scope.touch(record)
+    lat_scope.touch(json.loads(session_path(agent['tool'], agent['session_id']).read_text()))
+    lat_scope.flush()
     print(f'Handed over to {target}. Notified {count} agents. Record: {path}', flush=True)
 
 
