@@ -341,6 +341,14 @@ export const AGENT_SWITCH_STATE_TEXT: Record<SwitchState, string> = {
 	'resume-failed': '接回失敗，Agent 目前沒有在跑'
 };
 
+export function switchStateText({ route, state }: Pick<SentSwitch, 'route' | 'state'>, forAgent = false): string {
+	if (route === 'in-place') {
+		if (state === 'sent') return '待確認';
+		if (state === 'done') return '已套用';
+	}
+	return (forAgent ? AGENT_SWITCH_STATE_TEXT : SWITCH_STATE_TEXT)[state];
+}
+
 export const AGENT_BUSY_REASON = 'Agent 正在工作或狀態不明，要等它這一回合做完才能切換';
 export const AGENT_NOT_RUNNING_REASON = 'hcom 的 Agent 清單裡沒有這個 Agent，沒有切換';
 export const AGENT_FIXED_MODEL_REASON =

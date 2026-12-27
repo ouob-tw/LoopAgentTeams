@@ -27,7 +27,7 @@
 		settingsText,
 		shownSettings,
 		SWITCH_MISSED_TEXT,
-		SWITCH_STATE_TEXT,
+		switchStateText,
 		SWITCH_UNSETTLED_REASON,
 		SWITCH_WAITING_TEXT,
 		switchCheck,
@@ -301,7 +301,7 @@
 				{@attach focusFirst}
 			>
 				{#if unfinished}
-					<p><strong>切換尚未完成：{SWITCH_STATE_TEXT[unfinished.state]}</strong></p>
+					<p><strong>切換尚未完成：{switchStateText(unfinished)}</strong></p>
 					{#if unfinished.error}<p class="failed">{unfinished.error}</p>{/if}
 					<p class="note">舊設定：{unfinished.from ? settingsText(unfinished.from) : '不明'}</p>
 					<p class="note">新設定：{choiceText(unfinished.to)}</p>

@@ -27,7 +27,6 @@
 		AGENT_NO_HOOKS_SWITCH_REASON,
 		AGENT_NOT_LINKED_SWITCH_REASON,
 		AGENT_PAUSED_SWITCH_REASON,
-		AGENT_SWITCH_STATE_TEXT,
 		AGENT_SWITCH_UNFINISHED_TEXT,
 		carryNote,
 		choiceText,
@@ -35,6 +34,7 @@
 		LOCK_UNKNOWN_TEXT,
 		settingsText,
 		shownSettings,
+		switchStateText,
 		SWITCH_WAITING_TEXT,
 		type ModelChoice
 	} from '#lib/board/models.ts';
@@ -148,8 +148,11 @@
 			delete staged[target];
 			void agentControl.loadModel(target);
 		}
-		const done = { switch: result.nativeSwitch ? (result.nativeSwitch === 'applied' ? '已生效' : SWITCH_WAITING_TEXT) : `已切換 ${name}，等它在新分頁出現。`, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
+		const applied = result.nativeSwitch
+			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
+			: `已切換 ${name}，等它在新分頁出現。`;
+		const done = { switch: applied, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
+		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
 	}
 
 	const applyText = $derived(`切換為 ${choiceText(choice)}`);
@@ -230,7 +233,7 @@
 				onkeydown={(event) => event.key === 'Escape' && (event.preventDefault(), close(true))}
 				{@attach focusFirst}
 			>
-				<p><strong>切換未完成：{AGENT_SWITCH_STATE_TEXT[open.state]}</strong></p>
+				<p><strong>切換未完成：{switchStateText(open, true)}</strong></p>
 				{#if open.error}<p class="failed">{open.error}</p>{/if}
 				<p class="note">舊設定：{open.from ? settingsText(open.from) : '不明'}</p>
 				<p class="note">新設定：{choiceText(open.to)}</p>

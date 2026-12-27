@@ -6,6 +6,7 @@ import { lastSegment } from '../board/agents.ts';
 import type { PermissionSwitch } from '../board/agent-actions.ts';
 import type { AnswerResponse } from '../board/answers.ts';
 import type { LaunchResponse } from '../board/launch.ts';
+import { switchStateText } from '../board/models.ts';
 import { changeText, redeemText, type AccountChangeResult, type RedeemResult } from '../board/quota.ts';
 import { RESIDENT_HELD_TEXT, type ResidentSendResult } from '../board/resident-chats.ts';
 
@@ -81,9 +82,13 @@ const launched: Rule = ({ ok, body, asked }) => {
 	return { ...(entry.outcome === 'started' ? logged(done(truth), body) : partly(truth)), data };
 };
 
-/** A model switch goes through a stop and a resume, and says how far it came. */
+/** A model switch reports the result confirmed by its route. */
 const switched: Rule = ({ ok, body }) => {
 	const state = body.entry?.state;
+	if (ok && body.ok === true && body.entry?.route === 'in-place') {
+		if (state === 'done') return logged(done(switchStateText({ route: 'in-place', state })), body);
+		if (state === 'sent') return partly(switchStateText({ route: 'in-place', state }));
+	}
 	if (ok && body.ok === true) return state === 'done' ? logged(DONE, body) : partly('已經開始換，但還沒換好');
 	if (!state || ['refused', 'failed', 'stop-failed'].includes(state)) return null;
 	if (['stopped', 'resume-failed', 'agy-disconnected'].includes(state)) return partly(`${body.reason ?? '沒有換好'}；它已經停下來了`);

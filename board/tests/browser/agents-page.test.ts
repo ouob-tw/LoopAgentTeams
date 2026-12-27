@@ -683,6 +683,46 @@ async function fromStatus(action: string) {
 }
 
 for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: both logs distinguish pending and applied in-place switches from restarts`, async () => {
+		const path = join(fixture.dir, 'board-state/sent-log.jsonl');
+		const previous = existsSync(path) ? readFileSync(path) : null;
+		const now = Date.now();
+		const entries = [['restart', 'done'], ['in-place', 'done'], ['in-place', 'sent']];
+		const lines = [['s-plain', 'codex', 'gpt-6.1-sol'], ['s-lead', 'claude', 'claude-sonnet-5-6']].flatMap(([session, client, model]) => {
+			const pair = { model, effort: 'high' };
+			return entries.map(([route, state], index) => ({
+				kind: 'switch', id: `labels-${session}-${index}`, controllerId: session, hcomName: session, client,
+				time: new Date(now - 3000 + index * 1000).toISOString(), from: null, to: pair, route, state, pane: null,
+				...(route === 'in-place' && { nativePair: pair }), error: state === 'sent' ? '請到 Herdr 確認' : null
+			}));
+		});
+		writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
+		try {
+			for (const [search, button, panel] of [
+				['?agent=s-plain', '#agent-tab-log', '#agent-panel-log'],
+				['?controller=s-lead', '#tab-sent', '#panel-sent']
+			]) {
+				await visit(width, search);
+				await tab.until(`!!document.querySelector('${button}')`, 'the record tab');
+				await click(button);
+				const rows = `document.querySelectorAll('${panel}:not([hidden]) li')`;
+				await tab.until(`${rows}.length === 3`, 'all three switch records');
+				expect(await tab.eval(`Array.from(${rows}, (row) => {
+					const status = row.querySelector('.meta > span:last-child');
+					return [status.textContent, !!row.querySelector('.failed')];
+				})`)).toEqual([['待確認', false], ['✓ 已套用', false], ['✓ 已接回', false]]);
+				expect(await tab.eval(FITS)).toBe(true);
+				await shot(tab, `switch-status-${panel.slice(1)}-${width}`);
+				await browser?.close();
+				browser = undefined;
+			}
+		} finally {
+			if (previous) writeFileSync(path, previous);
+			else rmSync(path, { force: true });
+			await fixture.refresh(cookie);
+		}
+	}, TEST_MS);
+
 	test.skipIf(!CHROME)(`${width}px: a switch asks first; one left unfinished stays listed, and giving it up asks first and runs nothing`, async () => {
 		for (const file of ['hcom-calls.jsonl', 'hcom-added.json', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
 		// The stop goes through; the resume fails.

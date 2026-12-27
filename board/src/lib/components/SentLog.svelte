@@ -10,7 +10,7 @@
 	import { renderTitle } from '#lib/board/markdown.ts';
 	import { messaging } from '#lib/board/messaging.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
-	import { choiceText, settingsText, SWITCH_STATE_TEXT } from '#lib/board/models.ts';
+	import { choiceText, settingsText, switchStateText } from '#lib/board/models.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import { RESUME_CLOSE_TEXT, RESUME_OVERDUE_TEXT, wakeText } from '#lib/board/wake.ts';
 	import { sentLook, type SentLook } from '#lib/board/sent-jump.ts';
@@ -82,15 +82,14 @@
 							<ViaMark via={entry.via} />
 							{#if entry.state === 'refused' || entry.state === 'failed'}
 								<span class="failed">✗ {entry.error}</span>
-							{:else if entry.route === 'in-place'}
-								<span>{entry.state === 'done' ? '✓ 已生效' : '已送出，待確認'}</span>
 							{:else}
-								<span class:failed={entry.open && entry.state !== 'resuming'}>{entry.open || entry.state === 'abandoned' ? '' : '✓ '}{SWITCH_STATE_TEXT[entry.state]}</span>
+								{@const checked = entry.route === 'in-place' ? entry.state === 'done' : !entry.open && entry.state !== 'abandoned'}
+								<span class:failed={entry.open && entry.state !== 'resuming'}>{checked ? '✓ ' : ''}{switchStateText(entry)}</span>
 							{/if}
 						</p>
 						<p class="text">改為 {choiceText(entry.to)}</p>
 						{#if entry.from}<p class="title">切換前 {settingsText(entry.from)}</p>{/if}
-						{#if (entry.open || (entry.route === 'in-place' && entry.state === 'sent')) && entry.error}<p class="title failed">{entry.error}</p>{/if}
+						{#if (entry.open || (entry.route === 'in-place' && entry.state === 'sent')) && entry.error}<p class="title" class:failed={entry.open}>{entry.error}</p>{/if}
 					{:else if entry.kind === 'wake'}
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>

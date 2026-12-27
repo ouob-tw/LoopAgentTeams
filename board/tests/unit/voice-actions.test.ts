@@ -121,6 +121,15 @@ test('every change open to voice has a rule for its source and its answers, and 
 	expect(told('POST /api/new-route', 200, { ok: true }).state).toBe('unknown');
 });
 
+test('voice distinguishes a pending in-place switch from a confirmed one', () => {
+	for (const operation of ['POST /api/model', 'POST /api/agents/model']) {
+		const reply = (state: 'sent' | 'done') => ({ ...switchOf(true, state), entry: { route: 'in-place', state } });
+		expect(told(operation, 200, reply('sent'))).toEqual({ state: 'partly', reason: '待確認' });
+		expect(told(operation, 200, reply('done'))).toEqual({ state: 'done', reason: '已套用' });
+		expect(told(operation, 200, switchOf(true, 'done'))).toEqual({ state: 'done' });
+	}
+});
+
 test('two requests are one change exactly when they do the same', () => {
 	const of = (operation: string, body: Record<string, unknown>, path = operation.split(' ')[1]) => effectOf({ operation, path, body });
 	const say = of('POST /api/agents/send', { session: 's', text: '先整理，再繼續' });
