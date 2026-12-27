@@ -285,13 +285,14 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 			});
 			if (!('fallback' in native)) {
 				if (!native.sent) {
-					if ((await pidLook(board, controller.id, agent)) === 'none') {
+					if (native.checkInput) {
 						const checked = await findUntracked(board, controller, agent, FIRST_ACT);
 						if ('refuse' in checked) return refused(checked.refuse);
 					}
 					return refused(native.reason ?? '沒有切換。');
 				}
 				const error = step(board, entry.id, { state: native.applied ? 'done' : native.definite ? 'failed' : 'sent', error: native.reason });
+				if (error) return respondLogged(board, entry.id, { reason: '已操作終端機，但寫不進送出紀錄。請到 Herdr 查看結果。', status: 500 }, error);
 				return respondLogged(board, entry.id, {
 					reason: native.definite ? '終端機選單沒有提供這項設定，請到 Herdr 查看。' : null
 				}, error);

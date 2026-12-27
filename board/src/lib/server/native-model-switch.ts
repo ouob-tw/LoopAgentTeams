@@ -25,7 +25,7 @@ interface Actions {
 	start(pane: string, pair: NativeModelPair): void;
 }
 
-export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean };
+export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
 
 type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number };
 type Screen = { text: string } | { reason: string };
@@ -100,7 +100,7 @@ export async function nativeModelAvailable(board: Board, client: NativeClient, p
 export async function switchNative(
 	board: Board, client: NativeClient, entry: SentSwitch, agent: HcomAgent, actions: Actions
 ): Promise<NativeSwitch> {
-	const deny = (reason: string): NativeSwitch => ({ reason, sent: false, applied: false });
+	const deny = (reason: string, checkInput = false): NativeSwitch => ({ reason, sent: false, applied: false, checkInput });
 	const herdr = await listHerdrAgents(board.config);
 	if (!herdr.ok) return deny(herdr.reason);
 	const observed = herdr.agents.filter((row) => row.client === client && row.sessionId === entry.controllerId);
@@ -108,13 +108,13 @@ export async function switchNative(
 	if (!pane) return deny(CHANGED_REASON);
 	if (isOwnPane(board.config, pane)) return deny(OWN_PANE_REASON);
 	const screen = await readScreen(board.config, pane, 'detection');
-	if ('reason' in screen) return deny(screen.reason);
+	if ('reason' in screen) return deny(screen.reason, true);
 	const info = await paneProcess(board.config, pane);
 	const runs = 'reason' in info ? [] : clientsIn(info, client);
 	const version = await runningVersion(client, runs, screen.text);
-	if (observed[0]?.status === 'working') return deny('它正在工作，等它停下後再試。');
-	if (observed[0]?.status === 'blocked') return deny('它停在需要核准的確認畫面，請到 Herdr 查看。');
-	if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON);
+	if (observed[0]?.status === 'working') return deny('它正在工作，等它停下後再試。', true);
+	if (observed[0]?.status === 'blocked') return deny('它停在需要核准的確認畫面，請到 Herdr 查看。', true);
+	if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON, true);
 	// A positively identified old client stays on the existing guarded restart path.
 	if (version && !supportsNativeModel(client, version)) return { fallback: true };
 	if (observed.length !== 1 || observed[0].pane !== pane) return deny(CHANGED_REASON);
