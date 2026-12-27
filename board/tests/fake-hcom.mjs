@@ -160,6 +160,22 @@ if (args[0] === 'list') {
 		}
 	}
 	if (plan.listDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.listDelayMs));
+	// A user action during the registration read after the close has rechecked the pane.
+	if (plan.closeInputChange) {
+		const { after, late, pane, state } = plan.closeInputChange;
+		const calls = readFileSync(join(dir, 'external-calls.jsonl'), 'utf8').trim().split('\n').slice(after).map((line) => JSON.parse(line));
+		const paneRead = ([kind, group, op]) => kind === 'herdr' && group === 'pane' && op === 'read';
+		const reads = calls.filter(paneRead).length;
+		const changed = join(dir, 'close-input-changed');
+		if ((late ? reads >= 2 && paneRead(calls.at(-2) ?? []) : reads >= 1) && !existsSync(changed)) {
+			const path = join(dir, 'herdr.json');
+			const herdr = JSON.parse(readFileSync(path, 'utf8'));
+			if (state === 'draft') herdr.screens[pane][0] = herdr.screens[pane][0].replace('\n>\n', '\n> unsent draft\n');
+			else herdr.agents.find((agent) => agent.pane_id === pane).agent_status = 'working';
+			write(path, JSON.stringify(herdr));
+			writeFileSync(changed, '');
+		}
+	}
 	await waitAt(listed.barrier ?? plan.listBarrier);
 	process.stdout.write(JSON.stringify(
 			[...(listed.agents ?? listed), ...added()].map(({ untracked: _, givesUp, ...agent }) => ({

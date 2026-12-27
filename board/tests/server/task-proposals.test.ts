@@ -525,3 +525,38 @@ test('an accepted agy self-close refuses a rebound HCOM name at dispatch', async
 	});
 	expect(reply).toMatchObject({ status: 0 });
 }, 25_000);
+
+for (const state of ['draft', 'working']) {
+	test(`agy self-close preserves the pane when ${state} arrives during the registration read`, async () => {
+		const { board } = await withAgents([], { env: { LAT_BOARD_SELF_CLOSE_SECONDS: '2' } });
+		await agyProposal(board, 'close-self', async ({ pid }) => {
+			const calls = join(board.dir, 'external-calls.jsonl');
+			const plan = JSON.parse(readFileSync(join(board.dir, 'hcom.json'), 'utf8'));
+			board.setHcom({ ...plan, closeInputChange: { pane: 'wA:p-agy', state, after: readFileSync(calls, 'utf8').trim().split('\n').length } });
+			await until(() => logged(board.serverOutput(), 'self_close_done').length || logged(board.serverOutput(), 'self_close_undone').length, 12_000, 'the close outcome');
+			expect(existsSync(join(board.dir, 'close-input-changed'))).toBe(true);
+			expect(existsSync(`/proc/${pid}`)).toBe(true);
+			expect(logged(board.serverOutput(), 'self_close_undone')).toHaveLength(1);
+		});
+	}, 25_000);
+}
+
+test('agy leaves no registration read after the final input check where a draft could be lost', async () => {
+	const { board } = await withAgents([], { env: { LAT_BOARD_SELF_CLOSE_SECONDS: '2' } });
+	await agyProposal(board, 'close-self', async ({ pid }) => {
+		const calls = join(board.dir, 'external-calls.jsonl');
+		const plan = JSON.parse(readFileSync(join(board.dir, 'hcom.json'), 'utf8'));
+		const after = readFileSync(calls, 'utf8').trim().split('\n').length;
+		board.setHcom({ ...plan, closeInputChange: { pane: 'wA:p-agy', state: 'draft', late: true, after } });
+		await until(() => logged(board.serverOutput(), 'self_close_done').length || logged(board.serverOutput(), 'self_close_undone').length, 12_000, 'the close outcome');
+		if (existsSync(join(board.dir, 'close-input-changed'))) {
+			expect(existsSync(`/proc/${pid}`)).toBe(true);
+			expect(logged(board.serverOutput(), 'self_close_undone')).toHaveLength(1);
+		} else {
+			const order = readFileSync(calls, 'utf8').trim().split('\n').slice(after).map((line) => JSON.parse(line).slice(0, 3).join(' '));
+			const close = order.indexOf('herdr pane close');
+			expect(close).toBeGreaterThan(0);
+			expect(order[close - 1]).toBe('herdr pane read');
+		}
+	});
+}, 25_000);

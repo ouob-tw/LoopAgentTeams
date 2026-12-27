@@ -604,20 +604,21 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	if ('refuse' in now) return refused(now.refuse);
 	if ('gone' in now) return refused(tell('它的程序剛剛結束了', CLOSE_ACT, RETRY));
 	if (!sameClient(found, now)) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
-	if (guardAgyInput) {
-		const reason = await agyCloseInputRefusal(board, target.id, pane);
-		if (reason) return refused(reason);
-	}
 	if (owned) {
 		const listed = await listAgents(config);
 		const claims = listed.ok ? listed.agents.filter((entry) => entry.name === owned.name || (entry.client === 'agy' && entry.sessionId === target.id)) : [];
 		const [claim] = claims;
 		const boot = linuxBootId();
 		if (claims.length !== 1 || claim.name !== owned.name || claim.client !== 'agy' || claim.sessionId !== target.id ||
-			claim.pane !== pane || !isConnected(claim) || !claim.processBound || !boot || claim.processIdentity !== `linux:${boot}:${owned.process.ticks}` ||
-			!agyHoldsSession(owned.process, target.id))
+			claim.pane !== pane || !isConnected(claim) || !claim.processBound || !boot || claim.processIdentity !== `linux:${boot}:${owned.process.ticks}`)
 			return refused('原本的 agy 程序或 HCOM 登記已變更，沒有關閉。請查看後再試。');
 	}
+	if (guardAgyInput) {
+		const reason = await agyCloseInputRefusal(board, target.id, pane);
+		if (reason) return refused(reason);
+	}
+	if (owned && !agyHoldsSession(owned.process, target.id))
+		return refused('原本的 agy 程序或對話已變更，沒有關閉。請查看後再試。');
 	if (runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
 	const opening = target.client === 'agy' ? agyOperation(config, target.id) : null;
 	if (opening) return refused(opening.refuse);
