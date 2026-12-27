@@ -150,21 +150,26 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 	expect(JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8')).tabs).toEqual(tabsBefore);
 });
 
-/** Make the fake Herdr's `pane split` wait this long, or fail. */
-function splitPlan(plan: { slowMs?: number; fail?: boolean }) {
+/** Hold the fake Herdr's `pane split` at a barrier, or make it fail. */
+function splitPlan(plan: { barrier?: { ready: string; release: string }; fail?: boolean }) {
 	const file = join(fixture.dir, 'herdr.json');
 	const herdr = JSON.parse(readFileSync(file, 'utf8'));
-	if (plan.slowMs) herdr.slowMs = { 'pane split': plan.slowMs };
+	if (plan.barrier) herdr.barriers = { 'pane split': plan.barrier };
 	if (plan.fail) herdr.fail = { 'pane split': { exit: 1, stderr: 'split refused' } };
 	writeFileSync(file, JSON.stringify(herdr));
 }
 
 test('an agent that starts working while its shell is split off is not stopped, and the shell is closed again', async () => {
 	hcomPlan({ holdTerminal: true });
-	splitPlan({ slowMs: 1500 });
+	const barrier = { ready: join(fixture.dir, 'split-ready'), release: join(fixture.dir, 'split-release') };
+	splitPlan({ barrier });
 	const switching = change('s-claude', 'claude-sonnet-5-6', 'high');
-	await new Promise((resolve) => setTimeout(resolve, 500));
-	hcomPlan({ holdTerminal: true, agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
+	try {
+		await until(() => existsSync(barrier.ready), 5_000, 'the pane split waiting to finish');
+		hcomPlan({ holdTerminal: true, agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
+	} finally {
+		writeFileSync(barrier.release, '');
+	}
 
 	const refused = await switching;
 	expect(refused.status).toBe(409);
