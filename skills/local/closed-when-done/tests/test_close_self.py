@@ -85,6 +85,16 @@ class CloseSelfTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(len(done.stdout.splitlines()), 1)
 
+    def test_agy_does_not_close_an_unverified_herdr_pane(self):
+        for answer in (None, b'{"ok":false,"error":"bad-request"}\n',
+                       b'{"ok":false,"error":"refused","code":"unsupported"}\n'):
+            with self.subTest(answer=answer):
+                if answer:
+                    self.board(answer)
+                done = self.run_tool(self.state(), env={'HCOM_TOOL': 'antigravity'})
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertEqual(self.calls(), [])
+
     def test_herdr_only_when_the_board_certainly_will_not(self):
         for answer in (None, b'{"ok": false, "error": "bad-request", "reason": "x"}\n',
                        b'{"ok": false, "error": "refused", "code": "unsupported", "reason": "x"}\n'):

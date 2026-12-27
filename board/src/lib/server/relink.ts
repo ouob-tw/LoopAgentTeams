@@ -17,7 +17,7 @@ import { modelArgs as choiceArgs, type AgySwitchRun, type ModelChoice, type Swit
 import { stillRuns } from './untracked-stop.ts';
 import { withLock } from './state-file.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
+import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
@@ -208,6 +208,8 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 	if ('refuse' in before) return refuse(before.refuse);
 	if (recorded && (recorded.mode !== before.mode || recorded.skip !== before.skip || recorded.sandbox !== before.sandbox || recorded.settings !== before.settings))
 		return refuse('這段對話的權限已變更，請到終端機確認後再繼續。');
+	const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
+	const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
 	let announced: ReturnType<typeof markUnderWay>;
 	try {
 		announced = withLock(config.pausedDir, () => {
@@ -258,11 +260,15 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		const { pane, workspace } = ready;
 		let sendingExit = false;
 		const exit = await promptPane(board, sessionId, pane, '/exit', async () => {
-			const current = await agyAtInput(board, sessionId, { expected: ready });
+			const preflight = await agyBeforeRestartExit(board, sessionId, ready, extraArgs, switching?.choice);
+			if (preflight) return preflight;
+			const current = await agyAtInput(board, sessionId, { expected: ready, beforeExit: true });
 			if ('refuse' in current) return current.refuse;
-			if (eventRecordNow(board, sessionId)) return '這段對話正在等待事件。';
 			const refused = agyRestartRefusal(config, before, current, folder);
 			if (refused) return refused;
+			if (eventRecordNow(board, sessionId)) return '這段對話正在等待事件。';
+			const peer = otherBoard();
+			if (peer) return peer;
 			try {
 				recordAgyExit(config, sessionId, pause?.hcom_name ?? agent.hcomName ?? '', folder, { pid: current.pid, ticks: current.ticks });
 				switching?.stage('stop-unknown');
@@ -305,8 +311,6 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		if (competing) return byHerdr(ended(competing));
 		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
 		switching?.stage('stopped');
-		const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
-		const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
 		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? (switching ? agent.hcomName : '') ?? '', extraArgs, announced.id, switching);
 		if (switching && resumed.outcome === 'started') switching.stage('done');
 		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'

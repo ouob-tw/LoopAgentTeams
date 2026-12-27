@@ -15,7 +15,7 @@ the sender is verified, starting from SO_PEERCRED of this accepted connection, n
 name the sender gives:
 
 1. the peer's account must be this program's (the board's) account;
-2. walking up the parents from the peer, the first process named `claude` or `codex` is the agent;
+2. walking up the parents from the peer finds the originating client; agy requires a single client;
    each step is a snapshot of /proc/<pid>/stat and status (PID, parent, start time, name);
 3. its environment gives the HCOM name, client and process ID (`HCOM_INSTANCE_NAME`, `HCOM_TOOL`,
    `HCOM_PROCESS_ID`, which may be missing or left over); the client must be the process's own name;
@@ -31,7 +31,8 @@ name the sender gives:
    same account), and from the agent's own environment only when none has it. A name alone never
    matches, and a listed agent whose process ID is a different one is never matched by its
    conversation ID. Such a sender's process ID is `session:<conversation ID>`, so only the same
-   conversation can withdraw what it sent;
+   conversation can withdraw what it sent. Agy instead requires the HCOM incarnation, process
+   ownership, native presence file, registered conversation and physical working folder to agree;
 5. the role is read from LAT's session records (never a reason to refuse here): an active record
    of the agent's session with its HCOM name is `controller` (LAT 主控), no such record `agent`
    (一般 Agent), a record, folder or LAT install that cannot be read `unknown` (無法判斷);
@@ -63,6 +64,7 @@ Only the standard library.
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import stat
@@ -71,7 +73,9 @@ import subprocess
 import sys
 import threading
 
-AGENT_NAMES = ('claude', 'codex')
+AGENT_NAMES = ('claude', 'codex', 'agy')
+AGY_LOCK = re.compile(r'([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.lock')
+AGY_TRANSCRIPT = re.compile(r'(?:^|/)brain/([A-Za-z0-9][A-Za-z0-9_-]{0,127})/')
 MAX_REQUEST_BYTES = 1024 * 1024
 HCOM_TIMEOUT_SECONDS = 5
 GIT_TIMEOUT_SECONDS = 5
@@ -128,14 +132,21 @@ def recheck(chain):
 
 def agent_ancestor(pid):
     chain = []
+    clients = []
     seen = set()
-    while pid > 0 and pid not in seen and len(chain) < 256:
+    while pid > 1 and pid not in seen and len(chain) < 256:
         seen.add(pid)
         taken = snapshot(pid)
         chain.append(taken)
         if taken[3] in AGENT_NAMES:
-            return taken, chain
+            clients.append((taken, len(chain)))
         pid = taken[1]
+    if any(taken[3] == 'agy' for taken, _ in clients):
+        if len(clients) != 1 or pid > 1:
+            raise Refused('送出指令的 Agy 在另一個 Agent 裡，無法確認是自己的請求')
+    if clients:
+        taken, end = clients[0]
+        return taken, chain[:end]
     raise Refused('找不到送出它的 Claude 或 Codex 程序：請在 Agent 裡執行這個指令', 'unsupported')
 
 
@@ -225,6 +236,56 @@ def hcom_record(command, env_name, client, process_id, session_id):
                   f'請關掉這個對話後用 `hcom r {reopen}` 重新開啟')
 
 
+def agy_record(agent, command, name, process_id, folder):
+    """Bind HCOM's Linux process incarnation to the conversation the real process holds."""
+    pid, _, ticks, _ = agent
+    proc = Path('/proc') / str(pid)
+    try:
+        uid = re.search(r'^Uid:\s+(\d+)\s+(\d+)', (proc / 'status').read_text(), re.M)
+        argv = (proc / 'cmdline').read_bytes().split(b'\0')[:2]
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        if (not uid or any(int(value) != os.getuid() for value in uid.groups())
+                or not any(os.path.basename(arg) == b'agy' for arg in argv) or not boot):
+            raise Refused('無法確認 agy 的程序來源或系統帳號')
+        sessions = set()
+        for descriptor in (proc / 'fd').iterdir():
+            try:
+                target = descriptor.readlink()
+            except FileNotFoundError:
+                continue
+            if target.parent.name == 'presence':
+                match = AGY_LOCK.fullmatch(target.name)
+                if not match:
+                    raise Refused('agy 的對話檔案格式無法辨識')
+                sessions.add(match[1])
+        if len(sessions) != 1:
+            raise Refused('無法確認 agy 正在執行哪段對話')
+    except OSError:
+        raise Refused('讀不到 agy 的程序或對話資料')
+    session, = sessions
+    records = hcom_records(command)
+    matches = [record for record in records if named(record, name) or listed_process_id(record) == process_id]
+    if len(matches) != 1:
+        raise Refused('HCOM 名單找不到唯一的 agy 登記')
+    record, = matches
+    context = record.get('launch_context')
+    if (not named(record, name) or record.get('tool') != 'antigravity'
+            or record.get('status') not in ('active', 'listening', 'blocked')
+            or record.get('process_bound') is not True or not isinstance(context, dict)
+            or listed_process_id(record) != process_id or context.get('pid_identity') != f'linux:{boot}:{ticks}'):
+        raise Refused('HCOM 登記和 agy 的程序或啟動時間不符')
+    transcript = record.get('transcript_path')
+    transcript_id = AGY_TRANSCRIPT.search(transcript) if isinstance(transcript, str) else None
+    registered = record.get('session_id')
+    if ((registered or (transcript_id and transcript_id[1])) != session
+            or (transcript_id and transcript_id[1] != session)):
+        raise Refused('HCOM 登記與 agy 的對話編號不符')
+    directory = record.get('directory')
+    if not isinstance(directory, str) or not os.path.isabs(directory) or os.path.realpath(directory) != folder:
+        raise Refused('HCOM 登記與 agy 的工作資料夾不符')
+    return record, session
+
+
 def own_request(chain, env, record, handed_down):
     """Raise Refused unless the request is the verified agent's own. A client started inside an
     agent has that agent's HCOM identity in its environment, but another conversation, or another
@@ -254,14 +315,25 @@ def verify(peer, command, lat, own=False):
     env_name, client, process_id = (env.get(key, '') for key in
                                     ('HCOM_INSTANCE_NAME', 'HCOM_TOOL', 'HCOM_PROCESS_ID'))
     if not label(env_name):
-        raise Refused('這個 Agent 沒有 HCOM 名稱：請在 hcom 啟動的 Agent 裡執行', 'unsupported')
-    if client != agent[3]:
+        raise Refused('這個 Agent 沒有 HCOM 名稱：請在 hcom 啟動的 Agent 裡執行',
+                      None if agent[3] == 'agy' else 'unsupported')
+    expected = 'antigravity' if agent[3] == 'agy' else agent[3]
+    if client != expected:
         raise Refused(f'HCOM 記錄的 client（{client or "沒有"}）和送出的程序（{agent[3]}）不符')
     process_id = process_id if label(process_id) else ''
     try:
         folder = os.readlink(f'/proc/{agent[0]}/cwd')
     except OSError:
         raise Refused('送出的程序在查證途中結束或被替換')
+    if client == 'antigravity':
+        if not process_id:
+            raise Refused('agy 缺少 HCOM 的啟動紀錄')
+        record, session_id = agy_record(agent, command, env_name, process_id, folder)
+        proposer = dict(name=record['name'], client='agy', pid=agent[0], startTime=agent[2],
+                        processId=process_id, sessionId=session_id, folder=folder)
+        proposer['role'] = role(proposer, lat)
+        recheck(chain)
+        return proposer
     handed_down = handed_down_session(chain, client)
     record = hcom_record(command, env_name, client, process_id, handed_down)
     if own:

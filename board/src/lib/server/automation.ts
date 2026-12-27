@@ -147,7 +147,7 @@ export type EventNotice = 'deadline' | 'handoff-failed' | 'handoff-unknown' | 'e
 export const EVENT_NOTICE_TEXT: Record<EventNotice, string> = {
 	deadline: '等到期限，事件沒有發生；看板照樣接手',
 	'handoff-failed': '接手失敗，請到任務頁按重試接手',
-	'handoff-unknown': '接手結果不明：看板在接手途中停止，請到任務頁確認',
+	'handoff-unknown': '接手結果不明，請先確認對話是否收到訊息，再重試',
 	'expired-paused': '已到期（暫停中），沒有接手',
 	'controller-waiting': '事件任務已結束'
 };
@@ -224,6 +224,8 @@ export interface AwayController {
 	client: string;
 	role: string;
 	sessionId: string | null;
+	pid: number;
+	startTime: number;
 }
 
 /** Where the controller ran when it went away, and how to close it. */
@@ -231,7 +233,7 @@ export interface AwayPlace {
 	pane: string | null;
 	workspace: string | null;
 	closeAfterMs: number;
-	close(away: EventAway): Promise<void>;
+	close(away: EventAway, beforeDispatch?: () => boolean): Promise<void>;
 }
 
 export type Away =
@@ -1767,6 +1769,31 @@ export function createAutomation(options: {
 		}
 		async function handBack(sessionId: string): Promise<void> {
 			const text = resumeNote(task, handoffOf().event);
+			const away = readAway(task.id);
+			const proposer = task.source?.proposer;
+			if (proposer?.client === 'agy') {
+				const prompt = (id: string) => `${text}\n事件接手編號 ${id}`;
+				const current = () => !closed && tasks.has(task.id) && readAway(task.id) === away &&
+					latestHandoff(runs.get(task.id) ?? [])?.id === run.id && handoffOf().status === 'handing';
+				const previous = (runs.get(task.id) ?? []).flatMap((attempt) =>
+					attempt.id !== run.id && attempt.handoff?.occurrence === handoffOf().occurrence && attempt.handoff.inputAt !== undefined
+						? [{ id: attempt.id, text: prompt(attempt.id), at: attempt.handoff.inputAt }] : []);
+				const resumed = await host.resumeController(sessionId, 'agy', away?.workspace ?? null, prompt(run.id), {
+					id: run.id,
+					taskId: task.id,
+					folder: proposer.folder,
+					closing: away?.closeDispatched ? away.agyProcess : undefined,
+					current, previous, inputAt: () => handoffOf().inputAt,
+					sending: () => {
+						if (!current()) return false;
+						record(run, { handoff: { ...handoffOf(), inputAt: Date.now() } });
+						return true;
+					}
+				});
+				if (resumed.transcriptAttempt) return handed({ sessionId, transcriptAttempt: resumed.transcriptAttempt });
+				if (resumed.outcome === 'pending') return unsure(`接手結果不明：${resumed.reason ?? '原因不明'}`);
+				return fail(`接手失敗：${resumed.reason ?? '原因不明'}`);
+			}
 			const listed = await host.list();
 			if (!listed.ok) return fail(`讀不到 hcom 的 Agent 清單，不確定原主控是否還開著，沒有接回也沒有傳訊：${listed.reason}`);
 			const own = listed.agents.filter((agent) => agent.sessionId === sessionId);
@@ -1781,7 +1808,6 @@ export function createAutomation(options: {
 			// Its HCOM link paused from the board: it still runs in Herdr, so a resume would make a second one.
 			const pause = options.pausedDir ? readPauses(options.pausedDir).get(sessionId) : undefined;
 			if (pause && !isEventWait(pause)) return fail('原主控的 HCOM 通訊被暫停了，它還開著；請先在看板恢復它的通訊，再按重試接手');
-			const away = readAway(task.id);
 			const resumed = await host.resumeController(sessionId, away?.client ?? '', away?.workspace ?? null, text);
 			if (resumed.outcome === 'started') return handed({ sessionId, resumed: { name: resumed.name } });
 			if (resumed.outcome === 'pending') return unsure(`接回還沒確定：${resumed.reason ?? '原因不明'}`);
@@ -2209,11 +2235,13 @@ export function createAutomation(options: {
 				log('WARNING', 'automation', 'event_task_away_refused', { task_id: typeof taskId === 'string' ? taskId : null, controller: controller.name, error });
 				return { ok: false, status, error, message };
 			};
-			if (!options.pausedDir) return refuse(500, 'board', '看板沒有暫停紀錄資料夾，不能寫事件等待');
+			if (options.readOnly || !options.pausedDir) return refuse(500, 'board', '看板沒有暫停紀錄資料夾，不能寫事件等待');
 			const task = typeof taskId === 'string' && ID.test(taskId) ? tasks.get(taskId) : undefined;
 			if (!task?.event) return refuse(404, 'not-found', '找不到這個事件任務');
 			const proposer = task.source?.proposer;
-			if (controller.role !== 'controller' || !controller.sessionId || proposer?.sessionId !== controller.sessionId) return refuse(403, 'not-yours', '只有註冊這個事件任務的主控能為它暫停並關閉自己');
+			if (controller.role !== 'controller' || !controller.sessionId || proposer?.sessionId !== controller.sessionId ||
+				((controller.client === 'agy' || proposer.client === 'agy') && proposer.client !== controller.client))
+				return refuse(403, 'not-yours', '只有註冊這個事件任務的主控能為它暫停並關閉自己');
 			if (!resumes(task)) return refuse(409, 'not-resume', '這個事件任務由開新 Agent 接手：請照一般方式結束本輪再關掉自己，不寫事件等待');
 			const view = eventView(task, runs.get(task.id) ?? []);
 			if (view?.ended) return refuse(409, 'ended', `這個事件任務已經結束：${EVENT_STATE_TEXT[view.state]}`);
@@ -2225,7 +2253,10 @@ export function createAutomation(options: {
 			if (record && !(isEventWait(record) && record.task_id === task.id)) return refuse(409, 'other-wait', '看板記著你的 HCOM 通訊已暫停，不能再寫事件等待');
 			if (!where.workspace) return refuse(409, 'no-place', '看板的 Herdr 清單上找不到你，不知道之後要在哪個工作區接回你；不要關掉自己，稍後再試');
 			const before = readAway(task.id);
-			const away: EventAway = { version: 1, taskId: task.id, sessionId: controller.sessionId, hcomName: controller.name, client: controller.client, pane: where.pane, workspace: where.workspace, pausedAt: new Date(now()).toISOString() };
+			if (controller.client === 'agy' && closings.has(task.id) && before?.agyProcess?.pid === controller.pid && before.agyProcess.ticks === controller.startTime)
+				return { ok: true, task, away: before, existed: true };
+			const away: EventAway = { version: 1, taskId: task.id, sessionId: controller.sessionId, hcomName: controller.name, client: controller.client, pane: where.pane, workspace: where.workspace, pausedAt: new Date(now()).toISOString(),
+				...(controller.client === 'agy' && { agyProcess: { pid: controller.pid, ticks: controller.startTime } }) };
 			try {
 				// The away file first: a record is always written again from it at the next start.
 				writeAway(away);
@@ -2248,8 +2279,12 @@ export function createAutomation(options: {
 				.then(async () => {
 					const still = readAway(task.id);
 					// Handed back, deleted or ended meanwhile, or its event is on its way to it now: left open.
-					if (closed || still?.pausedAt !== away.pausedAt || busy(task.id)) return void log('INFO', 'automation', 'event_task_away_left_open', { task_id: task.id, controller: away.hcomName });
-					await where.close(away);
+					if (closed || (away.agyProcess ? still !== away : still?.pausedAt !== away.pausedAt) || busy(task.id)) return void log('INFO', 'automation', 'event_task_away_left_open', { task_id: task.id, controller: away.hcomName });
+					await where.close(away, away.agyProcess && (() => {
+						if (closed || readAway(task.id) !== away || busy(task.id)) return false;
+						writeAway({ ...away, closeDispatched: true });
+						return true;
+					}));
 				})
 				.catch((error: Error) => log('ERROR', 'automation', 'event_task_away_unclosed', { task_id: task.id, controller: away.hcomName, reason: error.message }))
 				.finally(() => {

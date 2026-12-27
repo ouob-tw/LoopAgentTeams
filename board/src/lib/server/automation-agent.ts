@@ -212,6 +212,18 @@ export interface ListedAgent {
 	status: string | null;
 }
 
+/** The in-progress attempt already written to the event task's run log. */
+export interface EventAttempt {
+	id: string;
+	taskId: string;
+	current(): boolean;
+	sending(): boolean;
+	inputAt(): number | undefined;
+	previous: { id: string; text: string; at: number }[];
+	folder: string;
+	closing?: { pid: number; ticks: number };
+}
+
 /** What a run does through the board. */
 export interface AgentHost {
 	/** `halted` tells whether the run was stopped or ran out of time; a launch that waits to retry
@@ -249,7 +261,7 @@ export interface AgentHost {
 	 *  (not known: hcom still starting it, or its command ran out of time), `failed`. */
 	/** Run it in turn with everything else sent to this session, one at a time. */
 	inTurn<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
-	resumeController(sessionId: string, client: string, workspace: string | null, prompt: string): Promise<{ outcome: 'started' | 'pending' | 'failed'; name: string | null; reason: string | null }>;
+	resumeController(sessionId: string, client: string, workspace: string | null, prompt: string, event?: EventAttempt): Promise<{ outcome: 'started' | 'pending' | 'failed'; name: string | null; reason: string | null; transcriptAttempt?: string }>;
 	/** 接回原主控 to a controller hcom lists on its link: one HCOM message to that exact name, with
 	 *  hcom's message ID; `unsure` when the send ran out of time and may have gone out. */
 	message(name: string, text: string, sessionId?: string): Promise<{ ok: true; messageId: string | null } | { ok: false; reason: string; unsure: boolean }>;

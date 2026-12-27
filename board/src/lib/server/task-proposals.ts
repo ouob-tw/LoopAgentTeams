@@ -91,7 +91,7 @@ export interface TaskProposals {
 const isProposer = (value: any): value is Proposer =>
 	!!value &&
 	typeof value.name === 'string' &&
-	(value.client === 'claude' || value.client === 'codex') &&
+	(value.client === 'claude' || value.client === 'codex' || value.client === 'agy') &&
 	['controller', 'agent', 'unknown'].includes(value.role) &&
 	typeof value.folder === 'string' &&
 	Number.isInteger(value.pid) &&
@@ -447,7 +447,8 @@ export function createProposalStore(options: {
 			if (!proposal) return { ok: false, error: 'not-found', reason: '找不到這個提案' };
 			const owner = proposal.file.proposer;
 			// The same agent process as hcom knows it: a later agent given the same name is another one.
-			if (owner.name !== proposer.name || owner.client !== proposer.client || owner.processId !== proposer.processId) {
+			if (owner.name !== proposer.name || owner.client !== proposer.client || owner.processId !== proposer.processId ||
+				(owner.client === 'agy' && (owner.sessionId !== proposer.sessionId || owner.pid !== proposer.pid || owner.startTime !== proposer.startTime))) {
 				log('WARNING', 'board.proposals', 'task_proposal_withdraw_refused', { proposal_id: id, proposer: proposer.name, owner: owner.name });
 				return { ok: false, error: 'not-yours', reason: '只有提出這個提案的 Agent 能撤回它' };
 			}
@@ -556,7 +557,7 @@ export function createTaskProposals(options: {
 	 *  are told from this (`proposals` on the event stream). */
 	changed?(): void;
 	/** A verified controller's 為事件任務暫停並關閉自己 (the acceptor's `away`, #764). */
-	away?(proposer: Proposer, taskId: unknown): AcceptorReply;
+	away?(proposer: Proposer, taskId: unknown): AcceptorReply | Promise<AcceptorReply>;
 	/** A verified agent closes itself (the acceptor's `close`, #1021). */
 	closeSelf?(proposer: Proposer): Promise<AcceptorReply>;
 	procDir?: string;
@@ -584,7 +585,7 @@ export function createTaskProposals(options: {
 	/** The board's reply to one verified request from the acceptor; the pages hear of it after. */
 	async function replyTo(request: any): Promise<AcceptorReply> {
 		if (request.op === 'close') return closeReply(request.proposer);
-		const reply = answer(request, request.op === 'submit' ? await options.reviewModels?.() : undefined);
+		const reply = await answer(request, request.op === 'submit' ? await options.reviewModels?.() : undefined);
 		changed();
 		return reply;
 	}
@@ -598,13 +599,13 @@ export function createTaskProposals(options: {
 			return { ok: false, error: 'cannot-close', reason: `看板沒能處理關閉：${(error as Error).message}` };
 		}
 	}
-	function answer(request: any, models?: ReviewModels): AcceptorReply {
+	async function answer(request: any, models?: ReviewModels): Promise<AcceptorReply> {
 		try {
 			if (request.op === 'submit') return store.submit(request.proposer, request.proposal, models);
 			if (request.op === 'withdraw') return store.withdraw(request.proposer, request.id);
 			if (request.op === 'away') {
 				if (!isProposer(request.proposer)) return { ok: false, error: 'bad-request', reason: '看板沒收到查證過的主控' };
-				return options.away ? options.away(request.proposer, request.task) : { ok: false, error: 'board', reason: '看板不能寫事件等待' };
+				return options.away ? await options.away(request.proposer, request.task) : { ok: false, error: 'board', reason: '看板不能寫事件等待' };
 			}
 			return { ok: false, error: 'bad-request', reason: '看不懂這個請求' };
 		} catch (error) {
