@@ -37,6 +37,12 @@ test('the detail says how long it is kept, in Taiwan time', () => {
 	expect(stamp('2026-12-20T16:05:00Z', 'Asia/Taipei')).toBe('2026-12-21 00:05');
 });
 
+test('a demo kept for good has no end and no warning', () => {
+	expect(remainingText(page({ expiresAt: null }), NOW)).toEqual({ text: '永久保存', warn: false });
+	expect(keepText(page({ expiresAt: null }), NOW, 'Asia/Taipei')).toBe('未分享，永久保存');
+	expect(keepText(page({ expiresAt: null, shared: true }), NOW, 'Asia/Taipei')).toBe('已分享，永久保存');
+});
+
 test('the filter and the search show title or name, any case', () => {
 	const pages = [page({ name: 'alpha', title: '品質報告', shared: true }), page({ name: 'Beta-Demo' }), page({ name: 'gamma', title: 'Quality' })];
 	expect(visible(pages, 'all', '').map((each) => each.name)).toEqual(['alpha', 'Beta-Demo', 'gamma']);

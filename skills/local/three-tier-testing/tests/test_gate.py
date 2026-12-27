@@ -814,6 +814,59 @@ class PrePushTests(PrePushCase):
 
 class EnvironmentFirstTests(AffectedCase):
 
+    def account_state(self):
+        # Even a pasted recovery command must write only inside this fixture.
+        home = self.tmp / 'account-home'
+        modules = self.tmp / 'account-modules'
+        modules.mkdir()
+        (modules / 'sitecustomize.py').write_text(
+            'import os, pwd\n'
+            'account = pwd.getpwuid(os.getuid())\n'
+            f'pwd.getpwuid = lambda uid: pwd.struct_passwd((*account[:5], {str(home)!r}, account.pw_shell))\n')
+        self.env['PYTHONPATH'] = str(modules)
+        return home / '.local/state/suite-gate'
+
+    def test_evidence_in_an_explicit_state_warns_at_start_and_summary(self):
+        self.account_state()
+        self.touch('src/app.py')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'change')
+        cases = (
+            (('affected', '--base', 'main', '--purpose', 'pre-merge'), 'pre-merge summary'),
+            (('affected', '--base', 'main', '--purpose', 'post-merge'), 'post-merge summary'),
+            (('run', '--purpose', 'release', '--', self.full('root')), 'recorded exit 0'),
+            (('run', '--registered', '--purpose', 'release'), 'web: passed'),
+        )
+        for args, summary in cases:
+            with self.subTest(args=args):
+                result = self.gate(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stderr.splitlines()
+                warnings = [i for i, line in enumerate(lines) if '合併與推送檢查讀不到這份紀錄' in line]
+                self.assertEqual(warnings, [0, len(lines) - 1], result.stderr)
+                for index in warnings:
+                    self.assertIn(str(self.state), lines[index])
+                    self.assertIn('使用預設狀態資料夾', lines[index])
+                    self.assertIn('SUITE_GATE_STATE_DIR', lines[index])
+                self.assertTrue(any(summary in line for line in lines[1:-1]), lines)
+
+    def test_evidence_in_the_explicit_default_state_does_not_warn(self):
+        usual = self.account_state()
+        self.env['SUITE_GATE_STATE_DIR'] = str(usual)
+        self.touch('src/app.py')
+        result = self.gate('affected', '--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('合併與推送檢查讀不到這份紀錄', result.stderr)
+        self.assertTrue((usual / 'ledger.jsonl').is_file())
+
+    def test_ordinary_affected_with_explicit_state_keeps_its_output(self):
+        self.touch('src/app.py')
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('合併與推送檢查讀不到這份紀錄', result.stderr)
+        self.assertNotIn('records of this run go to', result.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+
     def test_a_failing_registry_check_stops_the_group_before_it_runs(self):
         # cargo was missing from a non-interactive PATH and the group failed after 7 minutes.
         self.registry['remote_checks'] = {'.': ['command -v no-such-tool-xyz >/dev/null 2>&1']}
@@ -845,6 +898,7 @@ class EnvironmentFirstTests(AffectedCase):
 
     def test_an_evidence_run_under_a_temporary_home_is_not_started(self):
         # A passing pre-merge summary was written under a temporary HOME; the merge check never saw it.
+        usual = self.account_state()
         del self.env['SUITE_GATE_STATE_DIR']
         self.touch('src/app.py')
         result = self.gate('affected', '--purpose', 'pre-merge')
@@ -856,6 +910,7 @@ class EnvironmentFirstTests(AffectedCase):
         pasted = subprocess.run(['bash', '-c', printed], cwd=self.repo, env=self.env, capture_output=True,
                                 text=True, timeout=60)  # the printed line runs as it is
         self.assertEqual(pasted.returncode, 0, pasted.stderr)
+        self.assertTrue((usual / 'ledger.jsonl').is_file())
         self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
         self.log.unlink()
         warned = self.gate('affected')  # not evidence: it runs and says where the record went

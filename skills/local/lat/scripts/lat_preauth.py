@@ -1333,7 +1333,7 @@ def rerun_only_merge_problems(top, version, ledger):
     if not summaries or summaries[-1].get('passed') is not True:
         return [('condition', f'Run affected --purpose pre-merge for {version}: missing or failed summary',
                  'run `suite-gate.py affected --purpose pre-merge` on this commit, with nothing '
-                 'uncommitted, until it passes, then check again')]
+                 'uncommitted, until it passes, then check again. 紀錄必須在預設狀態資料夾產生。')]
     acks = [ack for review in (ledger or {}).get('reviews') or [] if isinstance(review, dict)
             for ack in review.get('rerun_acks') or [] if isinstance(ack, str) and len(ack) >= 12]
     summary = summaries[-1]

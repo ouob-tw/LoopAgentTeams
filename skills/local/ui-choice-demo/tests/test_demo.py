@@ -246,6 +246,27 @@ class DemoTests(unittest.TestCase):
         (state / 'demo-share.json').write_text('{"shared": {}}')
         self.assertEqual(demo.cleanup(site, now, state), ['old'])
 
+    def test_kept_demo_is_never_removed_and_a_broken_keep_list_stops_cleanup(self):
+        demo = load()
+        site = self.root / 'site'
+        now = time.time()
+        old = now - 400 * 86400
+        for name in ('kept', 'other'):
+            (site / name).mkdir(parents=True)
+            os.utime(site / name, (old, old))
+        state = self.root / 'board-state'
+        state.mkdir()
+        (state / 'demo-share.json').write_text('{"shared": []}')
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            for broken in ('{broken', '[]', '{}', '{"kept": "kept"}'):
+                (state / 'demo-keep.json').write_text(broken)
+                self.assertEqual(demo.cleanup(site, now, state), [])
+        self.assertIn('cannot read the keep list', output.getvalue())
+        (state / 'demo-keep.json').write_text('{"kept": ["kept"]}')
+        self.assertEqual(demo.cleanup(site, now, state), ['other'])
+        self.assertTrue((site / 'kept').exists())
+
     def test_republish_refreshes_age(self):
         self.publish(self.make('<p>a</p>'))
         site = self.root / 'data/site/d1'
