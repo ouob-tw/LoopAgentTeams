@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID', 'agy': 'ANTIGRAVITY_CONVERSATION_ID'}
 EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit': None,
           'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
+changed_ledgers = {}  # snapshot paths this process wrote, in order; lat_scope sends them to hcom
 SETUP_TEMPLATES = Path(__file__).resolve().parents[1] / 'templates'
 
 
@@ -432,12 +433,14 @@ def session_change(args, sid, path):
     import lat_ledger
     record = json.loads(path.read_text()) if path.exists() else {}
     import lat_duty
+    import lat_scope
     if args.action == 'duty':
         if (record.get('status'), record.get('workspace'), record.get('session_id'), record.get('client')) != (
                 'active', str(args.workspace.resolve()), sid, args.client):
             raise ValueError('Activate this workspace first')
         duty = lat_duty.checked(args.text, args.expected)
         print(lat_duty.save(sid, *duty))
+        lat_scope.touch(record)
         start_grant(record, duty)
         return
     if args.action == 'activate':
@@ -478,6 +481,7 @@ def session_change(args, sid, path):
         if not duty:
             print(f'Register board duty with session duty --client {args.client} --workspace '
                   f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
+        lat_scope.touch(record)
         start_grant(record, duty)
         if note := controller_note(args.client, sid, workspace):
             print(note)
@@ -514,6 +518,7 @@ def session_change(args, sid, path):
             lat_ask.close_grant(workspace, sid, record['round'], args.reason or 'deactivate')
             print(settlements, file=sys.stderr)
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
+            lat_scope.touch(record)
             clear_start(path)
     print(path)
 

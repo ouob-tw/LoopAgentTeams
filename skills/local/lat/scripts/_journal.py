@@ -13,7 +13,7 @@ import os
 import sys
 import tempfile
 
-from lat_session import serialize, write
+from lat_session import changed_ledgers, serialize, write
 
 ZERO = dict(seq=0, hash='0' * 64)
 # A full check saves its progress this often, so a reader ended at a time limit is resumed.
@@ -216,6 +216,7 @@ def append(path, tip, doc, action):
         sync(log)
     write(here.tip, new)
     write(path, doc)
+    changed_ledgers[path] = None
 
 
 def resume(path, raw, tip):

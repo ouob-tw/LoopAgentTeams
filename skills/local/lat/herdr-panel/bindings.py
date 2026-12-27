@@ -307,6 +307,10 @@ def close_controller(session_id, *, config_dir=None):
         active = user_close(state, record)
         del bindings[session_id]
         _write_bindings(path, bindings)
+    if active:
+        import lat_scope
+        lat_scope.touch(record)
+        lat_scope.flush()
     return {"status": "closed" if active else "unbound", "removed": 1}
 
 

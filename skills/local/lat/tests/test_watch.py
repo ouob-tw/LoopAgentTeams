@@ -63,7 +63,7 @@ class Watch(unittest.TestCase):
             if args[1] in ('term', 'send'):
                 self.assertIn(asked, mine)
         if args[0] == 'gh':
-            self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
+            self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels,title'])
             out = '{"body":"- [ ] test"}'
         elif args[:3] == ['hcom', 'list', '--json'] and (args[3:4], len(args)) in (([], 3), (['--name'], 5)):
             out = json.dumps(self.agents)

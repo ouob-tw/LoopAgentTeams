@@ -17,6 +17,9 @@ def main():
         return args.func(args)
     except (ValueError, OSError) as error:
         parser.error(str(error))
+    finally:
+        import lat_scope
+        lat_scope.flush()
 
 
 if __name__ == '__main__':
