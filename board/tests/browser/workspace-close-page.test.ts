@@ -86,6 +86,11 @@ const click = (selector: string) => tab.eval(`document.querySelector(${JSON.stri
 const toasts = () => tab.eval<string>(`document.querySelector('.dock .toasts')?.innerText ?? ''`);
 const headings = () => tab.eval<string[]>(`[...document.querySelectorAll('.inbox [data-workspace] h3')].map((h) => h.innerText)`);
 
+async function expectToast(message: string) {
+	await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes(${JSON.stringify(message)})`, message);
+	expect(await toasts()).toContain(message);
+}
+
 /** Open a heading's menu, a right click or a long press, and wait for what it read. */
 async function openMenu(touch: boolean, workspace: string) {
 	const at = await tab.eval<{ x: number; y: number }>(`(() => { const box = document.querySelector(${JSON.stringify(HEAD(workspace))}).getBoundingClientRect(); return { x: box.left + 20, y: box.top + box.height / 2 }; })()`);
@@ -147,17 +152,29 @@ for (const [width, touch, kind] of [[1280, false, 'desktop'], [390, true, 'phone
 		await openMenu(touch, 'wB');
 		await click('.menu button');
 		await click('[data-action="confirm-close-workspace"]');
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('關閉工作區失敗')`, 'the failure');
-		expect(await toasts()).toContain('關閉工作區失敗：Herdr 沒有關閉工作區：busy');
+		await expectToast('關閉工作區失敗：Herdr 沒有關閉工作區：busy');
 		expect(await headings()).toEqual(['Alpha', 'Beta', 'Gamma']);
 		await shot(`${kind}-5-failed`);
 
 		setHerdr();
 		await openMenu(touch, 'wB');
 		await click('.menu button');
+		// Let the board publish the new workspace list before the browser receives the POST result.
+		await tab.eval(`(() => {
+			const fetch = window.fetch;
+			window.fetch = async (input, init) => {
+				const response = await fetch(input, init);
+				if (String(input) === '/api/agents/workspace/close' && init?.method === 'POST') {
+					await new Promise((release) => { window.releaseWorkspaceClose = release; });
+				}
+				return response;
+			};
+		})()`);
 		await click('[data-action="confirm-close-workspace"]');
 		await tab.until(`!document.querySelector('.inbox [data-workspace="wB"]')`, 'the workspace gone');
-		expect(await toasts()).toContain('已關閉工作區「Beta」');
+		await tab.until(`typeof window.releaseWorkspaceClose === 'function'`, 'the close response is held');
+		await tab.eval(`window.releaseWorkspaceClose()`);
+		await expectToast('已關閉工作區「Beta」');
 		expect(herdrCalls()).toEqual([['workspace', 'close', 'wB'], ['workspace', 'close', 'wB']]);
 		expect(await headings()).toEqual(['Alpha', 'Gamma']);
 		await shot(`${kind}-6-closed`);
