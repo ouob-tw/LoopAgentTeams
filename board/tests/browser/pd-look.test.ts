@@ -127,6 +127,9 @@ async function atStep(id: number, name: string, asked: number, items: Record<str
 			await fixture.refresh(cookie);
 			await tab.until(`!!${card}`, 'the card by its time');
 			await tab.until(`!!${STEP}`, 'the step still shown');
+			// The card is in the DOM before the reading-place ResizeObserver adjusts the scroll.
+			// Measure after Chrome has had a rendering update to deliver that observer.
+			await tab.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
 		}
 	};
 }
