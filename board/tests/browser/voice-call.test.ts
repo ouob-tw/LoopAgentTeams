@@ -31,12 +31,22 @@ const FAKE_CALL = `(() => {
 		iceGatheringState = 'complete';
 		constructor() { window.peer = this; window.callState = (state) => { this.connectionState = state; this.onconnectionstatechange?.(); }; }
 		addTrack() {}
+		hearVoice() { this.ontrack({ streams: [{}] }); }
 		createDataChannel() { const channel = {}; window.voiceEvent = (event) => channel.onmessage({ data: JSON.stringify(event) }); return channel; }
 		async createOffer() { return { type: 'offer', sdp: 'v=0\\r\\nfake-offer' }; }
 		async setLocalDescription(description) { this.localDescription = description; }
 		async setRemoteDescription(description) { this.answer = description.sdp; if (!window.neverConnects) setTimeout(() => callState('connected'), 20); }
 		close() { this.connectionState = 'closed'; }
 	};
+	// Levels as set in \`micLevel\` and \`voiceLevel\`: the microphone is listened to first.
+	let analysers = 0;
+	window.AudioContext = class {
+		resume = async () => {};
+		close = async () => {};
+		createMediaStreamSource() { return { connect() {} }; }
+		createAnalyser() { const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel'; return { fftSize: 0, getFloatTimeDomainData: (samples) => samples.fill(window[which] ?? 0) }; }
+	};
+	window.Audio = class { muted = false; play = async () => {}; pause() {} constructor() { window.speaker = this; } };
 	window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable?.({ data: new Blob(['x']) }); this.onstop?.(); } };
 	const fetch = window.fetch;
 	window.fetch = async (input, init) => {
@@ -235,6 +245,27 @@ test('opened by plain http on a network address: the press says why, and the tab
 	await tab.until(`!!${button('start')}`, 'the start button');
 	await tab.eval(`${button('start')}.click()`);
 	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('HTTPS') && !!${button('start')}`, 'the reason');
+	expect(tab.errors).toEqual([]);
+}, 40_000);
+
+test('speaking over the voice silences it on the page at once, and its next reply is heard', async () => {
+	setVoice(fixture, {});
+	const tab = await open('controller=s-poster');
+	await openVoice(tab);
+	await talk(tab);
+	await tab.eval(`window.voiceLevel = 0.1; peer.hearVoice()`);
+	await Bun.sleep(500);
+	expect(await tab.eval(`speaker.muted`)).toBe(false);
+	await tab.eval(`window.micLevel = 0.1`);
+	await tab.until(`speaker.muted`, 'silence', 1_000);
+	await tab.eval(`voiceEvent({ type: 'input_transcript.added' }); voiceEvent({ type: 'turn.done', turn: { id: 't', role: 'assistant' } }); window.micLevel = 0`);
+	// While the user may still be speaking, a word is the rest of what they spoke over.
+	await tab.eval(`voiceEvent({ type: 'output_transcript.added' })`);
+	expect(await tab.eval(`speaker.muted`)).toBe(true);
+	await Bun.sleep(600);
+	await tab.eval(`voiceEvent({ type: 'output_transcript.added' })`);
+	expect(await tab.eval(`speaker.muted`)).toBe(false);
+	await tab.eval(`${button('end')}.click()`);
 	expect(tab.errors).toEqual([]);
 }, 40_000);
 

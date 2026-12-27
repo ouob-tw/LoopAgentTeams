@@ -9,6 +9,10 @@
       "tests": ["board/tests/unit/voice-utterances.test.ts", "board/tests/server/voice-call.test.ts"]
     },
     {
+      "paths": ["board/src/lib/board/barge-in.ts"],
+      "tests": ["board/tests/unit/barge-in.test.ts", "board/tests/browser/voice-call.test.ts"]
+    },
+    {
       "paths": ["board/src/lib/board/voice-call.svelte.ts", "board/src/lib/components/VoicePanel.svelte", "board/src/lib/components/VoiceWave.svelte"],
       "tests": ["board/tests/browser/voice-call.test.ts", "board/tests/browser/record-tabs-phone.test.ts", "board/tests/browser/voice-remount.test.ts"]
     }

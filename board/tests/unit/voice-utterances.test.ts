@@ -246,8 +246,8 @@ test('a later sentence handed over with an earlier one as context does not run t
 	expect(ran).toHaveLength(1);
 });
 
-test('an ID that shows the words were another sentence\'s corrects it: the sentence left out is handed on', () => {
-	const { book, sent, wait } = setup();
+test('an ID that shows the words were another sentence\'s corrects it: the one left out is not handed on, and the user is asked', () => {
+	const { book, sent, lost, wait } = setup();
 	const text = '跟海報說先等一下';
 	book.heard(text);
 	book.link({ turn: 'turn_a', text });
@@ -256,7 +256,100 @@ test('an ID that shows the words were another sentence\'s corrects it: the sente
 	book.heard(text);
 	book.link({ turn: 'turn_b', text });
 	wait(3_000);
+	expect(sent).toEqual([]);
+	expect(lost()).toBe(1);
+	// Said once more after that, it goes as any other.
+	book.heard(text);
+	wait(3_000);
 	expect(sent).toEqual([text]);
+});
+
+test('two sentences in one hand-off, the second in other words and its own ID missing: the first is not handed on again', async () => {
+	const { book, sent, lost, wait } = setup();
+	const { ran, act } = doing(book);
+	book.heard('海報做到哪了');
+	book.link({ turn: 'turn_a', text: '海報做到哪了' });
+	wait(450);
+	book.heard('還有幾題沒答');
+	book.handoff('item_1', ['海報做到哪了', '還有幾題未答']);
+	book.link({ item: 'item_1', turn: 'turn_b' });
+	book.started('codex_1', { handoff: 'item_1' });
+	await act('codex_1', 'x');
+	wait(6_000);
+	expect(sent).toEqual([]);
+	expect(lost()).toBe(0);
+	expect(ran).toHaveLength(1);
+});
+
+test('any order, wording and loss: no sentence a hand-off carried is handed on after it, and none has its action run twice', () => {
+	// A fixed seed: the same cases each time.
+	let seed = 1120;
+	const random = () => {
+		seed = (seed + 0x6d2b79f5) | 0;
+		let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+	const upTo = (most: number) => Math.floor(random() * most);
+	const TEXTS = ['跟海報說先等一下', '商店那題選 A', '有幾題在等我'];
+	for (let round = 0; round < 2_500; round++) {
+		let now = 1_000;
+		const book = new UtteranceBook(() => now);
+		const events: { at: number; what: string; run(): void }[] = [];
+		const on = (at: number, what: string, run: () => void) => events.push({ at, what, run });
+		const trace: string[] = [];
+		const runs = new Map<string, number>();
+		const act = (turn: string, text: string) => void book.once(turn, text, async () => runs.set(text, (runs.get(text) ?? 0) + 1));
+		const said = Array.from({ length: 2 + upTo(3) }, () => TEXTS[upTo(TEXTS.length)]);
+		/** The number the book gives each sentence, in the order of the transcripts. */
+		const carried = new Set<number>();
+		const wrong: string[] = [];
+		const lossy = random() < 0.7;
+		let end = 1_000;
+		let from = 0;
+		let before = 0;
+		let acted = 0;
+		for (const [i, text] of said.entries()) {
+			// The voice waits for a pause, so two sentences are never finished at once.
+			end += 1_500 + upTo(3_000);
+			const heard = end + upTo(300);
+			on(heard, `heard ${i + 1} ${text}`, () => book.heard(text));
+			if (!lossy || random() < 0.7) on(heard + upTo(400) - 200, `turn ${i + 1}`, () => book.link({ turn: `turn_${i}`, text }));
+			if (random() < 0.4) continue;
+			// Everything since the last hand-off, at times with that one's own sentence again.
+			const first = Math.max(0, from - (random() < 0.3 ? 1 : 0));
+			const bundle = said.slice(first, i + 1);
+			from = i + 1;
+			// Hand-offs come in their order.
+			const at = (before = Math.max(before + 50, random() < 0.7 ? end - 200 + upTo(300) : heard + upTo(4_000)));
+			const words = lossy && random() < 0.4 ? [...bundle.slice(0, -1), `換句話說${i}`] : bundle;
+			on(at, `handoff ${i + 1} ${words}`, () => {
+				book.handoff(`item_${i}`, words);
+				book.started(`codex_${i}`, { handoff: `item_${i}` });
+				for (let n = first; n <= i; n++) carried.add(n + 1);
+			});
+			if (!lossy || random() < 0.7) on(at + upTo(400) - 200, `item ${i + 1}`, () => book.link({ item: `item_${i}`, turn: `turn_${i}` }));
+			// The backend may act on all it was told; it runs one turn at a time.
+			acted = Math.max(acted + 50, at + 500 + upTo(1_500));
+			on(acted, `act ${i + 1}`, () => bundle.forEach((entry) => act(`codex_${i}`, entry)));
+		}
+		events.sort((a, b) => a.at - b.at);
+		for (const last = events.at(-1)!.at + 9_000; now < last; now += 50) {
+			while (events.length && events[0].at <= now) {
+				const event = events.shift()!;
+				trace.push(`${now} ${event.what}`);
+				event.run();
+			}
+			const { send } = book.due();
+			if (!send) continue;
+			trace.push(`${now} send ${send.n}`);
+			if (carried.has(send.n)) wrong.push(`sentence ${send.n} handed on again`);
+			book.started(`own_${send.n}`, { utterance: send.n });
+			act(`own_${send.n}`, send.text);
+		}
+		for (const [text, count] of runs) if (count > said.filter((entry) => entry === text).length) wrong.push(`${text} ran ${count} times`);
+		if (wrong.length) throw new Error(`round ${round}: ${wrong.join('; ')}\n${trace.join('\n')}`);
+	}
 });
 
 test('a call that broke off is not run again by the same sentence', async () => {

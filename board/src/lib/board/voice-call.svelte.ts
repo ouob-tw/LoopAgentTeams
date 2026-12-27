@@ -3,6 +3,7 @@
 // The page talks to OpenAI over its own WebRTC connection; the server only passes the two sides'
 // connection data, and shows the conversation (`view`, by the board's event stream).
 import { request } from './api.ts';
+import { BargeIn, POLL_MS } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
@@ -51,6 +52,10 @@ interface Line {
 	started: VoiceStarted | null;
 	beat?: ReturnType<typeof setInterval>;
 	dropped?: ReturnType<typeof setTimeout>;
+	/** Listens for the user speaking over the voice. */
+	barge: BargeIn;
+	ears: AudioContext | null;
+	listening?: ReturnType<typeof setInterval>;
 	/** Gives up on a connection that does not come. */
 	late?: ReturnType<typeof setTimeout>;
 	heard: number;
@@ -116,10 +121,11 @@ class VoiceCall {
 		this.trouble = null;
 		this.muted = false;
 		this.mine = true;
-		const line: Line = (this.#line = { stream: null, peer: null, key: newId(), asked: false, started: null, heard: performance.now(), links: [] });
 		// Made while the button's click still counts, or a phone may refuse to play.
 		const sound = (this.#sound ??= new Audio());
 		sound.autoplay = true;
+		sound.muted = false;
+		const line: Line = (this.#line = { barge: new BargeIn((silent) => (sound.muted = silent)), ears: ears(), stream: null, peer: null, key: newId(), asked: false, started: null, heard: performance.now(), links: [] });
 		// From the click on: a question for the microphone nobody answers ends too.
 		line.late = setTimeout(() => this.#lose(line, line.stream ? '語音一直沒有接通' : '沒有等到麥克風權限：請允許這個網址使用麥克風。', resume), VOICE_CONNECT_MS);
 		try {
@@ -137,8 +143,10 @@ class VoiceCall {
 		const peer = (line.peer = new RTCPeerConnection());
 		for (const track of line.stream.getTracks()) peer.addTrack(track, line.stream);
 		peer.ontrack = (event) => {
-			sound.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+			const voice = event.streams[0] ?? new MediaStream([event.track]);
+			sound.srcObject = voice;
 			void sound.play().catch(() => undefined);
+			this.#overhear(line, voice);
 		};
 		const channel = peer.createDataChannel('oai-events');
 		channel.onmessage = (event) => this.#hear(line, event.data);
@@ -196,6 +204,19 @@ class VoiceCall {
 		else if (state === 'disconnected') line.dropped = setTimeout(() => this.#lose(line, '語音連線中斷'), DROPPED_MS);
 	}
 
+	/** Tell the levels of the microphone and the voice, for speaking over it. Without them (a browser
+	 *  that refuses) the voice still stops by itself, only later. */
+	#overhear(line: Line, voice: MediaStream): void {
+		const { ears, stream } = line;
+		if (!ears || !stream || line.listening) return;
+		try {
+			const [mic, other] = [stream, voice].map((source) => levelOf(ears, source));
+			line.listening = setInterval(() => line.barge.levels(performance.now(), mic(), other()), POLL_MS);
+		} catch {
+			// As without them.
+		}
+	}
+
 	/** The voice's own events: only what ties a hand-off to its sentence is passed on. */
 	#hear(line: Line, data: unknown): void {
 		let event: { type?: string; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string; transcript?: string } };
@@ -204,6 +225,9 @@ class VoiceCall {
 		} catch {
 			return;
 		}
+		if (event.type === 'input_transcript.added') return line.barge.userWord(performance.now());
+		if (event.type === 'output_transcript.added') return line.barge.voiceWord(performance.now());
+		if (event.type === 'turn.done' && event.turn?.role === 'assistant') return line.barge.voiceEnded();
 		if (event.type === 'delegation.created' && event.item?.id && event.item.user_bidi_turn_id) line.links.push({ item: event.item.id, turn: event.item.user_bidi_turn_id });
 		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id && event.turn.transcript) line.links.push({ turn: event.turn.id, text: event.turn.transcript });
 		else return;
@@ -289,6 +313,8 @@ class VoiceCall {
 		clearInterval(line.beat);
 		clearTimeout(line.dropped);
 		clearTimeout(line.late);
+		clearInterval(line.listening);
+		void line.ears?.close().catch(() => undefined);
 		for (const track of line.stream?.getTracks() ?? []) track.stop();
 		line.peer?.close();
 		if (this.#sound) {
@@ -296,6 +322,29 @@ class VoiceCall {
 			this.#sound.srcObject = null;
 		}
 	}
+}
+
+/** Made in the click, or a phone leaves it asleep. */
+function ears(): AudioContext | null {
+	try {
+		const context = new AudioContext();
+		void context.resume().catch(() => undefined);
+		return context;
+	} catch {
+		return null;
+	}
+}
+
+/** The level (RMS) of a stream at the time asked. */
+function levelOf(context: AudioContext, stream: MediaStream): () => number {
+	const analyser = context.createAnalyser();
+	analyser.fftSize = 1024;
+	context.createMediaStreamSource(stream).connect(analyser);
+	const samples = new Float32Array(analyser.fftSize);
+	return () => {
+		analyser.getFloatTimeDomainData(samples);
+		return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+	};
 }
 
 /** The browser's own addresses are in the offer, as no more can be sent after it. */

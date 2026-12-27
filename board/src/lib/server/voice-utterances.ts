@@ -15,6 +15,11 @@
 export const BACKSTOP_MS = 1_000;
 /** How long a hand-off that fits no sentence may hold back the ones it could belong to. */
 export const UNSURE_MS = 3_000;
+/** A finished turn and its transcript come within 50 ms of each other (2026-12-27); further apart, the
+ *  same words are another sentence's. */
+const SAME_MS = 1_000;
+/** How long before its sentence's transcript a hand-off may come: 0.15 to 1.1 s on 2026-12-27. */
+const EARLY_MS = 2_000;
 /** How long a sentence without a hand-off can still get one. */
 const OPEN_MS = 20_000;
 
@@ -64,7 +69,7 @@ export class UtteranceBook {
 	#turnOfItem = new Map<string, string>();
 	#numberOfTurn = new Map<string, number>();
 	/** Finished user turns whose transcript has not come. */
-	#finished: { turn: string; words: string }[] = [];
+	#finished: { turn: string; words: string; at: number }[] = [];
 	/** What led to each backend turn; more than one when the voice added to a running turn. */
 	#causes = new Map<string, Cause[]>();
 	#done: Done[] = [];
@@ -93,7 +98,7 @@ export class UtteranceBook {
 	/** An ID the page saw: the user turn of a hand-off's item, or a finished user turn with its words. */
 	link(link: { item: string; turn: string } | { turn: string; text: string }): void {
 		if ('item' in link) this.#turnOfItem.set(link.item, link.turn);
-		else if (words(link.text) && !this.#numberOfTurn.has(link.turn)) this.#finished.push({ turn: link.turn, words: words(link.text) });
+		else if (words(link.text) && !this.#numberOfTurn.has(link.turn)) this.#finished.push({ turn: link.turn, words: words(link.text), at: this.#now() });
 		this.#settle();
 	}
 
@@ -115,6 +120,17 @@ export class UtteranceBook {
 			for (const handoff of old) handoff.guess = new Set(might.map((utterance) => utterance.n));
 			for (const utterance of might) if (utterance.state === 'open') utterance.state = 'unsure';
 		}
+		for (const utterance of this.#heard) {
+			if (utterance.state !== 'open' || now - utterance.at < BACKSTOP_MS || this.#taker(utterance.n)) continue;
+			// Whatever the matching made of it: a hand-off that came after it with its words may have told
+			// the backend of it, so it is never handed on.
+			const told = this.#tellers(utterance);
+			if (!told.length) continue;
+			utterance.state = 'unsure';
+			// Its words were there only for another sentence.
+			const said = words(utterance.text);
+			if (told.every(({ own, words: all }) => own !== null && words(this.#heard[own - 1].text) === said && all.filter((entry) => entry === said).length === 1)) lost = true;
+		}
 		const held = new Set(this.#candidates(unknown.filter((handoff) => !handoff.guess)).map((utterance) => utterance.n));
 		const send = this.#heard.find((utterance) => utterance.state === 'open' && now - utterance.at >= BACKSTOP_MS && !held.has(utterance.n) && !this.#taker(utterance.n));
 		if (send) send.state = 'sent';
@@ -131,6 +147,8 @@ export class UtteranceBook {
 		const causes = this.#causes.get(turnId)!;
 		/** The turn's sentences, and all it may have been told of. */
 		const numbers = new Set<number>();
+		/** Those of them that are known: what came before a sentence not yet known is only presumed. */
+		const firm = new Set<number>();
 		const near = new Set<number | string>();
 		let sure = true;
 		/** The words of a sentence it is for whose transcript has not come. */
@@ -138,14 +156,23 @@ export class UtteranceBook {
 		for (const cause of causes) {
 			if ('utterance' in cause) {
 				numbers.add(cause.utterance);
+				firm.add(cause.utterance);
 				continue;
 			}
 			near.add(cause.handoff);
 			const handoff = this.#handoffs.get(cause.handoff);
-			for (const n of handoff ? [...handoff.carried, ...(handoff.own === null ? [] : [handoff.own])] : []) numbers.add(n);
+			for (const n of handoff ? [...handoff.carried, ...(handoff.own === null ? [] : [handoff.own])] : []) {
+				numbers.add(n);
+				if (handoff!.own !== null) firm.add(n);
+			}
 			for (const n of handoff?.context ?? []) near.add(n);
+			// All it may tell of; one another hand-off took only as something said before its own.
+			for (const utterance of handoff ? this.#heard : []) {
+				const taker = this.#taker(utterance.n);
+				if (this.#tellers(utterance).includes(handoff!) && (!taker || taker === handoff || handoff!.words.slice(0, -1).includes(words(utterance.text)))) near.add(utterance.n);
+			}
 			if (handoff && handoff.own !== null) continue;
-			if (handoff && !handoff.guess && (handoff.carried.size || handoff.context.size)) unheard = handoff.words.at(-1);
+			if (handoff && !handoff.guess && (handoff.carried.size || handoff.context.size) && !this.#byWords(handoff).length) unheard = handoff.words.at(-1);
 			else sure = false;
 			for (const n of handoff?.guess ?? []) near.add(n);
 			if (handoff) for (const utterance of this.#candidates([handoff])) near.add(utterance.n);
@@ -154,11 +181,14 @@ export class UtteranceBook {
 		const said = (n: number | string) => (typeof n === 'number' ? words(this.#heard[n - 1]?.text ?? '') : '');
 		const before = this.#done.filter((done) => done.key === key && [...this.#owners(done)].some((owner) => near.has(owner)));
 		const owners = new Set(before.flatMap((done) => [...this.#owners(done)]));
+		const known = new Set(before.flatMap((done) => [...this.#owners(done, true)]));
 		// The same words said again are another sentence, and run again: known by its number, or, when its
 		// transcript is still to come, from the hand-off that has both.
-		const again = sure ? [...numbers].find((n) => !owners.has(n) && [...owners].some((owner) => said(owner) && said(owner) === said(n))) : undefined;
+		// Not when another of the turn's sentences may be what it was done for: then that is repeated.
+		const other = (text: string) => [...near].some((n) => typeof n === 'number' && owners.has(n) && said(n) !== text);
+		const again = sure ? [...firm].find((n) => !owners.has(n) && !other(said(n)) && [...known].some((owner) => said(owner) && said(owner) === said(n))) : undefined;
 		const mine = causes.some((cause) => 'handoff' in cause && owners.has(cause.handoff));
-		const next = sure && !mine && unheard !== undefined && [...owners].some((owner) => said(owner) === unheard);
+		const next = sure && !mine && unheard !== undefined && !other(unheard) && [...known].some((owner) => said(owner) === unheard);
 		if (before.length && again === undefined && !next) return before[0].result as Promise<T>;
 		const result = run();
 		result.catch(() => undefined);
@@ -167,20 +197,36 @@ export class UtteranceBook {
 		return result;
 	}
 
-	/** The sentences a change was done for, and the hand-offs that led to it. */
-	#owners(done: Done): Set<number | string> {
+	/** The sentences a change was done for, and the hand-offs that led to it; `sure`: only those known. */
+	#owners(done: Done, sure = false): Set<number | string> {
 		const owners = new Set<number | string>();
 		for (const cause of done.causes) {
 			if ('utterance' in cause) owners.add(cause.utterance);
 			else {
 				owners.add(cause.handoff);
 				const handoff = this.#handoffs.get(cause.handoff);
-				for (const n of [...(handoff?.carried ?? []), ...(handoff?.guess ?? [])]) owners.add(n);
-				if (handoff && handoff.own !== null) owners.add(handoff.own);
+				for (const n of [...(handoff?.carried ?? []), ...((!sure && handoff?.guess) || [])]) owners.add(n);
+				if (!handoff) continue;
+				if (handoff.own !== null) owners.add(handoff.own);
+				// Not known for which: for any it could have been.
+				else if (!sure) for (const { n } of this.#heard) if (n <= handoff.heard + 1 && !this.#other(handoff, n)) owners.add(n);
 			}
 		}
 		for (const n of done.except) owners.delete(n);
 		return owners;
+	}
+
+	/** The hand-offs with a sentence's words among theirs that came after it, or just before its transcript. */
+	#tellers({ n, text, at }: Utterance): Handoff[] {
+		return [...this.#handoffs.values()].filter(
+			(handoff) => (n <= handoff.heard || (n === handoff.heard + 1 && at - handoff.at <= EARLY_MS && this.#byId(handoff) === undefined)) && handoff.words.includes(words(text))
+		);
+	}
+
+	/** The number of a hand-off's own sentence as the IDs have it. */
+	#byId(handoff: Handoff): number | undefined {
+		const turn = this.#turnOfItem.get(handoff.item);
+		return turn === undefined ? undefined : this.#numberOfTurn.get(turn);
 	}
 
 	/** The hand-off a sentence went with. */
@@ -206,30 +252,35 @@ export class UtteranceBook {
 	#settle(): void {
 		this.#finished = this.#finished.filter((done) => {
 			const numbered = new Set(this.#numberOfTurn.values());
-			const utterance = this.#heard.find((entry) => !numbered.has(entry.n) && words(entry.text) === done.words);
+			const utterance = this.#heard.find((entry) => !numbered.has(entry.n) && words(entry.text) === done.words && Math.abs(entry.at - done.at) <= SAME_MS);
 			if (utterance) this.#numberOfTurn.set(done.turn, utterance.n);
 			return !utterance;
 		});
 		for (const handoff of this.#handoffs.values()) {
-			const turn = this.#turnOfItem.get(handoff.item);
-			const byId = turn === undefined ? undefined : this.#numberOfTurn.get(turn);
+			const byId = this.#byId(handoff);
 			if (byId !== undefined) handoff.own = byId;
 			else if (handoff.own !== null && this.#other(handoff, handoff.own)) handoff.own = null;
-			handoff.own ??= this.#byWords(handoff);
+			const found = handoff.own === null ? this.#byWords(handoff) : [];
+			if (found.length === 1) handoff.own = found[0];
 			if (handoff.own !== null) handoff.guess = null;
 			this.#look(handoff);
 		}
 	}
 
-	/** The one sentence with the hand-off's last words, with what was said before it as the hand-off has it. */
-	#byWords(handoff: Handoff): number | null {
+	/** The sentences with the hand-off's last words that could be its own, with what was said before it as the hand-off has it. */
+	#byWords(handoff: Handoff): number[] {
 		const last = handoff.words.at(-1);
-		if (!last) return null;
-		const same = this.#heard.filter(({ n, text }) => n <= handoff.heard + 1 && words(text) === last && !this.#other(handoff, n) && ![...this.#handoffs.values()].some((entry) => entry !== handoff && (entry.own === n || entry.carried.has(n))));
+		if (!last) return [];
+		// Hand-offs come in the order of their sentences.
+		let after = 0;
+		for (const earlier of this.#handoffs.values()) {
+			if (earlier === handoff) break;
+			after = Math.max(after, earlier.own ?? 0, ...earlier.carried, ...earlier.context);
+		}
+		const same = this.#heard.filter(({ n, text }) => n > after && n <= handoff.heard + 1 && words(text) === last && !this.#other(handoff, n) && ![...this.#handoffs.values()].some((entry) => entry !== handoff && (entry.own === n || entry.carried.has(n))));
 		const fits = same.filter(({ n }) => handoff.words.slice(0, -1).every((before, i, all) => words(this.#heard[n - 1 - all.length + i]?.text ?? '') === before));
 		// One finished after the hand-off came is its own, even when what came before was heard otherwise.
-		const found = fits.length ? fits : same.filter(({ n }) => n > handoff.heard);
-		return found.length === 1 ? found[0].n : null;
+		return (fits.length ? fits : same.filter(({ n }) => n > handoff.heard)).map(({ n }) => n);
 	}
 
 	/** Go back from the hand-off's own sentence, or from where it will be, over those it came with. */
