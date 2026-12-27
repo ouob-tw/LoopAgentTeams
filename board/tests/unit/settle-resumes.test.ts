@@ -16,21 +16,21 @@ let stateDir: string;
 
 const wake = (time: number): SentWake => ({
 	id: 'wake-1', kind: 'wake', time: new Date(time).toISOString(), controllerId: 's-lead', hcomName: 'lead', text: '',
-	route: 'resume', herdrWorkspace: null, herdrWorkspaceLabel: null, workspaceCreated: false, resumedName: null, pane: null, extraArgs: [],
+	route: 'resume', resumeClient: 'claude', herdrWorkspace: null, herdrWorkspaceLabel: null, workspaceCreated: false, resumedName: null, pane: null, extraArgs: [],
 	outcome: 'pending', error: null
 });
 /** hcom lists the controller running in its old pane: the session as it was before it stopped. */
-const listed = [{ name: 'lead', sessionId: 's-lead', pane: 'wA:p-old', status: 'listening' }];
+const listed = [{ name: 'lead', client: 'claude', sessionId: 's-lead', pane: 'wA:p-old', status: 'listening' }];
 
 beforeEach(() => {
 	stateDir = mkdtempSync(join(tmpdir(), 'lat-settle-resumes-'));
 });
 afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
 
-function settle(listsAskedAt: number) {
+function settle(listsAskedAt: number, agents = listed) {
 	const log = openLog(stateDir, NOW + 1_000);
 	try {
-		expect(settleResumes(log, listed, null, NOW + 1_000, WAIT_MS, listsAskedAt, resumeActions)).toBeNull();
+		expect(settleResumes(log, agents, null, NOW + 1_000, WAIT_MS, listsAskedAt, resumeActions)).toBeNull();
 	} finally {
 		log.close();
 	}
@@ -49,4 +49,9 @@ test('lists asked for after the resume was logged close it, in the pane they sho
 		{ kind: 'resume-pane', wakeId: 'wake-1', pane: 'wA:p-old' },
 		{ kind: 'resume-closed', wakeId: 'wake-1', result: 'succeeded' }
 	]);
+});
+
+test('a different client with the same session and name cannot settle a resume or supply its pane', () => {
+	appendSent(stateDir, wake(NOW));
+	expect(settle(NOW + 500, [{ ...listed[0], client: 'codex' }])).toMatchObject({ id: 'wake-1', pane: null });
 });

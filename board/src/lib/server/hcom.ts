@@ -166,6 +166,9 @@ export async function resumeAgent(
 /** One agent in hcom's list: the running ones and those still starting, bound or not. */
 export interface HcomAgent {
 	name: string;
+	baseName?: string | null;
+	/** The client from hcom's roster. Older records and partial agent descriptions can omit it. */
+	client?: string | null;
 	tool?: string;
 	/** Null while the client has not reported its session yet. */
 	sessionId: string | null;
@@ -188,9 +191,29 @@ export interface HcomAgent {
 	createdAt?: number;
 }
 
-/** The agent with this session ID, or else one with any of these names. */
-export function findAgent(agents: HcomAgent[], sessionId: string, names: (string | null)[]): HcomAgent | undefined {
-	return agents.find((agent) => agent.sessionId === sessionId) ?? agents.find((agent) => agent.name && names.includes(agent.name));
+/** Match lat_watch.locate: the name only breaks a tie between entries of one conversation. */
+export function findAgent(agents: HcomAgent[], client: string, sessionId: string, names: (string | null)[]): HcomAgent | undefined {
+	if (!client || !sessionId) return undefined;
+	const byName = new Map(agents.map((agent) => [agent.name, agent]));
+	const matching = [...byName.values()].filter((agent) => agent.client === client && agent.sessionId === sessionId);
+	const running = matching.filter((agent) => agent.status !== 'inactive');
+	const candidates = running.length ? running : matching;
+	if (candidates.length === 1) return candidates[0];
+	const named = candidates.filter((agent) => hasName(agent, names));
+	return named.length === 1 ? named[0] : undefined;
+}
+
+function hasName(agent: HcomAgent, names: (string | null)[]): boolean {
+	return names.includes(agent.name) || (!!agent.baseName && names.includes(agent.baseName));
+}
+
+/** Only a freshly resumed entry of the same client can stand in before it reports its session. */
+export function findResumingAgent(agents: HcomAgent[], client: string, sessionId: string, names: (string | null)[]): HcomAgent | undefined {
+	if (!client || !sessionId) return undefined;
+	const found = findAgent(agents, client, sessionId, names);
+	if (found || agents.some((agent) => agent.client === client && agent.sessionId === sessionId)) return found;
+	const pending = agents.filter((agent) => agent.client === client && agent.sessionId === null && hasName(agent, names));
+	return pending.length === 1 ? pending[0] : undefined;
 }
 
 export type AgentList = { ok: true; agents: HcomAgent[] } | { ok: false; reason: string };
@@ -214,10 +237,14 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 	if (!valid) return { ok: false, reason: 'hcom 的 Agent 清單不是預期的格式' };
 	return {
 		ok: true,
-		agents: (parsed as { name: string; tool?: unknown; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; created_at?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
+		agents: (parsed as { name: string; base_name?: unknown; tool?: unknown; session_id?: string | null; transcript_path?: unknown; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; created_at?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
 			name: agent.name,
+			baseName: textOf(agent.base_name),
+			client: latClient(agent.tool),
 			...(typeof agent.tool === 'string' && { tool: agent.tool }),
-			sessionId: agent.session_id || null,
+			sessionId: agent.session_id || (agent.tool === 'antigravity' && typeof agent.transcript_path === 'string'
+				? /(?:^|\/)brain\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\//.exec(agent.transcript_path)?.[1] ?? null
+				: null),
 			pane: typeof agent.launch_context?.pane_id === 'string' ? agent.launch_context.pane_id : null,
 			status: typeof agent.status === 'string' ? agent.status : null,
 			...(agent.status === 'blocked' && agent.status_context === 'launch_blocked' ? { launchBlocked: true } : {}),
@@ -228,6 +255,10 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 			processBound: agent.process_bound === true
 		}))
 	};
+}
+
+function latClient(tool: unknown): string | null {
+	return tool === 'antigravity' ? 'agy' : textOf(tool);
 }
 
 /** Stop one agent's process; hcom closes its terminal pane too. Whether it is gone is for the
@@ -260,7 +291,7 @@ export function stopAgent(config: BoardConfig, name: string): Promise<ExternalRe
 /** The arguments hcom repeats when it resumes this session: those its latest `stopped` event kept
  *  of the launch before. An empty list when hcom never stopped it (a session started outside hcom
  *  has none to repeat); null when they cannot be read. */
-export async function storedLaunchArgs(config: BoardConfig, sessionId: string): Promise<string[] | null> {
+export async function storedLaunchArgs(config: BoardConfig, sessionId: string, client?: string): Promise<string[] | null> {
 	// Only the session's own events. The ID goes into hcom's SQL: nothing but letters, digits, underscores and dashes.
 	if (!/^[\w-]+$/.test(sessionId)) return null;
 	const sql = `data like '%${sessionId}%'`;
@@ -270,7 +301,7 @@ export async function storedLaunchArgs(config: BoardConfig, sessionId: string): 
 	let latest: { id: number; args: string[] | null } | null = null;
 	for (const line of run.stdout.split('\n')) {
 		if (!line.trim()) continue;
-		let event: { id?: unknown; data?: { snapshot?: { session_id?: unknown; launch_args?: unknown } } };
+		let event: { id?: unknown; data?: { snapshot?: { session_id?: unknown; tool?: unknown; launch_args?: unknown } } };
 		try {
 			event = JSON.parse(line);
 		} catch {
@@ -278,6 +309,7 @@ export async function storedLaunchArgs(config: BoardConfig, sessionId: string): 
 		}
 		const snapshot = event?.data?.snapshot;
 		if (typeof event?.id !== 'number' || snapshot?.session_id !== sessionId || (latest && latest.id > event.id)) continue;
+		if (client && latClient(snapshot.tool) !== client) continue;
 		latest = { id: event.id, args: launchArgsOf(snapshot.launch_args) };
 	}
 	return latest ? latest.args : [];
@@ -367,7 +399,7 @@ export async function listStops(config: BoardConfig, since: number): Promise<Sto
 			time,
 			sessionId: textOf(snapshot.session_id),
 			// hcom names agy `antigravity`; Herdr and the board name it `agy` (#944).
-			client: snapshot.tool === 'antigravity' ? 'agy' : textOf(snapshot.tool),
+			client: latClient(snapshot.tool),
 			folder: textOf(snapshot.directory),
 			createdAt: typeof snapshot.created_at === 'number' && Number.isFinite(snapshot.created_at) ? Math.round(snapshot.created_at * 1000) : null
 		});

@@ -101,7 +101,9 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice, reque
 	}
 	if (open) {
 		// Where Herdr lists it now, or where the switch kept it while Herdr does not.
-		const target: SwitchTarget | null = agent
+		const target: SwitchTarget | null = open.client === 'agy'
+			? { id: agentId, hcomName: open.hcomName, client: open.client, workspace: open.agyRun?.folder ?? open.agent?.folder ?? '', agent: open.agent, onAgentTab: true }
+			: agent
 			? targetOf(agent)
 			: open.agent
 				? { id: agentId, hcomName: open.hcomName, client: open.client, workspace: open.agent.folder, agent: open.agent, onAgentTab: true }
@@ -146,7 +148,7 @@ async function abandon(board: Board, agentId: string): Promise<Result<SwitchResp
 	try {
 		// Its resume first: one left open would hold up the next wake or switch of the session. A
 		// failure after it leaves the switch open as `resume-failed`, to give up again.
-		const resume = openResume(readLines(stateDir, now), agentId, now, launchWaitMs);
+		const resume = openResume(readLines(stateDir, now), agentId, now, launchWaitMs, open.client === 'agy' ? open.client : undefined);
 		if (open.client === 'agy') {
 			const operation = agyOperation(board.config, agentId, { switchId: open.id });
 			if (operation?.active) return fail(409, operation.refuse, null, open);
@@ -157,7 +159,7 @@ async function abandon(board: Board, agentId: string): Promise<Result<SwitchResp
 			if (old && !stillRuns(old) && agyAbsent(board.config, agentId)) {
 				recordAgyExit(board.config, agentId, old.name, old.folder);
 				const pause = readPause(board.config.pausedDir, agentId);
-				if (pause?.agy_process?.pid === old.pid && pause.agy_process.ticks === old.ticks)
+				if (pause?.client === 'agy' && pause.agy_process?.pid === old.pid && pause.agy_process.ticks === old.ticks)
 					clearOrdinaryPause(board.config.pausedDir, agentId, pause);
 			}
 		}

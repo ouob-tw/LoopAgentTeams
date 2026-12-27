@@ -287,7 +287,7 @@ async function closeAgyByProcess(board: Board, agent: Agent): Promise<boolean> {
 }
 
 const agyCloseLink = (agent: Agent, link: HcomAgent) =>
-	link.sessionId === agent.id && link.pane === agent.herdr.pane && isConnected(link) && (!link.tool || link.tool === 'antigravity');
+	link.client === 'agy' && link.sessionId === agent.id && link.pane === agent.herdr.pane && isConnected(link);
 
 async function agyCloseInputRefusal(board: Board, sessionId: string, pane: string): Promise<string | null> {
 	const busy = await busyNow(board, sessionId, pane);
@@ -341,7 +341,7 @@ function pausedProcessGone(board: Board, pause: PauseRecord, absent: typeof agyA
 }
 
 const stillRegistered = (agents: HcomAgent[], sessionId: string) =>
-	agents.some((agent) => agent.sessionId === sessionId && agent.status !== 'inactive');
+	agents.some((agent) => agent.client === 'agy' && agent.sessionId === sessionId && agent.status !== 'inactive');
 
 /** A stale pause is still closed explicitly. Input and restart never try to use the shell. */
 export async function endedPauseReason(board: Board, sessionId: string, client: string): Promise<{ route: null; reason: string; status: 409 } | null> {
@@ -365,7 +365,7 @@ async function closeEndedPause(board: Board, pause: PauseRecord, folder: string 
 	const unknown = '無法確認原本的程序已結束，沒有關閉。請到 Herdr 確認，確定已結束後自行關掉原分頁，再按一次關閉。';
 	if (!pausedProcessGone(board, pause, agyAbsent)) return refuse(unknown);
 	const stops = folder ? null : await listStops(config, Date.parse(pause.paused_at) - 24 * 60 * 60_000);
-	const originalFolder = folder || (stops?.ok ? stops.stops.findLast((stop) => stop.sessionId === id && stop.folder)?.folder : null);
+	const originalFolder = folder || (stops?.ok ? stops.stops.findLast((stop) => stop.client === pause.client && stop.sessionId === id && stop.folder)?.folder : null);
 	if (!originalFolder) return refuse('讀不到原本的工作資料夾，沒有清除暫停紀錄。請到 Herdr 查看，確定 agy 已結束後自行關掉原分頁。');
 	const list = await listAgents(config);
 	if (!list.ok || stillRegistered(list.agents, id)) return refuse(unknown);
@@ -689,7 +689,7 @@ export async function pauseLink(
 	if (!list.ok) return { route: null, reason: `讀不到 hcom 的 Agent 清單，沒有暫停通訊：${list.reason}` };
 	const target = list.agents.find((candidate) => candidate.name === name);
 	if (switching && target?.status !== 'listening') return { route: null, reason: 'agy 尚未閒置，請等這回合結束再切換。' };
-	if (!target || target.sessionId !== agent.id) return { route: null, reason: `hcom 的 Agent 清單裡已經沒有這個 Agent 的 @${name}，沒有暫停通訊。` };
+	if (!target || target.sessionId !== agent.id || (agy && target.client !== 'agy')) return { route: null, reason: `hcom 的 Agent 清單裡已經沒有這個 Agent 的 @${name}，沒有暫停通訊。` };
 	// hcom's pane for it may not be the one Herdr lists it in; one hcom does not know is not the board's.
 	if (isOwnPane(config, target.pane)) return { route: null, reason: AGENT_OWN_PANE_PAUSE_REASON };
 	const record: PauseRecord = {
@@ -733,7 +733,7 @@ export async function pauseLink(
 			return { route: null, reason: '看板寫不進操作紀錄，沒有暫停通訊。' };
 		}
 		const stop = await stopAgent(config, name);
-		const after = await afterStop(board, record.session_id, stop);
+		const after = await afterStop(board, record.session_id, stop, agy !== null);
 		if (agy && after !== 'stopped' && (stop.timedOut || after !== 'linked')) {
 			keepToken = true;
 			token?.unknown();
@@ -806,8 +806,8 @@ export function unpauseAgent(board: Board, agentId: string) {
 			const listedAt = Date.now();
 			const list = await listAgents(config);
 			if (!list.ok) return { route: null, reason: `讀不到 hcom 的 Agent 清單，沒有送出接回指令：${list.reason}` };
-			if (agy && linkedAgain(list.agents, agentId)) return { route: null, reason: '它已連上 HCOM，請查看更新後的通訊名稱。' };
-			if (list.agents.some((other) => other.name === name && other.sessionId !== record.session_id && isConnected(other))) {
+			if (agy && linkedAgain(list.agents, agentId, true)) return { route: null, reason: '它已連上 HCOM，請查看更新後的通訊名稱。' };
+			if (list.agents.some((other) => other.name === name && (other.sessionId !== record.session_id || (agy && other.client !== 'agy')) && isConnected(other))) {
 				return { route: null, reason: `@${name} 這個名稱已經被另一個 session 用著，沒有送出接回指令；暫停紀錄保留。` };
 			}
 			if (agy && record.agy_process && !settleAgyInput(config, agentId, record.agy_process, 'pause', name, listedAt))
@@ -869,7 +869,7 @@ async function waitForLink(board: Board, record: PauseRecord, agy: { pid: number
 			why = agy ? `恢復通訊結果不明。${list.reason}，請先到 Herdr 查看。` : `讀不到 hcom 的清單，無法確認是否接回：${list.reason}。暫停紀錄保留，讀到清單後看板會自己判斷。`;
 			continue;
 		}
-		const back = linkedAgain(list.agents, record.session_id);
+		const back = linkedAgain(list.agents, record.session_id, agy !== null);
 		if (agy) {
 			if (back) {
 				const found = await findAgy(board, record.session_id, true);

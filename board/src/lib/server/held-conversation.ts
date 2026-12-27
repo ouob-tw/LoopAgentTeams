@@ -309,7 +309,7 @@ function startOf(pid: number): string {
 }
 const pidsOf = (clients: ProcessRun[]) => clients.map(({ pid }) => pid).join('、');
 /** hcom's entries of the conversation on its link: name and pane. */
-const linksOf = (agents: HcomAgent[], id: string) => agents.filter((agent) => agent.sessionId === id && isConnected(agent)).map((agent) => `${agent.name} ${agent.pane ?? ''}`).sort();
+const linksOf = (agents: HcomAgent[], target: Target) => agents.filter((agent) => agent.sessionId === target.id && (target.client !== 'agy' || agent.client === 'agy') && isConnected(agent)).map((agent) => `${agent.name} ${agent.pane ?? ''}`).sort();
 /** Two looks found the same runs in the same pane: PIDs alone may have been given to others since. */
 export const sameClient = (one: HeldClient, other: HeldClient) => {
 	const key = ({ pane, shellPid, processes }: HeldClient) => JSON.stringify([pane, shellPid, processes.map(({ pid, ticks }) => `${pid} ${ticks}`).sort()]);
@@ -389,9 +389,9 @@ async function find(board: Board, target: Target, act: Act | null): Promise<Held
 	}
 	if (!holders.length) {
 		if (!act) return { gone: true };
-		const linked = hcom.agents.find((agent) => agent.sessionId === target.id && isConnected(agent));
+		const linked = hcom.agents.find((agent) => agent.sessionId === target.id && (target.client !== 'agy' || agent.client === 'agy') && isConnected(agent));
 		if (linked) return { why: NOT_SEEN, refuse: `hcom 還列著這段對話，但找不到它的程序，所以沒有關閉。請稍後再按一次關閉；一直這樣，就在終端機執行 hcom stop ${linked.name}，再按一次關閉。` };
-		const shown = herdr.agents.find((agent) => agent.sessionId === target.id);
+		const shown = herdr.agents.find((agent) => agent.sessionId === target.id && (target.client !== 'agy' || agent.client === 'agy'));
 		if (shown) return { why: NOT_SEEN, refuse: `${tabOf(shown)}還列著這段對話，但找不到它的程序，所以沒有關閉。請看那個分頁，確定結束了就自己關掉它，再按一次關閉。` };
 		if (paused.has(target.id)) return { why: NOT_SEEN, refuse: `它暫停通訊中，但找不到它的程序，所以沒有關閉。請到 Herdr 看它原本的分頁，確定結束了就自己關掉它，再按一次關閉。` };
 		return { gone: true };
@@ -435,10 +435,10 @@ async function find(board: Board, target: Target, act: Act | null): Promise<Held
 		others ||
 		(agent.sessionId !== null && agent.sessionId !== target.id) ||
 		herdr.agents.some((other) => other !== agent && other.pane === pane) ||
-		hcom.agents.some((other) => other.pane === pane && other.sessionId !== target.id && isConnected(other));
+		hcom.agents.some((other) => other.pane === pane && (other.sessionId !== target.id || (target.client === 'agy' && other.client !== 'agy')) && isConnected(other));
 	if (shared) return { why: `${tab}裡還有別的 Agent`, refuse: `${tab}裡還有別的 Agent，所以沒有關閉。等裡面都做完，${closeItself}` };
 	const processes = pids.flatMap((pid) => onHost.get(pid) ?? []).map(({ pid, ticks }) => ({ pid, ticks }));
-	return { pane, shellPid, processes, linked: linksOf(hcom.agents, target.id), unknown: clients.filter(({ state }) => state === 'unknown').map(({ pid, ticks }) => ({ pid, ticks })) };
+	return { pane, shellPid, processes, linked: linksOf(hcom.agents, target), unknown: clients.filter(({ state }) => state === 'unknown').map(({ pid, ticks }) => ({ pid, ticks })) };
 }
 
 /** Whether no client may have the conversation open now that `closed` has ended: null then, otherwise
@@ -448,8 +448,8 @@ export async function whyNotOver(board: Board, target: Target, closed: HeldClien
 	const [herdr, hcom] = await Promise.all([listHerdrAgents(board.config), listAgents(board.config)]);
 	if (!herdr.ok) return herdr.reason;
 	if (!hcom.ok) return hcom.reason;
-	if (linksOf(hcom.agents, target.id).some((entry) => !closed.linked.includes(entry))) return 'hcom 說這段對話又在別處執行';
-	if (herdr.agents.some((agent) => agent.sessionId === target.id && agent.pane !== closed.pane)) return 'Herdr 說這段對話又在別的窗格執行';
+	if (linksOf(hcom.agents, target).some((entry) => !closed.linked.includes(entry))) return 'hcom 說這段對話又在別處執行';
+	if (herdr.agents.some((agent) => agent.sessionId === target.id && (target.client !== 'agy' || agent.client === 'agy') && agent.pane !== closed.pane)) return 'Herdr 說這段對話又在別的窗格執行';
 	try {
 		const left = [...clientsOnHost(target, board.config).values()].filter(
 			({ state, pid, ticks }) => state === 'holds' || state === 'named' || (state === 'unknown' && !closed.unknown.some((before) => before.pid === pid && before.ticks === ticks))

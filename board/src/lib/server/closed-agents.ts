@@ -471,7 +471,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const followBack = async (where: string, front: ReturnType<typeof frontTab> | null, sent: Pick<SentWake, 'id' | 'controllerId' | 'messageClient'> | null, tabLabel: string | null = null) => {
 		let appeared: Awaited<ReturnType<typeof waitToAppear>>;
 		try {
-			appeared = await waitToAppear(config, { sessionId }, started + config.launchWaitMs, `@${row.hcomName}`, front ?? undefined);
+			appeared = await waitToAppear(config, { sessionId, client: row.client }, started + config.launchWaitMs, `@${row.hcomName}`, front ?? undefined);
 		} catch (error) {
 			appeared = { found: null, reason: `確認不了它有沒有在執行：${(error as Error).message}` };
 		}
@@ -524,7 +524,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const folder = row.endedWhilePaused || (row.client === 'agy' && chose(choice)) ? row.folder : last?.by === 'board' ? last.folder ?? undefined : undefined;
 	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake, workspace, extraArgs, folder);
 	// hcom's command waits until the client is ready; its tab goes first before that.
-	const early = frontWhileLaunching(config, () => ({ sessionId }), front, resuming);
+	const early = frontWhileLaunching(config, () => ({ sessionId, client: row.client }), front, resuming);
 	const { entry, abandon, logError, settled } = await resuming;
 	if (entry.outcome === 'failed' || entry.outcome === 'refused') {
 		settled();

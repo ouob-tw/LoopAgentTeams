@@ -177,7 +177,7 @@ export async function notEmptyNow(board: Board, client: string, pane: string, ag
 /** What hcom's list says after `hcom stop`: off its link, still on it, or why that is not known. A
  *  stop that failed outright leaves it as it was; one that answered or ran out of time is given a
  *  few reads to show. */
-export async function afterStop(board: Board, sessionId: string, stop: ExternalResult): Promise<'stopped' | 'linked' | { reason: string }> {
+export async function afterStop(board: Board, sessionId: string, stop: ExternalResult, agy = false): Promise<'stopped' | 'linked' | { reason: string }> {
 	let seen: 'linked' | { reason: string } = { reason: '' };
 	for (let check = 0; check < STOP_CHECKS; check++) {
 		if (check) await sleep(STOP_CHECK_MS);
@@ -186,7 +186,7 @@ export async function afterStop(board: Board, sessionId: string, stop: ExternalR
 			if (seen !== 'linked') seen = { reason: list.reason };
 			continue;
 		}
-		if (!linkedAgain(list.agents, sessionId)) return 'stopped';
+		if (!linkedAgain(list.agents, sessionId, agy)) return 'stopped';
 		if (stop.failure && !stop.timedOut) return 'linked';
 		seen = 'linked';
 	}

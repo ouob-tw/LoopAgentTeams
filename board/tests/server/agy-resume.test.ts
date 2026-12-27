@@ -1384,6 +1384,11 @@ test.each(['sending', undefined])('R11 a dead claim with stage %p never replays 
 
 test('1098 Wake carries the chosen agy model and effort before sending the original message once', async () => {
 	await closed([], { mode: 'plan' }, undefined, homeProject);
+	fixture.setHcom({
+		agents: [{ name: 'other-client', tool: 'codex', session_id: session, status: 'listening' }],
+		agyClient: {},
+		resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } }
+	});
 	herdrChanges({ screens: { [pane]: [agyScreen()] } });
 	const wake = await r8Request(fixture, cookie, '/api/wake', {
 		controllerId: session, text: '繼續這段對話', model: 'gemini-4-hydrogen', effort: 'low'
@@ -1391,6 +1396,7 @@ test('1098 Wake carries the chosen agy model and effort before sending the origi
 	expect(wake).toMatchObject({ ok: true });
 	expect(given()).toEqual([['--mode', 'plan', '--model', 'gemini-4-hydrogen', '--effort', 'low']]);
 	expect(typed()).toEqual(['繼續這段對話']);
+	expect(calls('stop')).toEqual([]);
 });
 
 
@@ -1454,7 +1460,7 @@ test.each(['continue', 'abandon'])('1098 interrupted native exit can %s without 
 	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
 }, 35_000);
 
-test('1098 disconnect can be continued after the terminal draft is cleared', async () => {
+test('1098 disconnect can be continued for the recorded agy after clearing its draft', async () => {
 	const old = await switchableAgy();
 	const file = join(fixture.dir, 'hcom.json');
 	const plan = JSON.parse(readFileSync(file, 'utf8'));
@@ -1463,10 +1469,20 @@ test('1098 disconnect can be continued after the terminal draft is cleared', asy
 	expect(old.exitCode).toBeNull();
 	expect(calls('stop')).toHaveLength(1);
 	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(0);
-	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	herdrChanges({
+		agents: [{ agent: 'codex', session_id: session, agent_status: 'idle', cwd: '/', pane_id: 'wA:p-other-client', tab_id: 'wA:t-other-client', workspace_id: 'wA' }, ...herdr.agents],
+		screens: { [pane]: [agyScreen()] }
+	});
+	const disconnected = JSON.parse(readFileSync(file, 'utf8'));
+	writeFileSync(file, JSON.stringify({
+		...disconnected,
+		agents: [{ name: 'other-client', tool: 'codex', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-other-client' } }, ...disconnected.agents]
+	}));
 	expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: true, entry: { state: 'done', to: agyChoice } });
 	expect(calls('stop')).toHaveLength(1);
 	expect(calls('r')).toHaveLength(1);
+	expect(prompts().filter((call) => call[3] === '/exit')).toEqual([['agent', 'prompt', pane, '/exit']]);
 }, 25_000);
 
 test.each(['late arrival', 'give up'])('1098 an uncertain launch stays unique across both boards: %s', async (recovery) => {

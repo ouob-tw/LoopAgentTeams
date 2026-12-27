@@ -58,7 +58,7 @@ import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
-import { hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
+import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
 import { bypassArgs } from './permission.ts';
 import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
 import { switchPlace } from './agents.ts';
@@ -133,7 +133,9 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		status.notice = offer.notice;
 	}
 	if (list.ok) {
-		const agent = list.agents.find((candidate) => candidate.sessionId === controller.id && (client !== 'agy' || !inactiveAgy(candidate)));
+		const agent = client === 'agy'
+			? findAgent(list.agents.filter((candidate) => !inactiveAgy(candidate)), client, controller.id, [controller.hcomName])
+			: list.agents.find((candidate) => candidate.sessionId === controller.id);
 		status.running = agent !== undefined;
 		status.status = agent?.status ?? null;
 	} else status.reason = list.reason;
@@ -170,7 +172,9 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	const config = board.config;
 	const found = await findController(board, request.controllerId);
 	// Where Herdr lists it, kept with the switch for the Herdr 分頁.
-	const row = found && (await (found.client === 'agy' ? board.refresh() : board.current())).agents.find((agent) => agent.id === found.id && agent.inHerdr);
+	const row = found && (await (found.client === 'agy' ? board.refresh() : board.current())).agents.find((agent) =>
+		agent.id === found.id && agent.client === found.client && agent.inHerdr
+	);
 	const controller: SwitchTarget | undefined = found && (row ? { ...found, agent: switchPlace(row) } : found);
 	const choice: ModelChoice = { model: request.model, effort: request.effort };
 	const entry = newEntry(board, request.controllerId, controller, choice);
@@ -179,10 +183,6 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	if (!controller) return refused(UNKNOWN_CONTROLLER_REASON);
 	const busy = board.peerBusy(controller.id, controller.hcomName);
 	if (busy) return refused(busy);
-	const client = controller.client;
-	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
-	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
-
 	let open: SwitchView | null;
 	try {
 		const now = config.now();
@@ -190,6 +190,9 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	} catch (error) {
 		return refused(`讀不到送出紀錄，沒有切換：${(error as Error).message}`);
 	}
+	const client = open?.client === 'agy' ? open.client : controller.client;
+	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
+	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
 	if (open) return continueSwitch(board, controller, open, choice);
 	if (client === 'agy' && !chose(choice)) {
 		const done = completedAgySwitch(board, controller.id, choice, requestedAt);
@@ -321,7 +324,7 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 		}
 
 		if (!offered((await modelOptionsNow(config)).options.agy, entry.to, 'agy')) return answer(NOT_OFFERED_REASON);
-		const agent = (await board.current()).agents.find((row) => row.id === target.id);
+		const agent = (await board.current()).agents.find((row) => row.client === 'agy' && row.id === target.id);
 		const restart = await relinkAgy(board, { hcom: agent?.hcom ?? 'unknown', hcomName: target.hcomName }, target.id, {
 			id: entry.id,
 			choice,
@@ -705,7 +708,10 @@ async function isGone(board: Board, target: SwitchTarget, pane: string | null): 
  */
 export async function continueSwitch(board: Board, controller: SwitchTarget, open: SwitchView, choice: ModelChoice): Promise<Result<SwitchResponse>> {
 	if (await eventWaitNow(board, controller.id)) return respondLogged(board, open.id, { reason: EVENT_WAIT_REASON, status: 409 }, null);
-	if (controller.client === 'agy') return switchAgy(board, controller, open, true);
+	if (open.client === 'agy') {
+		const target = { ...controller, client: open.client, hcomName: open.hcomName, agent: open.agent };
+		return switchAgy(board, target, open, true);
+	}
 	if (controller.client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 		return respondLogged(board, open.id, { reason: fixedModelReason(controller), status: 409 }, null);
 	}
@@ -816,7 +822,7 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	// A relaunch has nothing to resume, and its old session never comes back: none of a resume's checks apply.
 	const relaunched = currentSwitch(board, switchId);
 	if (relaunched?.relaunch) return relaunchSwitch(board, controller, relaunched);
-	const plan = await check(board, controller.id, true).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
+	const plan = await check(board, controller.id, controller.client, controller.hcomName, true).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
 	if ('refuse' in plan) {
 		const abandon = 'abandon' in plan ? (plan.abandon ?? null) : null;
 		return respondLogged(board, switchId, { reason: plan.refuse, abandon, status: 409 }, null);

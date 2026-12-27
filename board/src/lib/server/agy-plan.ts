@@ -150,7 +150,7 @@ export function agyOperation(config: OperationStores, sessionId: string, own: Ow
 			return { refuse: '這段 agy 對話正在暫停通訊。請等操作完成，或到 Herdr 查看。', active: true };
 		const pending = sessionPlans(lines, sessionId).pending.at(-1);
 		if (pending) return { refuse: '前一次接回 agy 還在進行，或結果不明。請先到 Herdr 確認這段對話是否已開啟。', pending: pending.id };
-		const wake = openResume(lines.filter((line) => !(line.kind === 'wake' && line.id === own.wakeId)), sessionId, now, config.launchWaitMs);
+		const wake = openResume(lines.filter((line) => !(line.kind === 'wake' && line.id === own.wakeId)), sessionId, now, config.launchWaitMs, 'agy');
 		if (wake) return { refuse: '這段 agy 對話正在接回，或結果仍不明。請先到 Herdr 查看。', wake: wake.id };
 		return null;
 	} catch {

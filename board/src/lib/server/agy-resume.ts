@@ -26,7 +26,7 @@ import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
 import { EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startedAt } from './client-exit.ts';
 import { eventRecordNow } from './event-wait.ts';
-import { inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
+import { findResumingAgent, inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
 import { agyStatusInPane, listHerdrAgents, paneExists } from './herdr.ts';
 import { findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
@@ -164,10 +164,10 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	const [list, herdr] = await Promise.all([listed, listHerdrAgents(board.config, { began, list: listed })]);
 	if (!list.ok) return { unsure: list.reason };
 	if (!herdr.ok) return { unsure: herdr.reason };
-	if (control?.reclaimName && list.agents.some((agent) => agent.name === control.reclaimName && agent.sessionId !== sessionId && isConnected(agent)))
+	if (control?.reclaimName && list.agents.some((agent) => agent.name === control.reclaimName && (agent.client !== 'agy' || agent.sessionId !== sessionId) && isConnected(agent)))
 		return { unsure: `@${control.reclaimName} 已被另一段對話使用` };
 	const shown = herdr.agents.find(({ pane, client, sessionId: id }) => pane === running.pane && client === 'agy' && (id === null || id === sessionId));
-	const claims = list.agents.filter((agent) => agent.sessionId === sessionId);
+	const claims = list.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === sessionId);
 	const [claim] = claims;
 	const link = claim && isConnected(claim) ? claim : null;
 	if (control?.requireListening && link?.status !== 'listening')
@@ -177,13 +177,13 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	// cannot prove a move, and a pane ID that still exists may belong to somebody else.
 	const oldPane = inactive && claim.pane && claim.pane !== running.pane ? await paneExists(board.config, claim.pane) : null;
 	const vanished = oldPane && 'exists' in oldPane && !oldPane.exists;
-	const matches = claim && (!claim.tool || claim.tool === 'antigravity') && (
-		claim.pane === running.pane || (claim.pane === null && claim.tool === 'antigravity') ||
-		(inactive && vanished) || (link && allowUnlinked && claim.tool === 'antigravity' && claim.pane === shown?.agyMovedFrom)
+	const matches = claim && (
+		claim.pane === running.pane || (claim.pane === null) ||
+		(inactive && vanished) || (link && allowUnlinked && claim.pane === shown?.agyMovedFrom)
 	);
 	if (!shown || running.processes.length !== 1 || claims.length > 1 || (claim && !matches) ||
 		(!link && (!allowUnlinked || (claim && !inactive))) ||
-		list.agents.some((entry) => entry.pane === running.pane && entry.sessionId !== sessionId && isConnected(entry)))
+		list.agents.some((entry) => entry.pane === running.pane && (entry.client !== 'agy' || entry.sessionId !== sessionId) && isConnected(entry)))
 		return { unsure: 'agy 的程序、窗格與 hcom 的紀錄對不起來', runs: true };
 	return { ...running.processes[0], pane: running.pane, workspace: shown.workspace, name: link?.name ?? null };
 }
@@ -356,7 +356,7 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 			return { refuse: unread(sessionId) };
 		}
 	}
-	const stored = await storedLaunchArgs(config, sessionId);
+	const stored = await storedLaunchArgs(config, sessionId, 'agy');
 	const told = stored && limitsOf(stored);
 	// Without any stored argument hcom repeats none, and the client's own word stands.
 	if (stored === null || told === null || told.skip === null || told.sandbox === null || (stored.length > 0 && told.skip !== state.skip)) return { refuse: conflicting(sessionId) };
@@ -577,7 +577,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 	let expectedModelArgs: AgyDispatchPair | undefined;
 	const listed = await listAgents(config);
 	if (!listed.ok) return preflightRefused(listed.reason);
-	const claims = listed.agents.filter((agent) => agent.sessionId === plan.sessionId);
+	const claims = listed.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId);
 	if (claims.length) {
 		const [stale] = claims;
 		if (claims.length !== 1 || !uniqueInactiveAgy(stale, listed.agents))
@@ -585,7 +585,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 		// Remove only this inactive registration, after the native client has exited.
 		const stopped = await stopAgent(config, stale.name);
 		const after = await listAgents(config);
-		if (!after.ok || after.agents.some((agent) => agent.sessionId === plan.sessionId))
+		if (!after.ok || after.agents.some((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId))
 			return preflightRefused(`無法確認 HCOM 已清除這段對話的停用登記，沒有接回。${stopped.failure ?? ''}`);
 		// hcom stop can update the arguments hcom will replay.
 		const refreshed = await prepareAgyResume(board, plan.sessionId);
@@ -596,7 +596,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 	}
 	if (chose(choice)) {
 		if (!offered((await modelOptionsNow(config)).options.agy, choice, 'agy')) return preflightRefused(NOT_OFFERED_REASON);
-		const stored = await storedLaunchArgs(config, plan.sessionId);
+		const stored = await storedLaunchArgs(config, plan.sessionId, 'agy');
 		const replay = [...(stored ?? []), ...extraArgs];
 		const args = flagsOf(replay);
 		const expected = flagsOf(extraArgs);
@@ -619,7 +619,11 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 	if (resumed.outcome === 'failed') {
 		if (chose(choice)) return { ...resumed, outcome: 'pending', unsent: true };
 		const [after, list] = await Promise.all([findRunning(board, { id: plan.sessionId, client: 'agy' }), listAgents(config)]);
-		if (!('gone' in after) || !list.ok || list.agents.some((agent) => (agent.sessionId === plan.sessionId || agent.name === resumed.hcomName) && !inactiveAgy(agent)))
+		if (!('gone' in after) || !list.ok)
+			return { ...resumed, outcome: 'pending', unsent: true };
+		const active = list.agents.filter((agent) => !inactiveAgy(agent));
+		if (active.some((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId) ||
+			findResumingAgent(active, 'agy', plan.sessionId, [resumed.hcomName]))
 			return { ...resumed, outcome: 'pending', unsent: true };
 		settle(config, plan.sessionId, 'failed', id);
 		return resumed;

@@ -154,17 +154,31 @@ test('a closed pane: the reason comes back, the failure is logged, nobody else g
 	expect(await sentTo(nova.session_id)).toEqual([]);
 });
 
-test('a session that rejoined hcom under another name is typed into by that name', async () => {
-	const luna = fixture.bound('alpha', 'luna');
-	fixture.list([luna]);
-	fixture.setHcom({ agents: [{ name: 'vezi', session_id: luna.session_id }] });
+for (const client of ['claude', 'codex', 'agy'] as const) {
+	test(`a renamed ${client} controller receives direct sends under its current name`, async () => {
+		const luna = fixture.bound('alpha', 'luna', { client });
+		fixture.list([luna]);
+		const renamed = { name: 'vezi', tool: client === 'agy' ? 'antigravity' : client, session_id: luna.session_id };
+		fixture.setHcom({ agents: [renamed] });
 
-	const { status, body } = await send(luna.session_id, '還在嗎');
+		const { status, body } = await send(luna.session_id, '還在嗎');
+
+		expect(status).toBe(200);
+		expect(calls()).toEqual([['vezi', '還在嗎', '--enter']]);
+		expect(body.entry?.hcomName).toBe('vezi');
+		expect(await sentTo(luna.session_id)).toMatchObject([{ hcomName: 'vezi', ok: true }]);
+	});
+}
+
+test('a renamed agy controller whose session is only in its transcript path receives the message', async () => {
+	const luna = fixture.bound('alpha', 'luna', { client: 'agy' });
+	fixture.list([luna]);
+	fixture.setHcom({ agents: [{ name: 'mira', tool: 'antigravity', transcript_path: `/any/brain/${luna.session_id}/steps.jsonl` }] });
+
+	const { status } = await send(luna.session_id, '你好');
 
 	expect(status).toBe(200);
-	expect(calls()).toEqual([['vezi', '還在嗎', '--enter']]);
-	expect(body.entry?.hcomName).toBe('vezi');
-	expect(await sentTo(luna.session_id)).toMatchObject([{ hcomName: 'vezi', ok: true }]);
+	expect(calls()).toEqual([['mira', '你好', '--enter']]);
 });
 
 test('a failure after a rename reports and logs the name that was used', async () => {
@@ -180,31 +194,42 @@ test('a failure after a rename reports and logs the name that was used', async (
 	expect(await sentTo(luna.session_id)).toMatchObject([{ hcomName: 'vezi', ok: false, error: body.reason }]);
 });
 
-test("while hcom's list cannot be read, the bound name is typed into", async () => {
+test("while hcom's list cannot be read, only the last roster-confirmed name is used", async () => {
 	const luna = fixture.bound('alpha', 'luna');
 	fixture.list([luna]);
+	fixture.setHcom({ agents: [{ name: 'vezi', tool: 'claude', session_id: luna.session_id }] });
+	await fixture.refresh(cookie);
 	fixture.setHcom({ listFail: { exit: 1, stderr: 'database is locked' } });
 
 	const { status, body } = await send(luna.session_id, '你好');
 
 	expect(status).toBe(200);
-	expect(calls()).toEqual([['luna', '你好', '--enter']]);
-	expect(body.entry?.hcomName).toBe('luna');
+	expect(calls()).toEqual([['vezi', '你好', '--enter']]);
+	expect(body.entry?.hcomName).toBe('vezi');
 });
 
-test('a session hcom\'s list has no entry for is typed into by the bound name', async () => {
+test('a readable roster with a reused name and another client sharing the session ID refuses and logs the send', async () => {
 	const luna = fixture.bound('alpha', 'luna');
 	fixture.list([luna]);
 	await fixture.refresh(cookie);
 	// Not a watched change: the board's last read still has the controller running, so it is not
 	// refused as closed, while the list read for this send has only another session.
-	fixture.setHcom({ agents: [{ name: 'vezi', session_id: 'another-session' }] });
+	fixture.setHcom({ agents: [
+		{ name: 'luna', tool: 'claude', session_id: 'another-session' },
+		{ name: 'vezi', tool: 'codex', session_id: luna.session_id }
+	] });
 
 	const { status, body } = await send(luna.session_id, '你好');
 
-	expect(status).toBe(200);
-	expect(calls()).toEqual([['luna', '你好', '--enter']]);
-	expect(body.entry?.hcomName).toBe('luna');
+	expect(status).toBe(409);
+	expect(calls()).toEqual([]);
+	expect(body.reason).toContain('沒有送出');
+	expect(body.reason).toContain('清單');
+	expect(await sentTo(luna.session_id)).toMatchObject([{ text: '你好', ok: false, error: body.reason }]);
+
+	fixture.setHcom({ listFail: { exit: 1, stderr: 'database is locked' } });
+	expect(await send(luna.session_id, '再試一次')).toMatchObject({ status: 409, body: { ok: false } });
+	expect(calls()).toEqual([]);
 });
 
 test('an input command that hangs is cut off and reported as a failure', async () => {

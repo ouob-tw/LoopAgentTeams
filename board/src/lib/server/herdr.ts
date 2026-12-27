@@ -469,7 +469,7 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[], hcomRe
 		const at = hcomRead?.began ?? now;
 		const listed = await (hcomRead?.list ?? listAgents(config));
 		if (listed.ok) {
-			known = { at, byPane: new Map(listed.agents.flatMap((agent) => (agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
+			known = { at, byPane: new Map(listed.agents.flatMap((agent) => (agent.client === 'agy' && agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
 			const cached = agySessions.get(config);
 			if (!cached || at >= cached.at) agySessions.set(config, known);
 		}
@@ -479,8 +479,8 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[], hcomRe
 		const pane = await paneProcess(config, agent.pane);
 		const native = 'reason' in pane ? null : agySessionInPane(pane.foreground);
 		if (native) {
-			const links = known?.links.filter((link) => link.sessionId === native && isConnected(link)) ?? [];
-			const old = links.length === 1 && links[0].tool === 'antigravity' ? links[0].pane : null;
+			const links = known?.links.filter((link) => link.client === 'agy' && link.sessionId === native && isConnected(link)) ?? [];
+			const old = links.length === 1 ? links[0].pane : null;
 			const present = old && old !== agent.pane ? await paneExists(config, old) : null;
 			return { ...agent, sessionId: native, ...(old && present && 'exists' in present && !present.exists && { agyMovedFrom: old }) };
 		}

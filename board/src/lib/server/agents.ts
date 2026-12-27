@@ -22,15 +22,16 @@ const asStatus = (value: string | null): AgentStatus =>
  *  hcom has that one under another session: the pane then runs another agent than hcom has there. */
 function pair(agent: HerdrAgent, hcom: HcomAgent[]): HcomAgent | null | undefined {
 	if (agent.client === 'agy' && agent.sessionId) {
-		const claims = hcom.filter((candidate) => candidate.sessionId === agent.sessionId && candidate.status !== 'inactive');
+		const claims = hcom.filter((candidate) => candidate.client === 'agy' && candidate.sessionId === agent.sessionId && candidate.status !== 'inactive');
 		if (!claims.length) return null;
 		const [claim] = claims;
-		if (claims.length !== 1 || (!isConnected(claim) && claim.pane !== agent.pane) || (claim.tool && claim.tool !== 'antigravity') ||
+		if (claims.length !== 1 || (!isConnected(claim) && claim.pane !== agent.pane) ||
 			(claim.pane !== null && claim.pane !== agent.pane && claim.pane !== agent.agyMovedFrom)) return undefined;
 		return claim;
 	}
 	const samePane = (candidate: HcomAgent) =>
-		candidate.pane === agent.pane && !(agent.sessionId && candidate.sessionId && candidate.sessionId !== agent.sessionId);
+		candidate.pane === agent.pane && (agent.client !== 'agy' || candidate.client === 'agy') &&
+		!(agent.sessionId && candidate.sessionId && candidate.sessionId !== agent.sessionId);
 	return (agent.sessionId && hcom.find((candidate) => candidate.sessionId === agent.sessionId)) || hcom.find(samePane) || null;
 }
 
@@ -47,7 +48,7 @@ function switchOf(view: SwitchView | undefined): AgentSwitch | null {
 }
 
 /** Which agent a pairing belongs to: its session, or its pane while Herdr knows no session. */
-const pairingKey = (agent: HerdrAgent) => agent.sessionId ?? `pane:${agent.pane}`;
+const pairingKey = (agent: HerdrAgent) => agent.sessionId ? (agent.client === 'agy' ? `agy:${agent.sessionId}` : agent.sessionId) : `pane:${agent.pane}`;
 
 interface AgentRoster {
 	/** Fold in this read's lists, pause records and open model switches; returns the agents and
@@ -135,7 +136,7 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 				// list read now: the last one may be from before the stop.
 				const record = agent.sessionId ? paused.get(agent.sessionId) : undefined;
 				// A confirmed stop still on disk has survived the list's freshness check.
-				const pausedNow = record !== undefined && (typeof record.stop_check === 'string' || !hcom.ok || !(paired && isConnected(paired)));
+				const pausedNow = record !== undefined && (agent.client !== 'agy' || record.client === agent.client) && (typeof record.stop_check === 'string' || !hcom.ok || !(paired && isConnected(paired)));
 				const linked = pausedNow ? undefined : (paired ?? undefined);
 				const hcomState = pausedNow ? (hcom.ok ? 'paused' : 'unknown')
 					: agent.client === 'agy' && !hcom.ok ? 'unknown' : linked ? 'linked' : paired === null ? 'none' : 'unknown';
@@ -162,16 +163,18 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 					statusSource: hcomStatus ? 'hcom' : 'herdr',
 					controller: agent.sessionId !== null && controllers.has(agent.sessionId),
 					inHerdr: true,
-					switch: switchOf(switches.find((view) => view.controllerId === agent.sessionId)),
+					switch: switchOf(switches.find((view) => view.controllerId === agent.sessionId &&
+						(view.client !== 'agy' || agent.client === 'agy'))),
 					asking: false
 				};
 			});
 			lagging = nextLagging;
 			// Stopped by its switch and not back yet: listed from the switch, only to continue or give it up.
 			const listedIds = new Set(listed.map((agent) => agent.sessionId));
+			const listedAgyIds = new Set(listed.filter((agent) => agent.client === 'agy').map((agent) => agent.sessionId));
 			for (const view of switches) {
-				if (!view.agent || listedIds.has(view.controllerId)) continue;
-				const running = hcom.ok ? hcom.agents.find((candidate) => candidate.sessionId === view.controllerId) : undefined;
+				if (!view.agent || (view.client === 'agy' ? listedAgyIds : listedIds).has(view.controllerId)) continue;
+				const running = hcom.ok ? hcom.agents.find((candidate) => candidate.sessionId === view.controllerId && (view.client !== 'agy' || candidate.client === 'agy')) : undefined;
 				agents.push({
 					id: view.controllerId,
 					name: view.agent.name,

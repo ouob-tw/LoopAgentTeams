@@ -199,7 +199,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 	const folder = agyWorkingFolder(old);
 	if (!folder) return refuse('讀不到 agy 的工作資料夾，沒有重新啟動。');
 	if (!insideHome(folder, config.trustFiles.home)) return refuse(AGY_OUTSIDE_HOME_REASON);
-	const previous = await check(board, sessionId, false, 'agy', undefined, switching?.id).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+	const previous = await check(board, sessionId, 'agy', pause?.hcom_name ?? agent.hcomName, false, undefined, switching?.id).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
 	if ('refuse' in previous) return refuse('abandon' in previous && previous.abandon ? '前一次接回的結果不明，請先到 Herdr 查看。' : previous.refuse);
 	if (previous.agent && !switching) return refuse('HCOM 仍有這段對話的連線或啟動紀錄，請先到 Herdr 查看。');
 	const transcript = await readTranscript(config, 'agy', sessionId);
