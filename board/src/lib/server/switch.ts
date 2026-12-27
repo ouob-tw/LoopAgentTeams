@@ -706,7 +706,11 @@ const CONTINUE_ACT: Act = { name: '切換', again: '再按「繼續切換」', o
 async function argsToKeep(board: Board, controller: SwitchTarget, view: Pick<SwitchView, 'controllerId' | 'from' | 'to' | 'relaunch'>, own: string[]): Promise<{ keptArgs: string[] } | { relaunchArgs: string[] } | { refuse: string; next: string }> {
 	const codex = controller.client === 'codex';
 	if (codex && view.to.model !== null && fixedModel(own)) return { refuse: `${fixedModelReason(controller)}，沒有切換；`, next: '改成只換思考強度' };
-	if (view.relaunch) return { relaunchArgs: view.relaunch.session ? permissionRelaunchArgs(board, view, own) : own };
+	if (view.relaunch) {
+		if (!view.relaunch.session) return { relaunchArgs: own };
+		const remembered = await pairForResume(board.config, controller.client, controller.id);
+		return { relaunchArgs: permissionRelaunchArgs(board, view, own, remembered?.pair) };
+	}
 	if (!codex && view.to.permission) {
 		const added = bypassArgs(own);
 		// These are its own, read from it now: hcom has none.

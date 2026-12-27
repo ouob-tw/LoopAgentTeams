@@ -346,6 +346,22 @@ test('a Codex permission switch launches its conversation afresh with its own ar
 	]);
 }, 20_000);
 
+test('a Codex permission switch replays the pending native pair along with recovered process arguments', async () => {
+	await codex();
+	appendSent(join(fixture.dir, 'board-state'), {
+		kind: 'switch', id: randomUUID(), time: new Date().toISOString(), controllerId: SESSION,
+		client: 'codex', hcomName: NAME, pane: PANE, from: null, to: { model: 'gpt-6-astra', effort: 'high' },
+		route: 'in-place', state: 'sent', error: null, nativePair: { model: 'gpt-6-astra', effort: 'high' }
+	});
+	setHcom({ launched: [null, null, { name: 'clio', session_id: null, status: 'listening', launch_context: { pane_id: HOLD } }], names: [null, null, 'clio'] });
+	const { body } = await post<SwitchResponse>('/api/agents/permission', { mode: 'full-access' });
+	expect(body.reason).toBeNull();
+	const launch = hcomCalls().at(-1)!;
+	expect(launch.slice(launch.indexOf('resume'), launch.indexOf('model_reasoning_effort="high"') + 1)).toEqual([
+		'resume', SESSION, '--no-daemon', '--add-dir', '/shared', '-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="high"'
+	]);
+}, 20_000);
+
 test('an agent with no conversation yet starts afresh with its own arguments, which hcom lost', async () => {
 	await claude();
 	for (const file of [`${SESSION}.jsonl`, `${SESSION}.current.json`]) rmSync(join(fixture.dir, 'transcripts', file));

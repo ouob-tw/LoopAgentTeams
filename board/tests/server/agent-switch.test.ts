@@ -269,13 +269,15 @@ test('native model switch: both boards share the claim with other writes and mod
 		switching = change('s-claude', null, 'high');
 		await until(() => existsSync(reached), 5000, 'the original prompt is still in flight');
 		for (const [path, body] of [
+			['/api/agents/send', { session: 's-claude', text: 'hold this message' }],
 			['/api/agents/keys', { session: 's-claude', keys: [{ key: 'esc' }], recovery: 'other-board-test' }],
-			['/api/agents/permission', { session: 's-claude', client: 'claude', mode: 'plan' }],
+			['/api/agents/permission', { session: 's-claude', client: 'claude', mode: 'manual' }],
 			['/api/agents/model', { session: 's-claude', model: null, effort: 'medium' }]
 		] as const) {
 			const response = await other.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: secondCookie });
-			expect(response.status).toBe(409);
-			expect((await response.json()).reason).toContain('另一個看板');
+			expect({ path, status: response.status, body: await response.json() }).toMatchObject({
+				path, status: 409, body: { reason: expect.stringContaining('另一個看板') }
+			});
 		}
 		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1))).toEqual(['/effort']);
 	} finally {
