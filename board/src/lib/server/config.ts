@@ -10,7 +10,7 @@ import { demoAddress, type DemoSite } from './demo-address.ts';
 type Env = Record<string, string | undefined>;
 
 /** Background services may omit Bun's global bin directory from PATH. Keep PATH precedence. */
-function defaultSkillsCommand(env: Env): string[] {
+function codexExecutable(env: Env): string {
 	const executable = (path: string) => {
 		try {
 			accessSync(path, constants.X_OK);
@@ -21,7 +21,7 @@ function defaultSkillsCommand(env: Env): string[] {
 	};
 	const onPath = (env.PATH ?? '').split(delimiter).some((dir) => executable(join(dir, 'codex')));
 	const bunCodex = join(env.HOME || homedir(), '.bun/bin/codex');
-	return [!onPath && executable(bunCodex) ? bunCodex : 'codex', 'app-server'];
+	return !onPath && executable(bunCodex) ? bunCodex : 'codex';
 }
 
 export interface BoardConfig {
@@ -317,8 +317,7 @@ function commandFrom(env: Env, name: string): string[] | undefined {
  *  memories, plugins, skills or tools, which only slow every turn and fill its prompt. Its MCP
  *  servers are turned off per thread (codex-turn.ts). Features go as `-c features.<name>=false`,
  *  which a later Codex without that feature ignores, where `--disable` would refuse to start. */
-const TEXT_ONLY_CODEX = [
-	'codex',
+const TEXT_ONLY_CODEX_ARGS = [
 	'app-server',
 	...[
 		...['apps', 'hooks', 'memories', 'plugins', 'multi_agent', 'goals', 'tool_suggest', 'skill_search'],
@@ -329,10 +328,11 @@ const TEXT_ONLY_CODEX = [
 		...['include_collaboration_mode_instructions=false', 'include_environment_context=false']
 	].flatMap((setting) => ['-c', setting])
 ];
+const TEXT_ONLY_CODEX = ['codex', ...TEXT_ONLY_CODEX_ARGS];
 
 /** The voice assistant's Codex app server: the login's own subscription, never CPA, as only it has the
  *  voice. The same tools off as above, and no other agents, no clock to sleep by. */
-const VOICE_CODEX = [...TEXT_ONLY_CODEX, ...['model_provider="openai"', 'agents.enabled=false', 'features.sleep_tool=false', 'project_doc_max_bytes=0'].flatMap((setting) => ['-c', setting])];
+const VOICE_CODEX_ARGS = [...TEXT_ONLY_CODEX_ARGS, ...['model_provider="openai"', 'agents.enabled=false', 'features.sleep_tool=false', 'project_doc_max_bytes=0'].flatMap((setting) => ['-c', setting])];
 
 /** One turn of the Claude CLI that only rewrites text, `--model` added per turn (luna-fallback.ts): safe mode leaves out CLAUDE.md,
  *  skills, plugins, hooks and MCP servers; no tools, no MCP servers, no slash commands or skills,
@@ -527,7 +527,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		tidyTimeoutMs: seconds(env.LAT_BOARD_TIDY_TIMEOUT_SECONDS, 30_000),
 		voiceCall: {
 			// Inside `bun test` a board built from the shell's own settings never starts a real call.
-			command: commandFrom(env, 'LAT_BOARD_VOICE_CALL_COMMAND') ?? (env.NODE_ENV === 'test' ? ['false'] : [...VOICE_CODEX]),
+			command: commandFrom(env, 'LAT_BOARD_VOICE_CALL_COMMAND') ?? (env.NODE_ENV === 'test' ? ['false'] : [codexExecutable(env), ...VOICE_CODEX_ARGS]),
 			idleMs: seconds(env.LAT_BOARD_VOICE_CALL_IDLE_SECONDS, 5 * 60_000),
 			awayMs: seconds(env.LAT_BOARD_VOICE_CALL_AWAY_SECONDS, 15_000),
 			connectMs: seconds(env.LAT_BOARD_VOICE_CALL_CONNECT_SECONDS, 20_000),
@@ -537,7 +537,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		translateCommand: commandFrom(env, 'LAT_BOARD_TRANSLATE_COMMAND') ?? [...TEXT_ONLY_CODEX],
 		translateTimeoutMs: seconds(env.LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS, 60_000),
 		haikuCommand: commandFrom(env, 'LAT_BOARD_HAIKU_COMMAND') ?? [...TEXT_ONLY_CLAUDE],
-		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? defaultSkillsCommand(env),
+		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? [codexExecutable(env), 'app-server'],
 		ghCommand: commandFrom(env, 'LAT_BOARD_GH_COMMAND') ?? ['gh'],
 		skillsTimeoutMs: seconds(env.LAT_BOARD_SKILLS_TIMEOUT_SECONDS, 15_000),
 		translateConcurrency: Math.max(1, Math.floor(Number(env.LAT_BOARD_TRANSLATE_CONCURRENCY)) || 3),
