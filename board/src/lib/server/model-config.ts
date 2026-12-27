@@ -18,7 +18,7 @@ const RETRY_MS = 30_000;
 const CHANGE_TIMEOUT_MS = 120_000;
 
 /** The fixed uses the board itself has. */
-export type BoardUse = 'voice-tidy' | 'translate' | 'claude-fallback' | 'review-claude' | 'review-codex';
+export type BoardUse = 'voice-tidy' | 'translate' | 'claude-fallback' | 'review-claude' | 'review-codex' | 'voice-call';
 
 interface Entry {
 	client: string;

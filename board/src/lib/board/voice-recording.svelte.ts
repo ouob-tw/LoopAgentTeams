@@ -10,19 +10,13 @@ import { micConstraints, micGone } from './mic-choice.ts';
 import { micDevices } from './mic-devices.svelte.ts';
 import { toasts } from './toasts.svelte.ts';
 import type { VoiceResult } from './voice.ts';
+import { micFailure, voiceCall } from './voice-call.svelte.ts';
 
 /** The speech recognition service takes recordings up to 180 seconds; one stops on its own a
  *  second before, so the end of a full-length recording does not tip it over. */
 const MAX_RECORDING_MS = 179_000;
 
 export type Phase = 'idle' | 'starting' | 'recording' | 'processing';
-
-function micFailure(error: unknown): string {
-	const name = (error as Error).name;
-	if (name === 'NotAllowedError' || name === 'SecurityError') return '沒有麥克風權限：請在瀏覽器的網站設定允許這個網址使用麥克風，再按一次。';
-	if (name === 'NotFoundError') return '找不到麥克風。';
-	return `無法開始錄音：${(error as Error).message || name}`;
-}
 
 /** Recordings by the box they are for, while some mic holds them. */
 const recordings = new Map<unknown, Recording>();
@@ -78,6 +72,8 @@ class Recording {
 		// open a second one.
 		this.phase = 'starting';
 		let stream: MediaStream | null = null;
+		// A call with the voice assistant hears nothing until the recording is over.
+		const goOn = voiceCall.pause();
 		try {
 			const chosen = micDevices.chosen;
 			try {
@@ -97,6 +93,7 @@ class Recording {
 				clearTimeout(this.#limit);
 				clearInterval(this.#tick);
 				for (const track of tracks) track.stop();
+				goOn();
 				if (this.#recorder !== current) return;
 				this.#recorder = null;
 				void this.#send(new Blob(chunks, { type: current.mimeType }));
@@ -110,6 +107,7 @@ class Recording {
 			this.#tick = setInterval(() => (this.left = Math.max(0, Math.ceil((MAX_RECORDING_MS - (Date.now() - startedAt)) / 1000))), 250);
 		} catch (error) {
 			for (const track of stream?.getTracks() ?? []) track.stop();
+			goOn();
 			this.phase = 'idle';
 			if (!this.#gone) toasts.show('failed', micFailure(error));
 		}

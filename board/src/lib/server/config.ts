@@ -146,6 +146,9 @@ export interface BoardConfig {
 	/** Command that runs a Codex app server over standard input and output, to tidy long speech. */
 	tidyCommand: string[];
 	tidyTimeoutMs: number;
+	/** 語音助理 (voice-call.ts): the command that runs the Codex app server of one call, and how long: nobody may speak, the page may be silent, a connection may take, one tool
+	 *  may take, and the backend may go without an answer. */
+	voiceCall: { command: string[]; idleMs: number; awayMs: number; connectMs: number; toolMs: number; turnMs: number };
 	/** The same for translating English replies of a conversation into Chinese. */
 	translateCommand: string[];
 	translateTimeoutMs: number;
@@ -326,6 +329,10 @@ const TEXT_ONLY_CODEX = [
 		...['include_collaboration_mode_instructions=false', 'include_environment_context=false']
 	].flatMap((setting) => ['-c', setting])
 ];
+
+/** The voice assistant's Codex app server: the login's own subscription, never CPA, as only it has the
+ *  voice. The same tools off as above, and no other agents, no clock to sleep by. */
+const VOICE_CODEX = [...TEXT_ONLY_CODEX, ...['model_provider="openai"', 'agents.enabled=false', 'features.sleep_tool=false', 'project_doc_max_bytes=0'].flatMap((setting) => ['-c', setting])];
 
 /** One turn of the Claude CLI that only rewrites text, `--model` added per turn (luna-fallback.ts): safe mode leaves out CLAUDE.md,
  *  skills, plugins, hooks and MCP servers; no tools, no MCP servers, no slash commands or skills,
@@ -518,6 +525,15 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		uploadMaxBytes: (Number(env.LAT_BOARD_UPLOAD_MAX_MB) > 0 ? Number(env.LAT_BOARD_UPLOAD_MAX_MB) : 250) * 1024 * 1024,
 		tidyCommand: commandFrom(env, 'LAT_BOARD_TIDY_COMMAND') ?? [...TEXT_ONLY_CODEX],
 		tidyTimeoutMs: seconds(env.LAT_BOARD_TIDY_TIMEOUT_SECONDS, 30_000),
+		voiceCall: {
+			// Inside `bun test` a board built from the shell's own settings never starts a real call.
+			command: commandFrom(env, 'LAT_BOARD_VOICE_CALL_COMMAND') ?? (env.NODE_ENV === 'test' ? ['false'] : [...VOICE_CODEX]),
+			idleMs: seconds(env.LAT_BOARD_VOICE_CALL_IDLE_SECONDS, 5 * 60_000),
+			awayMs: seconds(env.LAT_BOARD_VOICE_CALL_AWAY_SECONDS, 15_000),
+			connectMs: seconds(env.LAT_BOARD_VOICE_CALL_CONNECT_SECONDS, 20_000),
+			toolMs: seconds(env.LAT_BOARD_VOICE_CALL_TOOL_SECONDS, 30_000),
+			turnMs: seconds(env.LAT_BOARD_VOICE_CALL_TURN_SECONDS, 30_000)
+		},
 		translateCommand: commandFrom(env, 'LAT_BOARD_TRANSLATE_COMMAND') ?? [...TEXT_ONLY_CODEX],
 		translateTimeoutMs: seconds(env.LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS, 60_000),
 		haikuCommand: commandFrom(env, 'LAT_BOARD_HAIKU_COMMAND') ?? [...TEXT_ONLY_CLAUDE],

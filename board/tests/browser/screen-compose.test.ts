@@ -88,7 +88,7 @@ async function operate() {
 	await resize(1280, 800);
 	await tab.send('Page.navigate', { url: `${fixture.url}/?agent=s-plain` });
 	await tab.boardStarted();
-	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 3`, 'the tabs');
+	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 4`, 'the tabs');
 	await tab.eval(`document.querySelector('[data-tab=screen]').click()`);
 	await tab.until(`!!document.querySelector('.screen-panel pre')`, 'the screen');
 	await tab.pointerClick('.screen-panel .box');

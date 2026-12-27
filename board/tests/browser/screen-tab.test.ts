@@ -125,9 +125,10 @@ const keysEnabled = () => tab.eval<boolean>(`${KEYS}.length > 0 && ${KEYS}.every
 
 test("computer: the tab comes after the conversation, shows the screen in colour at the board's size, and no 按鍵面板 even in a narrow window", async () => {
 	await visit({ width: 1280, height: 800, phone: false });
-	await tab.until(`${TABS}.length === 3`, 'the tabs');
+	await tab.until(`${TABS}.length === 4`, 'the tabs');
 	expect(await tab.eval(TABS)).toEqual([
 		['對話紀錄', 'true'],
+		['語音', 'false'],
 		['終端', 'false'],
 		['操作紀錄', 'false']
 	]);
@@ -162,7 +163,7 @@ test("computer: the tab comes after the conversation, shows the screen in colour
 
 test('phone: the 按鍵 button, only on the 終端 tab, shows every key in its place; taps go in order and the panel stays; another tab gives the line back', async () => {
 	await visit({ width: 390, height: 844, phone: true });
-	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 3`, 'the tabs');
+	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 4`, 'the tabs');
 	// Not on the conversation tab: no key panel, and no 按鍵 button.
 	expect(await tab.eval(`${MENU} === null && ${TOGGLE} === null`)).toBe(true);
 	await openScreen();
@@ -250,6 +251,7 @@ test("a closed agent's 終端 tab says it must be brought back first", async () 
 	await tab.until(`!!document.querySelector('.detail [data-closed-agent]')`, "the closed agent's page");
 	expect(await tab.eval(TABS)).toEqual([
 		['對話紀錄', 'true'],
+		['語音', 'false'],
 		['終端', 'false']
 	]);
 	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '終端').click()`);
