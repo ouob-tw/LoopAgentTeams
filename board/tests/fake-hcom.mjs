@@ -365,6 +365,10 @@ if (args[0] === 'stop') {
 		const herdr = existsSync(herdrFile) ? JSON.parse(readFileSync(herdrFile, 'utf8')) : {};
 		const known = intoHeld(herdr, resumedHerdr);
 		const resumed = plan.sessionLateMs ? { ...known, agent_session: undefined } : known;
+		if (plan.agyClient && !herdr.screens?.[resumed.pane_id]) {
+			const rule = '─'.repeat(45);
+			herdr.screens = { ...herdr.screens, [resumed.pane_id]: [[rule, '>', rule, 'Gemini Helium L · /tmp · 5h 100% · 7d 100%'].join('\n')] };
+		}
 		if (plan.sessionLateMs) spawn(process.execPath, [new URL('./fake-prompt.mjs', import.meta.url).pathname, JSON.stringify({ known, herdrFile, waitMs: plan.sessionLateMs })], { detached: true, stdio: 'ignore' }).unref();
 		herdr.agents = [...(herdr.agents ?? []), resumed];
 		herdr.panes = [...(herdr.panes ?? []), { pane_id: resumed.pane_id, workspace_id: resumed.workspace_id, cwd: resumed.cwd, tab_id: resumed.tab_id }];

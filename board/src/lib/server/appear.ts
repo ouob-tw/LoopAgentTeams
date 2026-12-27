@@ -3,7 +3,7 @@
 // report a client ready, and list it for a while, that has already exited in its tab (a resume of
 // a session with no saved conversation does).
 import type { BoardConfig } from './config.ts';
-import { listAgents, type HcomAgent } from './hcom.ts';
+import { findResumingAgent, inactiveAgy, listAgents, type HcomAgent } from './hcom.ts';
 import { listHerdrAgents, type HerdrAgent } from './herdr.ts';
 
 /** How often the lists are read while waiting. */
@@ -19,18 +19,22 @@ const UNREAD_AFTER = 5;
 /** Which client: the one hcom lists under this name, or with this session ID; with both, the one
  *  with the session ID, else the one under the name (a fresh launch that resumes a session is
  *  listed under a name of its own until hcom learns its session). */
-export type Wanted = { name: string; sessionId?: string } | { sessionId: string };
+export type Wanted = { name: string; client?: string; sessionId?: string } | { client: string; sessionId: string; name?: string };
 
 /** The Herdr agent that is this client, when both lists are read and agree. */
 export function runningIn(wanted: Wanted, hcom: HcomAgent[], herdr: HerdrAgent[]): { hcom: HcomAgent | undefined; herdr: HerdrAgent | undefined } {
-	const listed =
-		(wanted.sessionId !== undefined ? hcom.find((agent) => agent.sessionId === wanted.sessionId) : undefined) ??
-		('name' in wanted ? hcom.find((agent) => agent.name === wanted.name) : undefined);
+	const agents = wanted.client ? hcom.filter((agent) => !inactiveAgy(agent)) : hcom;
+	const listed = wanted.sessionId && wanted.client
+		? findResumingAgent(agents, wanted.client, wanted.sessionId, [wanted.name ?? null])
+		: (wanted.sessionId ? agents.find((agent) => agent.sessionId === wanted.sessionId) : undefined) ??
+			(wanted.name ? agents.find((agent) => agent.name === wanted.name && (!wanted.client || agent.client === wanted.client)) : undefined);
+	const places = wanted.client ? herdr.filter((agent) => agent.client === wanted.client) : herdr;
 	// Its session first: a pane hcom still has from an earlier client may hold another agent now.
 	const seen =
 		listed &&
-		(herdr.find((agent) => listed.sessionId !== null && agent.sessionId === listed.sessionId) ??
-			herdr.find((agent) => listed.pane !== null && agent.pane === listed.pane));
+		(places.find((agent) => listed.sessionId !== null && agent.sessionId === listed.sessionId) ??
+			places.find((agent) => listed.pane !== null && agent.pane === listed.pane &&
+				(!wanted.client || agent.sessionId === null || listed.sessionId === null || agent.sessionId === listed.sessionId)));
 	return { hcom: listed, herdr: seen };
 }
 

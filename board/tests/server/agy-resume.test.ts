@@ -25,7 +25,10 @@ let homeProject: string;
 let held: ReturnType<typeof Bun.spawn> | null = null;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2', LAT_BOARD_PEER_STATE_DIR: peerDir } });
+	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2', LAT_BOARD_PEER_STATE_DIR: peerDir,
+		NODE_OPTIONS: `--require=${join(import.meta.dir, '../agy-switch-crash.cjs')}`,
+		LAT_TEST_AGY_CRASH_DIR: peerDir
+	} });
 	cookie = await fixture.login();
 	home = join(fixture.dir, 'home');
 	homeProject = join(home, 'proj');
@@ -48,8 +51,8 @@ afterEach(() => {
 });
 
 /** An agy controller whose client was closed: hcom kept `args` of its launch, and agy last `said` this. */
-async function closed(args: string[] | null, said: Parameters<typeof agySaid>[2] | null, at?: number): Promise<void> {
-	const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: 'wA:p-old' });
+async function closed(args: string[] | null, said: Parameters<typeof agySaid>[2] | null, at?: number, workspace?: string): Promise<void> {
+	const lead = fixture.bound('proj', 'lead', { client: 'agy', session_id: session, session_status: 'inactive', herdr_pane: 'wA:p-old', ...(workspace && { workspace }) });
 	fixture.list([lead]);
 	fixture.report(session, { tag: 'DONE', summary: '做完', hcom_name: 'lead', client: 'agy', workspace: lead.workspace });
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
@@ -379,27 +382,36 @@ for (const [limit, args] of [['sandbox', ['--sandbox']], ['settings', ['--settin
 	}, 20_000);
 }
 
-test('the same check holds for 接回 of a closed agent', async () => {
+async function closedOrdinaryAgy() {
 	await closed([], null);
-	// Listed as closed once the board has seen it in Herdr and it has gone.
 	fixture.list([]);
 	rmSync(fixture.reportsDir, { recursive: true, force: true });
 	mkdirSync(fixture.reportsDir);
-	const old = { pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA', cwd: '/projects/x' };
+	return (await seeAgyThenGone()).map((agent) => agent.id);
+}
+
+/** Listed as closed once the board has seen it in Herdr and it has gone. */
+async function seeAgyThenGone() {
+	const old = { pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA', cwd: homeProject };
 	const herdr = { workspaces: [{ workspace_id: 'wA', number: 1, label: 'proj' }], tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: '分頁' }], panes: [old] };
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [{ ...old, agent: 'agy', agent_status: 'idle', agent_session: { kind: 'id', value: session } }] }));
 	await fixture.refresh(cookie);
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [], panes: [], tabs: [] }));
-	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toEqual([session]);
+	return (await fixture.refresh(cookie)).closed.agents;
+}
+
+test('the same check holds for 接回 of a closed agent', async () => {
+	expect(await closedOrdinaryAgy()).toEqual([session]);
 	const resume = async () => {
-		const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '/lat 繼續\n- 第一點' }), cookie });
+		const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, text: '/lat 繼續\n- 第一點', model: 'gemini-4-hydrogen', effort: 'low' }), cookie });
 		return { status: response.status, reason: (await response.json()).reason as string | null };
 	};
 	expect((await resume()).reason).toContain('讀不到這段對話最後的權限模式');
 	expect(calls('r')).toEqual([]);
 	agySaid(fixture.dir, session, { mode: 'accept-edits' });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
 	expect((await resume()).status).toBe(200);
-	expect(given()).toEqual([['--mode', 'accept-edits']]);
+	expect(given()).toEqual([['--mode', 'accept-edits', '--model', 'gemini-4-hydrogen', '--effort', 'low']]);
 	expect(typed()).toEqual(['/lat 繼續\n- 第一點']);
 });
 
@@ -1369,3 +1381,588 @@ test.each(['sending', undefined])('R11 a dead claim with stage %p never replays 
 	expect(await r8Request(fixture, cookie, '/api/agents/close', { session })).toMatchObject({ ok: true });
 	expect(calls('r')).toHaveLength(0);
 });
+
+test('1098 Wake carries the chosen agy model and effort before sending the original message once', async () => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	fixture.setHcom({
+		agents: [{ name: 'other-client', tool: 'codex', session_id: session, status: 'listening' }],
+		agyClient: {},
+		resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } }
+	});
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	const wake = await r8Request(fixture, cookie, '/api/wake', {
+		controllerId: session, text: '繼續這段對話', model: 'gemini-4-hydrogen', effort: 'low'
+	});
+	expect(wake).toMatchObject({ ok: true });
+	expect(given()).toEqual([['--mode', 'plan', '--model', 'gemini-4-hydrogen', '--effort', 'low']]);
+	expect(typed()).toEqual(['繼續這段對話']);
+	expect(calls('stop')).toEqual([]);
+});
+
+
+const agyChoice = { model: 'gemini-4-hydrogen', effort: 'low' };
+
+async function switchableAgy(says: object = {}) {
+	await closed(['--mode', 'plan', '--model', 'gemini-4-neon', '--effort', 'high'], { mode: 'plan' }, undefined, homeProject);
+	const old = await pausable('idle', says);
+	const newPane = `wA:p-switch-${panes}`;
+	fixture.setHcom({ agents: [], mustBeGone: [old.pid], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: newPane } } });
+	herdrChanges({ screens: { [pane]: [agyScreen()], [newPane]: [agyScreen()] }, exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	return old;
+}
+
+const agentSwitch = (choice: { model: string | null; effort: string | null } = agyChoice) =>
+	r8Request(fixture, cookie, '/api/agents/model', { session, ...choice });
+
+test('1098 Agent switches the same agy conversation after one verified exit', async () => {
+	const old = await switchableAgy();
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	herdrChanges({ screens: { ...herdr.screens, [pane]: [agyScreen('留著草稿')] } });
+	expect(await agentSwitch()).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(old.exitCode).toBeNull();
+	herdrChanges({ screens: herdr.screens });
+	const results = await Promise.all([agentSwitch(), agentSwitch()]);
+	for (const result of results) expect(result).toMatchObject({ ok: true, entry: { state: 'done', controllerId: session, id: results[0].entry.id } });
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+	expect(given()).toEqual([['--model', 'gemini-4-hydrogen', '--effort', 'low']]);
+	expect(typed()).toEqual([]);
+}, 25_000);
+
+test('1098 controller info accepts the same choice as the Agent route', async () => {
+	await switchableAgy();
+	expect(await r8Request(fixture, cookie, '/api/model', { controllerId: session, ...agyChoice })).toMatchObject({
+		ok: true, entry: { state: 'done', controllerId: session, to: agyChoice }
+	});
+	expect(calls('stop')).toEqual([['stop', 'lead']]);
+	expect(calls('r')).toHaveLength(1);
+}, 25_000);
+
+test.each(['continue', 'abandon'])('1098 interrupted native exit can %s without replaying the exit', async (action) => {
+	const old = await switchableAgy({ exitDelayMs: 1_500 });
+	const switching = agentSwitch().catch(() => null);
+	await until(() => prompts().some((call) => call[3] === '/exit'), 8_000, 'switch has sent exit');
+	await fixture.stop('SIGKILL');
+	await switching;
+	await old.exited;
+	herdrChanges({ agents: [], processes: {} });
+	await fixture.start({ anyPort: true });
+	cookie = await fixture.login();
+	const snapshot = await fixture.refresh(cookie);
+	expect(snapshot.agents.find((agent) => agent.id === session)?.switch?.state).toBe('stop-unknown');
+	if (action === 'continue') {
+		expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: true, entry: { state: 'done', to: agyChoice } });
+		expect(calls('r')).toHaveLength(1);
+	} else {
+		expect(await r8Request(fixture, cookie, '/api/agents/model/abandon', { session })).toMatchObject({ ok: true });
+		expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(true);
+		expect(calls('r')).toHaveLength(0);
+	}
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+}, 35_000);
+
+test('1098 disconnect can be continued for the recorded agy after clearing its draft', async () => {
+	const old = await switchableAgy();
+	const file = join(fixture.dir, 'hcom.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	writeFileSync(file, JSON.stringify({ ...plan, stop: { herdrScreen: { [pane]: [agyScreen('保留原稿')] } } }));
+	expect(await agentSwitch()).toMatchObject({ ok: false, entry: { state: 'agy-disconnected' }, reason: expect.stringContaining('還沒送出的文字') });
+	expect(old.exitCode).toBeNull();
+	expect(calls('stop')).toHaveLength(1);
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(0);
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	herdrChanges({
+		agents: [{ agent: 'codex', agent_session: { value: session }, agent_status: 'idle', cwd: '/', pane_id: 'wA:p-other-client', tab_id: 'wA:t-other-client', workspace_id: 'wA' }, ...herdr.agents],
+		screens: { [pane]: [agyScreen()] }
+	});
+	const disconnected = JSON.parse(readFileSync(file, 'utf8'));
+	writeFileSync(file, JSON.stringify({
+		...disconnected,
+		agents: [{ name: 'other-client', tool: 'codex', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-other-client' } }, ...disconnected.agents]
+	}));
+	expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: true, entry: { state: 'done', to: agyChoice } });
+	expect(calls('stop')).toHaveLength(1);
+	expect(calls('r')).toHaveLength(1);
+	expect(prompts().filter((call) => call[3] === '/exit')).toEqual([['agent', 'prompt', pane, '/exit']]);
+}, 25_000);
+
+test.each(['late arrival', 'give up'])('1098 an uncertain launch stays unique across both boards: %s', async (recovery) => {
+	await switchableAgy();
+	fixture.setHcom({ agents: [], exit: 2 });
+	const preview = await r8Preview();
+	let late: ReturnType<typeof Bun.spawn> | undefined;
+	try {
+		const previewCookie = await preview.login();
+		expect(await agentSwitch()).toMatchObject({ ok: false, entry: { state: 'resuming' } });
+		const sharedFile = join(fixture.dir, 'board-state', 'sent-log.jsonl');
+		const before = readFileSync(sharedFile);
+		await preview.refresh(previewCookie);
+		expect(readFileSync(sharedFile).equals(before)).toBe(true);
+		expect(await r8Request(preview, previewCookie, '/api/wake', { controllerId: session, text: '不要重送', ...agyChoice })).toMatchObject({ ok: false });
+		expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: false, reason: expect.stringContaining('結果不明') });
+		expect(calls('r')).toHaveLength(1);
+		if (recovery === 'late arrival') {
+			late = await lateAgy(fixture, { session, pane: 'wA:p-late-1098', name: 'lead', cwd: homeProject, args: ['--mode', 'plan', '--model', 'gemini-4-hydrogen', '--effort', 'low'] });
+			expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: true, entry: { state: 'done', to: agyChoice } });
+		} else {
+			expect(await r8Request(fixture, cookie, '/api/agents/model/abandon', { session })).toMatchObject({ ok: true, entry: { state: 'abandoned' } });
+			expect((await fixture.refresh(cookie)).closed.agents.some((agent) => agent.id === session)).toBe(true);
+		}
+		expect(calls('r')).toHaveLength(1);
+		expect(typed()).toEqual([]);
+	} finally {
+		late?.kill();
+		await preview.cleanup();
+	}
+}, 40_000);
+
+test('1098 Wake retains the message when the resumed terminal has a draft', async () => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	herdrChanges({ screens: { [pane]: [agyScreen('原本的草稿')] } });
+	const result = await r8Request(fixture, cookie, '/api/wake', { controllerId: session, text: '保留這句', ...agyChoice });
+	expect(result).toMatchObject({ ok: false, entry: { text: '保留這句' }, reason: expect.stringContaining('訊息沒有送出') });
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+});
+
+test('1098 refuses to pause or exit a client after its guard is removed', async () => {
+	await closed([SKIP, '--mode', 'plan'], { mode: 'plan', skip: true }, undefined, homeProject);
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: [SKIP, '--mode', 'plan'], cwd: homeProject });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	guardAgy(home, false);
+	expect(await agentSwitch()).toMatchObject({ ok: false, reason: AGY_UNGUARDED_RESUME_REASON });
+	expect(held.exitCode).toBeNull();
+	expect(calls('stop')).toEqual([]);
+	expect(calls('r')).toEqual([]);
+});
+
+const crashMark = (name: string) => join(peerDir, `crash-${name}.json`);
+
+async function crashAt(boundary: string, begin: () => Promise<unknown>): Promise<void> {
+	rmSync(crashMark('reached'), { force: true });
+	writeFileSync(crashMark('armed'), JSON.stringify({ boundary }));
+	const pending = begin().catch(() => null);
+	try {
+		const reached = await until(() => existsSync(crashMark('reached')) && JSON.parse(readFileSync(crashMark('reached'), 'utf8')), 15_000, boundary);
+		expect(reached.boundary).toBe(boundary);
+		expect(existsSync(`/proc/${reached.pid}`)).toBe(true);
+	} finally {
+		await fixture.stop('SIGKILL');
+		rmSync(crashMark('armed'), { force: true });
+		await pending;
+	}
+	await fixture.start({ anyPort: true });
+	cookie = await fixture.login();
+}
+
+const switchRecoveryCases = [
+	{ boundary: 'switch reserved', exit: false, launch: false, canContinue: true },
+	{ boundary: 'before exit sending', exit: false, launch: false, canContinue: true },
+	{ boundary: 'after exit sending', exit: false, launch: false, canContinue: false },
+	{ boundary: 'exit requested', exit: false, launch: false, canContinue: true },
+	{ boundary: 'after exit dispatch', exit: true, launch: false, canContinue: true },
+	{ boundary: 'exit verified', exit: true, launch: false, canContinue: true },
+	{ boundary: 'before launch reservation', exit: true, launch: false, canContinue: true },
+	{ boundary: 'launch reserved', exit: true, launch: false, canContinue: true },
+	{ boundary: 'before dispatch', exit: true, launch: false, canContinue: false },
+	{ boundary: 'after dispatch', exit: true, launch: true, canContinue: true },
+	{ boundary: 'arrival before confirmation', exit: true, launch: true, canContinue: true }
+] as const;
+
+for (const point of switchRecoveryCases) {
+	test.each(['continue', 'abandon'])('1098 crash at ' + point.boundary + ' then %s', async (action) => {
+		const old = await switchableAgy();
+		await crashAt(point.boundary, agentSwitch);
+		if (point.exit) await until(() => !existsSync(`/proc/${old.pid}`), 6_000, 'original process exited');
+		if (point.launch) await until(() => readFileSync(join(fixture.dir, 'usage', session + '.json'), 'utf8').includes('"pid"') &&
+			JSON.parse(readFileSync(join(fixture.dir, 'usage', session + '.json'), 'utf8')).agy.pid !== old.pid, 6_000, 'replacement records its permission mode');
+		const initialExits = point.exit ? 1 : 0;
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(initialExits);
+		expect(calls('r')).toHaveLength(point.launch ? 1 : 0);
+		expect(existsSync(`/proc/${old.pid}`)).toBe(!point.exit);
+		const peer = await r8Preview();
+		try {
+			const peerCookie = await peer.login();
+			const body = { session, model: null, effort: null };
+			const route = action === 'continue' ? '/api/agents/model' : '/api/agents/model/abandon';
+			const shared = join(fixture.dir, 'board-state', 'sent-log.jsonl');
+			const before = readFileSync(shared);
+			await peer.refresh(peerCookie);
+			expect(readFileSync(shared).equals(before)).toBe(true);
+			const peerLog = join(peerDir, 'sent-log.jsonl');
+			const localLog = () => existsSync(peerLog) ? readFileSync(peerLog, 'utf8') : '';
+			const peerBefore = localLog();
+			const ownerOnly = { ok: false, reason: expect.stringContaining('回到開始這次切換的看板') };
+			expect(await r8Request(peer, peerCookie, route, body)).toMatchObject(ownerOnly);
+			if (action === 'continue') {
+				expect(await r8Request(peer, peerCookie, '/api/model', { controllerId: session, model: null, effort: null })).toMatchObject(ownerOnly);
+			}
+			expect(localLog()).toBe(peerBefore);
+			expect(readFileSync(shared).equals(before)).toBe(true);
+			expect(calls('stop')).toHaveLength(point.boundary === 'switch reserved' ? 0 : 1);
+			expect(calls('r')).toHaveLength(point.launch ? 1 : 0);
+			if (action === 'continue') {
+				const outcome = await agentSwitch({ model: null, effort: null });
+				expect(outcome).toMatchObject({ ok: point.canContinue });
+				if (point.canContinue) expect(outcome).toMatchObject({ entry: { state: 'done', to: agyChoice } });
+			}
+			if (action === 'abandon' || !point.canContinue) {
+				expect(await r8Request(fixture, cookie, '/api/agents/model/abandon', body)).toMatchObject({ ok: true });
+				const snapshot = await fixture.refresh(cookie);
+				if (point.launch) expect(snapshot.agents.find((agent) => agent.id === session)?.hcom).toBe('linked');
+				else if (point.exit) expect(snapshot.closed.agents.some((agent) => agent.id === session)).toBe(true);
+				else expect(snapshot.agents.find((agent) => agent.id === session)?.switch ?? null).toBeNull();
+				if (point.boundary === 'after exit sending') {
+					herdrChanges({ endOnClose: { [pane]: old.pid } });
+					expect(await r8Request(fixture, cookie, '/api/agents/close', { session })).toMatchObject({ ok: true });
+					await until(() => !existsSync(`/proc/${old.pid}`), 6_000, 'explicit Close ends the original process');
+				}
+			}
+			const continued = action === 'continue' && point.canContinue;
+			expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(continued ? 1 : initialExits);
+			expect(calls('r')).toHaveLength(continued || point.launch ? 1 : 0);
+			expect(typed()).toEqual([]);
+			const check = JSON.parse(readFileSync(join(fixture.dir, 'usage', session + '.json'), 'utf8')).agy;
+			expect(check).toMatchObject({ mode: 'plan', skip: false, sandbox: false, settings: false });
+			const live = readdirSync(join(fixture.dir, 'processes')).filter((id) => existsSync(`/proc/${id}`));
+			expect(live.length).toBeLessThanOrEqual(1);
+		} finally {
+			await peer.cleanup();
+		}
+	}, 55_000);
+}
+
+for (const boundary of ['before first message sending', 'before first message', 'during first message']) {
+	test.each(['live', 'preview'])('1098 crash at ' + boundary + ' and reconcile Wake from %s', async (side) => {
+		await closed(['--mode', 'plan'], { mode: 'plan' }, undefined, homeProject);
+		herdrChanges({ screens: { [pane]: [agyScreen()] } });
+		const text = '只處理一次的第一則訊息';
+		const request = { controllerId: session, text, ...agyChoice };
+		await crashAt(boundary, () => r8Request(fixture, cookie, '/api/wake', request));
+		const wake = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')).find((line) => line.kind === 'wake' && line.controllerId === session);
+		expect(wake).toMatchObject({ text, choice: agyChoice });
+		if (boundary === 'during first message') await until(() => typed().length === 1, 5_000, 'first message command completes');
+		const before = typed();
+		expect(before).toEqual(boundary === 'during first message' ? [text] : []);
+		const peer = await r8Preview();
+		try {
+			const login = await peer.login();
+			const board = side === 'preview' ? peer : fixture;
+			const selected = side === 'preview' ? login : cookie;
+			expect(await r8Request(board, selected, '/api/wake', request)).toMatchObject({ ok: false });
+			const abandon = await r8Request(board, selected, '/api/wake/abandon', { controllerId: session, wakeId: wake.id });
+			expect(abandon).toMatchObject({ ok: false, reason: expect.stringContaining('已經結案') });
+			expect(typed()).toEqual(before);
+			if (boundary === 'before first message sending') {
+				expect(await r8Request(fixture, cookie, '/api/messages', { controllerId: session, text })).toMatchObject({ ok: true });
+				expect(typed()).toEqual([text]);
+			}
+			expect(calls('r')).toHaveLength(1);
+			expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(0);
+			const check = JSON.parse(readFileSync(join(fixture.dir, 'usage', session + '.json'), 'utf8')).agy;
+			expect(check).toMatchObject({ mode: 'plan', skip: false, sandbox: false, settings: false });
+			expect(readdirSync(join(fixture.dir, 'processes')).filter((id) => existsSync(`/proc/${id}`))).toHaveLength(1);
+		} finally {
+			await peer.cleanup();
+		}
+	}, 50_000);
+}
+
+test('1098 a definite exit rejection allows communication again after giving up', async () => {
+	const old = await switchableAgy();
+	herdrChanges({ fail: { 'agent prompt': { exit: 1, stderr: JSON.stringify({ error: { code: 'agent_blocked', message: 'needs approval' } }) } } });
+	expect(await agentSwitch()).toMatchObject({ ok: false });
+	expect(await r8Request(fixture, cookie, '/api/agents/model/abandon', { session })).toMatchObject({ ok: true });
+	herdrChanges({ fail: {}, reconnect: { [pane]: { name: 'lead', session_id: session, status: 'listening', tool: 'antigravity', launch_context: { pane_id: pane } } } });
+	expect(await linkAction('unpause')).toMatchObject({ ok: true });
+	expect(old.exitCode).toBeNull();
+	expect(calls('r')).toHaveLength(0);
+}, 30_000);
+
+test('1098 an effort-only switch checks the original model when a replacement comes late', async () => {
+	await closed(['--mode', 'plan', '--model', 'gemini-4-neon', '--effort', 'high'], { mode: 'plan' }, undefined, homeProject);
+	const old = held = await lateAgy(fixture, { session, pane, name: 'lead', cwd: homeProject, args: ['--mode', 'plan', '--model', 'gemini-4-neon', '--effort', 'high'], says: { staysUnlinked: true } });
+	herdrChanges({ screens: { [pane]: [agyScreen()] }, exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+	fixture.setHcom({ agents: [], exit: 2 });
+	expect(await agentSwitch({ model: null, effort: 'low' })).toMatchObject({ ok: false });
+	expect(given()).toEqual([['--model=gemini-4-neon', '--effort=high', '--effort', 'low']]);
+	held = await lateAgy(fixture, { session, pane: 'wA:p-late-other-model', name: 'lead', cwd: homeProject, args: ['--mode', 'plan', '--model', 'gemini-4-carbon', '--effort', 'low'] });
+	expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: false, reason: expect.stringContaining('模型') });
+	expect(calls('r')).toHaveLength(1);
+}, 30_000);
+
+test('1098 HCOM going active at the pause reservation prevents stop and exit', async () => {
+	const old = await switchableAgy();
+	const release = join(peerDir, session + '-pause-release');
+	rmSync(crashMark('reached'), { force: true });
+	writeFileSync(crashMark('armed'), JSON.stringify({ boundary: 'pause reserved', release }));
+	const pending = agentSwitch();
+	try {
+		await until(() => existsSync(crashMark('reached')), 12_000, 'pause reserved');
+		const file = join(fixture.dir, 'hcom-added.json');
+		const records = listed() as { status: string }[];
+		records[0].status = 'active';
+		writeFileSync(file, JSON.stringify(records));
+	} finally {
+		rmSync(crashMark('armed'), { force: true });
+		writeFileSync(release, '');
+	}
+	expect(await pending).toMatchObject({ ok: false, reason: expect.stringContaining('等這回合結束') });
+	expect(old.exitCode).toBeNull();
+	expect(calls('stop')).toHaveLength(0);
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(0);
+	expect(calls('r')).toHaveLength(0);
+}, 30_000);
+
+test('1098 chosen Wake does not inject when HCOM reports the replacement is active', async () => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	const file = join(fixture.dir, 'hcom.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	fixture.setHcom({ ...plan, resumed: { ...plan.resumed, status: 'active' } });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	expect(await r8Request(fixture, cookie, '/api/wake', { controllerId: session, text: '保留這句', ...agyChoice })).toMatchObject({
+		ok: false, entry: { text: '保留這句' }, reason: expect.stringContaining('訊息沒有送出')
+	});
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+});
+
+for (const route of ['agent', 'controller']) {
+	test.each(['model', 'effort'])('1098 saved HCOM %s is required on late ' + route + ' Continue', async (inherited) => {
+		await switchableAgy();
+		fixture.setHcom({ agents: [], exit: 2 });
+		const change = (choice: { model: string | null; effort: string | null }) => route === 'agent'
+			? agentSwitch(choice)
+			: r8Request(fixture, cookie, '/api/model', { controllerId: session, ...choice });
+		const modelOnly = inherited === 'effort';
+		const choice = { model: modelOnly ? 'gemini-4-hydrogen' : null, effort: modelOnly ? null : 'low' };
+		expect(await change(choice)).toMatchObject({ ok: false });
+		expect(given()).toEqual([modelOnly ? ['--model', 'gemini-4-hydrogen'] : ['--effort', 'low']]);
+		const pair = { model: choice.model ?? 'gemini-4-neon', effort: choice.effort ?? 'high' };
+		const sent = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		expect(sent).toContainEqual(expect.objectContaining({ kind: 'agy-launch-mark', by: 'dispatching', pair }));
+		const wrong = { model: modelOnly ? pair.model : 'gemini-4-carbon', effort: modelOnly ? 'low' : pair.effort };
+		held = await lateAgy(fixture, { session, pane: 'wA:p-late-hcom-pair', name: 'lead', cwd: homeProject, args: ['--mode', 'plan', '--model', wrong.model, '--effort', wrong.effort] });
+		expect(await change({ model: null, effort: null })).toMatchObject({ ok: false, reason: expect.stringContaining('模型') });
+		expect(calls('r')).toHaveLength(1);
+	}, 35_000);
+}
+
+const occupiedAgy = [
+	['draft', '還沒送出的文字'], ['working', '正在工作'], ['blocked', '需要你到終端機確認']
+] as const;
+
+for (const route of ['Wake', 'closed resume']) {
+	test.each(occupiedAgy)(`1098 ${route} keeps the message when the final HCOM read overlaps %s`, async (status, reason) => {
+		if (route === 'Wake') await closed([], { mode: 'plan' }, undefined, homeProject);
+		else {
+			const closedIds = await closedOrdinaryAgy();
+			expect(closedIds.filter((id) => id === session)).toEqual([session]);
+			agySaid(fixture.dir, session, { mode: 'plan' });
+		}
+		herdrChanges({ screens: { [pane]: [agyScreen()] } });
+		const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+		fixture.setHcom({ ...plan, listDelayMs: 300 });
+		const reads = () => jsonLines(join(fixture.dir, 'external-calls.jsonl')).filter((args) =>
+			args[1] === 'pane' && args[2] === 'read' && args[3] === pane && args.includes('detection')).length;
+		const listReads = () => jsonLines(join(fixture.dir, 'hcom-list-calls.jsonl')).length;
+		const initialReads = reads();
+		const text = '先保留這則訊息';
+		const request = route === 'Wake'
+			? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice })
+			: r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice });
+		await until(() => reads() > initialReads, 17_000, 'initial agy input read');
+		const afterScreen = listReads();
+		await until(() => listReads() > afterScreen, 5_000, 'next HCOM list');
+		if (status === 'draft') herdrChanges({ screens: { [pane]: [agyScreen('剛輸入的草稿')] } });
+		else {
+			const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+			herdrChanges({ agents: herdr.agents.map((agent: object) => ({ ...agent, agent_status: status })) });
+		}
+		expect(await request).toMatchObject({ ok: false, reason: expect.stringContaining(reason) });
+		const sent = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		expect(sent).toContainEqual(expect.objectContaining({ kind: 'wake', controllerId: session, text }));
+		expect(typed()).toEqual([]);
+		expect(calls('r')).toHaveLength(1);
+	}, 45_000);
+}
+
+test.each(['holds', 'changed'])('1098 chosen Wake rechecks before Enter when the literal option prefix %s', async (prefix) => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { sleepMs: 800 } }));
+	const request = r8Request(fixture, cookie, '/api/wake', { controllerId: session, text: '--help', ...agyChoice });
+	await until(() => typed().length === 1, 17_000, 'HCOM typed the first character without Enter');
+	const same = prefix === 'holds';
+	herdrChanges({ screens: { [pane]: [agyScreen(same ? '-' : '-another draft')] } });
+	const result = await request;
+	expect(result).toMatchObject(same ? { ok: true } : { ok: false, entry: { text: '--help' }, reason: expect.stringContaining('還沒送出的文字') });
+	expect(typed()).toEqual(same ? ['-', '-help'] : ['-']);
+	expect(calls('r')).toHaveLength(1);
+}, 35_000);
+
+const planHint = 'Plan mode: research & plan only (shift+tab to cycle)';
+
+/** Same prompt and text in both captures; Herdr's ANSI read marks only the untouched hint with colour 8. */
+function agyPlanInput(id: string, styled = true) {
+	const ansiInput = `\u001b[0m\u001b[38;5;12m>\u001b[0m ${styled ? `\u001b[0m\u001b[38;5;8m${planHint}\u001b[0m` : planHint}`;
+	return { screens: { [id]: [agyScreen(planHint)] }, recent: { [id]: agyScreen(planHint).replace(`> ${planHint}`, ansiInput) } };
+}
+
+function agyStartingWithUnknownStatus() {
+	const herdrAgent = { pane_id: pane, tab_id: `${pane}-tab`, workspace_id: 'wA', cwd: homeProject, agent: 'agy', agent_status: 'unknown' };
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	fixture.setHcom({ ...plan, resumedHerdr: herdrAgent });
+	herdrChanges(agyPlanInput(pane));
+	return herdrAgent;
+}
+
+const startupRoutes = ['Wake', 'closed ordinary agent', 'closed controller'] as const;
+type StartupRoute = (typeof startupRoutes)[number];
+
+async function setupStartupRoute(route: StartupRoute) {
+	if (route === 'closed ordinary agent') expect((await closedOrdinaryAgy()).filter((id) => id === session)).toEqual([session]);
+	else {
+		await closed([], { mode: 'plan' }, undefined, homeProject);
+		if (route === 'closed controller') expect((await seeAgyThenGone()).find((row) => row.id === session)).toMatchObject({ controller: true });
+	}
+}
+
+function sendStartupMessage(route: StartupRoute, text: string) {
+	return route === 'Wake'
+		? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice })
+		: r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice });
+}
+
+async function resumedAgyPid(): Promise<number> {
+	const file = join(fixture.dir, 'herdr.json');
+	return until(() => {
+		if (!existsSync(join(fixture.dir, 'hcom-added.json'))) return null;
+		if (!listed().some((row) => (row as { status: string }).status === 'listening')) return null;
+		return JSON.parse(readFileSync(file, 'utf8')).processes?.[pane]?.foreground_processes?.[0]?.pid as number | undefined;
+	}, 6_000, 'the new agy process and its HCOM registration');
+}
+
+test.each(startupRoutes)('1098 %s waits when Herdr is unknown after HCOM starts listening', async (route) => {
+	await setupStartupRoute(route);
+	agySaid(fixture.dir, session, { mode: 'plan' });
+	const herdrAgent = agyStartingWithUnknownStatus();
+	const text = '等輸入框準備好再送';
+	const sending = sendStartupMessage(route, text);
+	await resumedAgyPid();
+	await Bun.sleep(1_500);
+	expect(typed()).toEqual([]);
+	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }], ...agyPlanInput(pane) });
+	expect(await sending).toMatchObject({ ok: true });
+	expect(typed()).toEqual([text]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);
+
+// Row 43 saw both orders: the footer arrived before idle in trace 1 and after idle in trace 2.
+for (const first of ['footer', 'idle']) {
+	test.each(startupRoutes)(`1098 %s waits for the complete startup when ${first} arrives first`, async (route) => {
+		await setupStartupRoute(route);
+		agySaid(fixture.dir, session, { pid: process.pid, mode: 'plan' });
+		const herdrAgent = agyStartingWithUnknownStatus();
+		const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+		fixture.setHcom({ ...plan, agyClient: { silent: true } });
+		const complete = agyPlanInput(pane);
+		const withoutFooter = (screen: string) => screen.slice(0, screen.lastIndexOf('\n'));
+		const drawing = { screens: { [pane]: [withoutFooter(complete.screens[pane][0])] }, recent: { [pane]: withoutFooter(complete.recent[pane]) } };
+		herdrChanges(drawing);
+		const text = '等畫面和新程序都準備好';
+		const sending = sendStartupMessage(route, text);
+		const pid = await resumedAgyPid();
+		await Bun.sleep(500);
+		expect(typed()).toEqual([]);
+		agySaid(fixture.dir, session, { pid, mode: 'plan' });
+		if (first === 'footer') herdrChanges(complete);
+		else herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }] });
+		await Bun.sleep(1_150);
+		expect(typed()).toEqual([]);
+		herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }], ...complete });
+		expect(await sending).toMatchObject({ ok: true });
+		expect(typed()).toEqual([text]);
+		expect(calls('r')).toHaveLength(1);
+	}, 20_000);
+}
+
+test('1098 a first message refuses an initial approval even when it clears', async () => {
+	await setupStartupRoute('Wake');
+	const herdrAgent = agyStartingWithUnknownStatus();
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	fixture.setHcom({ ...plan, resumedHerdr: { ...herdrAgent, agent_status: 'blocked' } });
+	const text = '需要確認時先保留';
+	const sending = sendStartupMessage('Wake', text);
+	await resumedAgyPid();
+	await Bun.sleep(1_100);
+	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }] });
+	expect(await sending).toMatchObject({ ok: false, entry: { text }, reason: expect.stringContaining('需要你到終端機確認') });
+	expect(typed()).toEqual([]);
+}, 20_000);
+
+test('1098 a slow startup read cannot send after the readiness deadline', async () => {
+	await setupStartupRoute('Wake');
+	const herdrAgent = agyStartingWithUnknownStatus();
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	const text = '期限過後不會送出';
+	const sending = sendStartupMessage('Wake', text);
+	await resumedAgyPid();
+	fixture.setHcom({ ...plan, listDelayMs: 1_450 });
+	await Bun.sleep(4_450);
+	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }] });
+	expect(await sending).toMatchObject({ ok: false, entry: { text } });
+	await Bun.sleep(700);
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+}, 25_000);
+
+test('1098 an untouched plan hint allows pause and native restart', async () => {
+	const old = await switchableAgy();
+	herdrChanges(agyPlanInput(pane));
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(old.exitCode).toBeNull();
+	expect(await linkAction('relink')).toMatchObject({ ok: true });
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+	expect(calls('r')).toHaveLength(1);
+}, 25_000);
+
+for (const route of ['Agent', 'controller']) {
+	test(`1098 ${route} switch distinguishes the plan hint from an identical draft`, async () => {
+		await switchableAgy();
+		const change = () => route === 'Agent' ? agentSwitch() : r8Request(fixture, cookie, '/api/model', { controllerId: session, ...agyChoice });
+		herdrChanges(agyPlanInput(pane, false));
+		expect(await change()).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+		expect(calls('stop')).toHaveLength(0);
+		expect(prompts()).toHaveLength(0);
+		herdrChanges(agyPlanInput(pane));
+		expect(await change()).toMatchObject({ ok: true, entry: { state: 'done' } });
+		expect(calls('stop')).toHaveLength(1);
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+		expect(calls('r')).toHaveLength(1);
+	}, 25_000);
+}
+
+test('1098 Wake gives up at the existing deadline when Herdr stays unknown', async () => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	agyStartingWithUnknownStatus();
+	const text = '仍然沒有送出的文字';
+	const start = Date.now();
+	const result = await r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice });
+	expect(Date.now() - start).toBeGreaterThanOrEqual(4_000);
+	expect(result).toMatchObject({ ok: false, entry: { text }, reason: expect.stringContaining('無法判斷它有沒有在工作') });
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);
+
+test('1098 a closed resume keeps the message when the plan hint words were typed as a draft', async () => {
+	expect((await closedOrdinaryAgy()).filter((id) => id === session)).toEqual([session]);
+	agySaid(fixture.dir, session, { mode: 'plan' });
+	herdrChanges(agyPlanInput(pane, false));
+	const text = '請保留這則訊息';
+	expect(await r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice }))
+		.toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')))
+		.toContainEqual(expect.objectContaining({ kind: 'wake', controllerId: session, text }));
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);

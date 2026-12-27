@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { delivered, lists, recordLaunch, recordTurn, type Client } from '../delivered-working-fixture.ts';
 import { jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let board: Fixture;
@@ -53,9 +54,12 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 
 	test(`${client}: closed, it is 進行中 while the message brings it back; a resume that fails puts 已交付 back`, async () => {
 		const lead = delivered(board, client);
+		const pane = 'wA:p-new';
+		const input = () => jsonLines(join(board.dir, 'inject-typed.jsonl'));
+		const typedBeforeWake = input().length;
 		lists(board, lead, { lead: null, worker: 'listening' }, {
-			resumeDelayMs: 5_000, resumed: { name: 'lead', session_id: lead.session_id, status: 'active', created_at: Date.now() / 1000, launch_context: { pane_id: 'wA:p-new' } },
-			resumedHerdr: { agent: client, agent_status: 'working', pane_id: 'wA:p-new', ...(client === 'agy' ? { cwd: lead.workspace, tab_id: 'wA:t-new', workspace_id: 'wA' } : { agent_session: { kind: 'id', value: lead.session_id } }) }
+			resumeDelayMs: 5_000, resumed: { name: 'lead', session_id: lead.session_id, status: client === 'agy' ? 'listening' : 'active', created_at: Date.now() / 1000, launch_context: { pane_id: pane } },
+			resumedHerdr: { agent: client, agent_status: client === 'agy' ? 'unknown' : 'working', pane_id: pane, ...(client === 'agy' ? { cwd: lead.workspace, tab_id: 'wA:t-new', workspace_id: 'wA' } : { agent_session: { kind: 'id', value: lead.session_id } }) }
 		});
 		await board.refresh(cookie);
 		const { page, now, of, seen } = follow(lead.session_id);
@@ -64,8 +68,32 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 		const waking = post('/api/wake', { controllerId: lead.session_id, text: '再改一下' });
 		await until(() => now() === 'working', 4_500, 'working while it is resumed');
 		expect(of()).toMatchObject({ running: false, herdr: null });
+		const herdrFile = join(board.dir, 'herdr.json');
+		const readHerdr = () => JSON.parse(readFileSync(herdrFile, 'utf8'));
+		const setPaneStatus = (status: 'idle' | 'working') => {
+			const herdr = readHerdr();
+			const row = herdr.agents.find((agent: { pane_id: string }) => agent.pane_id === pane);
+			row.agent_status = status;
+			writeFileSync(herdrFile, JSON.stringify(herdr));
+		};
+		if (client === 'agy') {
+			// agy starts without its prompt. Herdr is unknown, then idle; work begins after typing.
+			await until(() => readHerdr().processes?.[pane], 12_000, 'the resumed agy process');
+			expect(readHerdr().agents.find((agent: { pane_id: string }) => agent.pane_id === pane).agent_status).toBe('unknown');
+			expect(input()).toHaveLength(typedBeforeWake);
+			setPaneStatus('idle');
+		}
 		const answer = await waking;
 		expect(answer.status, await answer.clone().text()).toBe(200);
+		if (client === 'agy') {
+			expect(input().slice(typedBeforeWake)).toEqual([{ text: '再改一下', enter: true }]);
+			const hcomFile = join(board.dir, 'hcom-added.json');
+			const agents = JSON.parse(readFileSync(hcomFile, 'utf8'));
+			const resumed = agents.find((agent: { session_id: string }) => agent.session_id === lead.session_id);
+			resumed.status = 'active';
+			writeFileSync(hcomFile, JSON.stringify(agents));
+			setPaneStatus('working');
+		}
 		await until(() => of()?.running === true, 5_000, 'its client back');
 		await sleep(700);
 		expect(seen()).toEqual(['delivered', 'working']);

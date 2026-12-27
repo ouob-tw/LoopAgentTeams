@@ -186,10 +186,10 @@ function projectAgyPause(dir: string, id: string, pause: PauseRecord | undefined
 	if (listedAt <= (fallback.agy_observed_at ?? Date.parse(fallback.paused_at)) || !agyHoldsSession(run, id)) return unchanged;
 	const panes = herdr.agents.filter((agent) => agent.sessionId === id && agent.client === 'agy');
 	const shown = panes.length === 1 ? panes[0] : undefined;
-	const claims = hcom.agents.filter((agent) => agent.sessionId === id && agent.status !== 'inactive');
+	const claims = hcom.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === id && agent.status !== 'inactive');
 	const [link] = claims;
 	const observed = { ...fallback, agy_observed_at: listedAt };
-	if (shown && claims.length === 1 && isConnected(link) && (!link.tool || link.tool === 'antigravity') &&
+	if (shown && claims.length === 1 && isConnected(link) &&
 		(link.pane === null || link.pane === shown.pane || link.pane === shown.agyMovedFrom)) {
 		if (!pause || !sameAgyRun(pause, fallback)) return { ...unchanged, fallback: observed };
 		const name = pause.hcom_name;
@@ -255,21 +255,21 @@ export const isConnected = (agent: HcomAgent) => CONNECTED.has(agent.status ?? '
 
 /** The entry of hcom's list that has this session on its link again, under any name; a different
  *  session under the name it was paused with is someone else. */
-export function linkedAgain(agents: HcomAgent[], sessionId: string): HcomAgent | undefined {
-	return agents.find((agent) => agent.sessionId === sessionId && isConnected(agent));
+export function linkedAgain(agents: HcomAgent[], sessionId: string, agy = false): HcomAgent | undefined {
+	return agents.find((agent) => (!agy || agent.client === 'agy') && agent.sessionId === sessionId && isConnected(agent));
 }
 
 /** A checked pause that survived settlement outranks an older list that still shows a link. */
 export function pausedSessions(records: Map<string, PauseRecord>, hcom: AgentList): Set<string> {
 	return new Set([...records].flatMap(([id, record]) =>
-		typeof record.stop_check === 'string' || !(hcom.ok && linkedAgain(hcom.agents, id)) ? [id] : []));
+		typeof record.stop_check === 'string' || !(hcom.ok && linkedAgain(hcom.agents, id, record.client === 'agy')) ? [id] : []));
 }
 
 /** A stale ordinary pause can be offered for recovery only with native and HCOM absence. */
 export function pausedAgyEnded(config: BoardConfig, pause: PauseRecord, hcom: AgentList): boolean {
 	if (pause.client !== 'agy' || isEventWait(pause) || !hcom.ok || typeof pause.stop_check === 'object') return false;
 	if (pause.agy_process && stillRuns(pause.agy_process)) return false;
-	if (hcom.agents.some((agent) => agent.sessionId === pause.session_id && agent.status !== 'inactive')) return false;
+	if (hcom.agents.some((agent) => agent.client === pause.client && agent.sessionId === pause.session_id && agent.status !== 'inactive')) return false;
 	return agyAbsent(config, pause.session_id);
 }
 
@@ -381,19 +381,19 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 			continue;
 		}
 		if (!(Date.parse(check ?? record.paused_at) < listedAt)) continue;
-		const linked = hcom.ok ? linkedAgain(hcom.agents, id) : undefined;
+		const linked = hcom.ok ? linkedAgain(hcom.agents, id, record.client === 'agy') : undefined;
 		const pane = record.client_process
 			? (herdr.ok ? herdr.agents.find((agent) => agent.sessionId === id)?.pane : null) ?? linked?.pane ?? record.pane
 			: record.pane;
 		let over = linked !== undefined && !(pane && hookless.has(pane));
 		if (record.client === 'agy' && over && hcom.ok) {
-			const links = hcom.agents.filter((agent) => agent.sessionId === id && isConnected(agent));
+			const links = hcom.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === id && isConnected(agent));
 			const [link] = links;
-			over = links.length === 1 && (!link.tool || link.tool === 'antigravity') && herdr.ok &&
+			over = links.length === 1 && herdr.ok &&
 				herdr.agents.some((agent) => agent.client === 'agy' && agent.sessionId === id && (link.pane === null || agent.pane === link.pane || agent.agyMovedFrom === link.pane));
 		}
 		if (!config.preview && record.client === 'agy' && record.agy_process && hcom.ok && herdr.ok) {
-			const disconnected = !hcom.agents.some((agent) => agent.sessionId === id && agent.status !== 'inactive');
+			const disconnected = !hcom.agents.some((agent) => agent.client === 'agy' && agent.sessionId === id && agent.status !== 'inactive');
 			if ((over || disconnected) && !settleAgyInput(config, id, record.agy_process, 'pause', record.hcom_name, listedAt)) over = false;
 			if (over) settleAgyInput(config, id, record.agy_process, 'unpause', String(Date.parse(record.paused_at)));
 		}

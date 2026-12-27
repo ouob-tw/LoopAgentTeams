@@ -1228,7 +1228,8 @@ function createBoard(): Board {
 		if (!anyNew(agents, herdr) || !agents.ok) return false;
 		try {
 			const now = config.now();
-			return resumeRuns(readLines(config.stateDir, now), agents.agents, herdr.ok ? herdr.agents : null, now, config.launchWaitMs, resumeActions);
+			const clientFor = (id: string) => lastActive.find((binding) => binding.session_id === id)?.client ?? closedRoster.seen(id)?.client;
+			return resumeRuns(readLines(config.stateDir, now), agents.agents.filter((agent) => !inactiveAgy(agent)), herdr.ok ? herdr.agents : null, now, config.launchWaitMs, { ...resumeActions, clientFor });
 		} catch {
 			// The full read says why the sent log cannot be read.
 			return false;

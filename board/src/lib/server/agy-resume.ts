@@ -13,16 +13,21 @@
 // however late, nothing the board types reaches it (`agyHeld`), from this board or the other.
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
+import { reserveAgyInput } from './agy-input.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { RESUME_UNCONFIRMED_REASON } from '../board/wake.ts';
-import { agyOperation, endPlans, finishAgyPermissions, markAgyLaunch, openPlan, plansOf, settleObservedAgyLaunch, type AgyLimits } from './agy-plan.ts';
+import { agyOperation, endPlans, finishAgyPermissions, markAgyLaunch, openPlan, plansOf, settleObservedAgyLaunch, type AgyDispatchPair, type AgyLimits } from './agy-plan.ts';
 import { markUnderWay } from './peer-records.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
-import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startedAt, whyNotEmpty } from './client-exit.ts';
-import { inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
-import { listHerdrAgents, paneExists } from './herdr.ts';
+import { EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startedAt } from './client-exit.ts';
+import { eventRecordNow } from './event-wait.ts';
+import { findResumingAgent, inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
+import { agyStatusInPane, listHerdrAgents, paneExists } from './herdr.ts';
 import { findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
 import { isConnected } from './paused.ts';
@@ -139,7 +144,7 @@ export interface AgyClient extends RunningAgy {
 	name: string;
 }
 type AgyMissing = { gone: true } | { unsure: string; runs?: true };
-type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean };
+type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; inputPrefix?: string };
 
 function uniqueInactiveAgy(agent: HcomAgent, agents: HcomAgent[]): boolean {
 	return inactiveAgy(agent) && ONE_AGENT_NAME.test(agent.name) && !agents.some((other) => other !== agent && other.name === agent.name);
@@ -159,32 +164,34 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	const [list, herdr] = await Promise.all([listed, listHerdrAgents(board.config, { began, list: listed })]);
 	if (!list.ok) return { unsure: list.reason };
 	if (!herdr.ok) return { unsure: herdr.reason };
-	if (control?.reclaimName && list.agents.some((agent) => agent.name === control.reclaimName && agent.sessionId !== sessionId && isConnected(agent)))
+	if (control?.reclaimName && list.agents.some((agent) => agent.name === control.reclaimName && (agent.client !== 'agy' || agent.sessionId !== sessionId) && isConnected(agent)))
 		return { unsure: `@${control.reclaimName} 已被另一段對話使用` };
 	const shown = herdr.agents.find(({ pane, client, sessionId: id }) => pane === running.pane && client === 'agy' && (id === null || id === sessionId));
-	const claims = list.agents.filter((agent) => agent.sessionId === sessionId);
+	const claims = list.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === sessionId);
 	const [claim] = claims;
 	const link = claim && isConnected(claim) ? claim : null;
+	if (control?.requireListening && link?.status !== 'listening')
+		return { unsure: 'agy 尚未閒置，請等這回合結束再切換', runs: true };
 	const inactive = allowUnlinked && claims.length === 1 && uniqueInactiveAgy(claim, list.agents);
 	// Use the fresh claim and pane list for a disconnected client. A stale link alone
 	// cannot prove a move, and a pane ID that still exists may belong to somebody else.
 	const oldPane = inactive && claim.pane && claim.pane !== running.pane ? await paneExists(board.config, claim.pane) : null;
 	const vanished = oldPane && 'exists' in oldPane && !oldPane.exists;
-	const matches = claim && (!claim.tool || claim.tool === 'antigravity') && (
-		claim.pane === running.pane || (claim.pane === null && claim.tool === 'antigravity') ||
-		(inactive && vanished) || (link && allowUnlinked && claim.tool === 'antigravity' && claim.pane === shown?.agyMovedFrom)
+	const matches = claim && (
+		claim.pane === running.pane || (claim.pane === null) ||
+		(inactive && vanished) || (link && allowUnlinked && claim.pane === shown?.agyMovedFrom)
 	);
 	if (!shown || running.processes.length !== 1 || claims.length > 1 || (claim && !matches) ||
 		(!link && (!allowUnlinked || (claim && !inactive))) ||
-		list.agents.some((entry) => entry.pane === running.pane && entry.sessionId !== sessionId && isConnected(entry)))
+		list.agents.some((entry) => entry.pane === running.pane && (entry.client !== 'agy' || entry.sessionId !== sessionId) && isConnected(entry)))
 		return { unsure: 'agy 的程序、窗格與 hcom 的紀錄對不起來', runs: true };
 	return { ...running.processes[0], pane: running.pane, workspace: shown.workspace, name: link?.name ?? null };
 }
 
 /** Reconcile a late launch only after its owner has stopped acting. A deadline is never evidence. */
-export async function reconcileAgyOperation(board: Board, sessionId: string, markId?: string): Promise<ReturnType<typeof agyOperation>> {
+export async function reconcileAgyOperation(board: Board, sessionId: string, markId?: string, switchId?: string): Promise<ReturnType<typeof agyOperation>> {
 	const { config } = board;
-	const own = { markId };
+	const own = { markId, switchId };
 	const blocked = agyOperation(config, sessionId, own);
 	if (!blocked || blocked.active || (!blocked.pending && !blocked.wake)) return blocked;
 	try {
@@ -197,9 +204,9 @@ export async function reconcileAgyOperation(board: Board, sessionId: string, mar
 	return agyOperation(config, sessionId, own);
 }
 
-export async function blockingAgyResume(board: Board, sessionId: string, markId?: string): Promise<{ refuse: string; abandon?: string } | null> {
+export async function blockingAgyResume(board: Board, sessionId: string, markId?: string, switchId?: string): Promise<{ refuse: string; abandon?: string } | null> {
 	try {
-		const blocked = await reconcileAgyOperation(board, sessionId, markId);
+		const blocked = await reconcileAgyOperation(board, sessionId, markId, switchId);
 		// The wake route can reconcile its own old wake record and offer its abandon action.
 		if (!blocked || blocked.wake) return null;
 		return blocked.pending ? { refuse: RESUME_UNCONFIRMED_REASON, abandon: blocked.pending } : { refuse: blocked.refuse };
@@ -208,20 +215,35 @@ export async function blockingAgyResume(board: Board, sessionId: string, markId?
 	}
 }
 
+type AgyInputRefusal = { refuse: string; starting?: true };
+
+async function terminalInputRefusal(board: Board, sessionId: string, pane: string, prefix?: string): Promise<AgyInputRefusal | null> {
+	const status = await agyStatusInPane(board.config, pane, sessionId);
+	if (status === 'blocked') return { refuse: '它停在需要你到終端機確認的畫面' };
+	if (status === 'working') return { refuse: '它正在工作' };
+	if (status !== 'idle' && status !== 'done') return { refuse: '無法判斷它有沒有在工作', starting: true };
+	const input = await notEmptyNow(board, 'agy', pane, { prefix, planMode: () => readAgyState(board.config, sessionId)?.mode === 'plan' });
+	return input ? { refuse: input.why, ...(input.kind !== 'draft' && { starting: true }) } : null;
+}
+
 /** A control action must reach the idle, empty agy input in the pane identified by its process. */
-export async function agyAtInput(board: Board, sessionId: string, control?: ControlCheck): Promise<RunningAgy | { refuse: string }> {
+export async function agyAtInput(board: Board, sessionId: string, control?: ControlCheck): Promise<RunningAgy | AgyInputRefusal> {
 	const found = await findAgy(board, sessionId, true, control);
 	if (!('pane' in found)) return { refuse: 'unsure' in found ? found.unsure : '找不到開著這段對話的 agy' };
 	const { expected } = control ?? {};
 	if (expected && (found.pid !== expected.pid || found.ticks !== expected.ticks || found.pane !== expected.pane || found.name !== expected.name))
 		return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
-	const herdr = await listHerdrAgents(board.config);
-	const status = herdr.ok ? herdr.agents.find(({ pane, client }) => pane === found.pane && client === 'agy')?.status : null;
-	if (status === 'blocked') return { refuse: '它停在需要你到終端機確認的畫面' };
-	if (status === 'working') return { refuse: '它正在工作' };
-	if (status !== 'idle' && status !== 'done') return { refuse: '無法判斷它有沒有在工作' };
-	const draft = await whyNotEmpty(board, 'agy', found.pane);
-	if (draft) return { refuse: draft };
+	const first = await terminalInputRefusal(board, sessionId, found.pane, control?.inputPrefix);
+	if (first) return first;
+	if (control?.requireListening) {
+		const final = await findAgy(board, sessionId, true, control);
+		if ('unsure' in final) return { refuse: final.unsure };
+		if (!('pane' in final) || final.pid !== found.pid || final.ticks !== found.ticks || final.name !== found.name || final.pane !== found.pane)
+			return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
+		// HCOM can still say listening while this terminal has a draft, work, or an approval.
+		const refusal = await terminalInputRefusal(board, sessionId, found.pane, control.inputPrefix);
+		if (refusal) return refusal;
+	}
 	if (control?.requireGuard) {
 		try {
 			const skip = agySkips(argsOf(found.pid));
@@ -246,10 +268,13 @@ export function agyWorkingFolder(run: ProcessRun): string | null {
 }
 
 /** The state the restart is about to leave behind, after its final asynchronous input read. */
-export function agyRestartRefusal(config: BoardConfig, plan: AgyPlan, run: RunningAgy, folder: string): string | null {
+export function agyRestartRefusal(config: BoardConfig, plan: AgyPlan, run: ProcessRun, folder: string): string | null {
 	if (agyWorkingFolder(run) !== folder) return '它的工作資料夾已變更，請查看後再試。';
 	if (!insideHome(folder, config.trustFiles.home)) return AGY_OUTSIDE_HOME_REASON;
-	const state = readAgyState(config, plan.sessionId);
+	return agyLimitsRefusal(config, plan, run, readAgyState(config, plan.sessionId));
+}
+
+function agyLimitsRefusal(config: BoardConfig, plan: AgyPlan, run: ProcessRun, state: AgyState | null): string | null {
 	if (state?.pid !== run.pid || state.mode !== plan.mode || state.skip !== plan.skip || state.sandbox !== plan.sandbox || state.settings !== plan.settings)
 		return '它的權限模式或限制已變更，請查看後再試。';
 	return plan.skip && !agyGuarded(config.agyHooksFile) ? AGY_UNGUARDED_RESUME_REASON : null;
@@ -331,7 +356,7 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 			return { refuse: unread(sessionId) };
 		}
 	}
-	const stored = await storedLaunchArgs(config, sessionId);
+	const stored = await storedLaunchArgs(config, sessionId, 'agy');
 	const told = stored && limitsOf(stored);
 	// Without any stored argument hcom repeats none, and the client's own word stands.
 	if (stored === null || told === null || told.skip === null || told.sandbox === null || (stored.length > 0 && told.skip !== state.skip)) return { refuse: conflicting(sessionId) };
@@ -343,18 +368,33 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 	return { sessionId, mode: state.mode, skip: state.skip, sandbox: state.sandbox, settings: state.settings, args: [...(state.skip && !told.skip ? ['--dangerously-skip-permissions'] : []), ...mode, ...modelArgs] };
 }
 
+function currentAgyState(config: BoardConfig, sessionId: string, run: ProcessRun): (AgyState & { mode: AgyMode; skip: boolean }) | null {
+	const state = readAgyState(config, sessionId);
+	try {
+		return state?.pid === run.pid && state.at + 1_000 >= startedAt(run.pid) && state.mode !== null && state.skip !== null
+			? { ...state, mode: state.mode, skip: state.skip } : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Whether the resumed agy is what the plan says: its client, how it differs, or what is still not told;
  *  `runs` once its process was seen all the same. */
-async function look(board: Board, plan: AgyLimits & { sessionId: string }): Promise<{ client: AgyClient } | { client: AgyClient; wrong: string } | { unsure: string; runs?: true }> {
+async function look(board: Board, plan: AgyLimits & { sessionId: string }, beforeText = false): Promise<{ client: AgyClient } | { client: AgyClient; wrong: string } | { unsure: string; runs?: true; occupied?: true }> {
 	const found = await findAgy(board, plan.sessionId);
 	if ('gone' in found) return { unsure: '找不到它的程序' };
 	if ('unsure' in found) return found;
-	const state = readAgyState(board.config, plan.sessionId);
+	// Finish the terminal read before checking the holder and its permission limits.
+	const shown = await agyStatusInPane(board.config, found.pane, plan.sessionId);
+	if (shown === 'blocked') return { unsure: beforeText ? '它停在需要你到終端機確認的畫面' : '它停在需要你回答的畫面', runs: true, occupied: true };
+	if (shown === 'working' && beforeText) return { unsure: '它正在工作', runs: true, occupied: true };
+	if (!shown) return { unsure: 'Herdr 看不到它的狀態', runs: true };
+	if (!stillRuns(found)) return { unsure: '找不到它的程序' };
+	const state = currentAgyState(board.config, plan.sessionId, found);
+	if (!state) return { unsure: '讀不到它的權限模式', runs: true };
 	let live: ReturnType<typeof limitsOf>;
 	try {
 		live = limitsOf(argsOf(found.pid));
-		// A word from before this process began is another's under the same PID; the record keeps whole seconds.
-		if (state?.pid !== found.pid || state.at + 1_000 < startedAt(found.pid) || state.mode === null || state.skip === null) return { unsure: '讀不到它的權限模式', runs: true };
 	} catch {
 		return { unsure: '讀不到它的啟動參數', runs: true };
 	}
@@ -362,11 +402,34 @@ async function look(board: Board, plan: AgyLimits & { sessionId: string }): Prom
 	if (live.skip !== plan.skip || state.skip !== plan.skip) return { client: found, wrong: `接回後${live.skip || state.skip ? '會' : '不會'}跳過權限確認，和原本不同` };
 	if (state.mode !== plan.mode) return { client: found, wrong: `接回後的權限模式是「${MODES[state.mode]}」，原本是「${MODES[plan.mode]}」` };
 	if (plan.skip && !agyGuarded(board.config.agyHooksFile)) return { client: found, wrong: '危險指令防護（host-guard）剛剛失效' };
-	// It tells its mode behind a dialog too, such as the folder trust's, which typed text would answer.
-	const herdr = await listHerdrAgents(board.config);
-	const shown = herdr.ok ? herdr.agents.find((agent) => agent.pane === found.pane)?.status : undefined;
-	if (!shown || shown === 'blocked') return { unsure: shown ? '它停在需要你回答的畫面' : 'Herdr 看不到它的狀態', runs: true };
 	return { client: found };
+}
+
+function dispatchPair(args: Map<string, string>): AgyDispatchPair {
+	return { model: args.get('model') ?? null, effort: args.get('effort') ?? null };
+}
+
+function agyHasModelArgs(run: ProcessRun, expected: AgyDispatchPair): boolean {
+	try {
+		const { model, effort } = dispatchPair(flagsOf(argsOf(run.pid)));
+		return stillRuns(run) && model === expected.model && effort === expected.effort;
+	} catch {
+		return false;
+	}
+}
+
+function matchesModelArgs(actual: Map<string, string>, expected: Map<string, string>): boolean {
+	return ['model', 'effort'].every((flag) => !expected.has(flag) || expected.get(flag) === actual.get(flag));
+}
+
+export async function checkAgyChoice(
+	board: Board, plan: AgyLimits & { sessionId: string }, expected: AgyDispatchPair, folder: string
+): Promise<string | null> {
+	const seen = await look(board, plan);
+	if ('wrong' in seen) return seen.wrong;
+	if ('unsure' in seen) return seen.unsure;
+	if (agyWorkingFolder(seen.client) !== folder) return 'agy 的工作資料夾和原本不同';
+	return agyHasModelArgs(seen.client, expected) ? null : '無法確認 agy 的模型與思考強度符合切換設定';
 }
 
 /** End the client this resume started, which has been given no work; what to say of it. */
@@ -395,10 +458,15 @@ function settle(config: BoardConfig, sessionId: string, by: 'checked' | 'failed'
  * and its client was not yet seen to be what it was. Looked at again here, for as long as an answer may
  * take to settle. Null at once for every conversation no board resumed, another client's included.
  */
-export async function agyHeld(board: Board, sessionId: string): Promise<string | null> {
+export async function agyHeld(board: Board, sessionId: string, switchId?: string, markId?: string): Promise<string | null> {
 	const { config } = board;
-	const peer = readAgyState(config, sessionId) ? board.peerBusy(sessionId, null, true) : null;
+	const state = readAgyState(config, sessionId);
+	const peer = state ? board.peerBusy(sessionId, null, true) : null;
 	if (peer) return peer;
+	if (state) {
+		const blocked = agyOperation(config, sessionId, { switchId, markId });
+		if (blocked?.switchId) return blocked.refuse;
+	}
 	let plan;
 	try {
 		plan = plansOf(config, sessionId).open.at(-1);
@@ -455,7 +523,7 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
  * no second one is started beside it. Input that ran out of time counts as started: only the
  * conversation tells whether it arrived (`wake-message.ts`), and it is never typed again.
  */
-type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string };
+type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string; switchId?: string; modelChoice?: ModelChoice };
 
 export async function resumeAgy(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
 	if (resume.markId) return dispatchAgyResume(board, plan, resume);
@@ -469,6 +537,20 @@ export async function resumeAgy(board: Board, plan: AgyPlan, resume: AgyResumeRe
 		return await dispatchAgyResume(board, plan, { ...resume, markId: done.id });
 	} finally {
 		done();
+	}
+}
+
+/** Limit the caller's wait for a readiness read. A late reader can finish without claiming input. */
+async function beforeDeadline<T>(deadline: number, read: () => Promise<T>): Promise<T | undefined> {
+	const remaining = deadline - Date.now();
+	if (remaining <= 0) return undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const expired = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), remaining); });
+		const result = await Promise.race([expired, read()]);
+		return Date.now() < deadline ? result : undefined;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -490,10 +572,12 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 		settle(config, plan.sessionId, 'failed', id);
 		return refuse(reason);
 	};
+	const choice = resume.modelChoice;
 	let extraArgs = resume.extraArgs;
+	let expectedModelArgs: AgyDispatchPair | undefined;
 	const listed = await listAgents(config);
 	if (!listed.ok) return preflightRefused(listed.reason);
-	const claims = listed.agents.filter((agent) => agent.sessionId === plan.sessionId);
+	const claims = listed.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId);
 	if (claims.length) {
 		const [stale] = claims;
 		if (claims.length !== 1 || !uniqueInactiveAgy(stale, listed.agents))
@@ -501,7 +585,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 		// Remove only this inactive registration, after the native client has exited.
 		const stopped = await stopAgent(config, stale.name);
 		const after = await listAgents(config);
-		if (!after.ok || after.agents.some((agent) => agent.sessionId === plan.sessionId))
+		if (!after.ok || after.agents.some((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId))
 			return preflightRefused(`無法確認 HCOM 已清除這段對話的停用登記，沒有接回。${stopped.failure ?? ''}`);
 		// hcom stop can update the arguments hcom will replay.
 		const refreshed = await prepareAgyResume(board, plan.sessionId);
@@ -510,35 +594,105 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			return preflightRefused('清除停用登記後，接回的權限設定有變更，沒有啟動 agy。');
 		extraArgs = [...refreshed.args, ...extraArgs.slice(plan.args.length)];
 	}
+	if (chose(choice)) {
+		if (!offered((await modelOptionsNow(config)).options.agy, choice, 'agy')) return preflightRefused(NOT_OFFERED_REASON);
+		const stored = await storedLaunchArgs(config, plan.sessionId, 'agy');
+		const replay = [...(stored ?? []), ...extraArgs];
+		const args = flagsOf(replay);
+		const expected = flagsOf(extraArgs);
+		if (!stored || !matchesModelArgs(args, expected)) return preflightRefused('無法確認 HCOM 會套用所選模型與思考強度，沒有接回。');
+		const { skip, sandbox, settings } = limitsOf(replay);
+		if (skip !== plan.skip || sandbox !== plan.sandbox || settings !== plan.settings || agyModeArgs(replay, plan.mode)?.length !== 0)
+			return preflightRefused('接回的權限設定有變更，沒有啟動 agy。');
+		expectedModelArgs = dispatchPair(args);
+	}
 	const beforeDispatch = await findRunning(board, { id: plan.sessionId, client: 'agy' });
 	if (!('gone' in beforeDispatch)) return preflightRefused('無法確認這段對話的 agy 已經結束，沒有接回。');
+	if (expectedModelArgs && eventRecordNow(board, plan.sessionId)) return preflightRefused(EVENT_WAIT_REASON);
 	if (plansOf(config, plan.sessionId).abandoned.has(id)) return preflightRefused('已放棄這次接回，沒有啟動。');
 	// The last HCOM read can finish after the guard has gone away. The remaining
 	// argument and environment operations before dispatch are synchronous.
 	if (plan.skip && !agyGuarded(config.agyHooksFile)) return preflightRefused(AGY_UNGUARDED_RESUME_REASON);
+	if (resume.switchId && (!expectedModelArgs || !markAgyLaunch(config, plan.sessionId, id, 'dispatching', expectedModelArgs)))
+		return preflightRefused('無法留下接回紀錄，沒有啟動 agy。');
 	const resumed = await resumeAgent(config, { ...resume, extraArgs, client: 'agy', sessionId: plan.sessionId, prompt: '', agyChecked: true });
 	if (resumed.outcome === 'failed') {
+		if (chose(choice)) return { ...resumed, outcome: 'pending', unsent: true };
 		const [after, list] = await Promise.all([findRunning(board, { id: plan.sessionId, client: 'agy' }), listAgents(config)]);
-		if (!('gone' in after) || !list.ok || list.agents.some((agent) => (agent.sessionId === plan.sessionId || agent.name === resumed.hcomName) && !inactiveAgy(agent)))
+		if (!('gone' in after) || !list.ok)
+			return { ...resumed, outcome: 'pending', unsent: true };
+		const active = list.agents.filter((agent) => !inactiveAgy(agent));
+		if (active.some((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId) ||
+			findResumingAgent(active, 'agy', plan.sessionId, [resumed.hcomName]))
 			return { ...resumed, outcome: 'pending', unsent: true };
 		settle(config, plan.sessionId, 'failed', id);
 		return resumed;
 	}
 	const failed = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: resumed.hcomName, reason });
+	const hasPrompt = resume.prompt.trim() !== '';
 	const deadline = Date.now() + Math.min(AGY_RESUME_CONFIRM_MS, config.launchWaitMs);
 	let wrongs = 0;
 	let ran = false;
+	let firstHolder: AgyClient | undefined;
+	let waitReason = '無法確認 agy 已準備好';
+	const unsent = (reason: string): LaunchResult => ({ ...failed(`${reason}，訊息沒有送出。`), unsent: true });
+	const expired = (): LaunchResult => ran
+		? unsent(waitReason)
+		: { outcome: 'pending', hcomName: resumed.hcomName, reason: '無法確認 agy 是否已啟動，訊息沒有送出；請到 Herdr 查看有沒有新分頁', unsent: true };
 	for (;;) {
-		const seen = await look(board, plan);
+		const seen = hasPrompt ? await beforeDeadline(deadline, () => look(board, plan, true)) : await look(board, plan);
+		if (!seen) return expired();
+		if (hasPrompt && 'unsure' in seen && seen.occupied) return unsent(seen.unsure);
+		if ('unsure' in seen) waitReason = `已接回，但無法確認它的權限模式（${seen.unsure}）`;
 		if ('client' in seen) markAgyLaunch(config, plan.sessionId, id, 'seen');
 		if ('client' in seen && !('wrong' in seen)) {
-			if (resume.folder && agyWorkingFolder(seen.client) !== resume.folder)
+			ran = true;
+			wrongs = 0;
+			const folder = agyWorkingFolder(seen.client);
+			if (resume.folder && folder !== resume.folder)
 				return failed('agy 已啟動，但工作資料夾和原本不同；請到 Herdr 查看。');
-			const abandoned = plansOf(config, plan.sessionId).abandoned.has(id);
+			if (expectedModelArgs && !agyHasModelArgs(seen.client, expectedModelArgs))
+				return { ...failed('agy 接回後的模型或思考強度與選擇不同。請到終端機確認。'), unsent: true };
+			let abandoned = plansOf(config, plan.sessionId).abandoned.has(id);
+			firstHolder ??= seen.client;
+			const readInput = async (inputPrefix?: string): Promise<AgyInputRefusal | null> => {
+				const ready = await agyAtInput(board, plan.sessionId, { expected: firstHolder, requireGuard: true, requireListening: true, inputPrefix });
+				if ('refuse' in ready) return ready;
+				if (eventRecordNow(board, plan.sessionId)) return { refuse: EVENT_WAIT_REASON };
+				const state = currentAgyState(config, plan.sessionId, ready);
+				if (!state) return { refuse: '讀不到新程序的權限模式', starting: true };
+				if (!folder || agyWorkingFolder(ready) !== folder) return { refuse: '它的工作資料夾已變更，請查看後再試。' };
+				if (resume.folder && !insideHome(folder, config.trustFiles.home)) return { refuse: AGY_OUTSIDE_HOME_REASON };
+				const reason = agyLimitsRefusal(config, plan, ready, state) ??
+					(expectedModelArgs && !agyHasModelArgs(ready, expectedModelArgs) ? '無法確認模型與思考強度' : null);
+				return reason ? { refuse: reason } : null;
+			};
+			if (hasPrompt && !abandoned) {
+				const readiness = await beforeDeadline(deadline, readInput);
+				if (readiness === undefined) return expired();
+				if (readiness) {
+					if (!readiness.starting) return unsent(readiness.refuse);
+					waitReason = readiness.refuse;
+					const remaining = deadline - Date.now();
+					if (remaining <= 0) return expired();
+					await sleep(Math.min(POLL_MS, remaining));
+					continue;
+				}
+				abandoned = plansOf(config, plan.sessionId).abandoned.has(id);
+			}
 			settle(config, plan.sessionId, 'checked');
 			if (abandoned) return { outcome: 'started', hcomName: seen.client.name, reason: '已放棄前一次接回，沒有送出訊息。', unsent: true };
-			const typed = resume.prompt.trim() ? await tryInject(config, seen.client.name, resume.prompt) : null;
-			if (typed && !typed.unsure) return failed(`已接回，但訊息沒有送出：${typed.reason}`);
+			if (hasPrompt && Date.now() >= deadline) return expired();
+			const input = hasPrompt ? reserveAgyInput(config, plan.sessionId, seen.client, 'message', resume.wakeId) : null;
+			if (input && ('refuse' in input || !input.sending())) return unsent('無法留下送出紀錄');
+			if (input && Date.now() >= deadline) {
+				input.release();
+				return expired();
+			}
+			const typed = hasPrompt ? await tryInject(config, seen.client.name, resume.prompt, async (prefix) => (await readInput(prefix))?.refuse ?? null) : null;
+			if (typed?.unsure) input?.unknown();
+			else input?.release();
+			if (typed && !typed.unsure) return { ...failed(`已接回，但訊息沒有送出：${typed.reason}`), unsent: true };
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };
 		}
 		// Seen twice in a row: its first words may be from before it was ready.

@@ -17,7 +17,6 @@
 	import Check from '@lucide/svelte/icons/check';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
-	import { AGY_NO_SWITCH_REASON } from '#lib/board/launch.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import {
 		AGENT_ABANDON_CONFIRM_TEXT,
@@ -65,7 +64,7 @@
 		if (agent.hcom === 'paused') return agent.noHooks ? AGENT_NO_HOOKS_SWITCH_REASON : AGENT_PAUSED_SWITCH_REASON;
 		if (agent.hcom === 'unknown') return AGENT_HCOM_UNKNOWN_SWITCH_REASON;
 		if (!modelStatus) return '讀取中…';
-		if (!modelStatus.options) return agent.client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${agent.client} 的模型與思考強度`;
+		if (!modelStatus.options) return `看板不會切換 ${agent.client} 的模型與思考強度`;
 		if (agent.status !== 'idle') return AGENT_BUSY_REASON;
 		if (switching[id]) return '切換中…';
 		return null;
@@ -142,7 +141,7 @@
 		const sent = choice;
 		close();
 		switching[target] = true;
-		const result = kind === 'abandon' ? await agentControl.abandonSwitch(target) : await agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null });
+		const result = kind === 'abandon' ? await agentControl.abandonSwitch(target) : await agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agent.client === 'agy');
 		switching[target] = false;
 		if (result.ok && kind === 'switch') delete staged[target];
 		const done = { switch: `已切換 ${name}，等它在新分頁出現。`, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
@@ -164,6 +163,7 @@
 	onclose={close}
 >
 	{#snippet actions()}
+		{#if agent.client === 'agy' && switching[id]}<span role="status">切換中…</span>{/if}
 		{#if agent.switch}
 			<button
 				bind:this={alertButton}
@@ -211,7 +211,7 @@
 				onkeydown={(event) => event.key === 'Escape' && (event.preventDefault(), close(true))}
 				{@attach focusFirst}
 			>
-				<p>{agentSwitchConfirmText(choice)}</p>
+				<p>{agent.client === 'agy' ? `切換為${choiceText(choice)}？agy 會先結束，再以新設定接回同一段對話。` : agentSwitchConfirmText(choice)}</p>
 				<button type="button" class="wide primary" data-action="confirm-switch" onclick={() => run('switch')}>確認切換</button>
 				<button type="button" class="wide" onclick={() => close(true)}>取消</button>
 			</div>
@@ -255,7 +255,11 @@
 
 	{#snippet notes(kind: Kind)}
 		{#if kind === 'model' && modelStatus?.notice}<p class="note" data-model-notice>{modelStatus.notice}</p>{/if}
-		<p class="note">選好模型與思考強度後按 ✓ 一次套用。要等它這一回合做完才能切換；切換時原分頁會關掉，在新分頁以新設定接回同一段對話。</p>
+		<p class="note">
+			{agent.client === 'agy'
+				? '等這回合做完後按 ✓ 套用。agy 會先結束，再以新設定接回同一段對話。'
+				: '選好模型與思考強度後按 ✓ 一次套用。要等它這一回合做完才能切換；切換時原分頁會關掉，在新分頁以新設定接回同一段對話。'}
+		</p>
 		{#if kind === 'model' && modelStatus?.lock === 'unknown'}
 			<p class="note">{LOCK_UNKNOWN_TEXT}：{modelStatus.lockReason}</p>
 		{/if}

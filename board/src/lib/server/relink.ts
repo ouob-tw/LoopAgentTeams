@@ -12,8 +12,11 @@ import { CLAUDE_MODE_LABEL, codexMode, permissionFixedBy, readClaudeScreen } fro
 import { markUnderWay } from './peer-records.ts';
 import { AGENT_OWN_PANE_RELINK_REASON, type AgentAction } from '../board/agent-actions.ts';
 import type { Agent } from '../board/types.ts';
-import { attempt, endedPauseReason } from './agent-control.ts';
-import { recordAgyExit } from './agy-plan.ts';
+import { attempt, endedPauseReason, pauseLink } from './agent-control.ts';
+import { modelArgs as choiceArgs, type AgySwitchRun, type ModelChoice, type SwitchState } from '../board/models.ts';
+import { stillRuns } from './untracked-stop.ts';
+import { withLock } from './state-file.ts';
+import { agyOperation, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
@@ -156,19 +159,36 @@ async function whyNotBypass(board: Board, pane: string): Promise<string | null> 
 const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`);
 
 /** agy has its own hooks and its permission limits must survive an exit and resume. */
-async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string }> {
+export type AgySwitchRestart = {
+	id: string;
+	choice: ModelChoice;
+	run?: AgySwitchRun;
+	reserve(run: AgySwitchRun): void;
+	stage(state: SwitchState): void;
+};
+
+export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomName'>, sessionId: string, switching?: AgySwitchRestart): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string }> {
 	const { config } = board;
 	const refuse = (reason: string) => ({ route: null, reason } as const);
 	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName, true);
-	const opening = await reconcileAgyOperation(board, sessionId);
-	const blocked = otherBoard() ?? opening?.refuse ?? (await agyHeld(board, sessionId));
+	const opening = await reconcileAgyOperation(board, sessionId, undefined, switching?.id);
+	const blocked = otherBoard() ?? opening?.refuse ?? (await agyHeld(board, sessionId, switching?.id));
 	if (blocked) return refuse(blocked);
 	if (await eventWaitRead(board, sessionId)) return refuse('這段對話正在等待事件，沒有重新啟動。');
+	const recorded = switching?.run;
+	if (recorded) {
+		if (!stillRuns(recorded) && !(await agyGone(board, sessionId, recorded))) return { route: 'hcom', reason: await resumeAfterAgyExit(board, sessionId, recorded, switching) };
+		if (agyInputPending(config, sessionId, recorded, 'exit')) return refuse('停止結果不明，請先到 Herdr 查看原本的 agy。');
+	}
 	const listedAt = Date.now();
 	const old = await agyAtInput(board, sessionId);
 	if ('refuse' in old) return refuse(`${old.refuse}，沒有重新啟動。`);
-	if (old.name !== null) return refuse('它已連上 HCOM。暫停通訊後才能重新啟動並接回。');
-	const pause = await agyPauseForInput(config, sessionId, old);
+	if (recorded && (old.pid !== recorded.pid || old.ticks !== recorded.ticks || (old.name !== null && old.name !== recorded.name)))
+		return refuse('原本的 agy 程序或通訊名稱已變更，請到 Herdr 查看。');
+	if (!switching && old.name !== null) return refuse('它已連上 HCOM。暫停通訊後才能重新啟動並接回。');
+	if (switching && !recorded && (!old.name || old.name !== agent.hcomName || isOwnPane(config, old.pane)))
+		return refuse('無法確認原本的 agy 連線或窗格，沒有切換。');
+	let pause = await agyPauseForInput(config, sessionId, old);
 	if (config.preview && agent.hcom === 'paused' && !pause)
 		return refuse('無法確認暫停紀錄，沒有重新啟動。請重新整理後再試。');
 	if (!config.preview && pause?.agy_process && !settleAgyInput(config, sessionId, pause.agy_process, 'pause', pause.hcom_name, listedAt))
@@ -179,24 +199,53 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 	const folder = agyWorkingFolder(old);
 	if (!folder) return refuse('讀不到 agy 的工作資料夾，沒有重新啟動。');
 	if (!insideHome(folder, config.trustFiles.home)) return refuse(AGY_OUTSIDE_HOME_REASON);
-	const previous = await check(board, sessionId, 'agy', pause?.hcom_name ?? agent.hcomName).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+	const previous = await check(board, sessionId, 'agy', pause?.hcom_name ?? agent.hcomName, false, undefined, switching?.id).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
 	if ('refuse' in previous) return refuse('abandon' in previous && previous.abandon ? '前一次接回的結果不明，請先到 Herdr 查看。' : previous.refuse);
-	if (previous.agent) return refuse('HCOM 仍有這段對話的連線或啟動紀錄，請先到 Herdr 查看。');
+	if (previous.agent && !switching) return refuse('HCOM 仍有這段對話的連線或啟動紀錄，請先到 Herdr 查看。');
 	const transcript = await readTranscript(config, 'agy', sessionId);
 	if (!transcript.ok) return refuse(transcript.missing ? '它還沒有可接回的對話紀錄，沒有重新啟動。' : `讀不到對話紀錄，沒有重新啟動：${transcript.reason}`);
 	const before = await prepareAgyResume(board, sessionId, old);
 	if ('refuse' in before) return refuse(before.refuse);
+	if (recorded && (recorded.mode !== before.mode || recorded.skip !== before.skip || recorded.sandbox !== before.sandbox || recorded.settings !== before.settings))
+		return refuse('這段對話的權限已變更，請到終端機確認後再繼續。');
 	let announced: ReturnType<typeof markUnderWay>;
 	try {
-		announced = markUnderWay(config, sessionId, 'restart', true);
-	} catch {
-		return refuse('無法留下操作紀錄，沒有重新啟動。');
+		announced = withLock(config.pausedDir, () => {
+			const blocked = agyOperation(config, sessionId, { switchId: switching?.id });
+			if (blocked) throw new Error(blocked.refuse);
+			if (switching && !recorded) switching.reserve({
+				pid: old.pid, ticks: old.ticks, pane: old.pane, workspace: old.workspace, folder,
+				name: old.name ?? agent.hcomName ?? '', modelArgs: before.args.filter((arg) => /^--(?:model|effort)=/.test(arg)), mode: before.mode, skip: before.skip, sandbox: before.sandbox, settings: before.settings
+			});
+			return markUnderWay(config, sessionId, 'restart', true);
+		});
+	} catch (error) {
+		return refuse(`沒有重新啟動：${(error as Error).message}`);
 	}
 	let claim: ReturnType<typeof reserveAgyInput> | undefined;
 	let keepClaim = false;
 	relinking.add(sessionId);
 	try {
-		const ready = await agyAtInput(board, sessionId, { expected: old });
+		if (switching && old.name) {
+			if (agyInputPending(config, sessionId, old, 'pause', old.name))
+				return refuse('暫停通訊結果不明，請先到 Herdr 查看。');
+			const stopped = await pauseLink(board, sessionId, {
+				id: sessionId, client: 'agy', hcom: 'linked', hcomName: old.name, noHooks: false, herdr: { pane: old.pane }
+			}, {
+				markId: announced.id,
+				switchId: switching.id,
+				beforeSend(run) {
+					if (run.pid !== old.pid || run.ticks !== old.ticks) return '它的程序已變更，沒有切換。';
+					const reason = agyRestartRefusal(config, before, run, folder);
+					if (!reason) switching.stage('agy-disconnecting');
+					return reason;
+				}
+			});
+			if (stopped.reason) return refuse(stopped.reason);
+			switching.stage('agy-disconnected');
+			pause = await agyPauseForInput(config, sessionId, old);
+		}
+		const ready = await agyAtInput(board, sessionId, { expected: { ...old, name: null } });
 		if ('refuse' in ready) return refuse(`${ready.refuse}，沒有重新啟動。`);
 		if (ready.pid !== old.pid || ready.ticks !== old.ticks || ready.name !== null) return refuse('它的程序或通訊狀態已變更，請查看後再試。');
 		const peer = otherBoard();
@@ -207,6 +256,7 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		claim = input;
 		if (reconnecting()) return refuse(reconnectUnknown);
 		const { pane, workspace } = ready;
+		let sendingExit = false;
 		const exit = await promptPane(board, sessionId, pane, '/exit', async () => {
 			const current = await agyAtInput(board, sessionId, { expected: ready });
 			if ('refuse' in current) return current.refuse;
@@ -215,13 +265,18 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 			if (refused) return refused;
 			try {
 				recordAgyExit(config, sessionId, pause?.hcom_name ?? agent.hcomName ?? '', folder, { pid: current.pid, ticks: current.ticks });
+				switching?.stage('stop-unknown');
 			} catch {
 				return '看板寫不進接回紀錄，請檢查紀錄目錄再試。';
 			}
-			return input.sending() ? null : '看板寫不進操作紀錄。';
-		});
+			sendingExit = input.sending();
+			return sendingExit ? null : '看板寫不進操作紀錄。';
+		}, { switching: switching && { id: switching.id, markId: announced.id } });
 		const byHerdr = (reason: string) => ({ route: 'herdr' as const, reason, pane, text: '/exit' });
-		if (!exit.ok && !exit.timedOut && exit.code !== null) return byHerdr(`沒有送出關閉指令：${exit.reason}`);
+		if (!exit.ok && !exit.timedOut && exit.code !== null && (!switching || !sendingExit || exit.code === 'agent_blocked')) {
+			switching?.stage('stop-failed');
+			return byHerdr(`沒有送出關閉指令：${exit.reason}`);
+		}
 		keepClaim = true;
 		const gone = await agyGone(board, sessionId, ready);
 		if (gone) {
@@ -249,8 +304,11 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		const competing = otherBoard();
 		if (competing) return byHerdr(ended(competing));
 		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
-		const modelArgs = before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
-		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? '', modelArgs, announced.id);
+		switching?.stage('stopped');
+		const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
+		const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
+		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? (switching ? agent.hcomName : '') ?? '', extraArgs, announced.id, switching);
+		if (switching && resumed.outcome === 'started') switching.stage('done');
 		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'
 			? '原本的 agy 已結束，對話仍在。重新啟動結果不明，請先到 Herdr 查看。'
 			: closed(resumed.error ?? '重新啟動失敗。');
@@ -259,6 +317,31 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 		if (!keepClaim && claim && 'release' in claim) claim.release();
 		relinking.delete(sessionId);
 		announced();
+		void board.refresh();
+	}
+}
+
+async function resumeAfterAgyExit(board: Board, sessionId: string, run: AgySwitchRun, switching: AgySwitchRestart): Promise<string | null> {
+	const { config } = board;
+	let mark: ReturnType<typeof markUnderWay> | undefined;
+	try {
+		mark = withLock(config.pausedDir, () => {
+			const blocked = agyOperation(config, sessionId, { switchId: switching.id });
+			if (blocked) throw new Error(blocked.refuse);
+			return markUnderWay(config, sessionId, 'restart', true);
+		});
+		switching.stage('stopped');
+		const plan = await prepareAgyResume(board, sessionId);
+		if ('refuse' in plan) return plan.refuse;
+		if (plan.mode !== run.mode || plan.skip !== run.skip || plan.sandbox !== run.sandbox || plan.settings !== run.settings)
+			return '最後的權限紀錄有變更，請先到終端機確認。';
+		recordAgyExit(config, sessionId, run.name, run.folder);
+		const resumed = await resumeStoppedAgy(board, plan, run.folder, run.workspace, run.name, [...(run.modelArgs ?? []), ...choiceArgs('agy', switching.choice)], mark.id, switching);
+		if (resumed.outcome !== 'started') return resumed.error ?? '接回結果不明，請到 Herdr 查看。';
+		switching.stage('done');
+		return null;
+	} finally {
+		mark?.();
 		void board.refresh();
 	}
 }
