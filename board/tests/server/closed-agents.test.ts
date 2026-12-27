@@ -3,15 +3,17 @@
 // harness's fakes; the fake hcom's `stopped` events stand in for hcom's.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
 import { RESUME_UNCONFIRMED_REASON } from '../../src/lib/board/wake.ts';
 import { noticeTime } from '../../src/lib/board/format.ts';
+import { AgentPages } from '../../src/lib/board/navigation.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
-import { answerHerdrList, DAY, morariPass, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { answerHerdrList, DAY, morariPass, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 import { agySaid } from '../agy-fixture.ts';
 import { allowHangUp } from '../hang-up.ts';
 
@@ -97,6 +99,279 @@ const hcomCalls = (): { args: string[]; workspace: string | null; tag: string | 
 };
 const resume = (session: string, wake: object = {}) =>
 	fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, ...wake }), cookie });
+
+const pauseFile = (session: string) => join(fixture.dir, 'hcom-paused', `${session}.json`);
+function ticksOf(pid: number) {
+	const stat = readFileSync(`/proc/${pid}/stat`, 'latin1');
+	return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+}
+async function pauseInOpenPane(client: 'claude' | 'codex', controller: boolean) {
+	const session = randomUUID();
+	const shown = herdrAgent(session, 'wA', client);
+	const pane = { pane_id: shown.pane_id, workspace_id: 'wA', cwd: shown.cwd, tab_id: shown.tab_id };
+	const rollout = join(fixture.dir, `rollout-2026-12-26T08-00-00-${session}.jsonl`);
+	const script = join(fixture.dir, client);
+	writeFileSync(script, `if (process.argv[2]) require('node:fs').openSync(process.argv[2], 'a'); console.log('ready'); setInterval(() => {}, 60000)`);
+	const child = Bun.spawn([NODE, script, ...(client === 'codex' ? [rollout] : [])], {
+		stdout: 'pipe', env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' }
+	});
+	const processLink = join(fixture.dir, 'processes', String(child.pid));
+	const dispose = async () => {
+		if (child.exitCode === null) child.kill();
+		await child.exited;
+		rmSync(processLink, { force: true });
+		rmSync(pauseFile(session), { force: true });
+	};
+	try {
+		const ready = child.stdout.getReader();
+		expect(new TextDecoder().decode((await ready.read()).value)).toBe('ready\n');
+		ready.releaseLock();
+		symlinkSync(`/proc/${child.pid}`, processLink);
+		if (client === 'claude') {
+			const dir = join(fixture.dir, 'home', '.claude', 'sessions');
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, `${child.pid}.json`), JSON.stringify({ sessionId: session, procStart: ticksOf(child.pid) }));
+		}
+		if (controller) {
+			fixture.list([fixture.bound('lat', 'lead', { session_id: session, client })]);
+			fixture.report(session, { tag: 'DONE', hcom_name: 'lead', client, summary: '完成' });
+		}
+		record(session);
+		setHerdr([shown]);
+		const herdrFile = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(herdrFile, 'utf8'));
+		plan.processes = { [shown.pane_id]: { pane_id: shown.pane_id, shell_pid: 4242, foreground_process_group_id: child.pid,
+			foreground_processes: [{ pid: child.pid, argv: [NODE, script] }] } };
+		writeFileSync(herdrFile, JSON.stringify(plan));
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: session, status: 'listening', tool: client, launch_context: { pane_id: shown.pane_id } }] });
+		await fixture.refresh(cookie);
+		const result = await fixture.fetch('/api/agents/pause', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
+		expect(await result.json()).toMatchObject({ ok: true, reason: null });
+		// hcom stop can emit a stopped event even though the native client still runs.
+		stopEvent(session, 'cli', { name: 'lead', reason: 'external' });
+		const showPane = (agents: object[] = [], fail?: object) => writeFileSync(herdrFile, JSON.stringify({ ...plan, agents, fail }));
+		const exit = async () => {
+			child.kill();
+			await child.exited;
+			rmSync(processLink, { force: true });
+			plan.processes[pane.pane_id].foreground_processes = [{ pid: 4242, argv: ['bash'] }];
+			showPane();
+		};
+		return { session, showPane, exit, dispose, shown };
+	} catch (error) {
+		await dispose();
+		throw error;
+	}
+}
+
+for (const [client, controller] of [['claude', false], ['claude', true], ['codex', false], ['codex', true]] as const) {
+	const role = controller ? 'controller' : 'agent';
+	test(`${client} ${role} paused in an open pane can be resumed from the closed list after its process exits`, async () => {
+		const agent = await pauseInOpenPane(client, controller);
+		try {
+			await agent.exit();
+			expect(await closedOf()).toMatchObject([{ id: agent.session, controller, endedWhilePaused: true }]);
+			expect(existsSync(pauseFile(agent.session))).toBe(true);
+			fixture.setHcom({ agents: [], exit: 1, stderr: 'test resume failure' });
+			expect((await resume(agent.session)).status).toBe(502);
+			expect(await ids()).toContain(agent.session);
+			expect(existsSync(pauseFile(agent.session))).toBe(true);
+			fixture.setHcom({ agents: [], resumed: { name: 'lead', session_id: agent.session, status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+			const response = await resume(agent.session);
+			expect(await response.json()).toMatchObject({ ok: true });
+			await untilTold(async () => {
+				const snapshot = await fixture.refresh(cookie);
+				return snapshot.agents.some((row) => row.id === agent.session && row.hcom === 'linked') && !existsSync(pauseFile(agent.session));
+			}, 10_000, 'the resumed link and its cleared pause');
+			expect(resumeCalls()).toHaveLength(2);
+			expect(hcomCalls().filter((call) => call.args[0] === 'kill')).toEqual([]);
+			const calls = readFileSync(join(fixture.dir, 'herdr-calls.jsonl'), 'utf8');
+			expect(calls).not.toContain('["pane","close"');
+		} finally {
+			await agent.dispose();
+		}
+	}, 30_000);
+
+	test(`${client} ${role} remains paused across restart and incomplete or uncertain observations`, async () => {
+		const agent = await pauseInOpenPane(client, controller);
+		const file = pauseFile(agent.session);
+		const checked = readFileSync(file, 'utf8');
+		const assertPaused = async () => {
+			const snapshot = await fixture.refresh(cookie);
+			expect(snapshot.closed.agents.some((row) => row.id === agent.session)).toBe(false);
+			if (controller) expect(snapshot.controllers.find((row) => row.id === agent.session)).toMatchObject({ running: true, paused: true });
+			else expect(snapshot.agents.find((row) => row.id === agent.session)).toMatchObject({ hcom: 'paused' });
+			expect(existsSync(file)).toBe(true);
+		};
+		try {
+			// Herdr has stopped detecting the client, but its native process still holds the session.
+			agent.showPane();
+			await fixture.stop();
+			await fixture.start({ anyPort: true });
+			await assertPaused();
+			await assertPaused();
+			await agent.exit();
+			expect(await ids()).toContain(agent.session);
+			fixture.setHcom({ agents: [], listFail: { stderr: 'test list failure' } });
+			await assertPaused();
+			fixture.setHcom({ agents: [] });
+			agent.showPane([], { 'agent list': { stderr: 'test list failure' } });
+			await assertPaused();
+			agent.showPane();
+			writeFileSync(file, JSON.stringify({ ...JSON.parse(checked), stop_check: { pid: process.pid, ticks: Number(ticksOf(process.pid)) } }));
+			await assertPaused();
+			// The event task owns its record even when it also contains the exit evidence.
+			const event = JSON.stringify({ ...JSON.parse(checked), reason: 'event-task', task_id: 'task' });
+			writeFileSync(file, event);
+			const waiting = await fixture.refresh(cookie);
+			expect(waiting.closed.agents.find((row) => row.id === agent.session)?.endedWhilePaused).toBeUndefined();
+			expect(readFileSync(file, 'utf8')).toBe(event);
+			writeFileSync(file, checked);
+			// A different conversation in that pane never inherits this pause.
+			const other = randomUUID();
+			agent.showPane([{ ...agent.shown, agent_session: { kind: 'id', value: other } }]);
+			const replaced = await fixture.refresh(cookie);
+			expect(replaced.closed.agents.some((row) => row.id === agent.session)).toBe(true);
+			expect(replaced.agents.find((row) => row.id === other)).toMatchObject({ inHerdr: true, hcom: 'none' });
+			// Old records carry no verified process identity.
+			const legacy = JSON.parse(checked);
+			delete legacy.client_process;
+			writeFileSync(file, JSON.stringify(legacy));
+			await assertPaused();
+		} finally {
+			await agent.dispose();
+		}
+	}, 30_000);
+}
+
+test.each(['old pause record', 'HCOM list failure', 'stale Herdr session ID'])('no paused-controller text reaches a reused pane: %s', async (cause) => {
+	const agent = await pauseInOpenPane('claude', true);
+	try {
+		await agent.exit();
+		const file = pauseFile(agent.session);
+		if (cause === 'old pause record') {
+			const old = JSON.parse(readFileSync(file, 'utf8'));
+			delete old.client_process;
+			writeFileSync(file, JSON.stringify(old));
+		} else fixture.setHcom({ agents: [], listFail: { stderr: 'list unavailable' } });
+		const other = { ...agent.shown, agent_session: { kind: 'id', value: randomUUID() } };
+		agent.showPane([cause === 'stale Herdr session ID' ? agent.shown : other]);
+		await fixture.refresh(cookie);
+		const requests = [
+			['/api/messages', { controllerId: agent.session, text: 'must stay unsent' }],
+			['/api/agents/send', { session: agent.session, text: 'must stay unsent' }],
+			['/api/agents/keys', { session: agent.session, keys: [{ text: 'must stay unsent' }, { key: 'enter' }], recovery: 'test' }],
+			['/api/agents/interrupt', { session: agent.session }]
+		] as const;
+		for (const [url, body] of requests) {
+			const response = await fixture.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie });
+			expect(response.status).toBeGreaterThanOrEqual(400);
+		}
+		const calls = ['herdr-calls.jsonl', 'herdr-socket-calls.jsonl'].flatMap((name) => {
+			const file = join(fixture.dir, name);
+			return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+		});
+		expect(calls.filter((call) => ['prompt', 'send-text', 'send-keys'].includes(call[1]))).toEqual([]);
+	} finally {
+		await agent.dispose();
+	}
+}, 30_000);
+
+test('the open Herdr page for a paused controller stays paused when Herdr loses its session', async () => {
+	const agent = await pauseInOpenPane('codex', true);
+	try {
+		const pages = new AgentPages();
+		const page = async () => {
+			const snapshot = await fixture.refresh(cookie);
+			pages.see(snapshot.agents);
+			return pages.pageOf(agent.session, { agents: snapshot.agents, agentControllers: snapshot.controllers, closed: snapshot.closed.agents });
+		};
+		expect(await page()).toMatchObject({ source: 'controller', controller: { paused: true } });
+		agent.showPane([{ ...agent.shown, agent_session: undefined }]);
+		expect(await page()).toMatchObject({ source: 'controller', controller: { paused: true } });
+		agent.showPane();
+		expect(await page()).toMatchObject({ source: 'controller', controller: { paused: true } });
+		await agent.exit();
+		expect(await page()).toMatchObject({ source: 'closed', agent: { controller: true } });
+	} finally {
+		await agent.dispose();
+	}
+});
+
+test('a reported controller whose binding ended is closed on verified paused exit', async () => {
+	const agent = await pauseInOpenPane('codex', true);
+	try {
+		fixture.list([]);
+		await agent.exit();
+		const snapshot = await fixture.refresh(cookie);
+		expect(snapshot.closed.agents).toMatchObject([{ id: agent.session, controller: true, endedWhilePaused: true }]);
+		expect(snapshot.controllers.find((row) => row.id === agent.session)).toMatchObject({ status: 'closed', running: false, paused: false });
+	} finally {
+		await agent.dispose();
+	}
+});
+
+test('a verified paused exit keeps its first date and expires through outages and restarts', async () => {
+	const agent = await pauseInOpenPane('claude', false);
+	try {
+		const first = Date.now();
+		fixture.setClock(first);
+		fixture.setHcom({ agents: [], eventsFail: { stderr: 'stop event list unavailable' } });
+		await fixture.stop();
+		await fixture.start({ anyPort: true });
+		await agent.exit();
+		const stopped = new Date(first).toISOString();
+		expect(await ids()).not.toContain(agent.session);
+		fixture.setClock(first + DAY);
+		fixture.setHcom({ agents: [] });
+		expect(await closedOf()).toMatchObject([{ id: agent.session, stoppedAt: stopped }]);
+		fixture.setHcom({ agents: [], listFail: { stderr: 'outage' } });
+		expect(await ids()).not.toContain(agent.session);
+		fixture.setHcom({ agents: [] });
+		expect(await closedOf()).toMatchObject([{ id: agent.session, stoppedAt: stopped }]);
+		await fixture.stop();
+		await fixture.start({ anyPort: true });
+		expect(await closedOf()).toMatchObject([{ id: agent.session, stoppedAt: stopped }]);
+		fixture.setClock(first + CLOSED_KEEP_MS);
+		await fixture.stop();
+		await fixture.start({ anyPort: true });
+		expect(await ids()).not.toContain(agent.session);
+	} finally {
+		await agent.dispose();
+	}
+}, 30_000);
+
+test('preview projects a verified exit and reconnection without writing the shared pause', async () => {
+	const agent = await pauseInOpenPane('claude', false);
+	let preview: Fixture | undefined;
+	try {
+		preview = await startFixture({ env: {
+			LAT_BOARD_PREVIEW: '1',
+			LAT_BOARD_PEER_STATE_DIR: join(fixture.dir, 'board-state'),
+			LAT_HCOM_PAUSED_DIR: join(fixture.dir, 'hcom-paused'),
+			LAT_BOARD_PROCESSES_DIR: join(fixture.dir, 'processes'),
+			CLAUDE_CONFIG_DIR: join(fixture.dir, 'home', '.claude'),
+			LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-hcom.mjs'), fixture.dir]),
+			LAT_BOARD_HERDR_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-herdr.mjs'), fixture.dir]),
+			LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-helper.mjs'), fixture.dir])
+		} });
+		const file = pauseFile(agent.session);
+		const login = await preview.login();
+		expect((await preview.refresh(login)).agents.find((row) => row.id === agent.session)).toMatchObject({ hcom: 'paused' });
+		const before = readFileSync(file, 'utf8');
+		await agent.exit();
+		expect((await preview.refresh(login)).closed.agents).toMatchObject([{ id: agent.session, endedWhilePaused: true }]);
+		expect(readFileSync(file, 'utf8')).toBe(before);
+		await fixture.stop();
+		agent.showPane([agent.shown]);
+		fixture.setHcom({ agents: [{ name: 'back', session_id: agent.session, status: 'listening', launch_context: { pane_id: agent.shown.pane_id } }] });
+		expect((await preview.refresh(login)).agents.find((row) => row.id === agent.session)).toMatchObject({ hcom: 'linked', hcomName: 'back' });
+		expect(readFileSync(file, 'utf8')).toBe(before);
+	} finally {
+		await preview?.cleanup();
+		await agent.dispose();
+	}
+}, 30_000);
 
 beforeAll(async () => {
 	socket = createServer((connection) =>

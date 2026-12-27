@@ -7,7 +7,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { Agent } from '../../src/lib/board/types.ts';
-import { sleep, startFixture, type Fixture } from '../harness.ts';
+import { NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { startTime, withOwner } from '../with-owner.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -337,14 +338,26 @@ for (const paused of [false, true]) {
 
 test('a paused controller sends to its verified pane without using the binding pane', async () => {
 	fixture.list([fixture.bound('alpha', 'modi', { session_id: SESSION, herdr_pane: 'wA:p-old' })]);
-	setHerdr({ processes: { [PANE]: clientProcess(hooked) } });
-	pauseRecord('modi');
-	expect(await listed()).toMatchObject({ client: 'claude', noHooks: false, hcom: 'paused' });
+	const holder = Bun.spawn(['bash', '-c', 'exec -a claude sleep 60'], { env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
+	const sessions = join(fixture.dir, 'home', '.claude', 'sessions');
+	const record = join(sessions, `${holder.pid}.json`);
+	try {
+		await until(() => readFileSync(`/proc/${holder.pid}/cmdline`, 'utf8').startsWith('claude\0'), 5_000, 'the stand-in client');
+		mkdirSync(sessions, { recursive: true });
+		writeFileSync(record, JSON.stringify({ sessionId: SESSION, procStart: startTime(holder.pid) }));
+		setHerdr({ processes: { [PANE]: clientProcess(holder.pid) } });
+		pauseRecord('modi');
+		expect(await listed()).toMatchObject({ client: 'claude', noHooks: false, hcom: 'paused' });
 
-	const response = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: SESSION, text: 'hi' }), cookie });
-	expect(await response.json()).toMatchObject({ ok: true, reason: null });
-	expect(prompts()).toEqual([['agent', 'prompt', PANE, 'hi']]);
-	expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+		const response = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: SESSION, text: 'hi' }), cookie });
+		expect(await response.json()).toMatchObject({ ok: true, reason: null });
+		expect(prompts()).toEqual([['agent', 'prompt', PANE, 'hi']]);
+		expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+	} finally {
+		holder.kill();
+		await holder.exited;
+		rmSync(record, { force: true });
+	}
 });
 
 test('a bound controller that hcom does not list but Herdr runs with no hooks is not closed, and a wake refuses', async () => {
@@ -426,9 +439,47 @@ test('resuming a paused one whose process cannot be checked is refused, nothing 
 
 test('resuming a paused one started through hcom still types the line', async () => {
 	pauseRecord('modi');
-	setHerdr({ processes: { [PANE]: clientProcess(hooked) } });
-	await act('unpause');
-	expect(prompts()).toEqual([['agent', 'prompt', PANE, '!hcom start --as modi']]);
+	const claude = join(fixture.dir, 'claude');
+	const launcher = join(fixture.dir, 'hcom');
+	writeFileSync(claude, 'setInterval(() => {}, 60000);');
+	writeFileSync(launcher, `
+		const { spawn } = require('node:child_process');
+		const child = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore' });
+		child.on('spawn', () => console.log(child.pid));
+		process.on('SIGTERM', () => child.kill());
+		child.on('exit', () => process.exit());
+	`);
+	const [command, args] = withOwner([NODE, launcher, claude], 'TERM');
+	const pty = Bun.spawn([command, ...args], { stdout: 'pipe', env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
+	let record: string | undefined;
+	try {
+		const output = pty.stdout.getReader();
+		let pid: number;
+		try {
+			pid = Number(new TextDecoder().decode((await output.read()).value).trim());
+		} finally {
+			output.releaseLock();
+		}
+		expect(pid).toBeGreaterThan(0);
+		const procStart = startTime(pid);
+		expect(procStart).toBeDefined();
+		const sessions = join(fixture.dir, 'home', '.claude', 'sessions');
+		mkdirSync(sessions, { recursive: true });
+		record = join(sessions, `${pid}.json`);
+		writeFileSync(record, JSON.stringify({ sessionId: SESSION, procStart }));
+		setHerdr({
+			processes: { [PANE]: clientProcess(pty.pid, ['hcom', 'pty', 'claude']) },
+			reconnect: { [PANE]: back('modi') }
+		});
+		const result = await act('unpause');
+		expect(result.body).toMatchObject({ ok: true, reason: null });
+		expect(prompts()).toEqual([['agent', 'prompt', PANE, '!hcom start --as modi']]);
+		expect(hasRecord()).toBe(false);
+	} finally {
+		if (pty.exitCode === null) pty.kill('SIGTERM');
+		await pty.exited;
+		if (record) rmSync(record, { force: true });
+	}
 });
 
 test('stored options that bypass permissions cannot win over are refused; ones that give more are not', async () => {

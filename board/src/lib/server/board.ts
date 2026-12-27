@@ -34,7 +34,7 @@ import { createReadPace } from './read-pace.ts';
 import { createSentWait, SENT_WAIT_MS } from './sent-wait.ts';
 import { createPeerRecords, peerBusyReason, peerSends, peerSwitches } from './peer-records.ts';
 import { createClosedRoster } from './closed-agents.ts';
-import { ordinaryPauses, pausedAgyRecovery, pausedSessions, settlePauses, type PauseRecord } from './paused.ts';
+import { ordinaryPauses, pausedAgyRecovery, pausedClientEnded, pausedSessions, settlePauses, supportsPauseExit, type PauseLists, type PauseRecord } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
 import { createBindingsCheck, helperDirectories } from './sources.ts';
@@ -243,14 +243,24 @@ function createBoard(): Board {
 	const agentRoster = createAgentRoster();
 	const hookWatch = createHookWatch();
 	const closedRoster = createClosedRoster(config);
-	function pausedAgyView(agents: Agent[], records: Map<string, PauseRecord>, hcom: AgentList, herdrRead: boolean) {
+	function pausedView(agents: Agent[], records: Map<string, PauseRecord>, hcom: AgentList, herdrRead: boolean, observed: PauseLists | null) {
 		const ended = new Map<string, PauseRecord>();
+		const endedClients = new Set<string>();
+		const clientPauses = new Set<string>();
 		const fallback: Agent[] = [];
 		const current = new Set(agents.map(({ id }) => id));
 		for (const [id, pause] of records) {
-			if (pause.client !== 'agy' || current.has(id)) continue;
-			const seen = closedRoster.seen(id);
-			if (herdrRead && pausedAgyRecovery(config, pause, hcom) === 'closed') ended.set(id, pause);
+			const clientPause = supportsPauseExit(pause.client);
+			if (clientPause) clientPauses.add(id);
+			if ((!clientPause && pause.client !== 'agy') || current.has(id)) continue;
+			const seen = closedRoster.seen(id, clientPause);
+			if (clientPause) {
+				if (pausedClientEnded(config, pause, observed)) {
+					closedRoster.notePausedExit(pause, config.now());
+					ended.set(id, pause);
+					endedClients.add(id);
+				}
+			} else if (herdrRead && pausedAgyRecovery(config, pause, hcom) === 'closed') ended.set(id, pause);
 			if (!seen || !pause.pane) continue;
 			fallback.push({
 				id, name: pause.hcom_name, hcomName: pause.hcom_name, hcom: 'paused', noHooks: false,
@@ -259,7 +269,12 @@ function createBoard(): Board {
 				inHerdr: false, pausedUnconfirmed: true, switch: null, asking: false
 			});
 		}
-		return { ended, fallback };
+		// Herdr can lose just the session ID. Until it identifies another conversation, do not show
+		// a second, apparently unlinked agent for the pane of an unconfirmed pause.
+		const unidentified = new Set(fallback.filter((agent) => supportsPauseExit(agent.client) && !endedClients.has(agent.id!))
+			.map((agent) => `${agent.client}:${agent.herdr.pane}`));
+		return { ended, endedClients, clientPauses,
+			agents: [...agents.filter((agent) => agent.id || !unidentified.has(`${agent.client}:${agent.herdr.pane}`)), ...fallback] };
 	}
 	/** Whether a Herdr list has been read yet: until then no agent is known to be closed. */
 	let herdrRead = false;
@@ -792,7 +807,8 @@ function createBoard(): Board {
 				anyNew(agents, herdrAgents);
 				const clientFor = (sessionId: string) => helper.controllers.find((binding) => binding.session_id === sessionId)?.client ??
 					reports.files.find((file) => file.sessionId === sessionId)?.reports.at(-1)?.client;
-				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, { ...resumeActions, clientFor }));
+				const wakeAgents = agents.ok ? { ...agents, agents: agents.agents.filter((agent) => !inactiveAgy(agent)) } : agents;
+				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, wakeAgents, herdrAgents, listedNow, onPane, { ...resumeActions, clientFor }));
 			} catch (error) {
 				// A sent log that cannot be read or written must not stop the board; its own view says so.
 				sentLogError = (error as Error).message;
@@ -818,12 +834,12 @@ function createBoard(): Board {
 		const rosterNow = () => {
 			const hcom = newer(agents, listedAt, newest.agents);
 			const herdr = newer(herdrAgents, listedAt, newest.herdr);
-			const pauses = ordinaryPauses(pausesNow());
+			const pauses = ordinaryPauses(pausesNow(preview ? newerPauseLists(listedAt) : undefined));
 			// An unreadable hcom list leaves the last known running sessions standing.
 			if (hcom.ok) lastRunning = new Set(hcom.agents.flatMap((agent) => (agent.sessionId && !inactiveAgy(agent) ? [agent.sessionId] : [])));
 			const roster = agentRoster.update(herdr, hcom, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, pauses, hookless);
-			const agy = pausedAgyView(roster.agents, pauses, hcom, herdr.ok);
-			return { ...roster, paused: pausedSessions(pauses, hcom), agy, hcom, herdr };
+			const pauseView = pausedView(roster.agents, pauses, hcom, herdr.ok, pairedPauseLists(listedAt, listedAgents, listedHerdr));
+			return { ...roster, paused: pausedSessions(pauses, hcom), pauseView, hcom, herdr };
 		};
 		const allAgents = rosterNow();
 		// Those gone by now are in this read's 已關閉 section: no poll reads again for them. One that goes
@@ -845,7 +861,8 @@ function createBoard(): Board {
 			}),
 			running: lastRunning,
 			stops,
-			endedAgyPauses: allAgents.agy.ended,
+			endedPauses: allAgents.pauseView.ended,
+			clientPauses: allAgents.pauseView.clientPauses,
 			// One being restarted is off Herdr's list for a moment, and not closed.
 			switching: new Set([...[...lastSwitches, ...switchingThere].map((view) => view.controllerId), ...relinking]),
 			now: config.now()
@@ -867,9 +884,10 @@ function createBoard(): Board {
 			reportsError: reports.error,
 			running: lastRunning,
 			paused: finalAgents.paused,
-			endedAgyPauses: new Set(finalAgents.agy.ended.keys()),
+			endedPauses: new Set(finalAgents.pauseView.ended.keys()),
+			endedClientPauses: finalAgents.pauseView.endedClients,
 			hcomError: finalAgents.hcom.ok ? null : finalAgents.hcom.reason,
-			agents: [...finalAgents.agents, ...finalAgents.agy.fallback],
+			agents: finalAgents.pauseView.agents,
 			herdrError: finalAgents.herdrError,
 			workspaces: finalAgents.workspaces,
 			closed: closedAgents,
@@ -1074,15 +1092,31 @@ function createBoard(): Board {
 	/** The newest list of each source that could be read, with when its read began: a full read and a
 	 *  status poll overlap, and whichever applies last must not put an older list back. */
 	const newest: { agents: { at: number; list: Extract<AgentList, { ok: true }> } | null; herdr: { at: number; list: Extract<Awaited<ReturnType<typeof listHerdrAgents>>, { ok: true }> } | null } = { agents: null, herdr: null };
+	let pauseListsFailedAt = 0;
 	function keepNewest(at: number, agents: AgentList, herdr: Awaited<ReturnType<typeof listHerdrAgents>>): void {
-		keepNewestHcom(at, agents);
+		if (!agents.ok || !herdr.ok) pauseListsFailedAt = Math.max(at, pauseListsFailedAt);
+		if (agents.ok && (!newest.agents || at >= newest.agents.at)) newest.agents = { at, list: agents };
 		if (herdr.ok && (!newest.herdr || at >= newest.herdr.at)) newest.herdr = { at, list: herdr };
 	}
-	function keepNewestHcom(at: number, agents: AgentList): void {
-		if (agents.ok && (!newest.agents || at >= newest.agents.at)) newest.agents = { at, list: agents };
-	}
+	// A send reads HCOM alone, so it cannot replace one half of a pause observation.
+	let newestSendList: typeof newest.agents = null;
 	/** `own`, read from `at`, unless a list that began after `at` has been read since. */
 	const newer = <T>(own: T, at: number, kept: { at: number; list: T } | null): T => (kept && kept.at > at ? kept.list : own);
+	/** Use a newer pause observation only when both lists came from the same read. */
+	function newerPauseLists(at: number) {
+		const { agents, herdr } = newest;
+		if (Math.max(agents?.at ?? 0, herdr?.at ?? 0) <= at) return undefined;
+		return agents && herdr && agents.at === herdr.at
+			? { hcom: agents.list, herdr: herdr.list, listedAt: agents.at }
+			: null;
+	}
+	function pairedPauseLists(at: number, hcom: AgentList, herdr: HerdrAgentList): PauseLists | null {
+		if (!hcom.ok || !herdr.ok) return null;
+		const newer = newerPauseLists(at);
+		const pair = newer === undefined ? { hcom, herdr, listedAt: at } : newer;
+		return pair && pair.listedAt > pauseListsFailedAt ? pair : null;
+	}
+
 	/** A poll asked for while one was under way: its lists may predate the ask, so one more follows. */
 	let pollAgain = false;
 	let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1120,8 +1154,16 @@ function createBoard(): Board {
 				sources = { ...sources, stoppedAt: new Map() };
 				publish(sources);
 			}
-			if (!agents.ok && !herdrAgents.ok) return;
 			keepNewest(began, agents, herdrAgents);
+			if (!agents.ok && !herdrAgents.ok) {
+				const endedClients = sources.endedClientPauses;
+				if (endedClients?.size) {
+					const endedPauses = new Set([...sources.endedPauses ?? []].filter((id) => !endedClients.has(id)));
+					sources = { ...sources, endedPauses, endedClientPauses: new Set() };
+					publish(sources);
+				}
+				return;
+			}
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
 			const hookless = await hookWatch.update(limited, herdrAgents, agents);
 			const pausesNow = await settlePauses(config, agents, herdrAgents, began, false, hookless);
@@ -1131,14 +1173,14 @@ function createBoard(): Board {
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId && !inactiveAgy(agent) ? [agent.sessionId] : [])));
-			const records = ordinaryPauses(pausesNow());
+			const records = ordinaryPauses(pausesNow(preview ? newerPauseLists(began) : undefined));
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, records, hookless);
 			// A pause from the other board can first arrive on a light poll. Keep its controller
 			// running even when the new hcom list no longer includes it.
 			const pausedControllers = pausedSessions(records, useAgents);
-			const agy = pausedAgyView(rostered.agents, records, useAgents, useHerdr.ok);
-			const endedAgyPauses = new Set(agy.ended.keys());
-			const newlyEnded = [...endedAgyPauses].some((id) => !sources?.endedAgyPauses?.has(id));
+			const pauseView = pausedView(rostered.agents, records, useAgents, useHerdr.ok, pairedPauseLists(began, agents, herdrAgents));
+			const endedPauses = new Set(pauseView.ended.keys());
+			const newlyEnded = [...endedPauses].some((id) => !sources?.endedPauses?.has(id));
 			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
 			if (useHerdr.ok) closedRoster.see(rostered.agents, config.now());
 			// One gone from Herdr's list may be closed: the 已關閉 section is read now, not at the next full
@@ -1149,8 +1191,8 @@ function createBoard(): Board {
 			// A stop from before it was seen back says nothing once it is gone again: the next full read has the new one.
 			const back = lastRunning ?? new Set<string>();
 			const stoppedAt = new Map([...(sources.stoppedAt ?? [])].filter(([id]) => !back.has(id)));
-			sources = { ...sources, agents: [...rostered.agents, ...agy.fallback], workspaces: rostered.workspaces, running: lastRunning,
-				paused: pausedControllers, endedAgyPauses, aways, stoppedAt, hcomAgents: newest.agents?.list.agents };
+			sources = { ...sources, agents: pauseView.agents, workspaces: rostered.workspaces, running: lastRunning,
+				paused: pausedControllers, endedPauses, endedClientPauses: pauseView.endedClients, aways, stoppedAt, hcomAgents: newest.agents?.list.agents };
 			sourcesListedAt = listedSince();
 			publish(sources);
 			void learnLaunches();
@@ -1291,10 +1333,13 @@ function createBoard(): Board {
 		async listHcomForSend() {
 			const at = Date.now();
 			const list = await listAgents(config);
-			keepNewestHcom(at, list);
+			if (list.ok && (!newestSendList || at >= newestSendList.at)) newestSendList = { at, list };
 			return list;
 		},
-		lastReadableHcomAgents: () => newest.agents?.list.agents ?? [],
+		lastReadableHcomAgents: () => {
+			const lists = newestSendList && newestSendList.at >= (newest.agents?.at ?? 0) ? newestSendList : newest.agents;
+			return lists?.list.agents ?? [];
+		},
 		mark: async (key, read) => publish(await readSources(), { key, read })!,
 		async markDelegatedSeen(controllerId, cardId) {
 			const listed = (from: BoardSnapshot) => everyController(from).some((controller) => controller.id === controllerId && [...delegatedOf(controller), ...reviewCardsOf(controller)].some((card) => card.id === cardId));

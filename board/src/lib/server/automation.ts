@@ -9,7 +9,7 @@
 // waits on a question (ASK:, 等你回覆) the run stays running: the question and its answer go into
 // the run's record, `notify` hears of both for the yellow card and its push, and the answer the user
 // writes on the board is sent to the agent here (`reply`).
-import { ensureStateDir, writeAtomic, writeJson } from './state-file.ts';
+import { ensureStateDir, withLock, writeAtomic, writeJson } from './state-file.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
@@ -824,7 +824,8 @@ export function createAutomation(options: {
 
 	/** The 事件等待 record of an away controller, written whole into the shared pause folder. */
 	function writeAwayPause(away: EventAway): void {
-		writePause(options.pausedDir!, { session_id: away.sessionId, hcom_name: away.hcomName, client: away.client, pane: away.pane, paused_at: away.pausedAt, reason: EVENT_TASK_REASON, task_id: away.taskId });
+		const dir = options.pausedDir!;
+		withLock(dir, () => writePause(dir, { session_id: away.sessionId, hcom_name: away.hcomName, client: away.client, pane: away.pane, paused_at: away.pausedAt, reason: EVENT_TASK_REASON, task_id: away.taskId }));
 	}
 
 	/** The controller is back or will not be: its away file and its 事件等待 record go (a record of
@@ -832,10 +833,11 @@ export function createAutomation(options: {
 	function endAway(taskId: string, why: string): EventAway | null {
 		const away = readAway(taskId);
 		if (!away) return null;
-		if (options.pausedDir) {
-			const record = readPauses(options.pausedDir).get(away.sessionId);
-			if (isEventWait(record) && record.task_id === taskId) clearPause(options.pausedDir, away.sessionId);
-		}
+		const dir = options.pausedDir;
+		if (dir) withLock(dir, () => {
+			const record = readPauses(dir).get(away.sessionId);
+			if (isEventWait(record) && record.task_id === taskId) clearPause(dir, away.sessionId);
+		});
 		rmSync(awayFile(taskId), { force: true });
 		awayCache.delete(taskId);
 		log('INFO', 'automation', 'event_task_away_ended', { task_id: taskId, controller: away.hcomName, why });

@@ -9,7 +9,8 @@ import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
 type Operation = 'pause' | 'unpause' | 'exit';
 type Config = Pick<BoardConfig, 'pausedDir'>;
-type Claim = { id: string; owner: ProcessRun; run?: ProcessRun; unknownAt: number | null; settledAt?: number };
+type Claim = { id: string; owner: ProcessRun; run?: ProcessRun; stage?: 'reserved' | 'sending'; unknownAt: number | null; settledAt?: number };
+const unsent = (claim: Claim): boolean => claim.stage === 'reserved' && !stillRuns(claim.owner);
 const SAFE = /^[\w-]+$/;
 const directory = (config: Config) => join(config.pausedDir, 'agy-input');
 
@@ -29,15 +30,16 @@ function readClaim(file: string): Claim | null {
 	}
 }
 
-export function reserveAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle?: string): { refuse: string } | { release(): void; unknown(): void } {
+export function reserveAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle?: string, beforeReserve?: () => void): { refuse: string } | { sending(): boolean; release(): void; unknown(): void } {
 	const file = claimFile(config, sessionId, run, operation, cycle);
 	if (!file) return { refuse: '無法辨識這段 agy 對話。' };
 	const id = randomUUID();
 	try {
 		const reserved = withLock(directory(config), () => {
 			const old = readClaim(file);
-			if (old && old.settledAt === undefined) return false;
-			writeJson(file, { id, owner: { pid: process.pid, ticks: startTicks(process.pid).ticks }, run: { pid: run.pid, ticks: run.ticks }, unknownAt: null });
+			if (old && old.settledAt === undefined && !unsent(old) && !(operation === 'pause' && !stillRuns(old.owner))) return false;
+			beforeReserve?.();
+			writeJson(file, { id, owner: { pid: process.pid, ticks: startTicks(process.pid).ticks }, run: { pid: run.pid, ticks: run.ticks }, stage: 'reserved', unknownAt: null });
 			return true;
 		});
 		if (!reserved) return { refuse: '上一次操作仍在進行或結果不明。請先到 Herdr 查看。' };
@@ -58,7 +60,19 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 			// Keep the claim if its outcome cannot be recorded.
 		}
 	};
-	return { release: () => finish(false), unknown: () => finish(true) };
+	const sending = () => {
+		try {
+			return withLock(directory(config), () => {
+				const claim = readClaim(file);
+				if (claim?.id !== id || claim.stage !== 'reserved' || claim.settledAt !== undefined) return false;
+				writeJson(file, { ...claim, stage: 'sending' });
+				return true;
+			});
+		} catch {
+			return false;
+		}
+	};
+	return { sending, release: () => finish(false), unknown: () => finish(true) };
 }
 
 /** Once the old process has actually ended, its control inputs cannot arrive later. */
@@ -84,9 +98,25 @@ export function agyInputPending(config: Config, sessionId: string, run: ProcessR
 	if (!file) return true;
 	try {
 		const claim = readClaim(file);
-		return claim !== null && claim.settledAt === undefined;
+		return claim !== null && claim.settledAt === undefined && !unsent(claim);
 	} catch {
 		return true;
+	}
+}
+
+function outcomeKnown(claim: Claim, listedAt: number): boolean {
+	return listedAt >= (claim.settledAt ?? claim.unknownAt ?? (stillRuns(claim.owner) ? Infinity : 0));
+}
+
+/** Can this list settle a stop claim, without updating the shared file? */
+export function agyPauseObserved(config: Config, sessionId: string, run: ProcessRun, name: string, listedAt: number): boolean {
+	const file = claimFile(config, sessionId, run, 'pause', name);
+	if (!file) return false;
+	try {
+		const claim = readClaim(file);
+		return !claim || outcomeKnown(claim, listedAt);
+	} catch {
+		return false;
 	}
 }
 
@@ -100,11 +130,8 @@ export function settleAgyInput(config: Config, sessionId: string, run: ProcessRu
 		return withLock(directory(config), () => {
 			const claim = readClaim(file);
 			if (!claim) return true;
-			if (claim.settledAt !== undefined) return listedAt === undefined || listedAt >= claim.settledAt;
-			if (listedAt !== undefined) {
-				const knownAfter = claim.unknownAt ?? (stillRuns(claim.owner) ? Infinity : 0);
-				if (listedAt < knownAfter) return false;
-			}
+			if (listedAt !== undefined && !outcomeKnown(claim, listedAt)) return false;
+			if (claim.settledAt !== undefined) return true;
 			if (operation === 'pause') writeJson(file, { ...claim, settledAt: Date.now() });
 			else unlinkSync(file);
 			return true;

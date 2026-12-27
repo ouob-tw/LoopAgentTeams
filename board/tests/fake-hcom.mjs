@@ -439,7 +439,10 @@ if (args[0] === 'stop') {
 	}
 	const given = args[0] === 'r' ? null : plan.launched?.[call - 1];
 	const listedLaunch = given && tagged && !given.name.startsWith(`${tagged}-`) ? { ...given, name: `${tagged}-${given.name}`, base_name: given.name, tag: tagged } : given;
-	if (listedLaunch) write(addedFile, JSON.stringify([...added(), listedLaunch]));
+	if (listedLaunch) {
+		const tool = args[0] === 'agy' ? 'antigravity' : args[0];
+		write(addedFile, JSON.stringify([...added(), { tool, ...listedLaunch }]));
+	}
 	const launchedHerdr = args[0] === 'r' ? null : plan.launchedHerdr?.[call - 1];
 	if (launchedHerdr) {
 		const herdrFile = join(dir, 'herdr.json');
