@@ -3,7 +3,7 @@
 // input box is empty, and a Claude shows that box, not a dialog, with no background subagents left.
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
+import { agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
 import { screenLines } from '../board/screen.ts';
 import type { Board } from './board.ts';
 import type { ExternalResult } from './external.ts';
@@ -141,28 +141,37 @@ const AGY_INPUT_ROWS = 4;
 
 /** In agy 1.6.4 the untouched hint is colour 8. The same words typed as a draft use the default
  *  colour. Herdr's detection source drops the style, so verify it at the bottom using recent ANSI. */
-async function agyPlanHint(board: Board, pane: string, agy: AgyInput): Promise<boolean> {
+async function agyPlanInput(board: Board, pane: string, agy: AgyInput): Promise<'empty' | 'draft' | 'unknown'> {
 	const screen = await readPaneScreen(board.config, pane, AGY_INPUT_ROWS);
-	if ('reason' in screen) return false;
+	if ('reason' in screen) return 'unknown';
 	const lines = screenLines(screen.text.trimEnd());
+	const input = agyInputText(lines.map((line) => line.map((run) => run.text).join('')).join('\n'));
+	if (input === null) return 'unknown';
+	if (input === '') return 'empty';
 	const hint = lines.at(-3)?.at(-1);
-	return hint?.text === PLAN_HINT && hint.style === 'color:var(--ansi-8)' && agy.planMode() &&
-		inputBoxEmpty('agy', lines.map((line) => line.map((run) => run.text).join('')).join('\n'), PLAN_HINT);
+	if (input === PLAN_HINT && hint?.text === PLAN_HINT && hint.style === 'color:var(--ansi-8)') return agy.planMode() ? 'empty' : 'unknown';
+	return 'draft';
 }
 
 /** Why `/exit` must not be typed now: `herdr agent prompt` would submit a draft with it. Null when
  *  the input box is seen to be empty. */
 export const whyNotEmpty = async (board: Board, client: string, pane: string, agy?: AgyInput): Promise<string | null> => (await notEmptyNow(board, client, pane, agy))?.why ?? null;
 
-/** The same, by kind. `draft` only for a Claude at its input box; a Codex with a dialog open cannot be
- *  told from one with a draft, so it is `unknown`. */
+/** The same, by kind. A Codex dialog cannot be told from a draft, so it is `unknown`. */
 export async function notEmptyNow(board: Board, client: string, pane: string, agy?: AgyInput): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
 	const screen = await readScreen(board.config, pane, 'detection');
 	if ('reason' in screen) return { kind: 'unread', why: `${screen.reason}，不知道它的輸入框是不是空的` };
-	if (inputBoxEmpty(client, screen.text, agy?.prefix)) return null;
-	if (client === 'agy' && agy && agy.prefix === undefined && inputBoxEmpty('agy', screen.text, PLAN_HINT) && await agyPlanHint(board, pane, agy)) return null;
+	const why = '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去';
+	if (client === 'agy') {
+		const input = agyInputText(screen.text);
+		if (input === null) return { kind: 'unknown', why };
+		if (input === (agy?.prefix ?? '')) return null;
+		const kind = agy && agy.prefix === undefined && input === PLAN_HINT ? await agyPlanInput(board, pane, agy) : 'draft';
+		return kind === 'empty' ? null : { kind, why };
+	}
+	if (inputBoxEmpty(client, screen.text)) return null;
 	const atInput = client === 'claude' && readClaudeScreen(screen.text).mode !== null;
-	return { kind: atInput ? 'draft' : 'unknown', why: '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去' };
+	return { kind: atInput ? 'draft' : 'unknown', why };
 }
 
 /** What hcom's list says after `hcom stop`: off its link, still on it, or why that is not known. A

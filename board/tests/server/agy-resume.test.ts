@@ -1801,21 +1801,38 @@ function agyStartingWithUnknownStatus() {
 }
 
 const startupRoutes = ['Wake', 'closed ordinary agent', 'closed controller'] as const;
-test.each(startupRoutes)('1098 %s waits when Herdr is unknown after HCOM starts listening', async (route) => {
+type StartupRoute = (typeof startupRoutes)[number];
+
+async function setupStartupRoute(route: StartupRoute) {
 	if (route === 'closed ordinary agent') expect((await closedOrdinaryAgy()).filter((id) => id === session)).toEqual([session]);
 	else {
 		await closed([], { mode: 'plan' }, undefined, homeProject);
 		if (route === 'closed controller') expect((await seeAgyThenGone()).find((row) => row.id === session)).toMatchObject({ controller: true });
 	}
+}
+
+function sendStartupMessage(route: StartupRoute, text: string) {
+	return route === 'Wake'
+		? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice })
+		: r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice });
+}
+
+async function resumedAgyPid(): Promise<number> {
+	const file = join(fixture.dir, 'herdr.json');
+	return until(() => {
+		if (!existsSync(join(fixture.dir, 'hcom-added.json'))) return null;
+		if (!listed().some((row) => (row as { status: string }).status === 'listening')) return null;
+		return JSON.parse(readFileSync(file, 'utf8')).processes?.[pane]?.foreground_processes?.[0]?.pid as number | undefined;
+	}, 6_000, 'the new agy process and its HCOM registration');
+}
+
+test.each(startupRoutes)('1098 %s waits when Herdr is unknown after HCOM starts listening', async (route) => {
+	await setupStartupRoute(route);
 	agySaid(fixture.dir, session, { mode: 'plan' });
 	const herdrAgent = agyStartingWithUnknownStatus();
 	const text = '等輸入框準備好再送';
-	const sending = route === 'Wake'
-		? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice })
-		: r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice });
-	const herdrFile = join(fixture.dir, 'herdr.json');
-	await until(() => existsSync(join(fixture.dir, 'hcom-added.json')) && listed().some((row) => (row as { status: string }).status === 'listening') &&
-		JSON.parse(readFileSync(herdrFile, 'utf8')).processes?.[pane], 6_000, 'resumed agy has registered while Herdr is unknown');
+	const sending = sendStartupMessage(route, text);
+	await resumedAgyPid();
 	await Bun.sleep(1_500);
 	expect(typed()).toEqual([]);
 	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }], ...agyPlanInput(pane) });
@@ -1823,6 +1840,65 @@ test.each(startupRoutes)('1098 %s waits when Herdr is unknown after HCOM starts 
 	expect(typed()).toEqual([text]);
 	expect(calls('r')).toHaveLength(1);
 }, 20_000);
+
+// Row 43 saw both orders: the footer arrived before idle in trace 1 and after idle in trace 2.
+for (const first of ['footer', 'idle']) {
+	test.each(startupRoutes)(`1098 %s waits for the complete startup when ${first} arrives first`, async (route) => {
+		await setupStartupRoute(route);
+		agySaid(fixture.dir, session, { pid: process.pid, mode: 'plan' });
+		const herdrAgent = agyStartingWithUnknownStatus();
+		const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+		fixture.setHcom({ ...plan, agyClient: { silent: true } });
+		const complete = agyPlanInput(pane);
+		const withoutFooter = (screen: string) => screen.slice(0, screen.lastIndexOf('\n'));
+		const drawing = { screens: { [pane]: [withoutFooter(complete.screens[pane][0])] }, recent: { [pane]: withoutFooter(complete.recent[pane]) } };
+		herdrChanges(drawing);
+		const text = '等畫面和新程序都準備好';
+		const sending = sendStartupMessage(route, text);
+		const pid = await resumedAgyPid();
+		await Bun.sleep(500);
+		expect(typed()).toEqual([]);
+		agySaid(fixture.dir, session, { pid, mode: 'plan' });
+		if (first === 'footer') herdrChanges(complete);
+		else herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }] });
+		await Bun.sleep(1_150);
+		expect(typed()).toEqual([]);
+		herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }], ...complete });
+		expect(await sending).toMatchObject({ ok: true });
+		expect(typed()).toEqual([text]);
+		expect(calls('r')).toHaveLength(1);
+	}, 20_000);
+}
+
+test('1098 a first message refuses an initial approval even when it clears', async () => {
+	await setupStartupRoute('Wake');
+	const herdrAgent = agyStartingWithUnknownStatus();
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	fixture.setHcom({ ...plan, resumedHerdr: { ...herdrAgent, agent_status: 'blocked' } });
+	const text = '需要確認時先保留';
+	const sending = sendStartupMessage('Wake', text);
+	await resumedAgyPid();
+	await Bun.sleep(1_100);
+	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }] });
+	expect(await sending).toMatchObject({ ok: false, entry: { text }, reason: expect.stringContaining('需要你到終端機確認') });
+	expect(typed()).toEqual([]);
+}, 20_000);
+
+test('1098 a slow startup read cannot send after the readiness deadline', async () => {
+	await setupStartupRoute('Wake');
+	const herdrAgent = agyStartingWithUnknownStatus();
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	const text = '期限過後不會送出';
+	const sending = sendStartupMessage('Wake', text);
+	await resumedAgyPid();
+	fixture.setHcom({ ...plan, listDelayMs: 1_450 });
+	await Bun.sleep(4_450);
+	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }] });
+	expect(await sending).toMatchObject({ ok: false, entry: { text } });
+	await Bun.sleep(700);
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+}, 25_000);
 
 test('1098 an untouched plan hint allows pause and native restart', async () => {
 	const old = await switchableAgy();
