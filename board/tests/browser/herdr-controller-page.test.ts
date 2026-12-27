@@ -511,7 +511,9 @@ test.skipIf(!CHROME)("the controller's information page is as it was: no operati
 test.skipIf(!CHROME)("a running controller's information page closes it after a confirmation, and pauses and resumes its HCOM link at once", async () => {
 	const pausedDir = join(fixture.dir, 'hcom-paused');
 	const pane = 'wA:p-s-lead';
-	const script = join(fixture.dir, 'claude');
+	const processDir = join(fixture.dir, 'close-process');
+	mkdirSync(processDir);
+	const script = join(processDir, 'claude');
 	writeFileSync(script, "console.log('ready'); setInterval(() => {}, 60000);");
 	const [command, args] = withOwner([NODE, script]);
 	const client = Bun.spawn([command, ...args], { stdout: 'pipe', env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
