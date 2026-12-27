@@ -1442,19 +1442,23 @@ export function createAutomation(options: {
 				const briefName = join('review', task.id, `${run.id}${round === 2 ? '-2' : ''}.md`);
 				const transcript = task.kind === 'agent' && current.sessionId ? await host.transcript(task.agent!.client, current.sessionId).catch(() => null) : undefined;
 				const briefPath = join(dir, briefName);
-				writeAtomic(
-					briefPath,
-					reviewBrief({
-						task,
-						run: current,
-						folder,
-						...(task.agent ? { taskBrief: resolve(folder, expandHome(task.agent.brief, home)) } : {}),
-						...(current.output ? { output: join(dir, current.output) } : {}),
-						transcript,
-						...(precheck ? { precheck: { at: latest(run).startedAt } } : {}),
-						...(round === 2 && current.firstReview ? { recheck: { first: current.firstReview, reply: current.fix?.reply ?? '（看板沒有讀到回應內容）' } } : {})
-					})
-				);
+				try {
+					writeAtomic(
+						briefPath,
+						reviewBrief({
+							task,
+							run: current,
+							folder,
+							...(task.agent ? { taskBrief: resolve(folder, expandHome(task.agent.brief, home)) } : {}),
+							...(current.output ? { output: join(dir, current.output) } : {}),
+							transcript,
+							...(precheck ? { precheck: { at: latest(run).startedAt } } : {}),
+							...(round === 2 && current.firstReview ? { recheck: { first: current.firstReview, reply: current.fix?.reply ?? '（看板沒有讀到回應內容）' } } : {})
+						})
+					);
+				} catch {
+					return settle({ status: 'error', reason: quotaUnknown(spec.client, '檢查沒有做完：寫不進檢查說明檔，沒有啟動檢查者') });
+				}
 				const prompt = reviewMessage(briefPath);
 				update({ brief: briefName, ...(spec.client === 'agy' && { agyPrompt: { text: prompt, sentAt: Date.now() } }) });
 				if (cut) return settleEnd({ status: cut, reason: cutReason(cut, task.limitMinutes) });
@@ -1562,10 +1566,18 @@ export function createAutomation(options: {
 				if (cut) return fail(cutReason(cut, limitMinutes), cut);
 				// Its replies so far say nothing about the round: only one after the resume ends it. With no
 				// position to judge after, its old DONE could pass for a reply, so it is not resumed.
-				const before = await host.lastReply(spec.client, sessionId);
+				const before = await host.lastReply(spec.client, sessionId).catch((error: Error) => ({ ok: false as const, reason: error.message }));
 				if (!before.ok) return fail(`接不回任務 Agent：讀不到它的對話（${before.reason}）`);
 				update({ judgeAfter: before.seq });
-				const folder = spec.client === 'agy' ? realpathSync(expandHome(spec.folder, home)) : undefined;
+				let folder: string | undefined;
+				if (spec.client === 'agy') {
+					try {
+						folder = realpathSync(expandHome(spec.folder, home));
+					} catch {
+						return fail(`接不回 Antigravity：找不到或讀不到原本的工作資料夾 ${spec.folder}`);
+					}
+					if (!isDirectory(folder)) return fail(`接不回 Antigravity：原本的工作資料夾不存在 ${spec.folder}`);
+				}
 				const failed = await host
 					.resume(sessionId, spec.client, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }), folder)
 					.catch((error: Error) => error.message);

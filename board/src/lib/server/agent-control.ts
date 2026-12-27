@@ -3,7 +3,7 @@
 // what the page sent. One attempt each, no retry, logged in the sent log either way.
 import { randomUUID } from 'node:crypto';
 import { AGENT_SWITCH_UNFINISHED_REASON } from '../board/models.ts';
-import { agyInputText, agyQuotaMenu } from '../board/permissions.ts';
+import { agyApprovalTail, agyInputFrame, agyQuotaMenu } from '../board/permissions.ts';
 import {
 	AGENT_HCOM_UNKNOWN_CLOSE_REASON,
 	AGENT_HCOM_UNKNOWN_REASON,
@@ -453,15 +453,19 @@ with os.fdopen(os.pidfd_open(pid)) as handle:
 `;
 
 async function agyTerminationRefusal(board: Board, sessionId: string, pane: string): Promise<string | null> {
-	const status = await busyNow(board, sessionId, pane);
-	const input = await notEmptyNow(board, 'agy', pane);
-	if (!input) return null;
-	if (input.kind === 'unknown') {
-		const shown = await readScreen(board.config, pane, 'detection');
-		if ('text' in shown && agyInputText(shown.text) === null) {
-			const lastRows = shown.text.trimEnd().split('\n').slice(-2);
-			const looksLikeInput = lastRows.some((line) => /^\s*─{8,}\s*$/.test(line));
-			if (agyQuotaMenu(shown.text) || (!looksLikeInput && (status?.kind === 'working' || status?.kind === 'blocked'))) return null;
+	for (let check = 0; check <= 4; check++) {
+		if (check) await sleep(250);
+		const status = await busyNow(board, sessionId, pane);
+		const input = await notEmptyNow(board, 'agy', pane);
+		if (!input) return null;
+		if (input.kind === 'unknown') {
+			const shown = await readScreen(board.config, pane, 'detection');
+			if ('text' in shown) {
+				if (agyQuotaMenu(shown.text)) return null;
+				const approvalTail = agyApprovalTail(shown.text);
+				const frame = agyInputFrame(approvalTail ?? shown.text, true);
+				if (!frame && (approvalTail !== null || status?.kind === 'working' || status?.kind === 'blocked')) return null;
+			}
 		}
 	}
 	return '無法確認 Antigravity 沒有未送出的草稿，沒有關閉。請到 Herdr 保存或處理輸入框後再關閉。';

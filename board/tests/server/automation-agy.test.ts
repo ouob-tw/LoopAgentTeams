@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AutomationRun, AutomationSnapshot, AutomationTask } from '../../src/lib/board/automation.ts';
 import { linuxBootId } from '../../src/lib/server/paused.ts';
@@ -27,6 +27,7 @@ const QUOTA = `Quota limit reached  (Google AI Pro)
 Keyboard: ↑/↓ Navigate  enter Select  esc Close
 
 Gemini Neon M · ~/project`;
+const WRAPPED_QUOTA = QUOTA.replace('enter Select  esc Close', 'enter\nSelect  esc Close').replace('M · ~/project', 'M ·\n~/project');
 const screen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 100%'].join('\n');
 const APPROVAL = ['Requesting permission for:', 'echo ready', '  1. Yes, run command', '  2. No, cancel', '↑/↓ Navigate · tab Amend · ctrl+g edit/expand command'].join('\n');
 
@@ -193,7 +194,7 @@ test('native Antigravity starts runner and checker with independent selections a
 
 test('the bound startup quota modal ends the attempt without prompt, account switch or retry', async () => {
 	const b = await board({ runner: { model: '', effort: null } });
-	b.show(FIRST, QUOTA, 'blocked');
+	b.show(FIRST, WRAPPED_QUOTA, 'blocked');
 	const runner = await b.holder(0, { noReceipt: true });
 	expect(runner.args).not.toContain('--model');
 	expect(runner.args).not.toContain('--effort');
@@ -360,3 +361,48 @@ for (const unreadable of [false, true]) {
 		expect(b.calls().filter(({ args }) => args[0] === 'r')).toHaveLength(1);
 	}, 60_000);
 }
+
+test('a working Antigravity repaint still protects the visible draft when its bottom rule is missing', async () => {
+	const b = await board({ limit: 1 });
+	const runner = await b.holder();
+	await b.reaches((run) => run.agyPrompt?.confirmed === true);
+	b.show(FIRST, ['─'.repeat(45), '> Keep this unsent line', '  and this one', '  and the rest'].join('\n'), 'working', true);
+	b.fixture.setClock(Date.now() + 61_000);
+	const stopped = await b.reaches((run) => run.status === 'timeout');
+	expect(stopped.closeError).toContain('草稿');
+	expect(runner.child.signalCode).toBeNull();
+	expect(runner.child.exitCode).toBeNull();
+}, 30_000);
+
+test('a current approval supersedes an older Antigravity quota menu', async () => {
+	const b = await board();
+	await b.holder();
+	await b.reaches((run) => run.agyPrompt?.confirmed === true);
+	b.show(FIRST, [QUOTA, APPROVAL].join('\n\n'), 'blocked');
+	const waiting = await b.reaches((run) => !!run.agyWaitingForTerminal || run.status !== 'running');
+	expect(waiting.status).toBe('running');
+	expect(waiting.agyWaitingForTerminal).toBe(true);
+}, 30_000);
+
+test('a missing correction folder settles the failure and the board still answers', async () => {
+	const b = await board({ checker: true });
+	const runner = await b.holder();
+	await b.reaches((run) => run.agyPrompt?.confirmed === true);
+	b.reply(runner.session, 'Report ready.\nDONE');
+	const first = await b.holder(1);
+	await b.reaches((run) => run.review?.agyPrompt?.confirmed === true);
+	await runner.child.exited;
+	b.planCorrection(runner);
+	const folder = join(b.fixture.dir, 'home/project');
+	renameSync(folder, folder + '-moved');
+	b.reply(first.session, '1. FAIL: missing\nFAIL');
+	first.child.kill();
+	await first.child.exited;
+	writeFileSync(join(b.fixture.dir, 'hcom-added.json'), '[]');
+	const run = await b.reaches((run) => run.fix?.status === 'failed');
+	expect(run.fix?.reason).toContain('資料夾');
+	expect(run.fix?.reason).toContain('無法確認是否額度用完');
+	expect((await b.request('/api/automation')).status).toBe(200);
+	expect(b.calls().filter(({ args }) => args[0] === 'r')).toHaveLength(0);
+	expect(b.calls().filter(({ args }) => args[0] === 'agy')).toHaveLength(2);
+}, 35_000);
