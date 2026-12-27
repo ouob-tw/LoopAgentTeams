@@ -99,8 +99,11 @@ test("agy's launch-time `blocked` from hcom gives way to Herdr's status; a real 
 		workspaces: [],
 		agents: [{ sessionId: 's-a', client, status: 'idle', cwd: '/w', pane: 'wA:p', tab: 'wA:t', workspace: 'wA', title: 'a', tabPlace: null, workspaceLabel: 'A', workspaceNumber: 1 }]
 	});
-	const hcom = (launchBlocked: boolean) => ({ ok: true as const, agents: [{ name: 'a', sessionId: 's-a', pane: 'wA:p', status: 'blocked', ...(launchBlocked ? { launchBlocked } : {}) }] });
-	const status = (client: string, launchBlocked: boolean) => createAgentRoster().update(herdr(client), hcom(launchBlocked), new Set(), []).agents[0];
+	const hcom = (client: string, launchBlocked: boolean) => ({
+		ok: true as const,
+		agents: [{ name: 'a', client, tool: client === 'agy' ? 'antigravity' : client, sessionId: 's-a', pane: 'wA:p', status: 'blocked', ...(launchBlocked ? { launchBlocked } : {}) }]
+	});
+	const status = (client: string, launchBlocked: boolean) => createAgentRoster().update(herdr(client), hcom(client, launchBlocked), new Set(), []).agents[0];
 	expect(status('agy', true)).toMatchObject({ status: 'idle', statusSource: 'herdr', hcom: 'linked', hcomName: 'a' });
 	expect(status('agy', false)).toMatchObject({ status: 'blocked', statusSource: 'hcom' });
 	expect(status('claude', true)).toMatchObject({ status: 'blocked', statusSource: 'hcom' });

@@ -1471,7 +1471,7 @@ test('1098 disconnect can be continued for the recorded agy after clearing its d
 	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(0);
 	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
 	herdrChanges({
-		agents: [{ agent: 'codex', session_id: session, agent_status: 'idle', cwd: '/', pane_id: 'wA:p-other-client', tab_id: 'wA:t-other-client', workspace_id: 'wA' }, ...herdr.agents],
+		agents: [{ agent: 'codex', agent_session: { value: session }, agent_status: 'idle', cwd: '/', pane_id: 'wA:p-other-client', tab_id: 'wA:t-other-client', workspace_id: 'wA' }, ...herdr.agents],
 		screens: { [pane]: [agyScreen()] }
 	});
 	const disconnected = JSON.parse(readFileSync(file, 'utf8'));
