@@ -171,6 +171,94 @@ test('no IDs and other words with one sentence open: it is taken as that one, an
 	expect(lost()).toBe(0);
 });
 
+test('a hand-off with the small talk before it, its transcript and ID later: the question runs once (real call of 2026-12-27)', async () => {
+	const { book, sent, wait } = setup();
+	const { ran, act } = doing(book);
+	const [talk, question] = ['等一下,我要问另一个问题', 'LAT 看板现在有几题在等我'];
+	book.heard(talk);
+	book.link({ turn: 'turn_a', text: talk });
+	wait(1_098);
+	expect(sent).toEqual([talk]);
+	book.started('codex_1', { utterance: 1 });
+	wait(5_456 - 1_098);
+	book.handoff('item_i', [talk, question]);
+	book.started('codex_2', { handoff: 'item_i' });
+	book.link({ item: 'item_i', turn: 'turn_b' });
+	await act('codex_2', 'x');
+	wait(197);
+	book.heard(question);
+	book.link({ turn: 'turn_b', text: question });
+	wait(6_000);
+	expect(sent).toEqual([talk]);
+	// Even a turn for the question alone does not run it again.
+	book.started('codex_3', { utterance: 2 });
+	await act('codex_3', 'x');
+	expect(ran).toHaveLength(1);
+});
+
+test('the same without any ID: the words settle it', async () => {
+	const { book, sent, wait } = setup();
+	book.heard('你好');
+	wait(1_200);
+	book.handoff('item_1', ['你好', '跟海報說先等一下']);
+	wait(200);
+	book.heard('跟海報說先等一下');
+	wait(6_000);
+	expect(sent).toEqual(['你好']);
+});
+
+for (const ids of [true, false])
+	test(`a repeat handed over with the first one as context, ${ids ? 'with' : 'without'} IDs: it runs again, once`, async () => {
+		const { book, sent, wait } = setup();
+		const { ran, act } = doing(book);
+		const text = '跟海報說先等一下';
+		book.heard(text);
+		if (ids) book.link({ turn: 'turn_a', text });
+		wait(1_200);
+		book.started('codex_1', { utterance: 1 });
+		await act('codex_1', 'x');
+		book.handoff('item_2', [text, text]);
+		if (ids) book.link({ item: 'item_2', turn: 'turn_b' });
+		book.started('codex_2', { handoff: 'item_2' });
+		// Before its transcript: that it is another sentence is known from the two in the hand-off.
+		await act('codex_2', 'x');
+		await act('codex_2', 'x');
+		wait(200);
+		book.heard(text);
+		if (ids) book.link({ turn: 'turn_b', text });
+		await act('codex_2', 'x');
+		wait(6_000);
+		expect(sent).toEqual([text]);
+		expect(ran).toHaveLength(2);
+	});
+
+test('a later sentence handed over with an earlier one as context does not run the earlier one again', async () => {
+	const { book, wait } = setup();
+	const { ran, act } = doing(book);
+	book.heard('跟海報說先等一下');
+	wait(1_200);
+	book.started('codex_1', { utterance: 1 });
+	await act('codex_1', 'x');
+	book.heard('好了嗎');
+	book.handoff('item_2', ['跟海報說先等一下', '好了嗎']);
+	book.started('codex_2', { handoff: 'item_2' });
+	await act('codex_2', 'x');
+	expect(ran).toHaveLength(1);
+});
+
+test('an ID that shows the words were another sentence\'s corrects it: the sentence left out is handed on', () => {
+	const { book, sent, wait } = setup();
+	const text = '跟海報說先等一下';
+	book.heard(text);
+	book.link({ turn: 'turn_a', text });
+	book.handoff('item_2', [text]);
+	book.link({ item: 'item_2', turn: 'turn_b' });
+	book.heard(text);
+	book.link({ turn: 'turn_b', text });
+	wait(3_000);
+	expect(sent).toEqual([text]);
+});
+
 test('a call that broke off is not run again by the same sentence', async () => {
 	const { book } = setup();
 	book.heard('跟海報說先等一下');

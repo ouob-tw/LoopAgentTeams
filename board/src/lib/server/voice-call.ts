@@ -15,8 +15,8 @@ import { controllerName, VOICE_TOOLS, type VoiceTool, type VoiceToolResult } fro
 import { UtteranceBook } from './voice-utterances.ts';
 
 const TICK_MS = 100;
-/** The conversation kept, and how much of it a new connection is told. */
-const MAX_LINES = 300;
+/** The conversation kept, more than a real one reaches, and how much of it a new connection is told. */
+const MAX_LINES = 5_000;
 const HISTORY_LINES = 16;
 const HISTORY_CHARS = 400;
 /** The names given to the voice. */
@@ -132,19 +132,21 @@ interface Talk {
 
 export interface VoiceCalls {
 	view(): VoiceView;
-	/** 開始說話, or 重新連線 with the `resume` key of the call that broke off. Ends any other call. */
-	start(request: { offer: string; model: string; key: string; resume: string | null; deviceId: string; board: BoardCaller; snapshot: BoardSnapshot }): Promise<{ ok: true; value: VoiceStarted } | { ok: false; reason: string }>;
+	/** 開始說話, which ends any other call, or 重新連線 with the `resume` key of the call that broke off,
+	 *  which goes on only with that one: `taken` when another has begun since. */
+	start(request: { offer: string; model: string; key: string; resume: string | null; deviceId: string; board: BoardCaller; snapshot: BoardSnapshot }): Promise<{ ok: true; value: VoiceStarted } | { ok: false; reason: string; error: 'logged_out' | 'taken' | 'voice_failed' }>;
 	/** Word from the page that has the call; false when it no longer has it. */
 	news(news: VoicePageNews, deviceId: string): boolean;
 	/** 結束, by the page that has it; `reason` when its connection broke. False when it is not its call. */
 	end(key: string, deviceId: string, reason?: string | null): boolean;
 	/** End the call of a device that is no longer logged in. */
-	checkDevice(loggedIn: (deviceId: string) => boolean): void;
+	checkDevice(): void;
 	/** The board stops. */
 	close(): void;
 }
 
-export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: VoiceView) => void, tools: readonly VoiceTool[] = VOICE_TOOLS): VoiceCalls {
+/** `loggedIn`: whether a device still is; null when that cannot be read. */
+export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (deviceId: string) => boolean | null, tell: (view: VoiceView) => void, tools: readonly VoiceTool[] = VOICE_TOOLS): VoiceCalls {
 	const now = () => performance.now();
 	let revision = Date.now();
 	let lines: VoiceLine[] = [];
@@ -152,10 +154,14 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	let call: Call | null = null;
 	/** The call that ended last, for its page to connect again. */
 	let last: { id: string; keys: (string | null)[]; deviceId: string; end: VoiceEnd } | null = null;
+	/** Keys of calls ended before they began here: 結束 can overtake 開始說話. */
+	const ended = new Set<string>();
 	let closed = false;
 	let told = 0;
 	let telling: ReturnType<typeof setTimeout> | undefined;
 
+	/** The keys that go on with this call: its own, and until it is connected the one it was to go on with. */
+	const keysOf = (current: Call) => [current.key, current.connected ? null : current.resumed];
 	const talks = (current: Call, role: 'user' | 'assistant') => !!current.talking[role] && !current.talking[role].stale;
 	const phaseOf = (current: Call): VoicePhase => {
 		if (!current.connected) return 'connecting';
@@ -201,7 +207,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	function finish(current: Call, end: VoiceEnd, cause: string, atOnce = false): void {
 		if (call !== current) return;
 		call = null;
-		last = { id: current.id, keys: [current.key, current.connected ? null : current.resumed], deviceId: current.deviceId, end };
+		last = { id: current.id, keys: keysOf(current), deviceId: current.deviceId, end };
 		clearInterval(current.ticker);
 		lines = lines.filter((line) => line.kind !== 'read');
 		log('INFO', 'board.voice', 'voice_call_ended', { call_id: current.id, cause, seconds: Math.round((now() - current.begun) / 1000) });
@@ -396,8 +402,13 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 	return {
 		view,
 		async start({ offer, model, key, resume, deviceId, board, snapshot }) {
-			if (closed) return { ok: false, reason: VOICE_FAILED_TEXT };
-			const again = resume !== null && !call && !!last?.keys.includes(resume) && last.deviceId === deviceId;
+			if (closed || ended.has(key)) return { ok: false, error: 'voice_failed', reason: VOICE_FAILED_TEXT };
+			// Asked again here, with nothing awaited after it: the request may have waited long since its own check.
+			if (!loggedIn(deviceId)) return { ok: false, error: 'logged_out', reason: '這台裝置已登出' };
+			// The page may be back before the board noticed that its call broke off.
+			const before = call ? { keys: keysOf(call), deviceId: call.deviceId } : last;
+			const again = resume !== null && !!before?.keys.includes(resume) && before.deviceId === deviceId;
+			if (resume !== null && before && !again) return { ok: false, error: 'taken', reason: VOICE_TAKEN_TEXT };
 			if (call) finish(call, { kind: 'over', reason: VOICE_TAKEN_TEXT }, 'taken_over');
 			if (!again) lines = [];
 			const history = again ? lines.filter((line) => line.kind === 'user' || line.kind === 'assistant').slice(-HISTORY_LINES).map((line) => ({ role: line.kind as 'user' | 'assistant', text: line.text.slice(0, HISTORY_CHARS) })) : [];
@@ -472,7 +483,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 				return { ok: true, value: { callId: current.id, sdp } };
 			} catch (error) {
 				// Ended meanwhile by something else: that is why.
-				return { ok: false, reason: (last?.id === current.id ? last.end.reason : null) ?? (error as Error).message };
+				return { ok: false, error: 'voice_failed', reason: (last?.id === current.id ? last.end.reason : null) ?? (error as Error).message };
 			}
 		},
 		news({ callId, key, connected, muted, links }, deviceId) {
@@ -493,12 +504,17 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 		},
 		end(key, deviceId, reason = null) {
 			const current = call && mine(call.id, key, deviceId);
-			if (!current) return false;
+			if (!current) {
+				ended.add(key);
+				if (ended.size > 50) ended.delete(ended.values().next().value!);
+				return false;
+			}
 			finish(current, reason === null ? { kind: 'over', reason: null } : { kind: 'lost', reason }, reason === null ? 'hung_up' : 'page_lost');
 			return true;
 		},
-		checkDevice(loggedIn) {
-			if (call && !loggedIn(call.deviceId)) finish(call, { kind: 'over', reason: '開始通話的裝置已登出' }, 'logged_out');
+		checkDevice() {
+			// An unreadable device list ends nothing by itself, as for the streams.
+			if (call && loggedIn(call.deviceId) === false) finish(call, { kind: 'over', reason: '開始通話的裝置已登出' }, 'logged_out');
 		},
 		close() {
 			closed = true;

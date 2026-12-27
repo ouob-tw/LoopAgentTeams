@@ -5,9 +5,9 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
-import { startFixture, type Fixture } from '../harness.ts';
+import { startFixture, until, type Fixture } from '../harness.ts';
 import { launchChrome, shot, type Browser, type Tab } from '../browser.ts';
-import { allGone, begin, sent, setVoice, step } from '../voice-call-fixture.ts';
+import { allGone, begin, listen, sent, setVoice, step } from '../voice-call-fixture.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -20,6 +20,7 @@ const FAKE_CALL = `(() => {
 	window.tracks = [];
 	Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { addEventListener() {}, enumerateDevices: async () => [], getUserMedia: async (wanted) => {
 		window.micWanted = wanted;
+		if (window.slowMic) await new Promise((resolve) => (window.answerMic = resolve));
 		if (window.noMic) throw new DOMException('no', 'NotAllowedError');
 		const track = { kind: 'audio', enabled: true, live: true, stop() { this.live = false; } };
 		tracks.push(track);
@@ -38,7 +39,10 @@ const FAKE_CALL = `(() => {
 	};
 	window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable?.({ data: new Blob(['x']) }); this.onstop?.(); } };
 	const fetch = window.fetch;
-	window.fetch = (input, init) => String(input).endsWith('/api/voice') ? Promise.resolve(new Response(JSON.stringify({ text: '紫色' }), { headers: { 'content-type': 'application/json' } })) : fetch(input, init);
+	window.fetch = async (input, init) => {
+		if (window.slowStart && String(input).endsWith('/api/voice-call')) await new Promise((resolve) => (window.answerStart = resolve));
+		return String(input).endsWith('/api/voice') ? Promise.resolve(new Response(JSON.stringify({ text: '紫色' }), { headers: { 'content-type': 'application/json' } })) : fetch(input, init);
+	};
 })()`;
 
 beforeAll(async () => {
@@ -187,6 +191,52 @@ test('a call goes on over tabs, controllers and agents; mute and a recording sto
 	await allGone(fixture);
 	expect(tab.errors).toEqual([]);
 }, 60_000);
+
+test('muted while connecting: the other pages are told as soon as it is connected', async () => {
+	setVoice(fixture, {});
+	const tab = await open('controller=s-poster');
+	await openVoice(tab);
+	await tab.eval(`window.slowStart = true`);
+	await tab.until(`!!${button('start')}`, 'the start button');
+	await tab.eval(`${button('start')}.click()`);
+	// Before the board has answered, the page has no call to tell of.
+	await tab.until(`!!${button('mute')} && !!window.answerStart`, 'connecting');
+	await tab.eval(`${button('mute')}.click(); window.slowStart = false; answerStart()`);
+	const heard = await listen(fixture, cookie);
+	await until(() => heard.latest()?.phase === 'listening' && heard.latest()?.muted, 4_000, 'muted, as another page hears it');
+	heard.close();
+	await tab.eval(`${button('end')}.click()`);
+}, 40_000);
+
+test('a question for the microphone nobody answers ends after the time to connect, and what it gives late is let go of', async () => {
+	setVoice(fixture, {});
+	const tab = await open('controller=s-poster');
+	await openVoice(tab);
+	await tab.until(`!!${button('start')}`, 'the start button');
+	// The page's 20 s pass in one.
+	await tab.eval(`(() => { const later = window.setTimeout; window.setTimeout = (run, ms, ...rest) => later(run, ms === 20000 ? 1000 : ms, ...rest); window.slowMic = true; })()`);
+	await tab.eval(`${button('start')}.click()`);
+	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('沒有等到麥克風權限') && !!${button('start')}`, 'the reason and another try');
+	await tab.eval(`window.slowMic = false; ${button('start')}.click()`);
+	await tab.until(status('請說'), 'the next try');
+	await tab.eval(`answerMic()`);
+	await tab.until(`tracks.length === 2`, 'the late microphone');
+	expect(await tab.eval(`tracks.map((track) => track.live)`)).toEqual([true, false]);
+	expect(await tab.eval(status('請說'))).toBe(true);
+	await tab.eval(`${button('end')}.click()`);
+	expect(tab.errors).toEqual([]);
+}, 40_000);
+
+test('opened by plain http on a network address: the press says why, and the tab does not hang', async () => {
+	const tab = await open('controller=s-poster');
+	await openVoice(tab);
+	// What such a page lacks.
+	await tab.eval(`Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined }); Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: undefined })`);
+	await tab.until(`!!${button('start')}`, 'the start button');
+	await tab.eval(`${button('start')}.click()`);
+	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('HTTPS') && !!${button('start')}`, 'the reason');
+	expect(tab.errors).toEqual([]);
+}, 40_000);
 
 test('leaving the page ends the call', async () => {
 	setVoice(fixture, {});

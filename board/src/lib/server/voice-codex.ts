@@ -73,8 +73,11 @@ export interface VoiceCodex {
 	stop(now?: boolean): Promise<void>;
 }
 
-/** Codex's own words for the log: without what follows a URL's `?`, and cut short. */
-const logged = (text: unknown) => String(text ?? '').replace(/\?\S*/g, '').slice(0, 300);
+/** An error for the log: only its code, a plain word. Codex's sentences may repeat what was said. */
+const codeOf = (code: unknown) => {
+	const word = code && typeof code === 'object' ? Object.keys(code)[0] : code;
+	return typeof word === 'number' || (typeof word === 'string' && /^\w{1,60}$/.test(word)) ? word : undefined;
+};
 
 export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 	const { events } = options;
@@ -114,8 +117,7 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 	const lost = (reason: string, cause: string, error?: CodexError | null) => {
 		if (over || stopping) return;
 		over = true;
-		// Codex's own words on why, never the conversation.
-		log('WARNING', 'board.voice', 'voice_call_lost', { cause, reason, code: error?.codexErrorInfo, detail: logged(error?.message) });
+		log('WARNING', 'board.voice', 'voice_call_lost', { cause, reason, code: codeOf(error?.codexErrorInfo) });
 		kill();
 		refused(new Error(reason));
 		for (const request of waiting.values()) request.reject(new Error(reason));
@@ -156,7 +158,7 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 			waiting.delete(message.id);
 			if (!asked) return;
 			if (message.error) {
-				log('WARNING', 'board.voice', 'voice_request_failed', { code: message.error.code, detail: logged(message.error.message) });
+				log('WARNING', 'board.voice', 'voice_request_failed', { code: codeOf(message.error.code) });
 				asked.reject(new Error(voiceReason(message.error)));
 			} else asked.resolve(message.result ?? {});
 			return;
@@ -187,13 +189,13 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 				const { id, status, error, items } = params.turn;
 				const reply = items?.findLast((item: { type: string }) => item.type === 'agentMessage')?.text ?? replies.get(id) ?? '';
 				replies.delete(id);
-				if (status === 'failed') log('WARNING', 'board.voice', 'voice_turn_failed', { code: error?.codexErrorInfo, detail: logged(error?.message) });
+				if (status === 'failed') log('WARNING', 'board.voice', 'voice_turn_failed', { code: codeOf(error?.codexErrorInfo) });
 				return events.turnEnded(id, reply.trim(), status === 'completed' ? null : status === 'interrupted' ? '查看中斷' : voiceReason(error, '助理後端出錯，無法查看看板'));
 			}
 			case 'thread/realtime/error':
 				return lost(voiceReason({ message: params.message }), 'realtime_error', { message: params.message });
 			case 'thread/realtime/closed':
-				return lost('語音連線中斷', 'realtime_closed', { message: params.reason ?? undefined });
+				return lost('語音連線中斷', 'realtime_closed', { codexErrorInfo: params.reason });
 		}
 	}
 

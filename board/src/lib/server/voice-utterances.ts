@@ -4,9 +4,11 @@
 // sentences at once. This book decides what to hand on, and keeps one sentence from running the
 // same change twice, whatever number of backend turns it led to.
 //
-// The sure link is by IDs only the page sees (its data channel): a hand-off's item names the user
-// turn it came from, and a finished user turn has the transcript's own words. Without them the
-// hand-off's words are compared with the transcripts'. When neither tells, nothing is handed on:
+// A hand-off carries everything said since the one before: its last sentence is the one it is for,
+// the ones before it are context, and carried along when nothing took them yet. Which one the last
+// is, is sure by IDs only the page sees (its data channel): the hand-off's item names the user turn
+// it came from, and a finished user turn has the transcript's own words. Without them the words are
+// compared with the transcripts'. When neither tells, nothing is handed on and nothing repeated:
 // rather one thing too few than one twice.
 
 /** How long after its transcript a sentence waits for the voice's own hand-off. */
@@ -21,27 +23,34 @@ export interface Utterance {
 	n: number;
 	text: string;
 	at: number;
-	/** `open`: waiting for a hand-off; `sent`: the board handed it on; `taken`: a hand-off is its;
-	 *  `unsure`: a hand-off may be its, so it is left alone. */
-	state: 'open' | 'sent' | 'taken' | 'unsure';
+	/** `sent`: the board handed it on; `unsure`: a hand-off may be its, so it is left alone. */
+	state: 'open' | 'sent' | 'unsure';
 }
 
 interface Handoff {
 	item: string;
 	at: number;
-	/** The user's words it came with, compared without spaces and punctuation. */
+	/** The user's sentences it came with, in order, compared without spaces and punctuation. */
 	words: string[];
-	/** The sentences it belongs to; empty until that is known. */
-	of: Set<number>;
-	/** Its sentences are guessed: it may only repeat what any of them did. */
-	guessed: boolean;
+	/** How many sentences were finished when it came: its own is one of them or the next. */
+	heard: number;
+	/** The sentence it is for, once known. */
+	own: number | null;
+	/** Those before it that nothing had taken yet: handed over with it. */
+	carried: Set<number>;
+	/** Those before it that something had. */
+	context: Set<number>;
+	/** The sentences it could be for, when time ran out before that was known. */
+	guess: Set<number> | null;
 }
 
 type Cause = { utterance: number } | { handoff: string };
 interface Done {
 	key: string;
-	/** The sentence it was done for, or the hand-off when that has none yet. */
-	by: number | string;
+	/** What led to the turn that did it: the sentences are looked up when asked, as they may only be known later. */
+	causes: Cause[];
+	/** Sentences of those it was not done for: the same words said again. */
+	except: Set<number>;
 	result: Promise<unknown>;
 }
 
@@ -66,7 +75,9 @@ export class UtteranceBook {
 
 	/** A sentence of the user is finished. */
 	heard(text: string): Utterance {
-		const utterance: Utterance = { n: this.#heard.length + 1, text: text.trim(), at: this.#now(), state: words(text) ? 'open' : 'taken' };
+		const utterance: Utterance = { n: this.#heard.length + 1, text: text.trim(), at: this.#now(), state: 'open' };
+		// Nothing but punctuation is no sentence.
+		if (!words(text)) return utterance;
 		this.#heard.push(utterance);
 		this.#settle();
 		return utterance;
@@ -75,7 +86,7 @@ export class UtteranceBook {
 	/** The voice handed something to the backend, with the user's words it came from. */
 	handoff(item: string, texts: string[]): void {
 		if (this.#handoffs.has(item)) return;
-		this.#handoffs.set(item, { item, at: this.#now(), words: texts.map(words).filter(Boolean), of: new Set(), guessed: false });
+		this.#handoffs.set(item, { item, at: this.#now(), words: texts.map(words).filter(Boolean), heard: this.#heard.length, own: null, carried: new Set(), context: new Set(), guess: null });
 		this.#settle();
 	}
 
@@ -96,21 +107,16 @@ export class UtteranceBook {
 	due(): { send: Utterance | null; lost: boolean } {
 		const now = this.#now();
 		let lost = false;
-		const unsure = [...this.#handoffs.values()].filter((handoff) => !handoff.of.size);
-		const old = unsure.filter((handoff) => now - handoff.at >= UNSURE_MS);
+		const unknown = [...this.#handoffs.values()].filter((handoff) => handoff.own === null && !handoff.guess);
+		const old = unknown.filter((handoff) => now - handoff.at >= UNSURE_MS);
 		if (old.length) {
 			const might = this.#candidates(old);
 			lost = might.length > old.length && might.some((utterance) => utterance.state === 'open');
-			for (const handoff of old) {
-				handoff.guessed = true;
-				for (const utterance of might) handoff.of.add(utterance.n);
-				// Of no sentence at all: nothing can be taken for it any more.
-				if (!might.length) handoff.of.add(0);
-			}
+			for (const handoff of old) handoff.guess = new Set(might.map((utterance) => utterance.n));
 			for (const utterance of might) if (utterance.state === 'open') utterance.state = 'unsure';
 		}
-		const held = new Set(this.#candidates(unsure.filter((handoff) => !handoff.of.size)).map((utterance) => utterance.n));
-		const send = this.#heard.find((utterance) => utterance.state === 'open' && now - utterance.at >= BACKSTOP_MS && !held.has(utterance.n));
+		const held = new Set(this.#candidates(unknown.filter((handoff) => !handoff.guess)).map((utterance) => utterance.n));
+		const send = this.#heard.find((utterance) => utterance.state === 'open' && now - utterance.at >= BACKSTOP_MS && !held.has(utterance.n) && !this.#taker(utterance.n));
 		if (send) send.state = 'sent';
 		return { send: send ?? null, lost };
 	}
@@ -121,59 +127,82 @@ export class UtteranceBook {
 	 * sentence, the same words said again too, runs it again.
 	 */
 	once<T>(turnId: string, key: string, run: () => Promise<T>): Promise<T> {
-		const causes = this.#causes.get(turnId) ?? [];
+		if (!this.#causes.has(turnId)) this.started(turnId, { handoff: turnId });
+		const causes = this.#causes.get(turnId)!;
+		/** The turn's sentences, and all it may have been told of. */
 		const numbers = new Set<number>();
-		const by = new Set<number | string>();
-		let guessed = !causes.length;
+		const near = new Set<number | string>();
+		let sure = true;
+		/** The words of a sentence it is for whose transcript has not come. */
+		let unheard: string | undefined;
 		for (const cause of causes) {
-			if ('utterance' in cause) numbers.add(cause.utterance);
-			else {
-				by.add(cause.handoff);
-				const handoff = this.#handoffs.get(cause.handoff);
-				for (const n of handoff?.of ?? []) numbers.add(n);
-				if (handoff?.of.size && !handoff.guessed) continue;
-				guessed = true;
-				if (handoff) for (const utterance of this.#candidates([handoff])) numbers.add(utterance.n);
+			if ('utterance' in cause) {
+				numbers.add(cause.utterance);
+				continue;
 			}
+			near.add(cause.handoff);
+			const handoff = this.#handoffs.get(cause.handoff);
+			for (const n of handoff ? [...handoff.carried, ...(handoff.own === null ? [] : [handoff.own])] : []) numbers.add(n);
+			for (const n of handoff?.context ?? []) near.add(n);
+			if (handoff && handoff.own !== null) continue;
+			if (handoff && !handoff.guess && (handoff.carried.size || handoff.context.size)) unheard = handoff.words.at(-1);
+			else sure = false;
+			for (const n of handoff?.guess ?? []) near.add(n);
+			if (handoff) for (const utterance of this.#candidates([handoff])) near.add(utterance.n);
 		}
-		for (const n of numbers) by.add(n);
-		// What a hand-off did before its sentence was known counts for that sentence.
-		const ownerOf = (done: Done): number | string => {
-			if (typeof done.by === 'number') return done.by;
-			const of = this.#handoffs.get(done.by)?.of;
-			return of?.size ? [...of][0] : done.by;
-		};
-		const before = this.#done.filter((done) => done.key === key && (by.has(done.by) || by.has(ownerOf(done))));
-		const owners = new Set(before.map(ownerOf));
-		// The same words said twice and handed over together: once for each.
+		for (const n of numbers) near.add(n);
 		const said = (n: number | string) => (typeof n === 'number' ? words(this.#heard[n - 1]?.text ?? '') : '');
-		const again = guessed ? undefined : [...numbers].find((n) => !owners.has(n) && [...owners].some((owner) => said(owner) && said(owner) === said(n)));
-		if (before.length && again === undefined) return before[0].result as Promise<T>;
+		const before = this.#done.filter((done) => done.key === key && [...this.#owners(done)].some((owner) => near.has(owner)));
+		const owners = new Set(before.flatMap((done) => [...this.#owners(done)]));
+		// The same words said again are another sentence, and run again: known by its number, or, when its
+		// transcript is still to come, from the hand-off that has both.
+		const again = sure ? [...numbers].find((n) => !owners.has(n) && [...owners].some((owner) => said(owner) && said(owner) === said(n))) : undefined;
+		const mine = causes.some((cause) => 'handoff' in cause && owners.has(cause.handoff));
+		const next = sure && !mine && unheard !== undefined && [...owners].some((owner) => said(owner) === unheard);
+		if (before.length && again === undefined && !next) return before[0].result as Promise<T>;
 		const result = run();
 		result.catch(() => undefined);
-		this.#done.push({ key, by: again ?? [...numbers][0] ?? [...by][0] ?? turnId, result });
-		if (!causes.length) this.started(turnId, { handoff: turnId });
+		const one = again ?? (next ? undefined : [...numbers][0]);
+		this.#done.push({ key, causes: [...causes], except: new Set([...numbers].filter((n) => n !== one && (next || said(n) === said(one ?? '')))), result });
 		return result;
 	}
 
-	/** The sentences any of these hand-offs could still belong to. */
+	/** The sentences a change was done for, and the hand-offs that led to it. */
+	#owners(done: Done): Set<number | string> {
+		const owners = new Set<number | string>();
+		for (const cause of done.causes) {
+			if ('utterance' in cause) owners.add(cause.utterance);
+			else {
+				owners.add(cause.handoff);
+				const handoff = this.#handoffs.get(cause.handoff);
+				for (const n of [...(handoff?.carried ?? []), ...(handoff?.guess ?? [])]) owners.add(n);
+				if (handoff && handoff.own !== null) owners.add(handoff.own);
+			}
+		}
+		for (const n of done.except) owners.delete(n);
+		return owners;
+	}
+
+	/** The hand-off a sentence went with. */
+	#taker(n: number): Handoff | undefined {
+		return [...this.#handoffs.values()].find((handoff) => handoff.own === n || handoff.carried.has(n));
+	}
+
+	/** Whether the IDs say this sentence is not the one the hand-off is for. */
+	#other(handoff: Handoff, n: number): boolean {
+		const turn = this.#turnOfItem.get(handoff.item);
+		const its = [...this.#numberOfTurn].find(([, number]) => number === n)?.[0];
+		return !!turn && !!its && turn !== its;
+	}
+
+	/** The sentences any of these hand-offs could still be for. */
 	#candidates(handoffs: Handoff[]): Utterance[] {
-		if (!handoffs.length) return [];
-		const taken = new Set([...this.#handoffs.values()].flatMap((handoff) => (handoff.guessed ? [] : [...handoff.of])));
-		const turns = new Map([...this.#numberOfTurn].map(([turn, n]) => [n, turn]));
 		return this.#heard.filter(
-			(utterance) =>
-				(utterance.state === 'open' || utterance.state === 'sent') &&
-				!taken.has(utterance.n) &&
-				handoffs.some((handoff) => {
-					if (handoff.at - utterance.at > OPEN_MS) return false;
-					const [mine, its] = [this.#turnOfItem.get(handoff.item), turns.get(utterance.n)];
-					return !mine || !its || mine === its;
-				})
+			(utterance) => utterance.state !== 'unsure' && !this.#taker(utterance.n) && handoffs.some((handoff) => handoff.at - utterance.at <= OPEN_MS && !handoff.context.has(utterance.n) && !this.#other(handoff, utterance.n))
 		);
 	}
 
-	/** Give each hand-off its sentences as far as IDs or words now tell. */
+	/** Find each hand-off's own sentence as far as IDs or words now tell, and those it carried. */
 	#settle(): void {
 		this.#finished = this.#finished.filter((done) => {
 			const numbered = new Set(this.#numberOfTurn.values());
@@ -182,31 +211,38 @@ export class UtteranceBook {
 			return !utterance;
 		});
 		for (const handoff of this.#handoffs.values()) {
-			if (handoff.of.size && !handoff.guessed) continue;
 			const turn = this.#turnOfItem.get(handoff.item);
-			const n = turn === undefined ? undefined : this.#numberOfTurn.get(turn);
-			const open = this.#candidates([handoff]);
-			const sure = new Set<number>();
-			if (n !== undefined) sure.add(n);
-			for (const said of new Set(handoff.words)) {
-				const same = open.filter((utterance) => words(utterance.text) === said);
-				// As many of the same words as it carries are all its; more, and it is not known which.
-				if (same.length && same.length <= handoff.words.filter((entry) => entry === said).length) for (const utterance of same) sure.add(utterance.n);
-			}
-			if (sure.size) {
-				handoff.of = sure;
-				handoff.guessed = false;
-			}
-			for (const number of sure) {
-				const utterance = this.#heard[number - 1];
-				if (utterance && utterance.state !== 'sent') utterance.state = 'taken';
-			}
+			const byId = turn === undefined ? undefined : this.#numberOfTurn.get(turn);
+			if (byId !== undefined) handoff.own = byId;
+			else if (handoff.own !== null && this.#other(handoff, handoff.own)) handoff.own = null;
+			handoff.own ??= this.#byWords(handoff);
+			if (handoff.own !== null) handoff.guess = null;
+			this.#look(handoff);
 		}
-		// A sentence whose hand-off was known by its ID before its transcript came.
-		for (const handoff of this.#handoffs.values())
-			for (const number of handoff.of) {
-				const utterance = this.#heard[number - 1];
-				if (utterance?.state === 'open') utterance.state = handoff.guessed ? 'unsure' : 'taken';
-			}
+	}
+
+	/** The one sentence with the hand-off's last words, with what was said before it as the hand-off has it. */
+	#byWords(handoff: Handoff): number | null {
+		const last = handoff.words.at(-1);
+		if (!last) return null;
+		const same = this.#heard.filter(({ n, text }) => n <= handoff.heard + 1 && words(text) === last && !this.#other(handoff, n) && ![...this.#handoffs.values()].some((entry) => entry !== handoff && (entry.own === n || entry.carried.has(n))));
+		const fits = same.filter(({ n }) => handoff.words.slice(0, -1).every((before, i, all) => words(this.#heard[n - 1 - all.length + i]?.text ?? '') === before));
+		// One finished after the hand-off came is its own, even when what came before was heard otherwise.
+		const found = fits.length ? fits : same.filter(({ n }) => n > handoff.heard);
+		return found.length === 1 ? found[0].n : null;
+	}
+
+	/** Go back from the hand-off's own sentence, or from where it will be, over those it came with. */
+	#look(handoff: Handoff): void {
+		const { carried } = handoff;
+		handoff.carried = new Set();
+		handoff.context = new Set();
+		const own = handoff.own ?? handoff.heard + 1;
+		for (let back = 1; back < handoff.words.length; back++) {
+			const utterance = this.#heard[own - 1 - back];
+			if (!utterance || words(utterance.text) !== handoff.words.at(-1 - back)) break;
+			if (utterance.state !== 'sent' && (carried.has(utterance.n) || !this.#taker(utterance.n))) handoff.carried.add(utterance.n);
+			else handoff.context.add(utterance.n);
+		}
 	}
 }

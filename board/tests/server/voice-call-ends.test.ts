@@ -49,9 +49,63 @@ test('connecting again after a break keeps the conversation and tells the new se
 	expect(texts(heard.latest())).toEqual(['user:有幾題', 'assistant:有三題。']);
 	expect(sent(fixture, 'thread/realtime/start')[1].initialItems).toEqual([{ role: 'user', text: '有幾題' }, { role: 'assistant', text: '有三題。' }]);
 	expect(sent(fixture, 'thread/start')[1].developerInstructions).toContain('使用者：有幾題');
-	// Someone without that call's key begins a new conversation.
-	await begin(fixture, cookie, 'guess');
-	await until(() => heard.latest()?.phase === 'listening' && texts(heard.latest()).length === 0, 3_000, 'a new conversation');
+});
+
+test('back before the board noticed the break: the conversation goes on; after another call began, going back is refused and changes nothing', async () => {
+	const { fixture, cookie, heard } = await board();
+	const first = await begin(fixture, cookie);
+	step(fixture, { said: 'user', text: '有幾題' });
+	await until(() => texts(heard.latest()).length === 1, 3_000, 'a line');
+	const second = await begin(fixture, cookie, first.key);
+	await until(() => heard.latest()?.callId === second.callId && heard.latest()?.phase === 'listening', 3_000, 'connected again');
+	expect(texts(heard.latest())).toEqual(['user:有幾題']);
+	expect(voicePids(fixture).length).toBe(2);
+
+	const phone = await fixture.login('phone');
+	const third = await begin(fixture, phone);
+	step(fixture, { said: 'user', text: '手機說的' });
+	await until(() => texts(heard.latest()).includes('user:手機說的'), 3_000, "the phone's line");
+	const back = () => post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: crypto.randomUUID(), resume: second.key });
+	expect((await back()).status).toBe(409);
+	expect((await page(fixture, phone, third)).status).toBe(200);
+	// Once that one is over too, its conversation is still not the first page's to clear by going back.
+	await hangUp(fixture, phone, third);
+	expect((await back()).status).toBe(409);
+	expect(texts(heard.latest())).toEqual(['user:手機說的']);
+});
+
+test('a device logged out while its call was being prepared takes nothing over', async () => {
+	const { fixture, cookie, heard } = await board();
+	const phone = await fixture.login('phone');
+	const first = await begin(fixture, cookie);
+	step(fixture, { said: 'user', text: '還在說' });
+	await until(() => texts(heard.latest()).length === 1, 3_000, 'a line');
+	// Its request has passed the login check and its body is still on its way when it logs out.
+	let send!: (rest: string) => void;
+	const text = JSON.stringify({ offer: OFFER, key: KEY });
+	const body = new ReadableStream({
+		start(stream) {
+			stream.enqueue(new TextEncoder().encode(text.slice(0, 10)));
+			send = (rest) => {
+				stream.enqueue(new TextEncoder().encode(rest));
+				stream.close();
+			};
+		}
+	});
+	const starting = fixture.fetch('/api/voice-call', { method: 'POST', headers: { 'content-type': 'application/json' }, body, cookie: phone, duplex: 'half' } as RequestInit & { cookie: string });
+	await sleep(500);
+	expect((await fixture.fetch('/api/device', { method: 'DELETE', headers: { 'content-type': 'application/json' }, cookie: phone })).status).toBe(200);
+	send(text.slice(10));
+	expect((await starting).status).toBe(401);
+	expect((await page(fixture, cookie, first)).status).toBe(200);
+	expect(texts(heard.latest())).toEqual(['user:還在說']);
+});
+
+test('結束 that overtakes 開始說話 keeps the call from beginning', async () => {
+	const { fixture, cookie } = await board();
+	expect((await post(fixture, cookie, '/api/voice-call', { key: KEY }, 'DELETE')).status).toBe(409);
+	expect((await post(fixture, cookie, '/api/voice-call', { offer: OFFER, key: KEY })).status).toBe(502);
+	expect(voicePids(fixture)).toEqual([]);
 });
 
 test('a try to connect again that fails keeps the conversation for the next try', async () => {

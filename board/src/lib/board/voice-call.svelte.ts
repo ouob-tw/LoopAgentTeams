@@ -4,6 +4,7 @@
 // connection data, and shows the conversation (`view`, by the board's event stream).
 import { request } from './api.ts';
 import { holdsUnsent } from './build-update.ts';
+import { newId } from './new-id.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
 import { micDevices } from './mic-devices.svelte.ts';
 import { EMPTY_VOICE, VOICE_BEAT_MS, VOICE_CONNECT_MS, VOICE_FAILED_TEXT, VOICE_PHASE_TEXT, VOICE_TAKEN_TEXT, type VoicePageNews, type VoiceStarted, type VoiceView } from './voice-call.ts';
@@ -23,7 +24,12 @@ export function micFailure(error: unknown, action = '錄音'): string {
 	return `無法開始${action}：${(error as Error).message || name}`;
 }
 
-class Failed extends Error {}
+class Failed extends Error {
+	/** Another call began since the one to go on with: only a new one can begin. */
+	taken = false;
+}
+
+const supported = () => !!navigator.mediaDevices?.getUserMedia && typeof RTCPeerConnection !== 'undefined';
 
 /** What the panel shows in place of a phase: what went wrong, and what the button does next. */
 interface Trouble {
@@ -49,7 +55,6 @@ interface Line {
 	late?: ReturnType<typeof setTimeout>;
 	heard: number;
 	links: NonNullable<VoicePageNews['links']>;
-	sending: boolean;
 }
 
 class VoiceCall {
@@ -103,27 +108,31 @@ class VoiceCall {
 
 	async start(): Promise<void> {
 		if (this.mine) return;
+		if (!supported()) {
+			this.trouble = { resume: null, lost: false, ...this.trouble, reason: '這個瀏覽器不能通話；麥克風只在 HTTPS 或 localhost 的網址可用。' };
+			return;
+		}
 		const resume = this.trouble?.resume && this.trouble.lost ? this.trouble.resume : null;
 		this.trouble = null;
 		this.muted = false;
 		this.mine = true;
-		const line: Line = (this.#line = { stream: null, peer: null, key: crypto.randomUUID(), asked: false, started: null, heard: performance.now(), links: [], sending: false });
+		const line: Line = (this.#line = { stream: null, peer: null, key: newId(), asked: false, started: null, heard: performance.now(), links: [] });
 		// Made while the button's click still counts, or a phone may refuse to play.
 		const sound = (this.#sound ??= new Audio());
 		sound.autoplay = true;
+		// From the click on: a question for the microphone nobody answers ends too.
+		line.late = setTimeout(() => this.#lose(line, line.stream ? '語音一直沒有接通' : '沒有等到麥克風權限：請允許這個網址使用麥克風。', resume), VOICE_CONNECT_MS);
 		try {
 			await this.#open(line, sound, resume);
 		} catch (error) {
-			this.#lose(line, error instanceof Failed ? error.message : VOICE_FAILED_TEXT, resume);
+			this.#lose(line, error instanceof Failed ? error.message : VOICE_FAILED_TEXT, error instanceof Failed && error.taken ? null : resume);
 		}
 	}
 
 	async #open(line: Line, sound: HTMLAudioElement, resume: string | null): Promise<void> {
 		line.stream = await this.#microphone();
-		// Ended while the browser asked for the microphone.
-		if (this.#line !== line) return void this.#hang(line);
-		// The browser's own question has no time limit; the connection has.
-		line.late = setTimeout(() => this.#lose(line, '語音一直沒有接通', resume), VOICE_CONNECT_MS);
+		// Ended or given up while the browser asked for the microphone; another call may be on by now.
+		if (this.#line !== line) return line.stream.getTracks().forEach((track) => track.stop());
 		this.#listen(line);
 		const peer = (line.peer = new RTCPeerConnection());
 		for (const track of line.stream.getTracks()) peer.addTrack(track, line.stream);
@@ -145,7 +154,9 @@ class VoiceCall {
 		});
 		if (!result.ok) {
 			if (result.kind === 'network') throw new Failed('連不到看板');
-			throw new Failed((result.body as { reason?: string } | null)?.reason ?? VOICE_FAILED_TEXT);
+			const failed = new Failed((result.body as { reason?: string } | null)?.reason ?? VOICE_FAILED_TEXT);
+			failed.taken = result.status === 409;
+			throw failed;
 		}
 		line.started = result.value;
 		if (this.#line !== line) return void this.#tellEnd(line.key, null);
@@ -157,7 +168,6 @@ class VoiceCall {
 
 	async #microphone(): Promise<MediaStream> {
 		const media = navigator.mediaDevices;
-		if (!media?.getUserMedia || typeof RTCPeerConnection === 'undefined') throw new Failed('這個瀏覽器不能通話；麥克風只在 HTTPS 或 localhost 的網址可用。');
 		const wanted = (chosen: string | null) => {
 			const { audio } = micConstraints(chosen);
 			return { audio: { ...(typeof audio === 'object' ? audio : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
@@ -200,20 +210,21 @@ class VoiceCall {
 		void this.#news(line);
 	}
 
-	/** Tell the server the page is there, with what it has not told yet. */
-	async #news(line: Line, more: Partial<VoicePageNews> = {}): Promise<void> {
+	/** Tell the server the page is there and whether it is muted, with what it has not told yet;
+	 *  `again`: once more when that does not get through. */
+	async #news(line: Line, more: { connected?: true } = {}, again = !!more.connected): Promise<void> {
 		if (this.#line !== line || !line.started) return;
 		const links = line.links.splice(0);
 		const { callId } = line.started;
 		const { key } = line;
-		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, ...more } satisfies VoicePageNews) });
+		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, muted: this.muted, ...more } satisfies VoicePageNews) });
 		if (this.#line !== line) return;
 		if (result.ok) return void (line.heard = performance.now());
 		// The event stream says why a call this page no longer has is over; without it, only that it is.
 		if (result.kind === 'http' && result.status === 409) return void setTimeout(() => this.#over(line, { reason: '通話已結束', resume: null, lost: false }), 1_000);
 		line.links.unshift(...links);
 		if (performance.now() - line.heard >= BOARD_GONE_MS) this.#lose(line, '連不到看板');
-		else if (more.connected || more.muted !== undefined) setTimeout(() => void this.#news(line, more), 1_000);
+		else if (again) setTimeout(() => void this.#news(line, more, true), 1_000);
 	}
 
 	toggleMute(): void {
@@ -221,7 +232,7 @@ class VoiceCall {
 		if (!line) return;
 		this.muted = !this.muted;
 		this.#listen(line);
-		void this.#news(line, { muted: this.muted });
+		void this.#news(line, {}, true);
 	}
 
 	/** A recording for a text box begins: until the returned function is called the call hears nothing. */

@@ -338,19 +338,19 @@ function createBoard(): Board {
 
 	const comparable = (value: BoardSnapshot) => JSON.stringify({ ...value, generatedAt: '', revision: 0 });
 
-	const voiceCalls = createVoiceCalls(config.voiceCall, (view) => {
+	const loggedIn = (id: string) => {
+		try {
+			return findDeviceById(config.stateDir, id, config.now()) !== null;
+		} catch {
+			return null;
+		}
+	};
+	const voiceCalls = createVoiceCalls(config.voiceCall, loggedIn, (view) => {
 		for (const stream of streams) stream.send('voice', JSON.stringify(view));
 	});
 
 	function dropRevoked(): void {
-		voiceCalls.checkDevice((id) => {
-			try {
-				return findDeviceById(config.stateDir, id, config.now()) !== null;
-			} catch {
-				// As for the streams: an unreadable device list ends nothing by itself.
-				return true;
-			}
-		});
+		voiceCalls.checkDevice();
 		for (const stream of streams) {
 			let paired = true;
 			try {

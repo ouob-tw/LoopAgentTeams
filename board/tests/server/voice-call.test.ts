@@ -128,7 +128,7 @@ test('the backend failing, out of quota or silent is told and said, and the call
 		{
 			turns: {
 				第一: { fail: { message: "The 'x' model is not supported when using Codex with a ChatGPT account.", codexErrorInfo: 'modelNotFound', additionalDetails: null } },
-				第二: { fail: { message: 'Quota exceeded.', codexErrorInfo: 'usageLimitExceeded', additionalDetails: null } },
+				第二: { fail: { message: 'Quota exceeded for 第二句', codexErrorInfo: 'usageLimitExceeded', additionalDetails: null } },
 				第三: { hang: true }
 			}
 		}
@@ -141,6 +141,9 @@ test('the backend failing, out of quota or silent is told and said, and the call
 		await until(() => heard.latest()?.phase === 'listening', 3_000, 'listening again');
 	}
 	expect(sent(fixture, 'turn/interrupt')).toHaveLength(1);
+	// Codex's own sentence, which may repeat what was said, is not logged; its code is.
+	expect(fixture.serverOutput()).toContain('usageLimitExceeded');
+	expect(fixture.serverOutput()).not.toMatch(/Quota exceeded|第二句/);
 }, 40_000);
 
 test('a hand-off Codex starts no turn for is told as unanswered; one added to a turn being asked for is not', async () => {
@@ -175,4 +178,3 @@ test('a board that does not answer in time is a failed read', async () => {
 	await until(() => heard.latest()?.lines.some((line) => line.reason === '看板太久沒有回應'), 6_000, 'the late read');
 	expect(heard.views.some((view) => view.phase === 'checking' && view.lines.some((line) => line.kind === 'read' && line.text === '查看對話紀錄'))).toBe(true);
 });
-
