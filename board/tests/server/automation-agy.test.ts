@@ -362,11 +362,15 @@ for (const unreadable of [false, true]) {
 	}, 60_000);
 }
 
-test('a working Antigravity repaint still protects the visible draft when its bottom rule is missing', async () => {
+for (const [draft, rows] of [
+	['wrapped', ['> Keep this unsent line', '  and this one', '  and the rest']],
+	['long', ['> Keep this unsent line', ...Array.from({ length: 20 }, (_, row) => `  wrapped line ${row + 1}`)]],
+	['blank-first-line', ['>', '  Keep this unsent line', '  and this one']]
+] as const) test(`a working Antigravity repaint protects a ${draft} draft without its bottom rule`, async () => {
 	const b = await board({ limit: 1 });
 	const runner = await b.holder();
 	await b.reaches((run) => run.agyPrompt?.confirmed === true);
-	b.show(FIRST, ['─'.repeat(45), '> Keep this unsent line', '  and this one', '  and the rest'].join('\n'), 'working', true);
+	b.show(FIRST, ['─'.repeat(45), ...rows].join('\n'), 'working', true);
 	b.fixture.setClock(Date.now() + 61_000);
 	const stopped = await b.reaches((run) => run.status === 'timeout');
 	expect(stopped.closeError).toContain('草稿');
