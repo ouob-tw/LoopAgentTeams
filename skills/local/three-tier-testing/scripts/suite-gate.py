@@ -1195,7 +1195,11 @@ def hcom_command():
     (tests, trials) never reaches the real one, only what SUITE_GATE_HCOM names."""
     given = os.environ.get('SUITE_GATE_HCOM')
     if given:
-        return shlex.split(given)
+        try:
+            return shlex.split(given)
+        except ValueError as exc:
+            warn_once(f'SUITE_GATE_HCOM cannot be read ({exc}): running suites are not shown in hcom')
+            return None
     here = state_dir().resolve()
     if any(here.is_relative_to(Path(folder).resolve())
            for folder in ('/tmp', '/var/tmp', '/dev/shm', tempfile.gettempdir())):
@@ -1239,6 +1243,7 @@ class SuiteClaim:
     def __init__(self, command, source, claim, ends_at):
         self.command, self.source, self.claim, self.ends_at = command, source, claim, ends_at
         self.valid = claim_seconds()
+        self.started = time.monotonic()
         self.done, self.busy = threading.Event(), threading.Lock()
 
     def start(self):
@@ -1252,8 +1257,11 @@ class SuiteClaim:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
     def _renew(self):
-        while not self.done.wait(self.valid / 3):
+        # Turns counted from the start, so what a report takes never delays the next ones.
+        step, turn = self.valid / 3, 1
+        while not self.done.wait(max(0, self.started + turn * step - time.monotonic())):
             self.send(True)
+            turn = max(turn, math.floor((time.monotonic() - self.started) / step)) + 1
 
     def end(self):
         self.done.set()
@@ -1279,8 +1287,7 @@ class SuiteClaim:
                                    ends_at=expected and utc_text(expected))]
                 text = json.dumps({'version': 1, 'entries': [], 'claims': claims}, ensure_ascii=False)
                 code, said = hcom_scope(self.command, ['sync', '--source', self.source], text, end)
-                # Without `scope` at all this is an older hcom: nothing to say.
-                if code and hcom_scope(self.command, ['--help'], '', end)[0] == 0:
+                if code and "Unknown command 'scope'" not in said:  # that is hcom up to 0.7.31
                     raise OSError((said.strip().splitlines() or [f'exit {code}'])[-1][:300])
             finally:
                 self.busy.release()

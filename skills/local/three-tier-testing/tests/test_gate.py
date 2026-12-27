@@ -287,19 +287,25 @@ if args[:1] == ['scope']:  # the claims contract of ouob-tw/LoopAgentTeams-work#
     mode = mode.read_text() if mode.exists() else ''
     if mode == 'hang':
         time.sleep(30)
-    if args[1:] == ['--help']:
-        sys.exit(1 if mode == 'old' else 0)
+    if mode == 'old':  # hcom 0.7.31, the last one without `scope` (captured 2026-12-27)
+        sys.exit("Error: Unknown command 'scope'\\nDid you mean: stop?")
     if mode:
-        sys.exit('disk full')
+        sys.exit('Error: disk full')
     assert args[1:3] == ['sync', '--source'] and args[3].startswith('gate:') and len(args) == 4
     document = json.loads(sys.stdin.read())
     assert set(document) == {{'version', 'entries', 'claims'}}
     assert (document['version'], document['entries']) == (1, [])
-    for claim in document['claims']:
+    for claim in document['claims']:  # refuses what hcom refuses, and an `until` already over
         assert set(claim) == {{'id', 'agent', 'session_id', 'resource', 'host', 'purpose',
                               'until', 'ends_at'}}
-        until = datetime.fromisoformat(claim['until'].replace('Z', '+00:00')).timestamp()
-        assert 0 < until - time.time() < 24 * 3600
+        for key in ('id', 'agent', 'resource', 'until'):
+            assert isinstance(claim[key], str) and claim[key].strip()
+        for key in ('session_id', 'host', 'purpose', 'ends_at'):
+            assert claim[key] is None or isinstance(claim[key], str)
+        times = [datetime.fromisoformat(claim[key].replace('Z', '+00:00'))
+                 for key in ('until', 'ends_at') if claim[key] is not None]
+        assert all(t.tzinfo for t in times)
+        assert 0 < times[0].timestamp() - time.time() < 24 * 3600
     with (root / 'scope.jsonl').open('a') as out:
         print(json.dumps({{'source': args[3], 'claims': document['claims']}}), file=out)
     sys.exit(0)
@@ -2710,10 +2716,56 @@ class HcomClaimTests(RemoteMixin, GateCase):
         [until] = [c['until'] for c in json.loads(sent.call_args.args[2])['claims']]
         left = datetime.fromisoformat(until.replace('Z', '+00:00')).timestamp() - time.time()
         self.assertAlmostEqual(left, 15 * 60, delta=5)
-        claim.done = unittest.mock.Mock()
-        claim.done.wait.return_value = True
-        claim._renew()
-        claim.done.wait.assert_called_once_with(5 * 60)
+
+    def test_renewals_keep_to_every_5_minutes_whatever_a_report_took(self):
+        clock, attempts = [1000.0], []
+
+        def wait(seconds):
+            clock[0] += seconds
+            return len(attempts) == 4
+
+        def send(running):
+            attempts.append(clock[0] - 1000)
+            clock[0] += (2, 2, 301, 0)[len(attempts) - 1]
+        with unittest.mock.patch.object(gate.threading, 'Thread'), \
+                unittest.mock.patch.object(gate.time, 'monotonic', lambda: clock[0]):
+            claim = gate.SuiteClaim(['hcom'], 'gate:x', {}, None)
+            claim.done, claim.send = unittest.mock.Mock(wait=wait), send
+            claim.start()
+            claim._renew()
+        self.assertEqual(attempts, [0, 300, 600, 1200])  # one that took 301 s skips a turn
+
+    def test_a_suite_past_its_estimate_stays_shown_here_and_on_another_host(self):
+        self.env['SUITE_GATE_CLAIM_SECONDS'] = '4'
+        for host in (socket.gethostname(), 's3'):
+            with self.subTest(host):
+                if host == 's3':
+                    self.add_host('s3')
+                    self.brake_here()
+                suite, release = self.held_suite()
+                release.touch()  # a quick pass to estimate by
+                code, _, err = self.finish(self.start('run', '--rerun', 'again', '--', suite))
+                self.assertEqual(code, 0, err)
+                release.unlink()
+                before = len(self.syncs())
+                proc = self.start('run', '--rerun', 'again', '--', suite)
+                self.wait_until(self.shown, message='the claim')
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline:
+                    self.assertEqual([c['host'] for c in self.shown()], [host])
+                    time.sleep(0.1)
+                self.assertGreaterEqual(len(self.syncs()) - before, 4)  # renewed every 4/3 s
+                self.assertIsNone(self.shown()[0]['ends_at'])  # the estimate is over
+                release.touch()
+                code, _, err = self.finish(proc)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.shown(), [])
+
+    def test_a_badly_quoted_hcom_command_does_not_break_the_gate(self):
+        self.env['SUITE_GATE_HCOM'] = "hcom 'oops"
+        result = self.gate('run', '--', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('SUITE_GATE_HCOM', result.stderr)
 
     def test_a_suite_here_is_shown_past_its_validity_until_it_ends(self):
         self.env['SUITE_GATE_CLAIM_SECONDS'] = '4'
