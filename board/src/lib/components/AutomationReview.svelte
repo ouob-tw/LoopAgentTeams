@@ -38,6 +38,12 @@
 		{#if review.reason}<p>{review.reason}</p>{/if}
 		{#if round === 2}<p>結果維持第一次的沒過。</p>{/if}
 	{/if}
+	{#if review.client === 'agy'}
+		<p class="hint">檢查者：Antigravity</p>
+		{#if review.status === 'checking' && review.agyWaitingForTerminal}
+			<p class="hint">Antigravity 等你到終端機確認。</p>
+		{/if}
+	{/if}
 	{#if review.items?.length && review.status !== 'pass'}
 		<ul>
 			{#each review.items as item, index (index)}
