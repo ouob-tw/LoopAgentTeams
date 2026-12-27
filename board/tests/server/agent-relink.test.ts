@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { Agent } from '../../src/lib/board/types.ts';
-import { NODE, sleep, startFixture, type Fixture } from '../harness.ts';
+import { NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
 import { startTime, withOwner } from '../with-owner.ts';
 
 let fixture: Fixture;
@@ -312,6 +312,52 @@ test('a controller with no hooks is typed into through Herdr, not hcom', async (
 	const send = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: SESSION, text: 'hi' }), cookie });
 	expect(await send.json()).toMatchObject({ ok: true, reason: null });
 	expect(prompts()).toEqual([['agent', 'prompt', PANE, 'hi']]);
+});
+
+for (const paused of [false, true]) {
+	test(`a ${paused ? 'paused ' : ''}controller cannot send to another client's pane with the same session ID`, async () => {
+		fixture.list([fixture.bound('alpha', 'modi', { session_id: SESSION, herdr_pane: PANE })]);
+		setHerdr({
+			agents: [herdrAgent('idle', 'codex')],
+			processes: { [PANE]: clientProcess(plain, ['codex', 'resume', SESSION]) }
+		});
+		if (paused) pauseRecord('modi');
+		expect(await listed()).toMatchObject({ client: 'codex', noHooks: true, inHerdr: true });
+
+		const response = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: SESSION, text: 'hi' }), cookie });
+		const body = await response.json();
+		expect(prompts()).toEqual([]);
+		expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+		expect(response.status).toBe(409);
+		expect(body.reason).toContain('沒有送出');
+		expect(body.reason).toContain(paused ? 'Herdr 窗格' : 'HCOM 名稱');
+		const log = await fixture.fetch(`/api/messages?controller=${SESSION}`, { cookie });
+		expect(await log.json()).toMatchObject({ entries: [{ ok: false, error: body.reason, text: 'hi' }] });
+	});
+}
+
+test('a paused controller sends to its verified pane without using the binding pane', async () => {
+	fixture.list([fixture.bound('alpha', 'modi', { session_id: SESSION, herdr_pane: 'wA:p-old' })]);
+	const holder = Bun.spawn(['bash', '-c', 'exec -a claude sleep 60'], { env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'test-process' } });
+	const sessions = join(fixture.dir, 'home', '.claude', 'sessions');
+	const record = join(sessions, `${holder.pid}.json`);
+	try {
+		await until(() => readFileSync(`/proc/${holder.pid}/cmdline`, 'utf8').startsWith('claude\0'), 5_000, 'the stand-in client');
+		mkdirSync(sessions, { recursive: true });
+		writeFileSync(record, JSON.stringify({ sessionId: SESSION, procStart: startTime(holder.pid) }));
+		setHerdr({ processes: { [PANE]: clientProcess(holder.pid) } });
+		pauseRecord('modi');
+		expect(await listed()).toMatchObject({ client: 'claude', noHooks: false, hcom: 'paused' });
+
+		const response = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: SESSION, text: 'hi' }), cookie });
+		expect(await response.json()).toMatchObject({ ok: true, reason: null });
+		expect(prompts()).toEqual([['agent', 'prompt', PANE, 'hi']]);
+		expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+	} finally {
+		holder.kill();
+		await holder.exited;
+		rmSync(record, { force: true });
+	}
 });
 
 test('a bound controller that hcom does not list but Herdr runs with no hooks is not closed, and a wake refuses', async () => {

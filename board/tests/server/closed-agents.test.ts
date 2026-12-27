@@ -956,7 +956,7 @@ for (const client of ['claude', 'codex', 'agy']) {
 		// An agy gets the text typed in, once it is seen to be back in its mode.
 		if (client === 'agy') agySaid(fixture.dir, session);
 		const agyClient = client === 'agy' ? {} : undefined;
-		const resumed = { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-dies' } };
+		const resumed = { name: 'aaaa', tool: client === 'agy' ? 'antigravity' : client, session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-dies' } };
 		fixture.setHcom({ agents: [], agyClient, resumed, prompt: { lost: true, afterMs: 1_500 } });
 		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
 		const message = async () => (await wakesOf(session))[0];

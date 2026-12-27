@@ -104,10 +104,15 @@ const addedFile = join(dir, 'hcom-added.json');
 const added = () => (existsSync(addedFile) ? JSON.parse(readFileSync(addedFile, 'utf8')) : []);
 
 /** Running by default: every controller the test fixture has had the fake helper list. */
-function defaultAgents() {
-	const runningFile = join(dir, 'hcom-running.json');
+/** @returns {{ name: string, session_id?: string | null, tool?: string }[]} */
+function defaultAgents(folder = dir) {
+	const runningFile = join(folder, 'hcom-running.json');
 	return existsSync(runningFile) ? JSON.parse(readFileSync(runningFile, 'utf8')) : [];
 }
+
+// Some suites keep command logs in another folder. The binding fixture still records client types
+// next to its board clock. An explicit tool in a planned hcom row always takes precedence.
+const bindingAgents = () => defaultAgents(process.env.LAT_BOARD_CLOCK_FILE ? dirname(process.env.LAT_BOARD_CLOCK_FILE) : dir);
 
 /** @param {{ ready: string, release: string } | undefined} barrier */
 async function waitAt(barrier) {
@@ -126,6 +131,7 @@ if (args[0] === 'list') {
 	// Taken from the plan as they are used: the board lists on every read too, so only lists after
 	// the plan was written count.
 	const listed = plan.listSeries?.length ? plan.listSeries.shift() : (plan.agents ?? defaultAgents());
+	const defaults = bindingAgents();
 	if (plan.listSeries) write(planFile, JSON.stringify(plan));
 	if (listed.fail) {
 		process.stderr.write(listed.fail.stderr ?? '');
@@ -156,9 +162,10 @@ if (args[0] === 'list') {
 	if (plan.listDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.listDelayMs));
 	await waitAt(listed.barrier ?? plan.listBarrier);
 	process.stdout.write(JSON.stringify(
-			[...(listed.agents ?? listed), ...added()].map(({ untracked: _, givesUp, ...agent }) =>
-				givesUp && Date.now() >= givesUp.at ? { ...agent, status: 'inactive', status_context: 'launch_failed', status_detail: givesUp.detail } : agent
-			)
+			[...(listed.agents ?? listed), ...added()].map(({ untracked: _, givesUp, ...agent }) => ({
+				tool: defaults.find((entry) => entry.session_id === agent.session_id)?.tool ?? 'claude',
+				...(givesUp && Date.now() >= givesUp.at ? { ...agent, status: 'inactive', status_context: 'launch_failed', status_detail: givesUp.detail } : agent)
+			}))
 		));
 	process.exit(0);
 }
@@ -334,13 +341,16 @@ if (args[0] === 'stop') {
 	if (args[0] === 'r') await waitAt(plan.resumeBarrier);
 	if (args[0] === 'r' && plan.resumeDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.resumeDelayMs));
 	const call = readFileSync(log, 'utf8').trim().split('\n').length;
-	if (args[0] === 'r' && plan.resumed) write(addedFile, JSON.stringify([...added(), plan.resumed]));
+	if (args[0] === 'r' && plan.resumed) {
+		const resumed = plan.agyClient ? { tool: 'antigravity', ...plan.resumed } : plan.resumed;
+		write(addedFile, JSON.stringify([...added(), resumed]));
+	}
 	// A resumed client runs in Herdr like a real one, unless the plan says it exited at once.
 	const resumedHerdr =
 		plan.resumedHerdr ??
 		(plan.resumed?.session_id && !plan.resumedExits
 			? {
-					agent: plan.agyClient ? 'agy' : 'claude',
+					agent: plan.agyClient || plan.resumed.tool === 'antigravity' ? 'agy' : plan.resumed.tool ?? bindingAgents().find((entry) => entry.session_id === plan.resumed.session_id)?.tool ?? 'claude',
 					agent_status: 'idle',
 					cwd: '/',
 					pane_id: plan.resumed.launch_context?.pane_id ?? `${process.env.HERDR_WORKSPACE_ID}:p-${plan.resumed.session_id}`,
@@ -429,7 +439,10 @@ if (args[0] === 'stop') {
 	}
 	const given = args[0] === 'r' ? null : plan.launched?.[call - 1];
 	const listedLaunch = given && tagged && !given.name.startsWith(`${tagged}-`) ? { ...given, name: `${tagged}-${given.name}`, base_name: given.name, tag: tagged } : given;
-	if (listedLaunch) write(addedFile, JSON.stringify([...added(), listedLaunch]));
+	if (listedLaunch) {
+		const tool = args[0] === 'agy' ? 'antigravity' : args[0];
+		write(addedFile, JSON.stringify([...added(), { tool, ...listedLaunch }]));
+	}
 	const launchedHerdr = args[0] === 'r' ? null : plan.launchedHerdr?.[call - 1];
 	if (launchedHerdr) {
 		const herdrFile = join(dir, 'herdr.json');

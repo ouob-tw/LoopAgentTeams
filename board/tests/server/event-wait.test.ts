@@ -187,10 +187,12 @@ test('not closed yet, or running again with its record still there, it is a runn
 	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '最後讀不到' })).toMatchObject({ status: 200, body: { ok: true } });
 	expect(injected().at(-1)).toEqual(['grp-back', '最後讀不到', '--enter']);
 	const sentSoFar = injected().length;
-	// Nor does anything name it: nothing is sent, not even to the name it was bound with.
+	// The intervening read sees the same session ID only under another client. This leaves no
+	// confirmed name for the unreadable final list.
 	const placed = readFileSync(join(s.board.dir, 'herdr.json'), 'utf8');
 	writeFileSync(join(s.board.dir, 'herdr.json'), JSON.stringify({ ...JSON.parse(placed), agents: [] }));
-	s.board.setHcom({ agents: [renamed, listed(s.luna)], listSeries: [[listed(s.luna)], [renamed, listed(s.luna)], unread] });
+	const otherClient = { ...renamed, tool: s.ctrl.client === 'claude' ? 'codex' : 'claude' };
+	s.board.setHcom({ agents: [renamed, listed(s.luna)], listSeries: [[listed(s.luna)], [otherClient, listed(s.luna)], unread] });
 	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '沒有名稱' })).toMatchObject({ status: 409, body: { ok: false, reason: expect.stringContaining('無法確認主控現在的 HCOM 名稱') } });
 	expect(injected()).toHaveLength(sentSoFar);
 	writeFileSync(join(s.board.dir, 'herdr.json'), placed);

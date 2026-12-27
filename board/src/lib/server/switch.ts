@@ -727,7 +727,7 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	// A relaunch has nothing to resume, and its old session never comes back: none of a resume's checks apply.
 	const relaunched = currentSwitch(board, switchId);
 	if (relaunched?.relaunch) return relaunchSwitch(board, controller, relaunched);
-	const plan = await check(board, controller.id, true).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
+	const plan = await check(board, controller.id, controller.client, controller.hcomName, true).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
 	if ('refuse' in plan) {
 		const abandon = 'abandon' in plan ? (plan.abandon ?? null) : null;
 		return respondLogged(board, switchId, { reason: plan.refuse, abandon, status: 409 }, null);

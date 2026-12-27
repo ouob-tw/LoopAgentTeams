@@ -71,6 +71,7 @@ function herdrAgent(session: string, paneId = pane(session)) {
 }
 const hcomAgent = (name: string, session: string, status = 'listening', paneId = pane(session)) => ({
 	name,
+	tool: session === 's-codex' ? 'codex' : 'claude',
 	session_id: session,
 	status,
 	launch_context: { pane_id: paneId }

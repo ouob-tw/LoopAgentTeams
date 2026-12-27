@@ -2,8 +2,9 @@
 // or prints something that is not JSON: word for word what it said before the commands were run
 // one way (runCommand).
 import { expect, test } from 'bun:test';
+import { join } from 'node:path';
 import type { BoardConfig } from '../../src/lib/server/config.ts';
-import { launchAgent, listAgents, listStops, resumeAgent } from '../../src/lib/server/hcom.ts';
+import { findAgent, findResumingAgent, launchAgent, listAgents, listStops, resumeAgent } from '../../src/lib/server/hcom.ts';
 import {
 	listControllers,
 	notifyController,
@@ -19,6 +20,57 @@ import { tryInject } from '../../src/lib/server/send.ts';
 import { NODE } from '../harness.ts';
 
 const node = (script: string) => [NODE, '-e', script];
+
+test('the board and lat_watch locate the same controller in a shared set of hcom rosters', async () => {
+	const claude = { name: 'current', tool: 'claude', session_id: 's1', status: 'listening' };
+	const codex = { ...claude, name: 'other', tool: 'codex' };
+	const stopped = { ...claude, name: 'bound', status: 'inactive' };
+	const tagged = { ...claude, name: 'tag-bound', base_name: 'bound' };
+	const renamedAgy = { name: 'agy-now', tool: 'antigravity', transcript_path: '/a/brain/s1/steps.jsonl' };
+	const cases = [
+		{ agents: [codex, claude], client: 'claude', expected: 'current' },
+		{ agents: [claude, codex], client: 'codex', expected: 'other' },
+		{ agents: [codex], client: 'claude', expected: null },
+		{ agents: [stopped, claude], client: 'claude', expected: 'current' },
+		{ agents: [stopped], client: 'claude', expected: 'bound' },
+		{ agents: [claude, tagged], client: 'claude', expected: 'tag-bound' },
+		{ agents: [claude, { ...claude, name: 'bound' }], client: 'claude', expected: 'bound' },
+		{ agents: [claude, { ...claude, name: 'another' }], client: 'claude', expected: null },
+		{ agents: [claude, { ...claude, launch_context: { pane_id: 'new' } }], client: 'claude', expected: 'current' },
+		{ agents: [tagged, { ...tagged, name: 'next-bound' }], client: 'claude', expected: null },
+		{ agents: [renamedAgy], client: 'agy', expected: 'agy-now' },
+		{ agents: [{ ...renamedAgy, session_id: 'different' }], client: 'agy', expected: null },
+		{ agents: [{ ...renamedAgy, transcript_path: '/a/brain/../steps.jsonl' }], client: 'agy', expected: null },
+		{ agents: [{ ...claude, name: 'bound', session_id: 'different' }], client: 'claude', expected: null }
+	];
+	const scripts = join(import.meta.dir, '../../../skills/local/lat/scripts');
+	const python = Bun.spawnSync(['uv', 'run', '--no-project', 'python', '-B', '-c', `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from lat_watch import entries, locate
+print(json.dumps([locate(entries(json.dumps(case['agents'])), case['client'], 's1', 'bound')
+                  for case in json.load(sys.stdin)]))
+`, scripts], { stdin: Buffer.from(JSON.stringify(cases)) });
+	expect(python.stderr.toString()).toBe('');
+	expect(python.exitCode).toBe(0);
+	const expected = cases.map((scenario) => scenario.expected);
+	expect(JSON.parse(python.stdout.toString())).toEqual(expected);
+
+	const boardResults = await Promise.all(cases.map(async ({ agents, client }) => {
+		const hcomCommand = node('console.log(process.argv[1])').concat(JSON.stringify(agents));
+		const list = await listAgents(config({ hcomCommand }));
+		if (!list.ok) throw new Error(list.reason);
+		return findAgent(list.agents, client, 's1', ['bound'])?.name ?? null;
+	}));
+	expect(boardResults).toEqual(expected);
+});
+
+test('resume only uses a name fallback for a matching client that has no session yet', () => {
+	const starting = { name: 'bound', client: 'claude', sessionId: null, pane: 'new-pane', status: 'launching' };
+	expect(findResumingAgent([starting], 'claude', 's1', ['bound'])).toBe(starting);
+	expect(findResumingAgent([starting], 'codex', 's1', ['bound'])).toBeUndefined();
+	expect(findResumingAgent([{ ...starting, sessionId: 'different' }], 'claude', 's1', ['bound'])).toBeUndefined();
+});
 
 // Hcom 0.7.31 puts the prompt before its own -c settings. Use the installed
 // Codex parser's help path, so this never starts a session or contacts a provider.

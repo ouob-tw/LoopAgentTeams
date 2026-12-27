@@ -1,6 +1,6 @@
 import type { Line, SentLog } from './sent-log.ts';
 import type { ResumeClose, SentWake, WakeMessage, WakeView } from '../board/wake.ts';
-import type { HcomAgent } from './hcom.ts';
+import type { findAgent, HcomAgent } from './hcom.ts';
 import type { HerdrAgent } from './herdr.ts';
 import { wakesOf } from './wake-record.ts';
 
@@ -152,7 +152,9 @@ export function closeResume(append: SentLog['append'], wakeId: string, result: R
 
 export interface ResumeActions {
 	fronting: ReadonlySet<string>;
-	hcomPane: (wake: SentWake, agents: HcomAgent[]) => string | null;
+	findAgent: typeof findAgent;
+	hcomPane: (wake: SentWake, agents: HcomAgent[], client: string) => string | null;
+	clientFor?: (sessionId: string) => string | undefined;
 	switchResumeVerdict: (wake: WakeView, agents: HcomAgent[], herdr: HerdrAgent[] | null, now: number, waitMs: number) => 'succeeded' | 'wait' | { failed: string };
 }
 
@@ -178,20 +180,27 @@ export function settleResumes(
 	now: number,
 	waitMs: number,
 	listsAskedAt: number,
-	{ fronting, hcomPane, switchResumeVerdict }: ResumeActions,
+	actions: ResumeActions,
 	onPane: (pane: string) => void = () => {}
 ): string | null {
+	const { fronting, findAgent, hcomPane, switchResumeVerdict } = actions;
 	// Lists asked for before a resume was logged show the session as it was before it: its old
 	// pane, or still running. Such a resume waits for a later read.
 	const loggedBefore = (wake: { time: string }) => Date.parse(wake.time) <= listsAskedAt;
+	const clientOf = (wake: SentWake) => wake.resumeClient || wake.messageClient || actions.clientFor?.(wake.controllerId);
 	for (const wake of openResumes(log.lines, now, waitMs).filter(loggedBefore)) {
-		const verdict = wake.switchId ? switchResumeVerdict(wake, agents, herdr, now, waitMs) : null;
-		const running = verdict ? verdict === 'succeeded' : agents.find((agent) => agent.sessionId === wake.controllerId);
+		const client = clientOf(wake);
+		if (!client) continue;
+		const names = [wake.hcomName, wake.resumedName];
+		const listed = findAgent(agents, client, wake.controllerId, names);
+		const places = herdr && herdr.filter((agent) => agent.client === client);
+		const verdict = wake.switchId ? switchResumeVerdict(wake, listed ? [listed] : [], places, now, waitMs) : null;
+		const running = verdict ? verdict === 'succeeded' : listed;
 		// The pane Herdr runs the resumed session in, else hcom's; never hcom's for a model switch:
 		// it may still list the session, or its name, in the pane the stop closed.
 		const pane =
-			(herdr && resumedIn(wake, herdr)?.pane) ||
-			(wake.switchId ? null : hcomPane(wake, agents));
+			(places && resumedIn(wake, places)?.pane) ||
+			(wake.switchId ? null : hcomPane(wake, agents, client));
 		try {
 			if (!wake.pane && pane) {
 				appendPane(log.append, wake.id, pane, now);
@@ -206,7 +215,8 @@ export function settleResumes(
 	// One closed before Herdr ran its session (by a board restarted meanwhile, say): its pane and
 	// tab once Herdr does, within the wait.
 	for (const wake of unplacedResumes(log.lines, now, waitMs).filter(loggedBefore)) {
-		const pane = herdr && resumedIn(wake, herdr)?.pane;
+		const client = clientOf(wake);
+		const pane = client && herdr && resumedIn(wake, herdr.filter((agent) => agent.client === client))?.pane;
 		if (!pane) continue;
 		try {
 			appendPane(log.append, wake.id, pane, now);

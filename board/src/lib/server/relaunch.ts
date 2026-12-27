@@ -96,7 +96,7 @@ export async function relaunchSwitch(board: Board, controller: SwitchTarget, vie
 	if (!workspace.ok) return fail(`沒有重新啟動：${workspace.reason}`);
 	// The board ended the old client itself: a conversation resumed meanwhile must not run twice.
 	const lists = view.untracked && relaunch.session ? await Promise.all([listAgents(config), listHerdrAgents(config)]) : null;
-	const again = lists && whyRunsAgain(relaunch.session!, ...lists);
+	const again = lists && whyRunsAgain(relaunch.session!, controller.client, ...lists);
 	if (again) return fail(again, 409);
 	const busy = board.peerBusy(controller.id, controller.hcomName);
 	if (busy) return respondLogged(board, view.id, { reason: busy, status: 409 }, null);
