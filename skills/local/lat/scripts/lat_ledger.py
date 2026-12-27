@@ -209,7 +209,7 @@ def leave_tiny(doc, number, reason, by):
 def issue(workspace, ticket):
     repo, number = ticket_ref(workspace, ticket)
     try:
-        command = ['gh', 'issue', 'view', number, '--json', 'body,state,labels']
+        command = ['gh', 'issue', 'view', number, '--json', 'body,state,labels,title']
         if repo:
             command += ['-R', repo]
         result = subprocess.run(command, cwd=workspace, text=True, capture_output=True,
@@ -257,7 +257,8 @@ def add(doc, args, split_at=None, announce=True):
                status='assigned' if args.agent else 'unassigned', assigned_at=now(),
                started_at=None, estimate=None, deadline=None, blocked_reason=None,
                blocked_from=None, progress='', history=[], depends_on=args.depends,
-               evidence_kinds=args.evidence, evidence={}, files=args.files, tiny=args.tiny, **fields)
+               evidence_kinds=args.evidence, evidence={}, files=args.files, tiny=args.tiny,
+               title=(data or {}).get('title'), **fields)
     for dep in args.depends:
         for key, cause in doc['items'][dep - 1].get('blocks', {}).items():
             row.setdefault('blocks', {})[key] = cause
@@ -522,7 +523,7 @@ def block(doc, root, reason, decision=None):
             item.setdefault('blocks', {})[str(root['id'])] = dict(reason=reason, decision=decision)
             if item['status'] != 'blocked':
                 item['blocked_from'] = item['status']
-            item.update(status='blocked', blocked_reason=reason)
+            item.update(status='blocked', blocked_reason=reason, blocked_changed_at=now())
 
 
 def check_overlap(doc, row, *, dispatch=False):
@@ -577,7 +578,8 @@ def release(doc, key):
             else:
                 if item['blocked_from'] == 'in_progress':
                     check_overlap(doc, item)
-                item.update(status=item['blocked_from'], blocked_from=None, blocked_reason=None)
+                item.update(status=item['blocked_from'], blocked_from=None, blocked_reason=None,
+                            blocked_changed_at=now())
 
 
 def candidate(doc, row):
@@ -710,6 +712,14 @@ def late_fix_route(row):
             'have it reviewed and QA\'d, and close it with that commit')
 
 
+def record_session(row, by):
+    """A name can go to another agent later; the session says who did this row."""
+    from lat_scope import caller_session
+    if sid := caller_session(row, by):
+        # hcom may list agy without a session, so its rows go by name.
+        row['session_id'] = None if sid == os.environ.get(CLIENTS['agy']) else sid
+
+
 def transition(doc, args):
     if not 1 <= args.row <= len(doc['items']):
         raise ValueError('Choose an existing row')
@@ -777,6 +787,7 @@ def transition(doc, args):
         if row['stage'] == 'qa':
             row['candidate'] = candidate(doc, row)
         row.update(status='in_progress', agent=args.by, started_at=now())
+        record_session(row, args.by)
         if args.eta:
             row.update(eta_fields(args.eta))
     elif action == 'cancel':
@@ -818,6 +829,7 @@ def transition(doc, args):
         keep_one_of_each(row)
         split_report(row)
         row.update(status='done', done_at=now())
+        record_session(row, args.by)
     else:
         review(doc, row, args)
     row['history'].append(dict(at=now(), action=action, by=args.by))
@@ -835,6 +847,7 @@ def reassign(doc, args):
     if not args.to.strip() or args.to == row['agent'] or not args.reason.strip():
         raise ValueError('Give another agent with --to and a nonempty --reason')
     row['history'].append(dict(at=now(), action='reassign', by=args.by, was=row['agent'], to=args.to,
+                               was_session=row.pop('session_id', None),
                                reason=args.reason.strip()))
     row.update(agent=args.to, status='assigned' if row['status'] == 'unassigned' else row['status'])
 

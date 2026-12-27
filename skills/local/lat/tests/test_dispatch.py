@@ -24,7 +24,7 @@ class Dispatch(unittest.TestCase):
         scripts.mkdir(parents=True)
         for name in ('lat.py', 'lat_session.py', 'lat_links.py', 'lat_autostart.py', 'lat_duty.py',
                      'lat_ledger.py', '_journal.py', 'lat_dispatch*.py', 'lat_unattended_start.py',
-                     'lat_ask.py', 'lat_ask_grants.py', 'lat_preauth.py', '_lat_common.py'):
+                     'lat_ask.py', 'lat_ask_grants.py', 'lat_preauth.py', '_lat_common.py', 'lat_scope.py'):
             for source in (NEXT / 'lat/scripts').glob(name):
                 shutil.copy(source, scripts)
         # The real lookup; only the background process is replaced.
@@ -38,7 +38,7 @@ def ensure_running(record):
                         CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='boss',
                         PATH=tmp.name + os.pathsep + os.defpath)
         for name, script in [('gh', '''
-[ "$#" = 5 ] && [ "$*" = "issue view 897 --json body,state,labels" ] || exit 2
+[ "$#" = 5 ] && [ "$*" = "issue view 897 --json body,state,labels,title" ] || exit 2
 cat "$HOME/issue"
 '''), ('hcom', r'''
 [ "$*" = "list --json" ] && { cat "$HOME/agents"; exit; }

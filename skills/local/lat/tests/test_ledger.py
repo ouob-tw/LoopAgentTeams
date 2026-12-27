@@ -26,7 +26,7 @@ class Ledger(unittest.TestCase):
 if [ "$#" = 7 ] && [ "$6 $7" = '-R owner/private' ]; then
     set -- "$1" "$2" "$3" "$4" "$5"
 fi
-if [ "$#" = 5 ] && [ "$1 $2 $4 $5" = 'issue view --json body,state,labels' ]; then
+if [ "$#" = 5 ] && [ "$1 $2 $4 $5" = 'issue view --json body,state,labels,title' ]; then
     case "$3" in ''|*[!0-9]*) exit 2;; esac
     cat issue
 else
@@ -196,7 +196,7 @@ fi
 
     def test_qa_counts_block_closing_until_the_user_waives_this_ticket(self):
         (self.root / 'gh').write_text("""#!/bin/sh
-[ "$*" = 'issue view 1 --json body,state,labels' ] && exec cat issue
+[ "$*" = 'issue view 1 --json body,state,labels,title' ] && exec cat issue
 [ "$*" = 'issue view 1 --json body -q .body' ] && { echo '- [x] test'; exit 0; }
 exit 2
 """)
@@ -363,7 +363,7 @@ exit 2
         (self.root / 'gh').write_text(
             '#!/bin/sh\ncase "$*" in\n'
             '  "api repos/owner/private/issues?state=open&labels=needs-triage&sort=created&direction=asc&per_page=100 --paginate --slurp") cat pages;;\n'
-            '  "issue view 1 --json body,state,labels -R owner/private") cat issue;;\n  *) exit 1;;\nesac\n')
+            '  "issue view 1 --json body,state,labels,title -R owner/private") cat issue;;\n  *) exit 1;;\nesac\n')
         self.complete()
         self.cli('session', 'deactivate')
         self.assertIn('2 張待分流', self.stderr)
@@ -808,9 +808,9 @@ exit 2
         # Simulate another agent adding a row while gh returns the delivery warning.
         (self.root / 'gh').write_text(
             '#!/bin/sh\ncase "$*" in\n'
-            f'  "issue view 1 --json body,state,labels") "{sys.executable}" "{CLI}" ledger add '
+            f'  "issue view 1 --json body,state,labels,title") "{sys.executable}" "{CLI}" ledger add '
             '--ticket 2 --stage other >/dev/null || exit 2;;\n'
-            '  "issue view 2 --json body,state,labels") :;;\n  *) exit 2;;\nesac\ncat issue\n')
+            '  "issue view 2 --json body,state,labels,title") :;;\n  *) exit 2;;\nesac\ncat issue\n')
         self.assertIn('unfinished row 2', self.cli('session', 'deactivate', fail=True))
 
     def escalate_as_executor(self, dependent=False, finding='甲:Enter drops the last keystroke'):
