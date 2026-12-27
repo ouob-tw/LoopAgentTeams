@@ -21,7 +21,7 @@ import { everyController, type Agent, type Controller } from '../board/types.ts'
 import type { Board } from './board.ts';
 import { afterStop, busyNow, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyHeld, findAgy } from './agy-resume.ts';
+import { agyAtInput, agyHeld, findAgy, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
@@ -346,6 +346,8 @@ export async function endedPauseReason(board: Board, sessionId: string, client: 
 	if (!pause || !pausedProcessGone(board, pause, agyAbsent)) return null;
 	const list = await listAgents(board.config);
 	if (!list.ok || stillRegistered(list.agents, sessionId) || !pausedProcessGone(board, pause, agyAbsent)) return null;
+	const opening = agyOperation(board.config, sessionId);
+	if (opening) return { route: null, reason: opening.refuse, status: 409 };
 	const controller = everyController(await board.current()).some((known) => known.id === sessionId);
 	const reason = controller ? 'agy 已結束。請在看板按「關閉」清除暫停紀錄，再從「已關閉」接回。' : 'agy 已結束。請從「已關閉」按「接回」。';
 	return { route: null, reason, status: 409 };
@@ -438,7 +440,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			return result;
 		};
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
-			const opening = agent.client === 'agy' ? agyOperation(board.config, agentId) : null;
+			const opening = agent.client === 'agy' ? await reconcileAgyOperation(board, agentId) : null;
 			if (opening) return { route: null, reason: opening.refuse };
 			if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
 				const controller = userClose && await closesAsController(board, agentId);
@@ -533,7 +535,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			const controller = everyController(await board.current()).find((known) => known.id === agentId);
 			if (eventRecordNow(board, agentId)) return null;
 			const pause = ordinaryPauseOf(board, agentId, 'agy');
-			const opening = pause || controller?.client === 'agy' ? agyOperation(board.config, agentId) : null;
+			const opening = pause || controller?.client === 'agy' ? await reconcileAgyOperation(board, agentId) : null;
 			if (opening) return { route: null, reason: opening.refuse, status: 409 };
 			if (!controller && !pause) return null;
 			const { helperError } = await board.sources();
@@ -654,6 +656,8 @@ export function pauseAgent(board: Board, agentId: string) {
 		attempt(board, agentId, 'pause', null, async (agent) => {
 			const { config } = board;
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
+			const opening = agent.client === 'agy' ? await reconcileAgyOperation(board, agentId) : null;
+			if (opening) return { route: null, reason: opening.refuse };
 			if (isOwnPane(config, agent.herdr.pane)) return { route: null, reason: AGENT_OWN_PANE_PAUSE_REASON };
 			if (agent.noHooks) return { route: null, reason: AGENT_NO_HOOKS_PAUSE_REASON };
 			if (agent.hcom !== 'linked') {
@@ -689,6 +693,8 @@ export function pauseAgent(board: Board, agentId: string) {
 					const ready = await agyAtInput(board, agentId, { expected: agy, requireGuard: true });
 					if ('refuse' in ready) return { route: null, reason: `${ready.refuse}，沒有暫停通訊。` };
 					if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
+					const opening = agyOperation(config, agentId);
+					if (opening) return { route: null, reason: opening.refuse };
 				}
 				try {
 					record.stop_check = { pid: process.pid, ticks: startTicks(process.pid).ticks };
@@ -742,6 +748,8 @@ export function unpauseAgent(board: Board, agentId: string) {
 		attempt(board, agentId, 'unpause', null, async (agent) => {
 			const { config } = board;
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
+			const opening = agent.client === 'agy' ? await reconcileAgyOperation(board, agentId) : null;
+			if (opening) return { route: null, reason: opening.refuse };
 			if (agent.hcom !== 'paused') {
 				const why = { linked: '它已經接著 HCOM', none: '它沒有暫停通訊', unknown: 'hcom 的清單讀不到，無法確認它是否仍暫停通訊' }[agent.hcom];
 				return { route: null, reason: `${why}，沒有送出接回指令。` };
@@ -786,7 +794,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 			const act = await promptPane(board, agentId, pane, text, agy ? async () => {
 				const ready = await agyAtInput(board, agentId, { expected: agy, reclaimName: name, requireGuard: true });
 				if ('refuse' in ready) return ready.refuse;
-				return eventRecordNow(board, agentId) ? EVENT_WAIT_REASON : null;
+				return eventRecordNow(board, agentId) ? EVENT_WAIT_REASON : agyOperation(config, agentId)?.refuse ?? null;
 			} : undefined);
 			if (agy && !act.ok && act.code === 'agy_held') {
 				token?.release();

@@ -15,9 +15,8 @@ import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
 import { RESUME_UNCONFIRMED_REASON } from '../board/wake.ts';
-import { agyOperation, endPlans, markAgyLaunch, openPlan, plansOf, type AgyLimits, type AgyPlanLine } from './agy-plan.ts';
-import { closeResume } from './resume-record.ts';
-import { appendTo } from './sent-log.ts';
+import { agyOperation, endPlans, finishAgyPermissions, markAgyLaunch, openPlan, plansOf, settleObservedAgyLaunch, type AgyLimits } from './agy-plan.ts';
+import { markUnderWay } from './peer-records.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
@@ -182,26 +181,25 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	return { ...running.processes[0], pane: running.pane, workspace: shown.workspace, name: link?.name ?? null };
 }
 
-/** Resolve only from an independently identified process. A deadline is never launch evidence. */
-export async function pendingAgyResume(board: Board, sessionId: string): Promise<AgyPlanLine | null> {
+/** Reconcile a late launch only after its owner has stopped acting. A deadline is never evidence. */
+export async function reconcileAgyOperation(board: Board, sessionId: string, markId?: string): Promise<ReturnType<typeof agyOperation>> {
 	const { config } = board;
-	const pending = plansOf(config, sessionId).pending.at(-1);
-	if (!pending) return null;
-	const running = await findRunning(board, { id: sessionId, client: 'agy' });
-	if ('pane' in running && running.processes.length === 1) {
-		if (markAgyLaunch(config, sessionId, pending.id, 'seen') && pending.wakeId)
-			closeResume(appendTo(config.stateDir), pending.wakeId, 'succeeded', config.now());
+	const own = { markId };
+	const blocked = agyOperation(config, sessionId, own);
+	if (!blocked || blocked.active || (!blocked.pending && !blocked.wake)) return blocked;
+	try {
+		const running = await findRunning(board, { id: sessionId, client: 'agy' });
+		if ('pane' in running && running.processes.length === 1)
+			settleObservedAgyLaunch(config, sessionId, blocked, own, running.processes[0]);
+	} catch {
+		return { refuse: '無法確認前一次接回。請先到 Herdr 查看，並檢查看板的紀錄目錄。' };
 	}
-	return plansOf(config, sessionId).pending.at(-1) ?? null;
+	return agyOperation(config, sessionId, own);
 }
 
 export async function blockingAgyResume(board: Board, sessionId: string, markId?: string): Promise<{ refuse: string; abandon?: string } | null> {
 	try {
-		let blocked = agyOperation(board.config, sessionId, { markId });
-		if (blocked?.pending) {
-			await pendingAgyResume(board, sessionId);
-			blocked = agyOperation(board.config, sessionId, { markId });
-		}
+		const blocked = await reconcileAgyOperation(board, sessionId, markId);
 		// The wake route can reconcile its own old wake record and offer its abandon action.
 		if (!blocked || blocked.wake) return null;
 		return blocked.pending ? { refuse: RESUME_UNCONFIRMED_REASON, abandon: blocked.pending } : { refuse: blocked.refuse };
@@ -409,12 +407,18 @@ export async function agyHeld(board: Board, sessionId: string): Promise<string |
 		return readAgyState(config, sessionId) ? `讀不到送出紀錄，無法確認它接回後的權限模式，沒有送出：${(error as Error).message}` : null;
 	}
 	if (!plan) return null;
+	const operation = agyOperation(config, sessionId);
+	if (operation?.active) return operation.refuse;
 	const deadline = Date.now() + UNSURE_MS;
 	for (;;) {
 		const seen = await look(board, plan);
 		if ('client' in seen && !('wrong' in seen)) {
-			settle(config, sessionId, 'checked');
-			return null;
+			try {
+				if (finishAgyPermissions(config, sessionId, plan.id, seen.client, 'checked')) return null;
+			} catch {
+				return '寫不進 agy 的權限確認紀錄，沒有送出。';
+			}
+			return 'agy 的接回狀態已變更，請重新整理並確認後再送。';
 		}
 		if (Date.now() >= deadline) {
 			const [why, first] = 'wrong' in seen ? [seen.wrong, '在終端機改回原本的模式再送一次，或'] : [`無法確認它接回後的權限模式（${seen.unsure}）`, ''];
@@ -430,12 +434,15 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
 	return queued(sessionId, async () => {
 		const { config } = board;
 		try {
-			if (!plansOf(config, sessionId).open.length) return null;
+			const plan = plansOf(config, sessionId).open.at(-1);
+			if (!plan) return null;
+			const operation = agyOperation(config, sessionId);
+			if (operation?.active) return operation.refuse;
 			const running = await findRunning(board, { id: sessionId, client: 'agy' });
 			if (!('pane' in running) || running.processes.length !== 1) return `找不到唯一一個開著這段對話的 agy，沒有確認${'unsure' in running ? `：${running.unsure}` : '；請先到 Herdr 查看'}。`;
 			if (agySkips(argsOf(running.processes[0].pid)) !== false && !agyGuarded(config.agyHooksFile)) return '它會跳過權限確認，但危險指令防護（host-guard）沒有啟用，不能確認；請關閉它，重新安裝 agy 的防護後再接回。';
-			endPlans(config, sessionId, 'user');
-			return null;
+			return finishAgyPermissions(config, sessionId, plan.id, running.processes[0], 'user')
+				? null : 'agy 的接回狀態已變更，請重新整理並確認後再試。';
 		} catch (error) {
 			return `沒有確認：${(error as Error).message}`;
 		}
@@ -448,11 +455,24 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
  * no second one is started beside it. Input that ran out of time counts as started: only the
  * conversation tells whether it arrived (`wake-message.ts`), and it is never typed again.
  */
-export async function resumeAgy(
-	board: Board,
-	plan: AgyPlan,
-	resume: { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string }
-): Promise<LaunchResult> {
+type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string };
+
+export async function resumeAgy(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
+	if (resume.markId) return dispatchAgyResume(board, plan, resume);
+	let done: ReturnType<typeof markUnderWay>;
+	try {
+		done = markUnderWay(board.config, plan.sessionId, 'resume', true);
+	} catch {
+		return { outcome: 'failed', hcomName: null, reason: '無法留下操作紀錄，沒有接回。' };
+	}
+	try {
+		return await dispatchAgyResume(board, plan, { ...resume, markId: done.id });
+	} finally {
+		done();
+	}
+}
+
+async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
 	const { config } = board;
 	const refuse = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: null, reason });
 	const running = await findRunning(board, { id: plan.sessionId, client: 'agy' });

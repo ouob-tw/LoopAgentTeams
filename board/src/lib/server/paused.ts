@@ -73,7 +73,7 @@ function isProcessRun(value: unknown): value is ProcessRun {
 		typeof run.ticks === 'number' && Number.isSafeInteger(run.ticks) && run.ticks >= 0;
 }
 
-function readPause(dir: string, sessionId: string): PauseRecord | undefined {
+export function readPause(dir: string, sessionId: string): PauseRecord | undefined {
 	if (!safeId(sessionId)) return;
 	try {
 		const record: unknown = JSON.parse(readFileSync(join(dir, `${sessionId}.json`), 'utf8'));
@@ -148,18 +148,6 @@ export function pausedSessions(records: Map<string, PauseRecord>, hcom: AgentLis
 		typeof record.stop_check === 'string' || !(hcom.ok && linkedAgain(hcom.agents, id)) ? [id] : []));
 }
 
-/** A controller with its pause still on disk keeps its Close action on its own page. */
-export function agyRecoveryList({ paused, process, attempt, controller }: {
-	paused: boolean;
-	process: 'alive' | 'gone' | 'unknown';
-	attempt: 'none' | 'here' | 'peer';
-	controller: boolean;
-}): 'controller' | 'closed' | 'agent' | 'paused' {
-	if (controller && (paused || process !== 'gone')) return 'controller';
-	if (process === 'gone' && (!paused || attempt === 'none')) return 'closed';
-	return paused ? 'paused' : 'agent';
-}
-
 /** A stale ordinary pause can be offered for recovery only with native and HCOM absence. */
 export function pausedAgyEnded(config: BoardConfig, pause: PauseRecord, hcom: AgentList): boolean {
 	if (pause.client !== 'agy' || isEventWait(pause) || !hcom.ok || typeof pause.stop_check === 'object') return false;
@@ -169,9 +157,7 @@ export function pausedAgyEnded(config: BoardConfig, pause: PauseRecord, hcom: Ag
 }
 
 export function pausedAgyRecovery(config: BoardConfig, pause: PauseRecord, hcom: AgentList): 'closed' | 'paused' {
-	const gone = pausedAgyEnded(config, pause, hcom);
-	const busy = gone && agyOperation(config, pause.session_id);
-	return agyRecoveryList({ paused: true, process: gone ? 'gone' : 'unknown', attempt: busy ? 'here' : 'none', controller: false }) === 'closed' ? 'closed' : 'paused';
+	return pausedAgyEnded(config, pause, hcom) && !agyOperation(config, pause.session_id) ? 'closed' : 'paused';
 }
 
 /** Sessions with a pause under way: the board's reads leave their records alone meanwhile, since a

@@ -102,7 +102,7 @@ export function marked(lines: readonly Line[], sessionId: string, now: number, w
 	const marks = lines.filter((line) => line.kind === 'restart-mark' && line.sessionId === sessionId) as RestartMark[];
 	const done = new Set(marks.filter((mark) => mark.done).map((mark) => mark.id));
 	return marks.find((mark) => !done.has(mark.id) && (
-		now - Date.parse(mark.time) < waitMs || (mark.owner && stillRuns(mark.owner))
+		mark.owner ? stillRuns(mark.owner) : now - Date.parse(mark.time) < waitMs
 	)) ?? null;
 }
 

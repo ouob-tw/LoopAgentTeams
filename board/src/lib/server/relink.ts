@@ -14,7 +14,7 @@ import { AGENT_OWN_PANE_RELINK_REASON, type AgentAction } from '../board/agent-a
 import type { Agent } from '../board/types.ts';
 import { attempt, endedPauseReason } from './agent-control.ts';
 import { recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume } from './agy-resume.ts';
+import { agyAtInput, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
@@ -160,7 +160,8 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 	const { config } = board;
 	const refuse = (reason: string) => ({ route: null, reason } as const);
 	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName, true);
-	const blocked = otherBoard() ?? (await agyHeld(board, sessionId));
+	const opening = await reconcileAgyOperation(board, sessionId);
+	const blocked = otherBoard() ?? opening?.refuse ?? (await agyHeld(board, sessionId));
 	if (blocked) return refuse(blocked);
 	if (await eventWaitRead(board, sessionId)) return refuse('這段對話正在等待事件，沒有重新啟動。');
 	const listedAt = Date.now();
@@ -207,7 +208,14 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 			const current = await agyAtInput(board, sessionId, { expected: ready });
 			if ('refuse' in current) return current.refuse;
 			if (eventRecordNow(board, sessionId)) return '這段對話正在等待事件。';
-			return agyRestartRefusal(config, before, current, folder);
+			const refused = agyRestartRefusal(config, before, current, folder);
+			if (refused) return refused;
+			try {
+				recordAgyExit(config, sessionId, pause?.hcom_name ?? agent.hcomName ?? '', folder, { pid: current.pid, ticks: current.ticks });
+			} catch {
+				return '看板寫不進接回紀錄，請檢查紀錄目錄再試。';
+			}
+			return null;
 		});
 		const byHerdr = (reason: string) => ({ route: 'herdr' as const, reason, pane, text: '/exit' });
 		if (!exit.ok && !exit.timedOut && exit.code !== null) return byHerdr(`沒有送出關閉指令：${exit.reason}`);
