@@ -276,7 +276,8 @@ test('native model switch: both boards share the claim with other writes and mod
 			['/api/agents/send', 502, { session: 's-claude', text: 'hold this message' }],
 			['/api/agents/keys', 409, { session: 's-claude', keys: [{ key: 'esc' }], recovery: 'other-board-test' }],
 			['/api/agents/permission', 409, { session: 's-claude', client: 'claude', mode: 'manual' }],
-			['/api/agents/model', 409, { session: 's-claude', model: null, effort: 'medium' }]
+			['/api/agents/model', 409, { session: 's-claude', model: null, effort: 'medium' }],
+			['/api/agents/close', 409, { session: 's-claude' }]
 		] as const) {
 			const response = await other.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: secondCookie });
 			expect({ path, status: response.status, body: await response.json() }).toMatchObject({
@@ -284,6 +285,7 @@ test('native model switch: both boards share the claim with other writes and mod
 			});
 		}
 		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1))).toEqual(['/effort']);
+		expect(hcomCalls().filter((args) => args[0] === 'kill')).toEqual([]);
 	} finally {
 		writeFileSync(release, '');
 		await switching;

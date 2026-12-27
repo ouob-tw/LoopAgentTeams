@@ -535,7 +535,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			const refusal = closeRefusal(board, agent);
 			if (refusal) return { route: null, reason: refusal };
 			const name = agent.hcom === 'linked' ? agent.hcomName! : null;
-			return queued(HERDR_CLOSES, async () => {
+			const close = () => queued(HERDR_CLOSES, async (): Promise<ActionResult> => {
 				// The pane that will close: hcom's for a linked one.
 				const closing = name !== null ? await hcomTarget(board, name, pane) : { pane };
 				if ('reason' in closing) return { route: null, reason: closing.reason };
@@ -611,6 +611,10 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 				if (!controller.controllerClosed) await board.refresh();
 				return { route, ...controller };
 			});
+			if (agent.client !== 'claude' && agent.client !== 'codex') return close();
+			const claim = reserveTerminalInput(board.config, agentId);
+			if ('reason' in claim) return { route: null, reason: claim.reason };
+			return close().finally(claim.release);
 		}, userClose && !agy ? async () => {
 			const controller = everyController(await board.current()).find((known) => known.id === agentId);
 			if (eventRecordNow(board, agentId)) return null;
