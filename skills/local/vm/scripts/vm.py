@@ -72,6 +72,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -127,6 +128,8 @@ LEASES_FILE = 'leases.json'
 STATE_FILE = 'watch-state.json'
 LOG_FILE = 'vm.log'
 LOCK_FILE = '.lock'
+CLAIMS_LOCK_FILE = '.claims.lock'
+HCOM_CLAIM_SECONDS = 2  # what one report of the leases to hcom may take
 
 # Hosts (host.yaml): `local` is this controller; every other host is reached over SSH.
 HOSTS_FILE = 'host.yaml'
@@ -1251,6 +1254,7 @@ class Store:
         self.hosts_broken = None  # why host.yaml could not be read, when it could not
         self.avd_list = {}  # the avds section of the last machines.yaml read
         self.held = 0  # how many locked() blocks of this process are open
+        self.report_claims = True  # whether a changed lease is sent to hcom; off once that failed
 
     def last_good(self, reason):
         """A machines.yaml that cannot be read: lending, returning and the watcher go on with
@@ -1441,7 +1445,10 @@ class Store:
         return read_json(self.root / LEASES_FILE, {'leases': {}})['leases']
 
     def save_leases(self, leases):
+        before = self.leases()
         write_json(self.root / LEASES_FILE, {'leases': leases})
+        if self.report_claims and not same_claims(self.root, before, leases):
+            self.report_claims = report_claims(self.root)
 
     def state(self):
         return read_json(self.root / STATE_FILE, {'low_memory': False})
@@ -1935,6 +1942,91 @@ def cpu_set(text):
 
 def cores_text(cores):
     return ','.join(str(c) for c in sorted(cores))
+
+
+def lease_claims(root, current, leases=None):
+    """The leases as `claims` of `hcom scope sync` (contract: ouob-tw/LoopAgentTeams-work#1123)."""
+    if leases is None:
+        leases = read_json(root / LEASES_FILE, {'leases': {}})['leases']
+    # The index, not machines.yaml: reading that one may write files, which needs the vm lock.
+    machines = (read_json(root / INDEX_FILE, None) or {}).get('machines') or {}
+    claims = []
+    for name, lease in sorted(leases.items()):
+        host = lease.get('host') or (machines.get(name) or {}).get('host') or LOCAL
+        until = parse(lease['expires_at'])
+        if until <= current:  # overdue but not stopped yet: held until the watcher manages to
+            step = 600  # a new time only every 10 minutes, so most rounds change nothing
+            until = dt.datetime.fromtimestamp((current.timestamp() // step + 2) * step, UTC)
+        claims.append({'id': name, 'agent': lease['borrower'],
+                       'session_id': lease.get('session_id'),
+                       'resource': name, 'host': socket.gethostname() if host == LOCAL else host,
+                       'purpose': lease.get('purpose') or name, 'until': iso(until),
+                       'ends_at': lease['expires_at']})
+    return claims
+
+
+def same_claims(root, before, after):
+    current = now()
+    try:
+        return lease_claims(root, current, before) == lease_claims(root, current, after)
+    except Exception:  # let the report say what is wrong
+        return False
+
+
+def hcom_scope(args, text, end):
+    """(exit code, output) of `hcom scope <args>`, its whole process group killed at `end`. Files
+    instead of pipes: a grandchild keeping a pipe open would hold vm past the limit."""
+    with tempfile.TemporaryFile('w+') as given, tempfile.TemporaryFile('w+') as out:
+        given.write(text)
+        given.seek(0)
+        process = subprocess.Popen(command('VM_HCOM', 'hcom') + ['scope', *args], stdin=given,
+                                   stdout=out, stderr=out, start_new_session=True)
+        try:
+            code = process.wait(max(0, end - time.monotonic()))
+        except BaseException as exc:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise OSError(f'hcom 在 {HCOM_CLAIM_SECONDS} 秒內沒有回應') from None
+            raise
+        out.seek(0)
+        return code, out.read()
+
+
+def report_claims(root):
+    """Tell hcom the complete current leases; it compares and writes only a difference. False
+    when that failed: hcom only displays them, so it never fails the action, and the watcher
+    sends them again. Has its own lock, so the last report always read the leases last."""
+    end = time.monotonic() + HCOM_CLAIM_SECONDS
+    try:
+        with open(root / CLAIMS_LOCK_FILE, 'a') as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise OSError('另一次同步還沒結束') from None
+                    time.sleep(0.05)
+            text = json.dumps({'version': 1, 'entries': [], 'claims': lease_claims(root, now())},
+                              ensure_ascii=False)
+            code, said = hcom_scope(['sync', '--source', 'vm'], text, end)
+            if code and hcom_scope(['--help'], '', end)[0] == 0:  # else: an hcom without scopes
+                raise OSError((said.strip().splitlines() or [f'exit {code}'])[-1][:300])
+        return True
+    except (RealHostBlocked, FileNotFoundError):  # no hcom to tell
+        return True
+    except Exception as exc:  # noqa: BLE001 - a display never fails a borrow
+        print(f'vm：警告：借用沒有同步到 hcom（{exc}），看守會再補。', file=sys.stderr, flush=True)
+        return False
+
+
+def keep_claims_reported(root, interval):
+    """The watcher's repair, on a thread of its own: a round can take minutes (shutdowns, or
+    waiting for the vm lock)."""
+    while True:
+        report_claims(root)
+        time.sleep(interval)
 
 
 class Hcom:
@@ -3090,10 +3182,19 @@ def start_wait():
     return float(os.environ.get('VM_ANDROID_START_WAIT') or ANDROID_START_WAIT_SECONDS)
 
 
+def caller_session():
+    """The session of the agent running this, None when not known. HCOM_TOOL says which client it
+    is: one started inside another inherits that one's variable too."""
+    var = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID',
+           'antigravity': 'ANTIGRAVITY_CONVERSATION_ID'}.get(os.environ.get('HCOM_TOOL'))
+    return var and os.environ.get(var) or None
+
+
 def new_lease(who, purpose, current, hours, powered_on_at):
     return {'borrower': who, 'human': who == HUMAN, 'purpose': purpose,
             'borrowed_at': iso(current), 'expires_at': iso(current + dt.timedelta(hours=hours)),
-            'powered_on_at': powered_on_at, 'warned': False}
+            'powered_on_at': powered_on_at, 'warned': False,
+            'session_id': None if who == HUMAN else caller_session()}
 
 
 def android_fields(info, port, extra):
@@ -5942,7 +6043,11 @@ def main(argv=None):
         elif args.action == 'reclaim':
             print(vm.reclaim(args.machine, args.to_human, args.hours, args.purpose, args.avd))
         elif args.action == 'watch':
+            if not args.once:
+                threading.Thread(target=keep_claims_reported, daemon=True,
+                                 args=(vm.store.root, args.interval)).start()
             while True:
+                vm.store.report_claims = True  # a failed report is tried again each round
                 try:
                     vm.watch_once()
                     if vm.store.broken:
@@ -5952,6 +6057,7 @@ def main(argv=None):
                         raise
                     print(f'watch: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
                 if args.once:
+                    report_claims(vm.store.root)
                     break
                 time.sleep(args.interval)
     except Refused as exc:

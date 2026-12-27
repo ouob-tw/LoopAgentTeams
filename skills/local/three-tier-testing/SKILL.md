@@ -49,6 +49,10 @@ Gate commands are `suite-gate.py` subcommands.
 
 Report the passing affected-summary run ID and the fingerprints of the groups it ran. Passed content is reused; do not rerun it. Keep missing real-service evidence explicit even when fixtures pass.
 
+## Shown in hcom
+
+A suite that holds a slot, here or on another host, is a claim in hcom (`hcom who <host>`) with source `gate:<run id>`. It is valid for 15 minutes and renewed every 5, so after a killed gate it disappears by itself. A failing or hanging hcom costs at most 2 seconds per report and one warning, never the suite. A gate whose state directory is in a temporary folder reports nothing unless `SUITE_GATE_HCOM` names the hcom command to use.
+
 ## Release flow
 
 A registry with `"release_flow": {"integration": "dev", "preview": "preview", "production": "main"}` (`integration` equals `integration_branch`) changes these rules:

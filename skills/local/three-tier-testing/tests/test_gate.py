@@ -7,12 +7,14 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import unittest.mock
+from datetime import datetime
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/suite-gate.py'
@@ -143,13 +145,15 @@ class GateCase(unittest.TestCase):
         self.set_config(max_slots=2)
         self.env = dict(GIT_ENV, SUITE_GATE_STATE_DIR=str(self.state), SUITE_GATE_REAP_WAIT='0',
                         SUITE_GATE_CONFIG=str(self.config), HCOM_INSTANCE_NAME='tester',
+                        SUITE_GATE_HCOM=str(self.tmp / 'bin/hcom'),
                         HCOM_TAG='t', HOME=str(self.tmp / 'home'),
                         XDG_CONFIG_HOME=str(self.tmp / 'xdg-config'),
                         XDG_STATE_HOME=str(self.tmp / 'xdg-state'),
                         XDG_DATA_HOME=str(self.tmp / 'xdg-data'),
                         XDG_CACHE_HOME=str(self.tmp / 'xdg-cache'),
                         GH_CONFIG_DIR=str(self.tmp / 'gh-config'), TMPDIR=str(self.tmp))
-        self.env.pop('CLAUDE_CODE_SESSION_ID', None)
+        for name in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'HCOM_TOOL'):
+            self.env.pop(name, None)
         self.env.pop('SUITE_GATE_TEST_TODAY', None)
         self.install_fake_gh()
         self.install_fake_ssh()
@@ -273,11 +277,32 @@ else:
         fake = self.tmp / 'bin/hcom'
         fake.write_text(f"""#!{sys.executable}
 from datetime import datetime, timezone
-import json, sys
+import json, sys, time
 from pathlib import Path
 root = Path({str(self.tmp)!r})
 log = root / 'notices.jsonl'
 args = sys.argv[1:]
+if args[:1] == ['scope']:  # the claims contract of ouob-tw/LoopAgentTeams-work#1123
+    mode = root / 'scope-mode'
+    mode = mode.read_text() if mode.exists() else ''
+    if mode == 'hang':
+        time.sleep(30)
+    if args[1:] == ['--help']:
+        sys.exit(1 if mode == 'old' else 0)
+    if mode:
+        sys.exit('disk full')
+    assert args[1:3] == ['sync', '--source'] and args[3].startswith('gate:') and len(args) == 4
+    document = json.loads(sys.stdin.read())
+    assert set(document) == {{'version', 'entries', 'claims'}}
+    assert (document['version'], document['entries']) == (1, [])
+    for claim in document['claims']:
+        assert set(claim) == {{'id', 'agent', 'session_id', 'resource', 'host', 'purpose',
+                              'until', 'ends_at'}}
+        until = datetime.fromisoformat(claim['until'].replace('Z', '+00:00')).timestamp()
+        assert 0 < until - time.time() < 24 * 3600
+    with (root / 'scope.jsonl').open('a') as out:
+        print(json.dumps({{'source': args[3], 'claims': document['claims']}}), file=out)
+    sys.exit(0)
 if args[:2] == ['events', '--type']:
     assert args[:5] == ['events', '--type', 'message', '--from', 'tester']
     assert args[5] == '--after' and args[7:] == ['--last', '100', '--full', '--name', 'tester']
@@ -473,7 +498,9 @@ class StatusTests(GateCase):
         # A wait was renewed twice because the process existed; the worker had printed nothing for hours.
         proc, release = self.blocker('quiet')
         self.wait_until(lambda: len(self.status()['running']) == 1, message='running')
-        live, = (self.state / 'failures').glob('live-*.log')
+        lives = lambda: list((self.state / 'failures').glob('live-*.log'))
+        self.wait_until(lives, message='the live output file')  # comes after the slot
+        live, = lives()
         os.utime(live, (time.time() - 900, time.time() - 900))
         quiet = self.status()['running'][0]['quiet_s']
         self.assertTrue(895 <= quiet <= 960, quiet)
@@ -1584,6 +1611,22 @@ class RemoteMixin:
         path.chmod(0o755)
 
 
+    def long_run_there(self):
+        """(gate process, pid of the suite that runs on s3)"""
+        self.add_host('s3')
+        self.brake_here()
+        pid = self.tmp / 'suite.pid'
+        proc = self.start('run', '--', f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60')
+        self.wait_until(pid.exists, message='the suite to start on s3')
+        # The gate follows the run once its start was confirmed. Killed before that, its guard
+        # looks for a late start for a minute more.
+        self.wait_until(lambda: any('/tail' in c or 'tail -c' in c for c in
+                                    processes_with_tmpdir(self.tmp).values()),
+                        message='the gate to follow the run')
+        self.assertEqual([h['host'] for h in self.status()['remote']], ['s3'])
+        return proc, int(pid.read_text())
+
+
 class RemoteWatchdogTests(unittest.TestCase):
     def test_watchdog_cleans_up_after_the_job_directory_disappears(self):
         with tempfile.TemporaryDirectory(prefix='suite-gate-watchdog-') as directory:
@@ -2555,21 +2598,6 @@ else:
         self.assertEqual(self.runs(), 1)
 
 
-    def long_run_there(self):
-        """(gate process, pid of the suite that runs on s3)"""
-        self.add_host('s3')
-        self.brake_here()
-        pid = self.tmp / 'suite.pid'
-        proc = self.start('run', '--', f'echo $$ > {pid}.new && mv {pid}.new {pid}; exec sleep 60')
-        self.wait_until(pid.exists, message='the suite to start on s3')
-        # The gate follows the run once its start was confirmed. Killed before that, its guard
-        # looks for a late start for a minute more.
-        self.wait_until(lambda: any('/tail' in c or 'tail -c' in c for c in
-                                    processes_with_tmpdir(self.tmp).values()),
-                        message='the gate to follow the run')
-        self.assertEqual([h['host'] for h in self.status()['remote']], ['s3'])
-        return proc, int(pid.read_text())
-
     def guards(self):
         return [c for c in processes_with_tmpdir(self.tmp).values() if 'suite-gate-guard' in c]
 
@@ -2649,6 +2677,148 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.records()[-1]['host'], 's3')
         self.assertEqual(self.guards(), [])
+
+
+class HcomClaimTests(RemoteMixin, GateCase):
+    """What hcom is told about running suites (`hcom scope sync --source gate:<run id>`)."""
+
+    def syncs(self):
+        path = self.tmp / 'scope.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def shown(self):
+        """The claims hcom shows now: the last sync of each source, until it runs out."""
+        last = {s['source']: s['claims'] for s in self.syncs()}
+        return [c for claims in last.values() for c in claims if datetime.fromisoformat(
+            c['until'].replace('Z', '+00:00')).timestamp() > time.time()]
+
+    def mode(self, mode):
+        (self.tmp / 'scope-mode').write_text(mode)
+
+    def held_suite(self):
+        release = self.tmp / 'release'
+        release.unlink(missing_ok=True)
+        return until_released(release), release
+
+    def test_the_claim_is_valid_15_minutes_and_renewed_every_5(self):
+        with unittest.mock.patch.object(gate, 'hcom_scope', return_value=(0, '')) as sent, \
+                unittest.mock.patch.object(gate.threading, 'Thread'), \
+                unittest.mock.patch.dict(os.environ):
+            os.environ.pop('SUITE_GATE_CLAIM_SECONDS', None)
+            claim = gate.SuiteClaim(['hcom'], 'gate:x', {}, None)
+            claim.start()
+        [until] = [c['until'] for c in json.loads(sent.call_args.args[2])['claims']]
+        left = datetime.fromisoformat(until.replace('Z', '+00:00')).timestamp() - time.time()
+        self.assertAlmostEqual(left, 15 * 60, delta=5)
+        claim.done = unittest.mock.Mock()
+        claim.done.wait.return_value = True
+        claim._renew()
+        claim.done.wait.assert_called_once_with(5 * 60)
+
+    def test_a_suite_here_is_shown_past_its_validity_until_it_ends(self):
+        self.env['SUITE_GATE_CLAIM_SECONDS'] = '4'
+        suite, release = self.held_suite()
+        proc = self.start('run', '--', suite)
+        self.wait_until(self.shown, message='the claim')
+        [claim] = self.shown()
+        self.assertEqual({k: v for k, v in claim.items() if k != 'until'}, {
+            'id': 'suite', 'agent': 't-tester', 'session_id': None, 'resource': 'repo',
+            'host': socket.gethostname(), 'purpose': '執行整套測試', 'ends_at': None})
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            self.assertEqual(len(self.shown()), 1)
+            time.sleep(0.1)
+        release.touch()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.shown(), [])
+        suite, release = self.held_suite()  # now there is a past duration to go by
+        # A Codex started by a Claude has both variables.
+        self.env.update(HCOM_TOOL='codex', CODEX_THREAD_ID='mine', CLAUDE_CODE_SESSION_ID='starter')
+        proc = self.start('run', '--rerun', 'again', '--', suite)
+        self.wait_until(self.shown, message='the second claim')
+        self.assertIsNotNone(self.shown()[0]['ends_at'])
+        self.assertEqual(self.shown()[0]['session_id'], 'mine')
+        release.touch()
+        self.finish(proc)
+
+    def test_a_suite_on_another_host_names_that_host(self):
+        self.add_host('s3')
+        self.brake_here()
+        suite, release = self.held_suite()
+        proc = self.start('run', '--', suite)
+        self.wait_until(self.shown, message='the claim')
+        self.assertEqual(self.shown()[0]['host'], 's3')
+        release.touch()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.shown(), [])
+
+    def test_a_killed_gate_leaves_a_claim_that_runs_out(self):
+        self.env['SUITE_GATE_CLAIM_SECONDS'] = '4'
+        proc = self.start('run', '--', self.held_suite()[0])
+        self.wait_until(self.shown, message='the claim')
+        proc.kill()
+        proc.wait()
+        self.assertEqual(len(self.shown()), 1)
+        self.wait_until(lambda: not self.shown(), timeout=5, message='the claim to run out')
+
+    def test_an_interrupted_suite_is_taken_off(self):
+        proc = self.start('run', '--', self.held_suite()[0])
+        self.wait_until(lambda: self.status()['running'] and self.shown(), message='the claim')
+        proc.send_signal(signal.SIGTERM)
+        self.finish(proc)
+        self.assertEqual(self.shown(), [])
+
+    def test_a_run_not_confirmed_ended_there_keeps_its_claim_until_it_runs_out(self):
+        proc, _ = self.long_run_there()
+        (self.remotes / 's3/down').touch()
+        proc.send_signal(signal.SIGTERM)
+        self.finish(proc)
+        self.assertEqual([c['host'] for c in self.shown()], ['s3'])
+
+    def test_a_missed_first_report_is_made_up_and_a_missed_removal_runs_out(self):
+        self.env['SUITE_GATE_CLAIM_SECONDS'] = '4'
+        self.mode('fail')
+        suite, release = self.held_suite()
+        proc = self.start('run', '--', suite)
+        self.wait_until(lambda: self.status()['running'], message='the suite to run')
+        self.assertEqual(self.shown(), [])
+        time.sleep(0.5)
+        self.mode('')
+        self.wait_until(self.shown, timeout=5, message='the renewal')
+        self.mode('fail')
+        release.touch()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertIn('its claim runs out by itself', err)
+        self.wait_until(lambda: not self.shown(), timeout=5, message='the claim to run out')
+
+    def test_a_hanging_failing_or_older_hcom_never_fails_a_suite(self):
+        for mode in ('hang', 'fail', 'old'):
+            with self.subTest(mode):
+                self.mode(mode)
+                started = time.monotonic()
+                result = self.gate('run', '--rerun', 'again', '--', 'true')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertEqual('hcom does not show' in result.stderr, mode != 'old',
+                                 result.stderr)
+
+    def test_an_interrupt_during_the_first_report_still_stops_the_run(self):
+        self.mode('hang')
+        proc = self.start('run', '--', self.suite())
+        self.wait_until(lambda: any('scope sync' in c for c in processes_with_tmpdir(self.tmp).values()),
+                        message='the report to start')
+        proc.send_signal(signal.SIGTERM)
+        code, _, err = self.finish(proc)
+        self.assertEqual((code, self.runs()), (128 + signal.SIGTERM, 0), err)
+
+    def test_a_gate_with_temporary_state_never_reaches_the_real_hcom(self):
+        self.env.pop('SUITE_GATE_HCOM')  # leaves the one on PATH
+        result = self.gate('run', '--', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.syncs(), [])
 
 
 class RemoteRetryTests(RemoteMixin, AffectedCase):

@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,10 @@ TIMEOUT_EXIT = 124  # the exit code recorded for a command stopped at its time l
 # A test command whose output has not grown for this long is stopped the same way (#482: a
 # hung bun worker once held a suite for hours); SUITE_GATE_SILENCE_SECONDS overrides it.
 SILENCE_LIMIT_SECONDS = 900.0
+# A running suite is a claim in hcom that expires by itself: sent again every third of this, so
+# it outlives a killed gate by at most this long. SUITE_GATE_CLAIM_SECONDS overrides it.
+CLAIM_SECONDS = 900.0
+HCOM_CLAIM_SECONDS = 2  # what one report of a claim to hcom may take
 RECLAIM_HISTORY = 10  # reclaim records kept in the shared state
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 FALLBACK_NOTE = ('running the suite in a new session instead; its usage is not measured and '
@@ -280,6 +285,13 @@ def agent_name():
         if os.environ.get(var):
             return f'{client}:{os.environ[var]}'
     return 'unknown'
+
+def agent_session():
+    """The session of the agent running this, None when not known. HCOM_TOOL says which client it
+    is: one started inside another inherits that one's variable too."""
+    var = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID',
+           'antigravity': 'ANTIGRAVITY_CONVERSATION_ID'}.get(os.environ.get('HCOM_TOOL'))
+    return var and os.environ.get(var) or None
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -1174,6 +1186,111 @@ class Sampler:
         self.thread.join()
         self._sample()
         return self.peak_cores
+
+
+# ---------------------------------------------------------------- hcom claims
+
+def hcom_command():
+    """The hcom to report claims to, None for none: a gate whose state is in a temporary folder
+    (tests, trials) never reaches the real one, only what SUITE_GATE_HCOM names."""
+    given = os.environ.get('SUITE_GATE_HCOM')
+    if given:
+        return shlex.split(given)
+    here = state_dir().resolve()
+    if any(here.is_relative_to(Path(folder).resolve())
+           for folder in ('/tmp', '/var/tmp', '/dev/shm', tempfile.gettempdir())):
+        return None
+    return ['hcom']
+
+def claim_seconds():
+    try:
+        value = float(os.environ.get('SUITE_GATE_CLAIM_SECONDS', CLAIM_SECONDS))
+    except ValueError:
+        value = 0
+    return value if math.isfinite(value) and value > 0 else CLAIM_SECONDS
+
+def hcom_scope(command, args, text, end):
+    """(exit code, output) of `hcom scope <args>`, its whole process group killed at `end`. Files
+    instead of pipes: a grandchild keeping a pipe open would hold the gate past the limit."""
+    with tempfile.TemporaryFile('w+') as given, tempfile.TemporaryFile('w+') as out:
+        given.write(text)
+        given.seek(0)
+        process = subprocess.Popen([*command, 'scope', *args], stdin=given, stdout=out,
+                                   stderr=out, start_new_session=True)
+        try:
+            code = process.wait(max(0, end - time.monotonic()))
+        except BaseException as exc:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise OSError(f'no answer within {HCOM_CLAIM_SECONDS} s') from None
+            raise
+        out.seek(0)
+        return code, out.read()
+
+def utc_text(seconds):
+    return datetime.fromtimestamp(math.floor(seconds), timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+class SuiteClaim:
+    """One run of a suite, shown in hcom as a claim of its host (contract:
+    ouob-tw/LoopAgentTeams-work#1123). A display: nothing here ever fails the suite."""
+
+    def __init__(self, command, source, claim, ends_at):
+        self.command, self.source, self.claim, self.ends_at = command, source, claim, ends_at
+        self.valid = claim_seconds()
+        self.done, self.busy = threading.Event(), threading.Lock()
+
+    def start(self):
+        self.send(True)
+        # The gate blocks its signals around critical steps; one that reached this thread
+        # instead would still interrupt them.
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        try:
+            threading.Thread(target=self._renew, daemon=True).start()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+    def _renew(self):
+        while not self.done.wait(self.valid / 3):
+            self.send(True)
+
+    def end(self):
+        self.done.set()
+        self.send(False)
+
+    def leave(self):
+        """Stop renewing but let it run out: whether the suite ended is not known."""
+        self.done.set()
+
+    def send(self, running):
+        end = time.monotonic() + HCOM_CLAIM_SECONDS
+        try:
+            if not self.busy.acquire(timeout=HCOM_CLAIM_SECONDS):
+                raise OSError('the previous report is still going on')
+            try:
+                if running and self.done.is_set():
+                    return
+                claims = []
+                if running:
+                    now = time.time()
+                    expected = self.ends_at if self.ends_at and self.ends_at > now else None
+                    claims = [dict(self.claim, until=utc_text(now + self.valid),
+                                   ends_at=expected and utc_text(expected))]
+                text = json.dumps({'version': 1, 'entries': [], 'claims': claims}, ensure_ascii=False)
+                code, said = hcom_scope(self.command, ['sync', '--source', self.source], text, end)
+                # Without `scope` at all this is an older hcom: nothing to say.
+                if code and hcom_scope(self.command, ['--help'], '', end)[0] == 0:
+                    raise OSError((said.strip().splitlines() or [f'exit {code}'])[-1][:300])
+            finally:
+                self.busy.release()
+        except Interrupted:  # a signal to the gate, not a failure of hcom
+            raise
+        except FileNotFoundError:
+            pass  # no hcom on this host
+        except Exception as exc:  # noqa: BLE001 - a display never fails a suite
+            warn(f'hcom does not show this run as it is now ({exc}); '
+                 + ('the next renewal tries again' if running else 'its claim runs out by itself'))
 
 
 # ---------------------------------------------------------------- shared state
@@ -3232,6 +3349,8 @@ class Gate:
         # gap.
         self.env_gap = None
         self.environment_fault = None
+        self.claim, self.claims = None, 0  # the SuiteClaim of the run going on; how many so far
+        self.rerun_lost = None  # why the rerun of a run sent away did not finish there
         remote_needs(load_registry(cwd), '.')  # read for its warnings, wherever it runs
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
                    'start': proc_stat(os.getpid())[2], 'sid': None, 'cgroup': None,
@@ -3779,6 +3898,40 @@ class Gate:
             text += f'cd "$C/tree" && cd {shlex.quote(rel)} || exit 1\n'
         return text + prepare_script()
 
+    def start_claim(self, info):
+        """Show the run in hcom while it takes a slot, here or on another host. Each run has
+        its own source, so one left to run out (leave_claim) is not replaced by the next."""
+        self.end_claim()
+        command = hcom_command()
+        if command is None or not self.remote and self.extra.get('kind'):
+            return  # selected tests started here take no slot
+        self.claims += 1
+        root = repo_root(self.cwd)
+        rel = rel_cwd(root, self.cwd) if root else '.'
+        project = project_root(root).name if root else Path(self.cwd).name
+        full = not self.extra.get('kind')
+        usual = info and full and _last_durations(
+            read_records(), lambda r: r.get('profile_key') == info['profile_key'])
+        source = f"gate:{self.me['id']}" + (f'-{self.claims}' if self.claims > 1 else '')
+        self.claim = SuiteClaim(command, source, {
+            'id': 'suite', 'agent': self.me['agent'],
+            'session_id': agent_session(),
+            'resource': project if rel == '.' else f'{project}/{rel}',
+            'host': self.remote.host if self.remote else socket.gethostname(),
+            'purpose': '執行整套測試' if full else '執行選出的測試'},
+            time.time() + usual[-1] if usual else None)
+        self.claim.start()
+
+    def end_claim(self):
+        claim, self.claim = self.claim, None
+        if claim:
+            claim.end()
+
+    def leave_claim(self):
+        claim, self.claim = self.claim, None
+        if claim:
+            claim.leave()
+
     def drop_remote(self):
         remote = self.remote
         if remote is None:
@@ -3789,6 +3942,7 @@ class Gate:
             if why:
                 warn(f'could not end the run on {remote.host} ({why}): until a later gate '
                      'confirms it ended there, that host is not used for this work tree')
+                self.leave_claim()
             remote.hang_up()
 
             def change(state):
@@ -3864,6 +4018,7 @@ class Gate:
             state['locks'] = {k: v for k, v in state['locks'].items() if still_held(v)}
             state['slots'] = [h for h in state['slots'] if still_held(h)]
         with_state(change)
+        self.end_claim()
 
     def fingerprint(self):
         return fingerprint(self.cwd, self.argv, full_suite=self.extra.get('kind') != 'affected')
@@ -3916,6 +4071,7 @@ class Gate:
         self.environment_fault = event
         self.offload = False
         self.drop_remote()
+        self.end_claim()
         warn(f"環境故障，改回本機排程 ({event['host']}, {fault.stage}): {fault}")
 
     def finish_environment(self, code):
@@ -4319,6 +4475,7 @@ class Gate:
 
     def execute(self, info):
         start_iso = now_iso()
+        self.start_claim(info)
         scan = TestScan()
         try:
             argv = shell_argv(self.argv[0]) if len(self.argv) == 1 else self.argv
@@ -4383,6 +4540,8 @@ class Gate:
                     warn(f'the rerun failed too (exit {code}): the run counts as failed')
                 timed_out = next((dict(r['timed_out'], dir=r['dir']) for r in rerun['runs']
                                   if r.get('timed_out')), None)
+        if not self.rerun_lost:  # the tests are over, and what follows can take a while
+            self.end_claim()
         record = {'fingerprint': info and info['fingerprint'], 'tree': info and info['tree'],
             'scope': info and info['scope'],
             'repo': info and info['repo'], 'command': self.command, 'cwd': str(self.cwd),
