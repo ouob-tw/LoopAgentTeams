@@ -14,6 +14,7 @@
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
+import { AGY_MODE_LABEL as MODES, isAgyMode, type AgyMode } from '../board/permissions.ts';
 import { reserveAgyInput } from './agy-input.ts';
 import { modelOptionsNow } from './model-config.ts';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
@@ -36,9 +37,7 @@ import { AGY_OUTSIDE_HOME_REASON, insideHome } from './trust-gate.ts';
 import { argvOf, stillRuns, type ProcessRun } from './untracked-stop.ts';
 import { usagePath } from './usage.ts';
 
-/** agy's modes as its status line names them; it leaves the name out for the first. */
-const MODES = { 'request-review': '一般', 'accept-edits': '接受編輯', auto: '自動', plan: '計畫' } as const;
-export type AgyMode = keyof typeof MODES;
+export type { AgyMode } from '../board/permissions.ts';
 
 /** How long a resumed agy gets to show that it is what was asked for. */
 export const AGY_RESUME_CONFIRM_MS = 30_000;
@@ -66,9 +65,9 @@ interface AgyState {
 export function readAgyState(config: Pick<BoardConfig, 'usageDir'>, sessionId: string): AgyState | null {
 	try {
 		const { session_id, observed_at, agy } = JSON.parse(readFileSync(usagePath(config as BoardConfig, sessionId), 'utf8'));
-		if (session_id !== sessionId || typeof observed_at !== 'number' || typeof agy !== 'object' || agy === null) return null;
+		if (session_id !== sessionId || !Number.isFinite(observed_at) || typeof agy !== 'object' || agy === null) return null;
 		return {
-			mode: Object.hasOwn(MODES, agy.mode) ? agy.mode : null,
+			mode: isAgyMode(agy.mode) ? agy.mode : null,
 			skip: typeof agy.skip === 'boolean' ? agy.skip : null,
 			sandbox: typeof agy.sandbox === 'boolean' ? agy.sandbox : null,
 			settings: typeof agy.settings === 'boolean' ? agy.settings : null,
@@ -144,7 +143,7 @@ export interface AgyClient extends RunningAgy {
 	name: string;
 }
 type AgyMissing = { gone: true } | { unsure: string; runs?: true };
-type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; inputPrefix?: string };
+type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; finalCheck?: boolean; inputPrefix?: string };
 
 function uniqueInactiveAgy(agent: HcomAgent, agents: HcomAgent[]): boolean {
 	return inactiveAgy(agent) && ONE_AGENT_NAME.test(agent.name) && !agents.some((other) => other !== agent && other.name === agent.name);
@@ -222,7 +221,7 @@ async function terminalInputRefusal(board: Board, sessionId: string, pane: strin
 	if (status === 'blocked') return { refuse: '它停在需要你到終端機確認的畫面' };
 	if (status === 'working') return { refuse: '它正在工作' };
 	if (status !== 'idle' && status !== 'done') return { refuse: '無法判斷它有沒有在工作', starting: true };
-	const input = await notEmptyNow(board, 'agy', pane, { prefix, planMode: () => readAgyState(board.config, sessionId)?.mode === 'plan' });
+	const input = await notEmptyNow(board, 'agy', pane, { prefix, mode: () => readAgyState(board.config, sessionId)?.mode });
 	return input ? { refuse: input.why, ...(input.kind !== 'draft' && { starting: true }) } : null;
 }
 
@@ -235,7 +234,7 @@ export async function agyAtInput(board: Board, sessionId: string, control?: Cont
 		return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
 	const first = await terminalInputRefusal(board, sessionId, found.pane, control?.inputPrefix);
 	if (first) return first;
-	if (control?.requireListening) {
+	if (control?.requireListening || control?.finalCheck) {
 		const final = await findAgy(board, sessionId, true, control);
 		if ('unsure' in final) return { refuse: final.unsure };
 		if (!('pane' in final) || final.pid !== found.pid || final.ticks !== found.ticks || final.name !== found.name || final.pane !== found.pane)
@@ -368,14 +367,19 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 	return { sessionId, mode: state.mode, skip: state.skip, sandbox: state.sandbox, settings: state.settings, args: [...(state.skip && !told.skip ? ['--dangerously-skip-permissions'] : []), ...mode, ...modelArgs] };
 }
 
-function currentAgyState(config: BoardConfig, sessionId: string, run: ProcessRun): (AgyState & { mode: AgyMode; skip: boolean }) | null {
+/** The record from this launch, allowing the recorder's one-second timestamp precision. */
+export function agyStateForRun(config: BoardConfig, sessionId: string, run: ProcessRun): AgyState | null {
 	const state = readAgyState(config, sessionId);
 	try {
-		return state?.pid === run.pid && state.at + 1_000 >= startedAt(run.pid) && state.mode !== null && state.skip !== null
-			? { ...state, mode: state.mode, skip: state.skip } : null;
+		return state?.pid === run.pid && stillRuns(run) && state.at + 1_000 >= startedAt(run.pid) ? state : null;
 	} catch {
 		return null;
 	}
+}
+
+export function currentAgyState(config: BoardConfig, sessionId: string, run: ProcessRun): (AgyState & { mode: AgyMode; skip: boolean }) | null {
+	const state = agyStateForRun(config, sessionId, run);
+	return state && state.mode !== null && state.skip !== null ? { ...state, mode: state.mode, skip: state.skip } : null;
 }
 
 /** Whether the resumed agy is what the plan says: its client, how it differs, or what is still not told;

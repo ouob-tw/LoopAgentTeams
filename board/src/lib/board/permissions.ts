@@ -223,16 +223,33 @@ export function withoutPermissionFlags(args: readonly string[], session: string)
 	return kept;
 }
 
+/** The order agy 1.6.4 follows for Shift+Tab, from its status-line records. */
+export const AGY_MODE_LABEL = { 'request-review': '一般', 'accept-edits': '接受編輯', auto: '自動', plan: '計畫' } as const;
+export type AgyMode = keyof typeof AGY_MODE_LABEL;
+export const AGY_MODES = Object.keys(AGY_MODE_LABEL) as AgyMode[];
+export const isAgyMode = (value: unknown): value is AgyMode => typeof value === 'string' && Object.hasOwn(AGY_MODE_LABEL, value);
+export type PermissionClient = 'claude' | 'codex' | 'agy';
+export const permissionKey = (client: PermissionClient, id: string) => `${client}:${id}`;
+export type AgyTerminal = 'clear' | 'waiting' | 'unknown';
+export const AGY_TERMINAL_WAIT = '等你到終端機確認';
+export const AGY_TERMINAL_UNKNOWN = '無法判斷終端機狀態';
+export const agyTerminalLabel = (state?: AgyTerminal) =>
+	state === 'waiting' ? AGY_TERMINAL_WAIT : state === 'unknown' ? AGY_TERMINAL_UNKNOWN : null;
+
 /** What `GET /api/agents/permission` answers for one agent. */
 export interface PermissionStatus {
-	client: 'claude' | 'codex' | null;
+	client: PermissionClient | null;
+	skip?: boolean | null;
+	terminal?: AgyTerminal;
+	/** agy's unresolved input claim, as observed without changing it. */
+	lastSwitch?: string;
 	/** The mode now: Claude's from its screen read just now, Codex's from its latest turn; null when not known. */
 	current: string | null;
 	/** Why the current mode is not known, or why nothing can be switched now; null otherwise. */
 	reason: string | null;
 	/** Why no switch is offered at all, whatever the mode (the board's own pane); null otherwise. */
 	blocked: string | null;
-	/** The three modes, each with why it cannot be picked (null when it can), and for Claude's
+	/** The modes, each with why it cannot be picked (null when it can), and for Claude's
 	 *  bypass permissions that a pick restarts the agent to reach it. */
 	modes: { id: string; label: string; reason: string | null; restart?: string }[];
 }

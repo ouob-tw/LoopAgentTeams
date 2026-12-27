@@ -39,6 +39,7 @@
 	import ReviewPanel from './ReviewPanel.svelte';
 	import ScreenBar from './ScreenBar.svelte';
 	import ScreenPanel from './ScreenPanel.svelte';
+	import { agyTerminalLabel } from '#lib/board/permissions.ts';
 	import { SCREEN_CLOSED_TEXT, SCREEN_NOT_LISTED_TEXT } from '#lib/board/screen.ts';
 	import SentLog from './SentLog.svelte';
 	import type { SentLook } from '#lib/board/sent-jump.ts';
@@ -105,6 +106,7 @@
 	/** The agent whose Herdr pane the 終端分頁 shows; none for one closed for its event task, whose
 	 *  old pane Herdr may list a while longer. */
 	const paneAgent = $derived(controller.eventWait ? undefined : (agent ?? idleAgent));
+	const terminal = $derived(paneAgent?.agyTerminal);
 
 	/** As the conversation's live feed last told; shown only while the client runs. */
 	let usage = $state<Usage | null>(null);
@@ -195,10 +197,10 @@
 {/snippet}
 
 {#if folded}
-	<ScreenBar status={controller.status} text={STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} {warnings} bind:unfolded />
+	<ScreenBar status={terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} text={agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} {warnings} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
-<ControllerHeader {controller} {tabMoves} usage={shown} />
+<ControllerHeader {controller} {tabMoves} usage={shown} {terminal} />
 
 <!-- An ended controller (idle, or at work again with LAT off): no pane of LAT's own. Opened from the
      Herdr tab, the agent's own close below stands for this one. A delivered one Herdr does not list

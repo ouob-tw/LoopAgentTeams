@@ -65,9 +65,9 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
  * in Herdr's list as read now and linked to hcom; continuing one does not, since the switch itself
  * may have taken it out. Queued with everything else done to the same session.
  */
-export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice): Promise<Result<SwitchResponse>> {
+export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex'): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt)));
+	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt, permissionClient)));
 }
 
 /** Give up the agent's open switch as a whole, once the user confirmed it: a line in the sent log,
@@ -85,9 +85,9 @@ async function announced<T>(board: Board, agentId: string, result: Promise<T>): 
 	return answer;
 }
 
-async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number): Promise<Result<SwitchResponse>> {
+async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: 'claude' | 'codex'): Promise<Result<SwitchResponse>> {
 	const { config } = board;
-	const listed = await listedNow(board, agentId);
+	const listed = await listedNow(board, agentId, permissionClient);
 	// Herdr's list as read now has it; a row kept from an earlier list does not count.
 	const agent = 'reason' in listed ? undefined : (listed.agent as Agent & { id: string });
 	const busy = board.peerBusy(agentId, agent?.hcomName ?? null);
@@ -98,6 +98,9 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice, reque
 		open = openSwitch(readLines(config.stateDir, now), agentId, now, config.launchWaitMs);
 	} catch (error) {
 		return finish(board, newEntry(board, agentId, agent && targetOf(agent), choice), { reason: `讀不到送出紀錄，沒有切換：${(error as Error).message}` });
+	}
+	if (permissionClient && (!agent || (open && open.client !== permissionClient))) {
+		return finish(board, newEntry(board, agentId, agent && targetOf(agent), choice), { reason: '無法確認所選 Agent，沒有切換權限。' });
 	}
 	if (open) {
 		// Where Herdr lists it now, or where the switch kept it while Herdr does not.

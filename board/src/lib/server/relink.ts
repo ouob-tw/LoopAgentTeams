@@ -347,7 +347,7 @@ async function resumeAfterAgyExit(board: Board, sessionId: string, run: AgySwitc
 }
 
 /** Restart the agent so it links (see the top of this file). */
-export function relinkAgent(board: Board, agentId: string) {
+export function relinkAgent(board: Board, agentId: string, permissionClient?: 'claude') {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'relink', null, async (agent): Promise<{ route: AgentAction['route']; reason: string | null; text?: string }> => {
 			if (agent.client === 'agy') return (await endedPauseReason(board, agentId, agent.client)) ?? relinkAgy(board, agent, agentId);
@@ -440,6 +440,6 @@ export function relinkAgent(board: Board, agentId: string) {
 				// However it ended, the page shows where it stands now.
 				await board.refresh();
 			}
-		}, () => endedPauseReason(board, agentId, 'agy'))
+		}, permissionClient ? undefined : () => endedPauseReason(board, agentId, 'agy'), permissionClient)
 	);
 }

@@ -57,10 +57,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The agent as a read made now lists it, or why that cannot be relied on. A Herdr list that
  *  cannot be read now does not confirm that it is still there, whatever the last one said. */
-export async function listedNow(board: Board, agentId: string): Promise<{ agent: Agent } | { agent?: Agent; reason: string }> {
+export async function listedNow(board: Board, agentId: string, client?: string): Promise<{ agent: Agent } | { agent?: Agent; reason: string }> {
 	const snapshot = await board.refresh();
 	const { herdrError } = await board.sources();
-	const agent = snapshot.agents.find((candidate) => candidate.id === agentId);
+	const matches = snapshot.agents.filter((candidate) => candidate.id === agentId && (!client || candidate.client === client));
+	const agent = client ? (matches.length === 1 ? matches[0] : undefined) : matches[0];
 	if (herdrError) return { agent, reason: `無法確認這個 Agent 仍在 Herdr 的清單上，沒有執行：${herdrError}` };
 	// One listed only for its open model switch is not in Herdr: nothing else is done to it.
 	return agent?.inHerdr ? { agent } : { agent, reason: AGENT_GONE_REASON };
@@ -102,9 +103,10 @@ export async function attempt(
 	action: AgentActionKind,
 	text: string | null,
 	act: (agent: Agent) => Promise<ActionResult>,
-	onGone?: () => Promise<ActionResult | null>
+	onGone?: () => Promise<ActionResult | null>,
+	client?: string
 ): Promise<{ status: number; body: AgentActionResponse; gone: boolean }> {
-	const listed = await (action === 'keys' ? inHerdrNow : listedNow)(board, agentId);
+	const listed = await (action === 'keys' ? inHerdrNow(board, agentId) : listedNow(board, agentId, client));
 	let status = 409;
 	let route: AgentAction['route'] = null;
 	let reason: string | null;
@@ -293,7 +295,7 @@ async function agyCloseInputRefusal(board: Board, sessionId: string, pane: strin
 	const busy = await busyNow(board, sessionId, pane);
 	if (busy?.kind === 'working') return '它正在工作，沒有關閉。等它停下後再按一次關閉。';
 	if (busy) return `${busy.why}，沒有關閉。請先到 Herdr 查看，等它閒置且輸入框是空的，再按一次關閉。`;
-	const input = await notEmptyNow(board, 'agy', pane, { planMode: () => readAgyState(board.config, sessionId)?.mode === 'plan' });
+	const input = await notEmptyNow(board, 'agy', pane, { mode: () => readAgyState(board.config, sessionId)?.mode });
 	return input ? `${input.why.split('；')[0]}，沒有關閉。請先到 Herdr 查看，保留或處理草稿後再按一次關閉。` : null;
 }
 
