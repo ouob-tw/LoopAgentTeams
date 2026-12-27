@@ -80,7 +80,7 @@ export interface TaskProposals {
 	approve(id: string, input: unknown, device: Device, https: boolean): Promise<Answer>;
 	/** Reject a waiting proposal, with an optional reason (`input.reason`): by a logged-in device,
 	 *  or by the Morari pass (`via`), which has none. */
-	reject(id: string, input: unknown, by: Device | ActingVia): Answer;
+	reject(id: string, input: unknown, by: Device | ActingVia, via?: ActingVia | null): Answer;
 	/** Expire proposals 24 h unanswered, finish 核准中, and remove ended ones 7 days after their result. */
 	sweep(): void;
 	/** Resolves once every result message started so far is done (tests). */
@@ -503,16 +503,16 @@ export function createProposalStore(options: {
 		},
 		/** Reject the waiting proposal, with the user's reason when one is given; `by` is the device's
 		 *  ID, or what sent it for the user (ADR 0017). */
-		reject(id: string, reason: unknown, by: string | { via: ActingVia }): Decided {
+		reject(id: string, reason: unknown, by: string | { deviceId?: string; via: ActingVia }): Decided {
 			if (reason !== undefined && reason !== null && typeof reason !== 'string') return { ok: false, httpStatus: 400, error: 'bad-request', reason: '原因要是文字' };
 			const text = (reason ?? '').trim();
 			if (text.length > MAX_REJECT_REASON) return { ok: false, httpStatus: 400, error: 'bad-request', reason: `原因最多 ${MAX_REJECT_REASON} 字` };
 			sweep();
 			if (!readProposal(id)) return { ok: false, httpStatus: 404, error: 'not-found', reason: '找不到這個提案' };
-			const who = typeof by === 'string' ? { deviceId: by } : by;
+			const who: { deviceId?: string; via?: ActingVia } = typeof by === 'string' ? { deviceId: by } : by;
 			const rejected: ResultFile = { version: 1, id, status: 'rejected', at: stamp(), ...(text ? { reason: text } : {}), ...who };
 			if (!takeResult(rejected)) return endedAnswer(readResult(id)?.status);
-			log('INFO', 'board.proposals', 'task_proposal_rejected', { proposal_id: id, ...(typeof by === 'string' ? { device_id: by } : { via: by.via }), with_reason: !!text });
+			log('INFO', 'board.proposals', 'task_proposal_rejected', { proposal_id: id, ...(who.deviceId ? { device_id: who.deviceId } : {}), ...(who.via ? { via: who.via } : {}), with_reason: !!text });
 			ended(id, rejected);
 			return { ok: true, id, status: 'rejected', ...(text ? { reason: text } : {}) };
 		},
@@ -689,10 +689,10 @@ export function createTaskProposals(options: {
 				changed();
 			}
 		},
-		reject(id, input, by) {
+		reject(id, input, by, via = null) {
 			if (typeof by === 'object' && by.test) return TEST_DEVICE_REFUSED;
 			if (input !== null && input !== undefined && (typeof input !== 'object' || Array.isArray(input))) return { status: 400, body: { error: 'bad-request' } };
-			const reply = answerOf(store.reject(id, (input as { reason?: unknown } | null)?.reason, typeof by === 'object' ? by.id : { via: by }));
+			const reply = answerOf(store.reject(id, (input as { reason?: unknown } | null)?.reason, typeof by !== 'object' ? { via: by } : via ? { deviceId: by.id, via } : by.id));
 			changed();
 			return reply;
 		},

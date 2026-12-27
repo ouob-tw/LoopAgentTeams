@@ -13,15 +13,31 @@ export const VOICE_PHASE_TEXT: Record<Exclude<VoicePhase, 'off'>, string> = {
 };
 
 /** One line of the conversation. `read` stands while the board is being read; it goes once read,
- *  or stays as `read-failed` with the reason. `note` is the board's own word, such as a backend
+ *  or stays as `read-failed` with the reason. `action` is something the assistant did: `text` says
+ *  what and to whom, `content` with what, `state` how it stands by the board's own answer. `note` is the board's own word, such as a backend
  *  that did not answer. */
 export interface VoiceLine {
 	id: number;
-	kind: 'user' | 'assistant' | 'read' | 'read-failed' | 'note';
+	kind: 'user' | 'assistant' | 'read' | 'read-failed' | 'action' | 'note';
 	text: string;
-	/** Why a read failed. */
+	/** Why a read or an action failed, or what is worth knowing of one that was done. */
 	reason?: string;
+	content?: string;
+	state?: VoiceActionState;
+	/** The inbox item where the user can do it instead. */
+	item?: string;
 }
+
+/** `doing` until the board answers. `partly`: done, but something after it went wrong; `unknown`: it
+ *  may or may not be done. */
+export type VoiceActionState = 'doing' | 'done' | 'partly' | 'failed' | 'unknown';
+export const VOICE_ACTION_TEXT: Record<VoiceActionState, string> = {
+	doing: '處理中',
+	done: '完成',
+	partly: '部分完成',
+	failed: '沒做成',
+	unknown: '結果不明'
+};
 
 /** How a call ended. `lost`: it broke off, and the page that had it may connect again with the
  *  conversation kept; `over`: ended on purpose or for being idle. */

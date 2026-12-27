@@ -449,6 +449,19 @@ class ConsentClassTests(AutoRecordTestCase):
         self.assertEqual(listed["ctl-a"]["questions"][0]["consent_class"], "ordinary")
 
 
+class VoiceAnswerTests(AutoRecordTestCase):
+    """An answer the user spoke to the board's voice assistant (ouob-tw/LoopAgentTeams-work#1121)."""
+
+    def test_a_merge_question_is_answered_and_the_record_counts_as_a_human_answer(self):
+        self.decision("Q1").write_text(PENDING.format(id="Q1", revision=2) + "- action: merge dev\n")
+        result = self.answer(self.questions, "Q1", 2, "--select", "2", "--via=voice", "--request-id=voice-1")
+        self.assertTrue(result["recorded"], result)
+        record = self.decision("Q1").read_text()
+        self.assertRegex(record, r"\n## 答覆（r2，看板語音，[^）]+）\n")
+        self.assertIn("- 來源：看板語音，", record)
+        self.assertEqual(self.status("Q1"), "answered")
+
+
 class LineAgentAnswerTests(AutoRecordTestCase):
     """An answer the LINE agent sent through the board (ouob-tw/LoopAgentTeams-work#1015): the
     question's class is read again with its revision, one that needs consent takes the owner's,

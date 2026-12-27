@@ -9,6 +9,6 @@ import type { RequestHandler } from './$types';
 export const POST: RequestHandler = async ({ params, request, locals }) => {
 	const body = await bodyOf(request, { empty: true });
 	if (!PROPOSAL_ID.test(params.id) || body === undefined) return json({ error: 'bad-request' }, { status: 400 });
-	const answer = getBoard().taskProposals.reject(params.id, body, locals.viaPass ? 'morari' : locals.device!);
+	const answer = getBoard().taskProposals.reject(params.id, body, locals.viaPass ? 'morari' : locals.device!, locals.via);
 	return json(answer.body, { status: answer.status });
 };

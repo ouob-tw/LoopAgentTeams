@@ -188,7 +188,7 @@ def _build_parser():
     answer.add_argument("--text", default="")
     answer.add_argument("--note", default="")
     # An answer a service sent on the user's behalf through the board (the Morari pass or the
-    # LINE agent pass).
+    # LINE agent pass), or one the user spoke to the board's voice assistant.
     answer.add_argument("--via", choices=sorted(ANSWER_SOURCES))
     answer.add_argument("--request-id")
     # The consent class the sender was shown, checked again with the revision; the LINE agent

@@ -20,7 +20,7 @@ test('a call begins, hears, reads the board as it is, answers in Traditional Chi
 	step(fixture, { handoff: 'item_1', words: ['看板现在有几题在等我?'] }, { said: 'user', text: '看板现在有几题在等我?' });
 	await until(() => voiceLog(fixture).some((entry) => entry.tool), 5_000, 'the board read');
 	step(fixture, { said: 'assistant', text: '现在有三题在等你。' });
-	await until(() => texts(heard.latest()).length === 2, 3_000, 'both lines');
+	await until(() => texts(heard.latest()).join().endsWith('在等你。'), 3_000, 'both lines');
 	expect(texts(heard.latest())).toEqual(['user:看板現在有幾題在等我?', 'assistant:現在有三題在等你。']);
 	expect(heard.views.some((view) => view.phase === 'checking')).toBe(true);
 
@@ -35,7 +35,7 @@ test('a call begins, hears, reads the board as it is, answers in Traditional Chi
 	// Nothing but the board's tools is asked for, on the subscription, with every MCP server off.
 	const [thread] = sent(fixture, 'thread/start');
 	expect(thread).toMatchObject({ ephemeral: true, environments: [], sandbox: 'read-only', approvalPolicy: 'never', modelProvider: 'openai', model: 'gpt-6.1-sol', config: { 'mcp_servers.mail.enabled': false, 'mcp_servers.web.enabled': false } });
-	expect(thread.dynamicTools.map((tool: any) => tool.name)).toEqual(['board_status', 'read_progress']);
+	expect(thread.dynamicTools.map((tool: any) => tool.name)).toEqual(['board_status', 'read_progress', 'board_read', 'answer_question', 'send_message', 'launch', 'wake', 'interrupt', 'close', 'board_operate']);
 	expect(sent(fixture, 'thread/realtime/start')[0]).toMatchObject({ version: 'v3', outputModality: 'audio', clientManagedHandoffs: false, includeStartupContext: false, transport: { type: 'webrtc', sdp: OFFER } });
 	expect(sent(fixture, 'thread/realtime/start')[0].prompt).toContain('bure（專案 poster）');
 	// Handed on by the voice and said by it: the board did neither again.
@@ -178,3 +178,75 @@ test('a board that does not answer in time is a failed read', async () => {
 	await until(() => heard.latest()?.lines.some((line) => line.reason === '看板太久沒有回應'), 6_000, 'the late read');
 	expect(heard.views.some((view) => view.phase === 'checking' && view.lines.some((line) => line.kind === 'read' && line.text === '查看對話紀錄'))).toBe(true);
 });
+
+// The user goes on talking before the backend has told how an action went (#1121): what the voice
+// says next answers that, and the result is still owed.
+for (const [title, turnMs, hello, hi] of [['before the turn is over', 440, 160, 660], ['after it is over', 0, 160, 660], ['twice', 440, 160, 660]] as const) {
+	test(`a result is said although the user speaks ${title}`, async () => {
+		const failed = '沒有送出，找不到這個人。';
+		const { fixture, cookie, heard } = await board({}, { turns: { 傳話: { tools: [{ name: 'board_operate', args: { operation: 'POST /api/automation/[id]/run', path: { id: 'none' } } }], delayMs: turnMs, reply: failed } } });
+		await begin(fixture, cookie);
+		step(fixture, { said: 'user', text: '傳話給小明' }, { handoff: 'item_1', words: ['傳話給小明'] });
+		await until(() => heard.latest()?.lines.some((line) => line.kind === 'action' && line.state === 'failed'), 8_000, 'the failed line');
+		await sleep(hello);
+		step(fixture, { said: 'user', text: '你好' });
+		await sleep(hi - hello);
+		step(fixture, { said: 'assistant', text: '嗨' });
+		if (title === 'twice') {
+			await sleep(300);
+			step(fixture, { said: 'user', text: '今天好嗎' });
+			await sleep(300);
+			step(fixture, { said: 'assistant', text: '很好' });
+		}
+		await until(() => texts(heard.latest()).includes(`assistant:${failed}`), 10_000, 'the result said');
+		await sleep(1_500);
+		expect(sent(fixture, 'thread/realtime/appendSpeech').filter((entry) => entry.text.includes(failed))).toHaveLength(1);
+	}, 30_000);
+}
+
+test('a result the voice tells by itself is not said again; one the backend leaves out or breaks off after is', async () => {
+	const act = { name: 'board_operate', args: { operation: 'POST /api/automation/[id]/run', path: { id: 'none' } } };
+	const { fixture, cookie, heard } = await board({}, { turns: { 第一: { tools: [act], delayMs: 300, reply: '沒有送出。' }, 第二: { tools: [act] }, 第三: { tools: [act], fail: { message: 'x', codexErrorInfo: 'other', additionalDetails: null } } } });
+	await begin(fixture, cookie);
+	const said = () => sent(fixture, 'thread/realtime/appendSpeech').map((entry) => entry.text as string);
+	const failed = (count: number) => until(() => heard.latest()?.lines.filter((line) => line.kind === 'action').length === count, 8_000, `${count} lines`);
+	step(fixture, { said: 'user', text: '第一件' }, { handoff: 'item_1', words: ['第一件'] });
+	await failed(1);
+	await sleep(500);
+	step(fixture, { said: 'assistant', text: '沒有送出喔' });
+	await sleep(4_000);
+	expect(said()).toEqual([]);
+	for (const [n, text] of [[2, '第二件'], [3, '第三件']] as const) {
+		step(fixture, { said: 'user', text }, { handoff: `item_${n}`, words: [text] });
+		// Heard, not only asked for: spoken over, it would be said again.
+		await until(() => texts(heard.latest()).filter((line) => line.startsWith('assistant:') && line.includes('沒做成')).length === n - 1, 12_000, `the result of ${text}`);
+		await sleep(300);
+	}
+	expect(said().slice(0, 2).map((entry) => entry.includes('沒做成'))).toEqual([true, true]);
+}, 45_000);
+
+test('a turn given up after it did something tells that, and does not ask for it again; what the voice has said is not repeated', async () => {
+	const act = { name: 'board_operate', args: { operation: 'POST /api/automation/[id]/run', path: { id: 'none' } } };
+	const { fixture, cookie, heard } = await board({ LAT_BOARD_VOICE_CALL_TURN_SECONDS: '1' }, { turns: { 第一: { tools: [act], hang: true }, 第二: { hang: true }, 第三: { tools: [act], delayMs: 700 } } });
+	await begin(fixture, cookie);
+	const said = () => sent(fixture, 'thread/realtime/appendSpeech').map((entry) => entry.text as string);
+	step(fixture, { said: 'user', text: '第一件' });
+	await until(() => said().length === 2, 12_000, 'the result and why it broke off');
+	expect(said()[0]).toContain('沒做成');
+	expect(said()[1]).toContain('後來沒有回應');
+	expect(said().join()).not.toContain('請再說一次');
+	const spoken = async (text: string) => {
+		await until(() => texts(heard.latest()).some((line) => line.startsWith('assistant:') && line.includes(text)), 5_000, text);
+		await sleep(300);
+	};
+	await spoken('後來沒有回應');
+	step(fixture, { said: 'user', text: '第二件' });
+	await until(() => said().length === 3, 12_000, 'nothing done');
+	expect(said()[2]).toContain('請再說一次');
+	await spoken('請再說一次');
+	step(fixture, { said: 'user', text: '第三件' });
+	await until(() => heard.latest()?.lines.filter((line) => line.kind === 'action').length === 2, 8_000, 'its line');
+	step(fixture, { said: 'assistant', text: said()[0].replace('[要念出來] ', '') });
+	await sleep(4_000);
+	expect(said()).toHaveLength(3);
+}, 60_000);

@@ -909,10 +909,10 @@ def _set_recorded_locked(
 
 
 ANSWERED_STATUS = "answered"
-# An answer sent through the board on the user's behalf by a service: what its record calls the
-# source (the board's Morari pass, or its LINE agent pass), and the request ID that service gave it,
-# which it looks the answer up by.
-ANSWER_SOURCES = {"morari": "Morari 助理", "line": "經 LINE agent"}
+# An answer sent through the board otherwise than on its page: what its record calls the source (the
+# board's Morari pass or its LINE agent pass on the user's behalf, or the user speaking to the board's
+# voice assistant), and the request ID it was given there, which the answer is looked up by.
+ANSWER_SOURCES = {"morari": "Morari 助理", "line": "經 LINE agent", "voice": "看板語音"}
 # Whether answering a question needs the owner's consent when a service with less authority than
 # the owner's own (the LINE agent pass) sends the answer: see ``consent_class``.
 CONSENT_CLASSES = {"ordinary": "一般", "consent": "需要同意", "unclassified": "無法分類"}

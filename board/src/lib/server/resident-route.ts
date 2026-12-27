@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { ACTING_VIA_TEXT } from '../board/answers.ts';
 import type { ResidentAction } from '../board/residents.ts';
 import { getBoard } from './board.ts';
 import type { ResidentSource } from './resident-conversations.ts';
@@ -12,7 +13,7 @@ export async function residentAction(id: string, action: ResidentAction, locals:
 	return residentAnswer(() => getBoard().residents.act(id, action, residentSource(locals)));
 }
 
-export const residentSource = (locals: App.Locals): string => (locals.viaPass ? 'Morari 助理' : locals.device ? `${locals.device.label}（${locals.device.id}）` : '未知裝置');
+export const residentSource = (locals: App.Locals): string => (locals.viaPass ? 'Morari 助理' : locals.device ? `${locals.via === 'voice' ? `${ACTING_VIA_TEXT.voice}，` : ''}${locals.device.label}（${locals.device.id}）` : '未知裝置');
 
 /** What it gives as JSON, or why the agent could not be acted on. */
 export async function residentAnswer(answer: () => Promise<unknown>): Promise<Response> {
