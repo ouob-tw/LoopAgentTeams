@@ -12,6 +12,7 @@ import type { ProposalsSnapshot } from './task-proposals.ts';
 import type { QuotaSnapshot } from './quota.ts';
 import type { TranslateMode } from './translate-mode.ts';
 import type { UsageStyle } from './usage.ts';
+import type { VoiceView } from './voice-call.ts';
 import type { BoardSnapshot, InboxQuestion } from './types.ts';
 
 export type LinkState = 'connecting' | 'live' | 'offline';
@@ -43,6 +44,8 @@ export interface ConnectionOptions {
 	onResidents?(residents: ResidentsSnapshot): void;
 	/** Whether conversations open translated, the same on every device; sent on connecting and at every change. */
 	onTranslateMode?(mode: TranslateMode): void;
+	/** The voice assistant's call, sent on connecting and at every change. */
+	onVoice?(voice: VoiceView): void;
 	/** An unattended setting or grant changed on some device; the settings page reads them again. */
 	onUnattendedSettings?(): void;
 	fetch?: typeof fetch;
@@ -152,6 +155,7 @@ export function connectBoard(options: ConnectionOptions): Connection {
 		else if (event === 'automation') hearAutomation(JSON.parse(data));
 		else if (event === 'alerts') hearAlerts(JSON.parse(data));
 		else if (event === 'residents') hearResidents(JSON.parse(data));
+		else if (event === 'voice') options.onVoice?.(JSON.parse(data));
 		else if (event === 'translate-mode') hearMode(JSON.parse(data));
 		else if (event === 'unattended-settings') options.onUnattendedSettings?.();
 	}

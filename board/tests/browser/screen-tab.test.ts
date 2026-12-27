@@ -125,9 +125,10 @@ const keysEnabled = () => tab.eval<boolean>(`${KEYS}.length > 0 && ${KEYS}.every
 
 test("computer: the tab comes after the conversation, shows the screen in colour at the board's size, and no 按鍵面板 even in a narrow window", async () => {
 	await visit({ width: 1280, height: 800, phone: false });
-	await tab.until(`${TABS}.length === 3`, 'the tabs');
+	await tab.until(`${TABS}.length === 4`, 'the tabs');
 	expect(await tab.eval(TABS)).toEqual([
 		['對話紀錄', 'true'],
+		['語音', 'false'],
 		['終端', 'false'],
 		['操作紀錄', 'false']
 	]);
@@ -250,6 +251,7 @@ test("a closed agent's 終端 tab says it must be brought back first", async () 
 	await tab.until(`!!document.querySelector('.detail [data-closed-agent]')`, "the closed agent's page");
 	expect(await tab.eval(TABS)).toEqual([
 		['對話紀錄', 'true'],
+		['語音', 'false'],
 		['終端', 'false']
 	]);
 	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '終端').click()`);

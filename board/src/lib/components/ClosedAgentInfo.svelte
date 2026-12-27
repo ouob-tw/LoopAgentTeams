@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A closed agent's page, opened from the 已關閉 section, laid out like a running agent's: who it
 	// was and where it ran, its 接回 where a running agent's 關閉 sits, then its conversation up to the
-	// stop, and a 終端分頁 that says it has no screen until it is back. The command line's message brings it back.
+	// stop, the voice assistant, and a 終端分頁 that says it has no screen until it is back. The command line's message brings it back.
 	// An agent that just left Herdr's list while its page was open, and that the section does not list
 	// (yet, or ever), gets the same page from what the page saw of it, without a stop time or 接回 (#869).
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
@@ -14,6 +14,7 @@
 	import RecordTabs from './RecordTabs.svelte';
 	import ScreenPanel from './ScreenPanel.svelte';
 	import Transcript from './Transcript.svelte';
+	import VoicePanel from './VoicePanel.svelte';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { SCREEN_CLOSED_TEXT } from '#lib/board/screen.ts';
 
@@ -35,6 +36,7 @@
 	const speaker = $derived({ id: agent.id, hcomName: hcomName ?? name, lastReportAt: null });
 	const TABS = [
 		{ id: 'transcript', label: '對話紀錄', count: null },
+		{ id: 'voice', label: '語音', count: null },
 		{ id: 'screen', label: '終端', count: null }
 	] as const;
 	let tab = $state<(typeof TABS)[number]['id']>('transcript');
@@ -85,6 +87,8 @@
 	{#snippet panel(id)}
 		{#if id === 'transcript'}
 			<Transcript controller={speaker} folder={agent.folder} feed="agent" />
+		{:else if id === 'voice'}
+			<VoicePanel active={tab === 'voice'} />
 		{:else}
 			<ScreenPanel agentId={agent.id} active={false} unavailable={closed?.eventWait ? EVENT_WAIT_REASON : SCREEN_CLOSED_TEXT} />
 		{/if}

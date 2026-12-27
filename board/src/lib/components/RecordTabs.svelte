@@ -4,6 +4,7 @@
 	// their IDs alone, as one strip is on the screen at a time.
 	import type { Snippet } from 'svelte';
 	import TranslateToggle from './TranslateToggle.svelte';
+	import VoiceWave from './VoiceWave.svelte';
 
 	let {
 		tabs,
@@ -77,7 +78,7 @@
 				tabindex={tab === entry.id ? 0 : -1}
 				onclick={() => (tab = entry.id)}
 			>
-				{entry.label}{#if entry.count !== null}<small>{entry.count}</small>{/if}
+				{entry.label}{#if entry.id === 'voice'}<VoiceWave />{/if}{#if entry.count !== null}<small>{entry.count}</small>{/if}
 			</button>
 		{/each}
 	</div>

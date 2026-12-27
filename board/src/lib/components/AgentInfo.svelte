@@ -1,6 +1,6 @@
 <script lang="ts">
 	// An agent's page on the Herdr 分頁, laid out like a controller's information page: one line
-	// of who and where it stands, the details of where it runs, its close, then its conversation, its
+	// of who and where it stands, the details of where it runs, its close, then its conversation, the voice assistant, its
 	// Herdr pane's screen and what was done to it, one tab at a time. Text, an interrupt and a model switch are sent to it
 	// from the command line; keys from the 按鍵面板 of its dock on a phone. The status is hcom's when hcom reaches it and Herdr's otherwise (ADR
 	// 0003), or 等你回答 while a board ask of its waits; its board asks show in its conversation,
@@ -22,6 +22,8 @@
 	import StatusMark from './StatusMark.svelte';
 	import TranslateToggle from './TranslateToggle.svelte';
 	import Transcript from './Transcript.svelte';
+	import VoicePanel from './VoicePanel.svelte';
+	import VoiceWave from './VoiceWave.svelte';
 	import UsageLine from './UsageLine.svelte';
 	import type { Usage } from '#lib/board/usage.ts';
 	import { ASKING_STATUS_TEXT, type BoardAsk } from '#lib/board/board-asks.ts';
@@ -46,6 +48,7 @@
 
 	const TABS = [
 		{ id: 'transcript', label: '對話紀錄' },
+		{ id: 'voice', label: '語音' },
 		{ id: 'screen', label: '終端' },
 		{ id: 'log', label: '操作紀錄' }
 	] as const;
@@ -168,7 +171,7 @@
 			tabindex={tab === entry.id ? 0 : -1}
 			onclick={() => (tab = entry.id)}
 		>
-			{entry.label}{#if entry.id === 'log' && logCount !== null}<small>{logCount}</small>{/if}
+			{entry.label}{#if entry.id === 'voice'}<VoiceWave />{/if}{#if entry.id === 'log' && logCount !== null}<small>{logCount}</small>{/if}
 		</button>
 	{/each}
 </div>
@@ -178,6 +181,9 @@
 <!-- All stay mounted, so the conversation keeps its place and its live feed. -->
 <div class="tabpanel" role="tabpanel" id="agent-panel-transcript" aria-labelledby="agent-tab-transcript" hidden={tab !== 'transcript'}>
 	<Transcript controller={speaker} folder={agent.folder} feed="agent" {asks} bind:usage />
+</div>
+<div class="tabpanel" role="tabpanel" id="agent-panel-voice" aria-labelledby="agent-tab-voice" hidden={tab !== 'voice'}>
+	<VoicePanel active={tab === 'voice'} />
 </div>
 <div class="tabpanel" role="tabpanel" id="agent-panel-screen" aria-labelledby="agent-tab-screen" hidden={tab !== 'screen'}>
 	<ScreenPanel agentId={agent.id} active={tab === 'screen'} unavailable={agent.inHerdr ? null : SCREEN_NOT_LISTED_TEXT} />

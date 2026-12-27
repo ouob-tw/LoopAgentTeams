@@ -1,0 +1,297 @@
+// This page's side of the call with the voice assistant (Spec #1119). It is kept outside every
+// component, so changing the tab, the controller or the agent neither stops it nor draws it anew.
+// The page talks to OpenAI over its own WebRTC connection; the server only passes the two sides'
+// connection data, and shows the conversation (`view`, by the board's event stream).
+import { request } from './api.ts';
+import { holdsUnsent } from './build-update.ts';
+import { micConstraints, micGone } from './mic-choice.ts';
+import { micDevices } from './mic-devices.svelte.ts';
+import { EMPTY_VOICE, VOICE_BEAT_MS, VOICE_CONNECT_MS, VOICE_FAILED_TEXT, VOICE_PHASE_TEXT, VOICE_TAKEN_TEXT, type VoicePageNews, type VoiceStarted, type VoiceView } from './voice-call.ts';
+
+/** How long a connection that dropped may take to come back by itself. */
+const DROPPED_MS = 5_000;
+/** The board unheard for this long has ended the call on its side too. */
+const BOARD_GONE_MS = 15_000;
+/** The longest to wait for the browser's own network addresses before the offer is sent. */
+const GATHER_MS = 2_000;
+
+/** Why the microphone could not be opened, in the user's terms. */
+export function micFailure(error: unknown, action = '錄音'): string {
+	const name = (error as Error).name;
+	if (name === 'NotAllowedError' || name === 'SecurityError') return '沒有麥克風權限：請在瀏覽器的網站設定允許這個網址使用麥克風，再按一次。';
+	if (name === 'NotFoundError') return '找不到麥克風。';
+	return `無法開始${action}：${(error as Error).message || name}`;
+}
+
+class Failed extends Error {}
+
+/** What the panel shows in place of a phase: what went wrong, and what the button does next. */
+interface Trouble {
+	reason: string;
+	/** The key of the call that broke off: 重新連線 keeps its conversation. */
+	resume: string | null;
+	/** `重新連線` after a call broke off, else `開始說話`. */
+	lost: boolean;
+}
+
+/** One attempt and the call it became. */
+interface Line {
+	stream: MediaStream | null;
+	peer: RTCPeerConnection | null;
+	started: VoiceStarted | null;
+	beat?: ReturnType<typeof setInterval>;
+	dropped?: ReturnType<typeof setTimeout>;
+	/** Gives up on a connection that does not come. */
+	late?: ReturnType<typeof setTimeout>;
+	heard: number;
+	/** How many sentences of the user the voice has finished. */
+	sentences: number;
+	links: NonNullable<VoicePageNews['links']>;
+	sending: boolean;
+}
+
+class VoiceCall {
+	/** The call as the server last told it. */
+	view = $state.raw<VoiceView>(EMPTY_VOICE);
+	/** This page is opening a call or has it. */
+	mine = $state(false);
+	muted = $state(false);
+	trouble = $state.raw<Trouble | null>(null);
+	/** A recording for a text box is under way: the call hears nothing meanwhile. */
+	#paused = 0;
+	#line: Line | null = null;
+	#sound: HTMLAudioElement | null = null;
+
+	constructor() {
+		// A new build waits: loading the page again would end the call.
+		holdsUnsent(() => this.mine);
+		if (typeof addEventListener === 'function') addEventListener('pagehide', () => this.#line && this.#drop(this.#line, null, true));
+	}
+
+	/** Whether a call is on, here or on another page. */
+	get live(): boolean {
+		return this.mine || this.view.phase !== 'off';
+	}
+	/** The wave moves: the call hears or speaks. */
+	get moving(): boolean {
+		return this.live && !this.#hushed && this.view.phase !== 'off' && this.view.phase !== 'connecting';
+	}
+	get #hushed(): boolean {
+		return this.mine ? this.muted : this.view.muted;
+	}
+	get status(): string {
+		if (this.mine && (this.view.phase === 'off' || this.view.callId !== this.#line?.started?.callId)) return VOICE_PHASE_TEXT.connecting;
+		if (this.view.phase === 'off') return '';
+		if (this.#hushed && this.view.phase !== 'connecting') return '已靜音';
+		return VOICE_PHASE_TEXT[this.view.phase];
+	}
+
+	/** The server's word on the call. */
+	told(view: VoiceView): void {
+		if (view.revision <= this.view.revision) return;
+		this.view = view;
+		const line = this.#line;
+		if (!line?.started) return;
+		line.heard = performance.now();
+		// Another page has the call now, or it ended on the server.
+		if (view.callId !== line.started.callId) this.#over(line, { reason: VOICE_TAKEN_TEXT, resume: null, lost: false });
+		else if (view.end) this.#over(line, view.end.reason === null ? null : { reason: view.end.reason, resume: line.started.key, lost: view.end.kind === 'lost' });
+	}
+
+	async start(): Promise<void> {
+		if (this.mine) return;
+		const resume = this.trouble?.resume && this.trouble.lost ? this.trouble.resume : null;
+		this.trouble = null;
+		this.muted = false;
+		this.mine = true;
+		const line: Line = (this.#line = { stream: null, peer: null, started: null, heard: performance.now(), sentences: 0, links: [], sending: false });
+		// Made while the button's click still counts, or a phone may refuse to play.
+		const sound = (this.#sound ??= new Audio());
+		sound.autoplay = true;
+		try {
+			await this.#open(line, sound, resume);
+		} catch (error) {
+			this.#lose(line, error instanceof Failed ? error.message : VOICE_FAILED_TEXT, resume);
+		}
+	}
+
+	async #open(line: Line, sound: HTMLAudioElement, resume: string | null): Promise<void> {
+		line.stream = await this.#microphone();
+		// Ended while the browser asked for the microphone.
+		if (this.#line !== line) return void this.#hang(line);
+		// The browser's own question has no time limit; the connection has.
+		line.late = setTimeout(() => this.#lose(line, '語音一直沒有接通', resume), VOICE_CONNECT_MS);
+		this.#listen(line);
+		const peer = (line.peer = new RTCPeerConnection());
+		for (const track of line.stream.getTracks()) peer.addTrack(track, line.stream);
+		peer.ontrack = (event) => {
+			sound.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+			void sound.play().catch(() => undefined);
+		};
+		const channel = peer.createDataChannel('oai-events');
+		channel.onmessage = (event) => this.#hear(line, event.data);
+		peer.onconnectionstatechange = () => this.#connection(line);
+		await peer.setLocalDescription(await peer.createOffer());
+		await gathered(peer);
+		if (this.#line !== line) return;
+		const result = await request<VoiceStarted>('/api/voice-call', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ offer: peer.localDescription!.sdp, resume })
+		});
+		if (!result.ok) {
+			if (result.kind === 'network') throw new Failed('連不到看板');
+			throw new Failed((result.body as { reason?: string } | null)?.reason ?? VOICE_FAILED_TEXT);
+		}
+		line.started = result.value;
+		if (this.#line !== line) return void this.#tellEnd(result.value, null);
+		line.heard = performance.now();
+		line.beat = setInterval(() => void this.#news(line), VOICE_BEAT_MS);
+		await peer.setRemoteDescription({ type: 'answer', sdp: result.value.sdp });
+		this.#connection(line);
+	}
+
+	async #microphone(): Promise<MediaStream> {
+		const media = navigator.mediaDevices;
+		if (!media?.getUserMedia || typeof RTCPeerConnection === 'undefined') throw new Failed('這個瀏覽器不能通話；麥克風只在 HTTPS 或 localhost 的網址可用。');
+		const wanted = (chosen: string | null) => {
+			const { audio } = micConstraints(chosen);
+			return { audio: { ...(typeof audio === 'object' ? audio : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+		};
+		const chosen = micDevices.chosen;
+		try {
+			try {
+				return await media.getUserMedia(wanted(chosen));
+			} catch (error) {
+				// The chosen microphone was unplugged: the system default this once.
+				if (!chosen || !micGone(error)) throw error;
+				return await media.getUserMedia(wanted(null));
+			}
+		} catch (error) {
+			throw new Failed(micFailure(error, '通話'));
+		}
+	}
+
+	#connection(line: Line): void {
+		if (this.#line !== line || !line.started) return;
+		const state = line.peer!.connectionState;
+		clearTimeout(line.dropped);
+		if (state === 'connected') clearTimeout(line.late);
+		if (state === 'connected') void this.#news(line, { connected: true });
+		else if (state === 'failed') this.#lose(line, '語音連線中斷');
+		else if (state === 'disconnected') line.dropped = setTimeout(() => this.#lose(line, '語音連線中斷'), DROPPED_MS);
+	}
+
+	/** The voice's own events: only the IDs that tie a hand-off to its sentence are passed on. */
+	#hear(line: Line, data: unknown): void {
+		let event: { type?: string; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string } };
+		try {
+			event = JSON.parse(String(data));
+		} catch {
+			return;
+		}
+		if (event.type === 'delegation.created' && event.item?.id && event.item.user_bidi_turn_id) line.links.push({ item: event.item.id, turn: event.item.user_bidi_turn_id });
+		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id) line.links.push({ n: ++line.sentences, turn: event.turn.id });
+		else return;
+		void this.#news(line);
+	}
+
+	/** Tell the server the page is there, with what it has not told yet. */
+	async #news(line: Line, more: Partial<VoicePageNews> = {}): Promise<void> {
+		if (this.#line !== line || !line.started) return;
+		const links = line.links.splice(0);
+		const { callId, key } = line.started;
+		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, ...more } satisfies VoicePageNews) });
+		if (this.#line !== line) return;
+		if (result.ok) return void (line.heard = performance.now());
+		// The event stream says why a call this page no longer has is over; without it, only that it is.
+		if (result.kind === 'http' && result.status === 409) return void setTimeout(() => this.#over(line, { reason: '通話已結束', resume: null, lost: false }), 1_000);
+		line.links.unshift(...links);
+		if (performance.now() - line.heard >= BOARD_GONE_MS) this.#lose(line, '連不到看板');
+		else if (more.connected || more.muted !== undefined) setTimeout(() => void this.#news(line, more), 1_000);
+	}
+
+	toggleMute(): void {
+		const line = this.#line;
+		if (!line) return;
+		this.muted = !this.muted;
+		this.#listen(line);
+		void this.#news(line, { muted: this.muted });
+	}
+
+	/** A recording for a text box begins: until the returned function is called the call hears nothing. */
+	pause(): () => void {
+		this.#paused++;
+		if (this.#line) this.#listen(this.#line);
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			this.#paused--;
+			if (this.#line) this.#listen(this.#line);
+		};
+	}
+
+	#listen(line: Line): void {
+		for (const track of line.stream?.getAudioTracks() ?? []) track.enabled = !this.muted && !this.#paused;
+	}
+
+	/** 結束. */
+	end(): void {
+		if (this.#line) this.#drop(this.#line, null);
+	}
+
+	/** The call broke off here: the server is told, and the page may connect again. */
+	#lose(line: Line, reason: string, resume: string | null = null): void {
+		if (this.#line !== line) return;
+		const key = line.started?.key ?? resume;
+		this.#drop(line, reason);
+		this.trouble = { reason, resume: key, lost: key !== null };
+	}
+
+	#drop(line: Line, reason: string | null, leaving = false): void {
+		this.#over(line, null);
+		if (line.started) this.#tellEnd(line.started, reason, leaving);
+	}
+
+	#tellEnd({ callId, key }: VoiceStarted, reason: string | null, keepalive = true): void {
+		void request('/api/voice-call', { method: 'DELETE', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, ...(reason ? { reason } : {}) }) });
+	}
+
+	#over(line: Line, trouble: Trouble | null): void {
+		if (this.#line !== line) return;
+		this.#line = null;
+		this.mine = false;
+		this.muted = false;
+		this.trouble = trouble;
+		this.#hang(line);
+	}
+
+	/** Let go of the microphone, the connection and the sound at once. */
+	#hang(line: Line): void {
+		clearInterval(line.beat);
+		clearTimeout(line.dropped);
+		clearTimeout(line.late);
+		for (const track of line.stream?.getTracks() ?? []) track.stop();
+		line.peer?.close();
+		if (this.#sound) {
+			this.#sound.pause();
+			this.#sound.srcObject = null;
+		}
+	}
+}
+
+/** The browser's own addresses are in the offer, as no more can be sent after it. */
+function gathered(peer: RTCPeerConnection): Promise<void> {
+	if (peer.iceGatheringState === 'complete') return Promise.resolve();
+	return new Promise((resolve) => {
+		const done = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(done, GATHER_MS);
+		peer.addEventListener('icegatheringstatechange', () => peer.iceGatheringState === 'complete' && done());
+	});
+}
+
+export const voiceCall = new VoiceCall();

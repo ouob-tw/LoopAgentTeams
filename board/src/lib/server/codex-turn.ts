@@ -76,7 +76,7 @@ function logFailure(turn: CodexTurn, reason: string, ended: string | null, stder
 
 /** Whether a failed turn's error says the account's quota ran out: the app server's own code for it
  *  (`codexErrorInfo: "usageLimitExceeded"`), or the words Codex shows for it. */
-function usageLimit(error: { message?: string; codexErrorInfo?: unknown } | null): boolean {
+export function usageLimit(error: { message?: string; codexErrorInfo?: unknown } | null): boolean {
 	return error?.codexErrorInfo === 'usageLimitExceeded' || CODEX_USAGE_LIMIT.test(error?.message ?? '');
 }
 

@@ -66,6 +66,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /demo-preview/[...path]': ['later', '預覽示意頁'],
 	'GET /user.css': ['pass', '讀自訂樣式'],
 	'GET /': ['later', '開看板頁面'],
+	// Carries the voice conversation (#1119), which no pass may read: leave that out before opening it.
 	'GET /api/events': ['later', '看板即時更新'],
 	'GET /api/agents/screen/events': ['later', 'Agent 終端即時畫面'],
 	'GET /api/agents/transcript/events': ['later', 'Agent 對話即時更新'],
@@ -180,6 +181,11 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/quota/codex-use': ['device', '改 Codex 開關'],
 	// Which model each alias and fixed use is; a trial spends quota (#1079).
 	'POST /api/model-settings': ['device', '改模型設定'],
+
+	// The voice assistant's call (#1119): only a logged-in device speaks with it or controls it.
+	'POST /api/voice-call': ['device', '開始語音通話'],
+	'POST /api/voice-call/page': ['device', '語音通話的頁面回報'],
+	'DELETE /api/voice-call': ['device', '結束語音通話'],
 
 	// --- 登入管理 ----------------------------------------------------------------------------------
 	'GET /login': ['login', '登入'],

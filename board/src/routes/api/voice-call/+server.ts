@@ -1,0 +1,31 @@
+import { json } from '@sveltejs/kit';
+import { getBoard } from '#lib/server/board.ts';
+import { boardCaller } from '#lib/server/inner-request.ts';
+import type { RequestHandler } from './$types';
+
+/** A connection offer is a few kilobytes. */
+const MAX_OFFER = 100_000;
+
+/** 開始說話: open a call for this page with its connection offer (SDP), ending any other call.
+ *  With `resume`, the key of its call that broke off, the conversation goes on. */
+export const POST: RequestHandler = async (event) => {
+	const body = await event.request.json().catch(() => null);
+	const offer = body?.offer;
+	if (typeof offer !== 'string' || !offer.startsWith('v=0') || offer.length > MAX_OFFER) return json({ error: 'invalid_offer', reason: '瀏覽器沒有給出通話資料' }, { status: 400 });
+	const board = getBoard();
+	const started = await board.voiceCalls.start({
+		offer,
+		resume: typeof body.resume === 'string' ? body.resume : null,
+		deviceId: event.locals.device!.id,
+		board: boardCaller(event),
+		snapshot: await board.current()
+	});
+	return started.ok ? json(started.value, { headers: { 'cache-control': 'no-store' } }) : json({ error: 'voice_failed', reason: started.reason }, { status: 502 });
+};
+
+/** 結束, by the page that has the call; with `reason`, its connection broke off. */
+export const DELETE: RequestHandler = async ({ request, locals }) => {
+	const body = await request.json().catch(() => null);
+	const reason = typeof body?.reason === 'string' ? body.reason.slice(0, 100) : null;
+	return getBoard().voiceCalls.end(String(body?.callId), String(body?.key), locals.device!.id, reason) ? json({ ok: true }) : json({ error: 'not_yours' }, { status: 409 });
+};
