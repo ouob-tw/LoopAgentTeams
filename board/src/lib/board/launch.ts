@@ -12,14 +12,11 @@ export type LaunchClient = (typeof LAUNCH_CLIENTS)[number];
 
 export const isLaunchClient = (value: unknown): value is LaunchClient => LAUNCH_CLIENTS.includes(value as LaunchClient);
 
-/** The clients whose model and effort the board can switch on a running agent: agy is only started with them. */
+/** The clients supported by the Claude and Codex relaunch path. */
 export const isSwitchClient = (value: unknown): value is Exclude<LaunchClient, 'agy'> => value === 'claude' || value === 'codex';
 
 /** Why an agy agent was started with its approvals on. */
 export const AGY_UNGUARDED_NOTE = 'agy 沒有裝好 host-guard，這次會逐一詢問權限。';
-
-/** Why an agy agent's model and effort cannot be switched from the board. */
-export const AGY_NO_SWITCH_REASON = '看板還不能切換 agy 的模型與思考強度；請在 agy 裡用 /model。';
 
 export const CLIENT_LABEL: Record<LaunchClient, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 

@@ -10,7 +10,6 @@
 	import X from '@lucide/svelte/icons/x';
 	import { untrack } from 'svelte';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
-	import { AGY_NO_SWITCH_REASON } from '#lib/board/launch.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { messaging } from '#lib/board/messaging.svelte.ts';
@@ -111,7 +110,7 @@
 		if (!controller) return '先指定主控';
 		if (controller.eventWait) return EVENT_WAIT_REASON;
 		if (!status) return switching.loadFailed[id] ? '讀不到能不能切換，請重新整理' : '讀取中…';
-		if (!status.options) return controller.client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${controller.client} 主控的模型與思考強度`;
+		if (!status.options) return `看板不會切換 ${controller.client} 主控的模型與思考強度`;
 		if (unsettled) return UNSETTLED_TEXT;
 		if (waking) {
 			if (status.running === false) return null;
@@ -185,7 +184,7 @@
 	/** Continue the unfinished switch with the settings it had. */
 	async function resume() {
 		close(true);
-		await switching.request(id, { model: null, effort: null });
+		await switching.request(id, { model: null, effort: null }, controller?.client === 'agy');
 	}
 
 	async function giveUp(wakeId: string) {
@@ -229,13 +228,13 @@
 		try {
 			const target = id;
 			// Checked against a fresh read, not the label's kept one.
-			if (controller) await switching.load(target);
+			if (controller && controller.client !== 'agy') await switching.load(target);
 			if (target !== id) return;
 			if (blocked) return toasts.show('failed', `${blocked}，沒有送出（選好的值還留著）`);
 			const choice = { model: staged[target]?.model ?? null, effort: staged[target]?.effort ?? null };
 			// Nothing staged would continue an open switch instead; that is the ⚠'s job.
 			if (choice.model === null && choice.effort === null) return;
-			const result = await switching.request(target, choice);
+			const result = await switching.request(target, choice, controller?.client === 'agy');
 			if (result?.ok) delete staged[target];
 		} finally {
 			applying = false;
@@ -254,6 +253,7 @@
 	onclose={close}
 >
 	{#snippet actions()}
+		{#if controller?.client === 'agy' && switching.sending[id]}<span role="status">切換中…</span>{/if}
 		{#if alerting}
 			<button
 				bind:this={alertButton}
@@ -348,7 +348,9 @@
 		<p class="note">
 			{waking
 				? '只用在這次喚醒，送出時才套用。'
-				: '選好模型與思考強度後按 ✓ 一次套用：看板會關掉原本的分頁，用新設定在新分頁接回同一段對話。'}
+				: controller?.client === 'agy'
+					? '按 ✓ 套用。agy 會先結束，再以新設定接回同一段對話。'
+					: '選好模型與思考強度後按 ✓ 一次套用：看板會關掉原本的分頁，用新設定在新分頁接回同一段對話。'}
 		</p>
 		{#if kind === 'model' && !(waking ? chosen.effort : null) && !current?.effort}
 			<p class="note">{EFFORT_UNKNOWN_TEXT}。</p>

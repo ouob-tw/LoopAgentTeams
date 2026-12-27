@@ -9,6 +9,7 @@ import { appendSent, readLines, readPeerLines, type Line } from './sent-log.ts';
 import { marked } from './peer-records.ts';
 import { readPause } from './paused.ts';
 import { agyAbsent } from './held-conversation.ts';
+import { openSwitch } from './switch-record.ts';
 import { closeResume, openResume } from './resume-record.ts';
 import { withLock } from './state-file.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
@@ -119,8 +120,8 @@ function sessionPlans(lines: readonly Line[], sessionId: string) {
 }
 
 type OperationStores = Stores & Pick<BoardConfig, 'launchWaitMs' | 'pausedDir'>;
-type OwnAttempt = { wakeId?: string; markId?: string };
-type PendingOperation = { pending?: string; wake?: string };
+type OwnAttempt = { wakeId?: string; markId?: string; switchId?: string };
+type PendingOperation = { pending?: string; wake?: string; switchId?: string };
 
 /** The launch, stop and recovery routes ask the same logs before acting on an agy session. */
 export function agyOperation(config: OperationStores, sessionId: string, own: OwnAttempt = {}):
@@ -130,6 +131,9 @@ export function agyOperation(config: OperationStores, sessionId: string, own: Ow
 		const lines = [...readLines(config.stateDir, now), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])];
 		const mark = marked(lines.filter((line) => !(line.kind === 'restart-mark' && line.id === own.markId)), sessionId, now, config.launchWaitMs);
 		if (mark) return { refuse: `這段 agy 對話有正在進行的操作（${mark.op === 'restart' ? '重新啟動' : '接回'}）。請等操作完成，或到 Herdr 查看。`, active: true };
+		const switching = openSwitch(lines, sessionId, now, config.launchWaitMs);
+		if (switching?.client === 'agy' && switching.id !== own.switchId)
+			return { refuse: '這段 agy 對話的模型切換未完成。請先繼續或放棄切換。', switchId: switching.id };
 		const pause = readPause(config.pausedDir, sessionId);
 		if (pause?.client === 'agy' && typeof pause.stop_check === 'object' && stillRuns(pause.stop_check))
 			return { refuse: '這段 agy 對話正在暫停通訊。請等操作完成，或到 Herdr 查看。', active: true };
@@ -160,10 +164,10 @@ export function settleObservedAgyLaunch(config: OperationStores, sessionId: stri
 	});
 }
 
-export function abandonAgyLaunch(config: OperationStores, sessionId: string, id: string): boolean {
+export function abandonAgyLaunch(config: OperationStores, sessionId: string, id: string, switchId?: string): boolean {
 	return withLock(config.pausedDir, () => {
 		if (!hasAgyAbandonEvidence(config, sessionId, id)) return false;
-		const operation = agyOperation(config, sessionId);
+		const operation = agyOperation(config, sessionId, { switchId });
 		if (!operation || operation.active) return false;
 		const plan = plansOf(config, sessionId).pending.find((plan) => plan.id === operation.pending && (plan.id === id || plan.wakeId === id));
 		if (!plan && operation.wake !== id) return false;

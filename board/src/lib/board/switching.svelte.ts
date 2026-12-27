@@ -69,11 +69,11 @@ class Switching {
 
 	/** Ask for a switch from a form or a menu: one at a time per controller, its outcome kept and
 	 *  told in a notice. Null when one is already on its way. */
-	async request(controllerId: string, choice: ModelChoice): Promise<Outcome | null> {
+	async request(controllerId: string, choice: ModelChoice, agy = false): Promise<Outcome | null> {
 		if (this.sending[controllerId]) return null;
 		this.sending[controllerId] = true;
 		delete this.outcomes[controllerId];
-		const result = await this.switch(controllerId, choice);
+		const result = await this.switch(controllerId, choice, agy);
 		this.sending[controllerId] = false;
 		this.outcomes[controllerId] = result;
 		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已送出切換${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
@@ -115,11 +115,12 @@ class Switching {
 	}
 
 	/** Switch, or continue the open switch (with both left null to keep its settings). */
-	async switch(controllerId: string, choice: ModelChoice): Promise<Outcome> {
+	async switch(controllerId: string, choice: ModelChoice, agy = false): Promise<Outcome> {
 		const result = await request<SwitchResponse>('/api/model', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ controllerId, ...choice })
+			body: JSON.stringify({ controllerId, ...choice }),
+			signal: agy ? AbortSignal.timeout(20_000) : undefined
 		});
 		if (!result.ok && result.kind === 'network') {
 			void messaging.load(controllerId);

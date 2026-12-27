@@ -171,6 +171,9 @@ export type SwitchState =
 	| 'failed'
 	| 'refused'
 	| 'stopping'
+	| 'agy-disconnecting'
+	| 'agy-disconnected'
+	| 'agy-arrived'
 	| 'stop-failed'
 	| 'stop-unknown'
 	| 'stopped'
@@ -180,9 +183,24 @@ export type SwitchState =
 	| 'abandoned';
 
 /** One switch in the board's sent log. Later lines move a Codex switch on; see `SwitchView`. */
+export interface AgySwitchRun {
+	pid: number;
+	ticks: number;
+	pane: string;
+	workspace: string;
+	folder: string;
+	name: string;
+	modelArgs?: string[];
+	mode: string;
+	skip: boolean;
+	sandbox: boolean;
+	settings: boolean;
+}
+
 export interface SentSwitch {
 	id: string;
 	kind: 'switch';
+	agyRun?: AgySwitchRun;
 	time: string;
 	controllerId: string;
 	hcomName: string;
@@ -261,6 +279,7 @@ export interface SwitchView extends SentSwitch {
 	relaunchedName?: string | null;
 	/** When the switch last went to `resuming`. */
 	resumingAt?: string | null;
+	agyFinishedAt?: string;
 }
 
 /** What `POST /api/model` takes. Both null on a switch that is open continues it as it is. */
@@ -293,6 +312,9 @@ export const SWITCH_STATE_TEXT: Record<SwitchState, string> = {
 	failed: '切換沒有送出',
 	refused: '沒有切換',
 	stopping: '正在停止主控，結果不明',
+	'agy-disconnecting': '暫停通訊結果不明',
+	'agy-disconnected': '通訊已暫停，尚未確認原程序結束',
+	'agy-arrived': '新程序已出現，尚未確認設定',
 	'stop-failed': '停止失敗，沒有接回',
 	'stop-unknown': '停止結果不明，沒有接回',
 	stopped: '已停止，尚未接回',

@@ -6,7 +6,7 @@
 // twice. Wakes share the per-controller queue of messages, and an event task's hand-back is in it
 // too; a controller closed for its event task is not woken (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
-import { FOLDER_UNTRUSTED_REASON, isLaunchClient, isSwitchClient } from '../board/launch.ts';
+import { FOLDER_UNTRUSTED_REASON, isLaunchClient } from '../board/launch.ts';
 import { actingVia } from './acting.ts';
 import { folderIsTrusted } from './trust-gate.ts';
 import {
@@ -146,7 +146,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (entry.text.trim()) typing(entry.id, { sessionId: entry.controllerId, text: entry.text, at: Date.parse(entry.time) });
 	const choice = { model: request.model, effort: request.effort };
 	if (chose(choice)) {
-		if (!isSwitchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
+		if (!isLaunchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
 		if (!offered((await modelOptionsNow(board.config)).options[client], choice)) return refuse(NOT_OFFERED_REASON);
 	}
 	if (await eventWaitNow(board, controller.id)) return refuse(EVENT_WAIT_REASON);
@@ -189,7 +189,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			if (!typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
 			return typeThroughHerdr(board, running.pane, entry);
 		}
-		if (chose(choice) && isSwitchClient(client)) {
+		if (chose(choice) && isLaunchClient(client)) {
 			if (client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
 			}
@@ -287,14 +287,14 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
  * run the client (`runningIn`): hcom lists a resumed client for a while that has already exited.
  * Such a resume is closed as failed once `switchResumeVerdict` says so.
  */
-export async function check(board: Board, controllerId: string, confirm = false, client?: string, markId?: string): Promise<Plan> {
+export async function check(board: Board, controllerId: string, confirm = false, client?: string, markId?: string, switchId?: string): Promise<Plan> {
 	const { stateDir, peerStateDir, launchWaitMs } = board.config;
 	const now = board.config.now();
 	const list = await listAgents(board.config);
 	if (!list.ok) return { refuse: `${WAKE_UNKNOWN_REASON}：${list.reason}` };
 	const agy = client === 'agy';
 	if (agy) {
-		const blocked = await blockingAgyResume(board, controllerId, markId);
+		const blocked = await blockingAgyResume(board, controllerId, markId, switchId);
 		if (blocked) return blocked;
 	}
 	const peer = agy && peerStateDir ? readPeerLines(peerStateDir) : [];
@@ -387,7 +387,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// Read before hcom runs: the board's record of its tab follows the new tab's default name after.
 	const tabLabel = board.seenAgent(entry.controllerId)?.tab ?? null;
-	const run = await runResume(board, entry, controller.client, workspace);
+	const run = await runResume(board, entry, controller.client, workspace, controller.client === 'agy' && chose(entry.choice) ? { folder: controller.workspace } : undefined);
 	if (!run.logged || run.logError) fronting.delete(entry.id);
 	else toFront(board, entry, entry.outcome !== 'failed', entry.switchId ? null : tabLabel);
 	return run;
@@ -437,7 +437,7 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	fronting.add(entry.id);
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
-		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, wakeId: entry.id, markId: restart?.markId ?? mark?.id }).finally(mark)
+		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
 		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
@@ -472,9 +472,9 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 
 /** A restart has already verified exit and holds the session queue. Use the same resume record as
  *  wake and closed resume, so either entry point can see a late launch or abandon an unknown one. */
-export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, modelArgs: string[], markId?: string): Promise<SentWake> {
-	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: modelArgs };
-	const checked = await check(board, plan.sessionId, false, 'agy', markId).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, args: string[], markId?: string, switching?: { id: string; choice: NonNullable<SentWake['choice']> }): Promise<SentWake> {
+	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: args, ...(switching && { switchId: switching.id, choice: switching.choice }) };
+	const checked = await check(board, plan.sessionId, false, 'agy', markId, switching?.id).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
 	if ('refuse' in checked || checked.agent) {
 		entry.error = 'refuse' in checked ? ('abandon' in checked && checked.abandon ? RESUME_BUSY_REASON : checked.refuse) : AGENT_RUNNING_WAKE_REASON;
 		return entry;
@@ -501,7 +501,7 @@ export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: stri
 export function resumePlain(
 	board: Board,
 	agent: { sessionId: string; hcomName: string; client: string },
-	message: Pick<WakeRequest, 'text' | 'id'>,
+	message: Pick<WakeRequest, 'text' | 'id' | 'model' | 'effort'>,
 	workspace: { id: string; label: string | null; created: boolean },
 	extraArgs: string[],
 	folder?: string
@@ -509,6 +509,12 @@ export function resumePlain(
 	return queued(agent.sessionId, async () => {
 		const text = typedText(message.text);
 		const entry: SentWake = { ...untried(message.id, board.config.now(), agent.sessionId, agent.hcomName, text.trim() ? forClient(agent.client, text) : ''), extraArgs };
+		const choice = { model: message.model, effort: message.effort };
+		if (agent.client === 'agy' && chose(choice)) {
+			entry.choice = choice;
+			const sent = resumeChoice(choice, await readCurrent(board.config, 'agy', agent.sessionId));
+			entry.extraArgs = [...extraArgs, ...modelArgs('agy', sent)];
+		}
 		const settled = () => void fronting.delete(entry.id);
 		const refuse = (reason: string, abandon: string | null = null) => ((entry.error = reason), { entry, abandon, logError: null, settled });
 		const plan: Plan = await check(board, agent.sessionId, false, agent.client).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));

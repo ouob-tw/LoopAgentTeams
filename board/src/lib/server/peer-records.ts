@@ -73,7 +73,7 @@ export function peerSwitches(lines: readonly Line[], now: number, waitMs: number
 		const id = line.kind === 'switch' ? line.id : line.kind === 'switch-step' || line.kind === 'wake' ? line.switchId : null;
 		if (id) latest.set(id, Math.max(latest.get(id) ?? 0, Date.parse(line.time)));
 	}
-	return open.filter((view) => now - latest.get(view.id)! < waitMs);
+	return open.filter((view) => view.client === 'agy' || now - latest.get(view.id)! < waitMs);
 }
 
 const busy = (doing: string) => `另一個看板正在${doing}，這裡沒有執行。請到那個看板查看，或稍後再試。`;

@@ -13,6 +13,9 @@
 // however late, nothing the board types reaches it (`agyHeld`), from this board or the other.
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
+import { reserveAgyInput } from './agy-input.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
 import { RESUME_UNCONFIRMED_REASON } from '../board/wake.ts';
 import { agyOperation, endPlans, finishAgyPermissions, markAgyLaunch, openPlan, plansOf, settleObservedAgyLaunch, type AgyLimits } from './agy-plan.ts';
@@ -182,9 +185,9 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 }
 
 /** Reconcile a late launch only after its owner has stopped acting. A deadline is never evidence. */
-export async function reconcileAgyOperation(board: Board, sessionId: string, markId?: string): Promise<ReturnType<typeof agyOperation>> {
+export async function reconcileAgyOperation(board: Board, sessionId: string, markId?: string, switchId?: string): Promise<ReturnType<typeof agyOperation>> {
 	const { config } = board;
-	const own = { markId };
+	const own = { markId, switchId };
 	const blocked = agyOperation(config, sessionId, own);
 	if (!blocked || blocked.active || (!blocked.pending && !blocked.wake)) return blocked;
 	try {
@@ -197,9 +200,9 @@ export async function reconcileAgyOperation(board: Board, sessionId: string, mar
 	return agyOperation(config, sessionId, own);
 }
 
-export async function blockingAgyResume(board: Board, sessionId: string, markId?: string): Promise<{ refuse: string; abandon?: string } | null> {
+export async function blockingAgyResume(board: Board, sessionId: string, markId?: string, switchId?: string): Promise<{ refuse: string; abandon?: string } | null> {
 	try {
-		const blocked = await reconcileAgyOperation(board, sessionId, markId);
+		const blocked = await reconcileAgyOperation(board, sessionId, markId, switchId);
 		// The wake route can reconcile its own old wake record and offer its abandon action.
 		if (!blocked || blocked.wake) return null;
 		return blocked.pending ? { refuse: RESUME_UNCONFIRMED_REASON, abandon: blocked.pending } : { refuse: blocked.refuse };
@@ -246,7 +249,7 @@ export function agyWorkingFolder(run: ProcessRun): string | null {
 }
 
 /** The state the restart is about to leave behind, after its final asynchronous input read. */
-export function agyRestartRefusal(config: BoardConfig, plan: AgyPlan, run: RunningAgy, folder: string): string | null {
+export function agyRestartRefusal(config: BoardConfig, plan: AgyPlan, run: ProcessRun, folder: string): string | null {
 	if (agyWorkingFolder(run) !== folder) return '它的工作資料夾已變更，請查看後再試。';
 	if (!insideHome(folder, config.trustFiles.home)) return AGY_OUTSIDE_HOME_REASON;
 	const state = readAgyState(config, plan.sessionId);
@@ -369,6 +372,36 @@ async function look(board: Board, plan: AgyLimits & { sessionId: string }): Prom
 	return { client: found };
 }
 
+function agyHasModelArgs(run: ProcessRun, expected: Map<string, string>): boolean {
+	try {
+		return stillRuns(run) && matchesModelArgs(flagsOf(argsOf(run.pid)), expected);
+	} catch {
+		return false;
+	}
+}
+
+function matchesModelArgs(actual: Map<string, string>, expected: Map<string, string>): boolean {
+	return ['model', 'effort'].every((flag) => !expected.has(flag) || expected.get(flag) === actual.get(flag));
+}
+
+export async function checkAgyChoice(
+	board: Board, plan: AgyLimits & { sessionId: string }, choice: ModelChoice, folder: string
+): Promise<string | null> {
+	const seen = await look(board, plan);
+	if ('wrong' in seen) return seen.wrong;
+	if ('unsure' in seen) return seen.unsure;
+	if (agyWorkingFolder(seen.client) !== folder) return 'agy 的工作資料夾和原本不同';
+	try {
+		const flags = flagsOf(argsOf(seen.client.pid));
+		if ((choice.model !== null && flags.get('model') !== choice.model) ||
+			(choice.effort !== null && flags.get('effort') !== choice.effort))
+			return 'agy 的模型或思考強度與選擇不同';
+	} catch {
+		return '讀不到 agy 的模型與思考強度';
+	}
+	return null;
+}
+
 /** End the client this resume started, which has been given no work; what to say of it. */
 async function takeBack(board: Board, { sessionId }: AgyPlan, name: string): Promise<string> {
 	if (ONE_AGENT_NAME.test(name)) await killAgent(board.config, name);
@@ -395,10 +428,15 @@ function settle(config: BoardConfig, sessionId: string, by: 'checked' | 'failed'
  * and its client was not yet seen to be what it was. Looked at again here, for as long as an answer may
  * take to settle. Null at once for every conversation no board resumed, another client's included.
  */
-export async function agyHeld(board: Board, sessionId: string): Promise<string | null> {
+export async function agyHeld(board: Board, sessionId: string, switchId?: string, markId?: string): Promise<string | null> {
 	const { config } = board;
-	const peer = readAgyState(config, sessionId) ? board.peerBusy(sessionId, null, true) : null;
+	const state = readAgyState(config, sessionId);
+	const peer = state ? board.peerBusy(sessionId, null, true) : null;
 	if (peer) return peer;
+	if (state) {
+		const blocked = agyOperation(config, sessionId, { switchId, markId });
+		if (blocked?.switchId) return blocked.refuse;
+	}
 	let plan;
 	try {
 		plan = plansOf(config, sessionId).open.at(-1);
@@ -455,7 +493,7 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
  * no second one is started beside it. Input that ran out of time counts as started: only the
  * conversation tells whether it arrived (`wake-message.ts`), and it is never typed again.
  */
-type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string };
+type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string; switchId?: string; modelChoice?: ModelChoice };
 
 export async function resumeAgy(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
 	if (resume.markId) return dispatchAgyResume(board, plan, resume);
@@ -490,6 +528,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 		settle(config, plan.sessionId, 'failed', id);
 		return refuse(reason);
 	};
+	const choice = resume.modelChoice;
 	let extraArgs = resume.extraArgs;
 	const listed = await listAgents(config);
 	if (!listed.ok) return preflightRefused(listed.reason);
@@ -510,6 +549,13 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			return preflightRefused('清除停用登記後，接回的權限設定有變更，沒有啟動 agy。');
 		extraArgs = [...refreshed.args, ...extraArgs.slice(plan.args.length)];
 	}
+	if (chose(choice)) {
+		if (!offered((await modelOptionsNow(config)).options.agy, choice, 'agy')) return preflightRefused(NOT_OFFERED_REASON);
+		const stored = await storedLaunchArgs(config, plan.sessionId);
+		const args = flagsOf([...(stored ?? []), ...extraArgs]);
+		const expected = flagsOf(extraArgs);
+		if (!stored || !matchesModelArgs(args, expected)) return preflightRefused('無法確認 HCOM 會套用所選模型與思考強度，沒有接回。');
+	}
 	const beforeDispatch = await findRunning(board, { id: plan.sessionId, client: 'agy' });
 	if (!('gone' in beforeDispatch)) return preflightRefused('無法確認這段對話的 agy 已經結束，沒有接回。');
 	if (plansOf(config, plan.sessionId).abandoned.has(id)) return preflightRefused('已放棄這次接回，沒有啟動。');
@@ -518,6 +564,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 	if (plan.skip && !agyGuarded(config.agyHooksFile)) return preflightRefused(AGY_UNGUARDED_RESUME_REASON);
 	const resumed = await resumeAgent(config, { ...resume, extraArgs, client: 'agy', sessionId: plan.sessionId, prompt: '', agyChecked: true });
 	if (resumed.outcome === 'failed') {
+		if (chose(choice)) return { ...resumed, outcome: 'pending', unsent: true };
 		const [after, list] = await Promise.all([findRunning(board, { id: plan.sessionId, client: 'agy' }), listAgents(config)]);
 		if (!('gone' in after) || !list.ok || list.agents.some((agent) => (agent.sessionId === plan.sessionId || agent.name === resumed.hcomName) && !inactiveAgy(agent)))
 			return { ...resumed, outcome: 'pending', unsent: true };
@@ -535,9 +582,25 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			if (resume.folder && agyWorkingFolder(seen.client) !== resume.folder)
 				return failed('agy 已啟動，但工作資料夾和原本不同；請到 Herdr 查看。');
 			const abandoned = plansOf(config, plan.sessionId).abandoned.has(id);
+			if (chose(choice)) {
+				const expected = flagsOf(extraArgs);
+				if (!agyHasModelArgs(seen.client, expected))
+					return { ...failed('agy 接回後的模型或思考強度與選擇不同。請到終端機確認。'), unsent: true };
+				if (resume.prompt.trim() && !abandoned) {
+					const ready = await agyAtInput(board, plan.sessionId, { expected: seen.client, requireGuard: true });
+					const refusal = 'refuse' in ready ? ready.refuse : agyRestartRefusal(config, plan, ready, agyWorkingFolder(seen.client) ?? '');
+					if (refusal || !agyHasModelArgs(seen.client, expected))
+						return { ...failed(`${refusal ?? '無法確認模型與思考強度'}，訊息沒有送出。`), unsent: true };
+				}
+			}
 			settle(config, plan.sessionId, 'checked');
 			if (abandoned) return { outcome: 'started', hcomName: seen.client.name, reason: '已放棄前一次接回，沒有送出訊息。', unsent: true };
+			const input = chose(choice) && resume.prompt.trim() ? reserveAgyInput(config, plan.sessionId, seen.client, 'message', resume.wakeId) : null;
+			if (input && ('refuse' in input || !input.sending()))
+				return { ...failed('無法留下送出紀錄，訊息沒有送出。'), unsent: true };
 			const typed = resume.prompt.trim() ? await tryInject(config, seen.client.name, resume.prompt) : null;
+			if (typed?.unsure) input?.unknown();
+			else input?.release();
 			if (typed && !typed.unsure) return failed(`已接回，但訊息沒有送出：${typed.reason}`);
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };
 		}

@@ -179,8 +179,8 @@ class AgentControl {
 
 	/** Switch the model and effort, or with both null continue the open switch, after the user
 	 *  confirmed it. */
-	switchModel(agentId: string, choice: ModelChoice): Promise<Outcome> {
-		return this.#post('/api/agents/model', agentId, choice);
+	switchModel(agentId: string, choice: ModelChoice, agy = false): Promise<Outcome> {
+		return this.#post('/api/agents/model', agentId, choice, agy ? AbortSignal.timeout(20_000) : undefined);
 	}
 
 	/** Bring back a closed agent of the 已關閉 section, a controller with its wake's options; its

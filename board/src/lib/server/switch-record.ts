@@ -51,6 +51,12 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 	const steps = new Map<string, SwitchStep[]>();
 	for (const line of lines) if (line.kind === 'switch-step') steps.set(line.switchId, [...(steps.get(line.switchId) ?? []), line]);
 	const resumes = new Map<string, WakeView>();
+	const agyPlans = new Map<string, string>();
+	const agySeen = new Set<string>();
+	for (const line of lines) {
+		if (line.kind === 'agy-plan' && line.wakeId) agyPlans.set(line.wakeId, line.id);
+		if (line.kind === 'agy-launch-mark' && line.by === 'seen') agySeen.add(line.id);
+	}
 	for (const wake of wakes) if (wake.switchId) resumes.set(wake.switchId, wake);
 	return lines
 		.filter((line) => line.kind === SWITCH)
@@ -59,6 +65,10 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 			for (const step of steps.get(logged.id) ?? []) {
 				if (step.state === 'abandoned') view.abandonedAt = step.time;
 				if (step.state === 'resuming') view.resumingAt = step.time;
+				if (step.state === 'done' && logged.client === 'agy') {
+					view.appliedAt = step.time;
+					view.agyFinishedAt = step.time;
+				}
 				if (step.state) view.state = step.state;
 				if (step.error !== undefined) view.error = step.error;
 				if (step.to) view.to = step.to;
@@ -75,14 +85,19 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 			}
 			const wake = resumes.get(logged.id);
 			settleSwitch(view, wake);
+			if (view.client === 'agy' && wake && view.open && view.state === 'stopped') {
+				const plan = agyPlans.get(wake.id);
+				if (plan) view.state = agySeen.has(plan) ? 'agy-arrived' : 'resuming';
+			}
 			return view;
 		});
 }
 
 /** A stopped switch settles from its latest resume. This never writes another step. */
 function settleSwitch(view: SwitchView, wake: WakeView | undefined): void {
-	if (wake && wake.outcome !== 'failed' && wake.outcome !== 'refused') view.appliedAt = wake.time;
-	if (view.state === 'stopped' && wake) {
+	if (view.client !== 'agy' && wake && wake.outcome !== 'failed' && wake.outcome !== 'refused') view.appliedAt = wake.time;
+	if (view.client === 'agy' && wake) view.wakeId = wake.id;
+	if (view.client !== 'agy' && view.state === 'stopped' && wake) {
 		view.wakeId = wake.id;
 		if (wake.open) view.state = 'resuming';
 		else if (wake.closed === 'succeeded') view.state = 'done';
