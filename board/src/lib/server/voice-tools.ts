@@ -1,39 +1,55 @@
 // What the voice assistant can do on the board: the tools its backend is given, each through the
-// board's own routes as the calling device (inner-request.ts). A `read` runs as often as asked. A
-// `write` changes something: the call runs it once per spoken sentence (voice-utterances.ts), so a
-// new one only has to be added to the list with that kind.
+// board's own routes as the calling device (inner-request.ts). A `read`, here, runs as often as
+// asked. A `write` (voice-actions.ts) changes something: the call runs it once per spoken sentence
+// (voice-utterances.ts) and gives it a line of its own in the conversation.
 import type { TranscriptUpdate } from '../board/transcript.ts';
 import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type BoardSnapshot, type Controller } from '../board/types.ts';
 import { lastSegment, shortName } from '../board/agents.ts';
 import type { BoardCaller } from './inner-request.ts';
+import { boardRead, type ActionResult, named, questionKey, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
 
-export type VoiceToolResult = { ok: true; data: unknown } | { ok: false; reason: string };
+export type ReadResult = { ok: true; data: unknown } | { ok: false; reason: string };
+export type VoiceToolResult = ReadResult | ActionReport;
+/** What the backend is told of an action (voice-actions.ts). */
+export interface ActionReport {
+	ok: boolean;
+	state: ActionResult['state'];
+	/** What came of it, in the words the user is to hear. */
+	tell_user: string;
+	note?: string;
+	data?: unknown;
+}
 
 export interface VoiceToolContext {
 	board: BoardCaller;
 	signal: AbortSignal;
+	/** The waiting questions as this call was last given them. */
+	seen: Map<string, SeenQuestion>;
 }
 
-export interface VoiceTool {
+export interface VoiceReadTool {
 	name: string;
 	description: string;
 	inputSchema: object;
-	kind: 'read' | 'write';
+	kind: 'read';
 	/** What its line in the conversation says while it runs. */
 	label: string;
-	run(args: Record<string, unknown>, context: VoiceToolContext): Promise<VoiceToolResult>;
+	run(args: Record<string, unknown>, context: VoiceToolContext): Promise<ReadResult>;
 }
+export type VoiceTool = VoiceReadTool | VoiceWriteTool;
 
 /** How much of a controller's conversation one read gives. */
 const TEXTS = 12;
 const TEXT_CHARS = 700;
 const REPORTS = 5;
 const CONTEXT_CHARS = 500;
+/** How many of the longer lists one read gives. */
+const LISTED = 15;
 
 const cut = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
 
 /** A route's answer, or why there is none, in the board's own words when it gave any. */
-async function read<T>({ board, signal }: VoiceToolContext, path: string): Promise<{ ok: true; value: T } | { ok: false; reason: string }> {
+async function read<T>({ board, signal }: Pick<VoiceToolContext, 'board' | 'signal'>, path: string): Promise<{ ok: true; value: T } | { ok: false; reason: string }> {
 	const { status, body } = await board('GET', path, { signal });
 	if (status === 200 && body !== null) return { ok: true, value: body as T };
 	if (status === 401) return { ok: false, reason: '這台裝置已登出' };
@@ -42,7 +58,7 @@ async function read<T>({ board, signal }: VoiceToolContext, path: string): Promi
 }
 
 /** The board as it was read; a board that could read nothing is a failed read, not an empty one. */
-async function snapshotOf(context: VoiceToolContext): Promise<{ ok: true; value: BoardSnapshot } | { ok: false; reason: string }> {
+export async function snapshotOf(context: Pick<VoiceToolContext, 'board' | 'signal'>): Promise<{ ok: true; value: BoardSnapshot } | { ok: false; reason: string }> {
 	const result = await read<BoardSnapshot>(context, '/api/board');
 	if (result.ok && result.value.errors.length && !everyController(result.value).length && !result.value.agents.length) return { ok: false, reason: result.value.errors[0] };
 	return result;
@@ -51,9 +67,9 @@ async function snapshotOf(context: VoiceToolContext): Promise<{ ok: true; value:
 /** How a controller is told apart by voice: its short name. */
 export const controllerName = (controller: Pick<Controller, 'hcomName'>) => lastSegment(controller.hcomName);
 
-const boardStatus: VoiceTool = {
+const boardStatus: VoiceReadTool = {
 	name: 'board_status',
-	description: '讀看板現況：等使用者回答的題目（含選項）與題數、所有主控和一般 Agent 的名稱與狀態。',
+	description: '讀看板現況：等使用者回答的題目（含選項）與題數、所有主控和一般 Agent 的名稱與狀態、Agent 等使用者回應的提問與權限請求、未讀回報。',
 	inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 	kind: 'read',
 	label: '查看看板',
@@ -66,6 +82,8 @@ const boardStatus: VoiceTool = {
 		const questions = waiting.map((item) => {
 			const n = (nth.get(item.controllerId) ?? 0) + 1;
 			nth.set(item.controllerId, n);
+			const { id, revision, section_sha256: sectionSha256, title, kind, options } = item.question;
+			context.seen.set(questionKey(item.controllerId, id), { revision, sectionSha256, title, kind, options });
 			return {
 				controller: lastSegment(item.hcomName),
 				controller_id: item.controllerId,
@@ -74,17 +92,21 @@ const boardStatus: VoiceTool = {
 				id: item.question.id,
 				revision: item.question.revision,
 				title: item.title,
+				kind: item.question.kind,
 				options: item.question.options.map((option) => `${option.letter} ${option.label}${option.recommended ? '（建議）' : ''}`),
 				...(item.question.context ? { context: cut(item.question.context, CONTEXT_CHARS) } : {})
 			};
 		});
-		const asks = board.asks.filter((ask) => ask.state === 'waiting').length;
+		const asks = board.asks.filter((ask) => ask.state === 'waiting').slice(0, LISTED);
+		const reports = board.inbox.flatMap((item) => (item.kind === 'report' && !item.readAt && !item.archived ? [{ key: item.key, controller: lastSegment(item.hcomName), title: cut(item.title, 100) }] : [])).slice(0, LISTED);
 		return {
 			ok: true,
 			data: {
 				waiting_question_count: questions.length,
 				waiting_questions: questions,
-				...(asks ? { agent_prompts_waiting: asks } : {}),
+				...(asks.length ? { agent_prompts: asks.map((ask) => cut(JSON.stringify(ask), 1_500)) } : {}),
+				...(reports.length ? { unread_reports: reports } : {}),
+				...(board.demoShareRequests.length ? { demos_waiting_for_passkey: board.demoShareRequests.map((request) => request.name) } : {}),
 				controllers: board.controllers.map((controller) => ({
 					id: controller.id,
 					name: controllerName(controller),
@@ -95,27 +117,14 @@ const boardStatus: VoiceTool = {
 					...(controller.duty ? { duty: cut(controller.duty.text, 200) } : {})
 				})),
 				agents: board.agents.filter((agent) => !agent.controller && agent.id).map((agent) => ({ id: agent.id, name: shortName(agent), status: AGENT_STATUS_LABEL[agent.status], folder: agent.folder.split('/').at(-1) })),
+				closed_agents: board.closed.agents.filter((agent) => !agent.controller).slice(0, LISTED).map((agent) => ({ id: agent.id, name: agent.tab || lastSegment(agent.hcomName), folder: agent.folder.split('/').at(-1) })),
 				...(board.errors.length ? { could_not_read: board.errors.map((error) => cut(error, 200)) } : {})
 			}
 		};
 	}
 };
 
-/** The controller or agent a call names: by its ID, or by a name only one has. */
-function named(board: BoardSnapshot, wanted: string): { id: string; controller: boolean } | { reason: string } {
-	const controllers = everyController(board);
-	const agents = board.agents.filter((agent) => agent.id && !agent.controller);
-	const same = (name: string) => name.toLowerCase() === wanted.trim().toLowerCase();
-	const found = new Map<string, boolean>();
-	for (const controller of controllers) if (controller.id === wanted || same(controller.hcomName) || same(controllerName(controller))) found.set(controller.id, true);
-	for (const agent of agents) if (!found.has(agent.id!) && (agent.id === wanted || same(agent.name) || same(shortName(agent)))) found.set(agent.id!, false);
-	// A project's name will do when one controller works in it.
-	if (!found.size) for (const controller of controllers) if (same(controller.project)) found.set(controller.id, true);
-	if (found.size === 1) return [...found].map(([id, controller]) => ({ id, controller }))[0];
-	return { reason: found.size ? '有好幾個同名的，請說是哪個專案' : '看板上沒有這個主控或 Agent' };
-}
-
-const agentProgress: VoiceTool = {
+const agentProgress: VoiceReadTool = {
 	name: 'read_progress',
 	description: '讀某個主控或 Agent 最近的對話與回報，用來回答它在做什麼、做到哪裡。',
 	inputSchema: {
@@ -156,4 +165,4 @@ const agentProgress: VoiceTool = {
 	}
 };
 
-export const VOICE_TOOLS: readonly VoiceTool[] = [boardStatus, agentProgress];
+export const VOICE_TOOLS: readonly VoiceTool[] = [boardStatus, agentProgress, boardRead, ...VOICE_ACTIONS];

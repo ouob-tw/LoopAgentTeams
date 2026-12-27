@@ -84,7 +84,7 @@ const refused = (status, id, reason) => ({ output: { status, id, reason }, exit:
 
 /** As the real `answer_via`: a source and a well-formed request ID together, or neither. */
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const SOURCES = { morari: 'Morari 助理', line: '經 LINE agent' };
+const SOURCES = { morari: 'Morari 助理', line: '經 LINE agent', voice: '看板語音' };
 const CLASSES = ['ordinary', 'consent', 'unclassified'];
 const badVia = (/** @type {Record<string, string[]>} */ given) =>
 	(given.via || given['request-id']) && (!Object.hasOwn(SOURCES, given.via?.[0] ?? '') || !REQUEST_ID.test(given['request-id']?.[0] ?? ''));

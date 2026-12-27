@@ -560,8 +560,9 @@ Agent 用 `skills/local/task-proposal/scripts/task-proposal.py` 提出新的自�
 
 「語音」分頁的通話（ADR 0020）。瀏覽器產生 WebRTC 連線資料，經 `POST /api/voice-call` 交給看板；看板為這通電話啟動一個 `codex app-server`，以 `thread/realtime/start`（v3）換回 OpenAI 的回覆，之後聲音只在瀏覽器與 OpenAI 之間傳。文字、狀態由 `/api/events` 的 `voice` 事件送到所有已登入頁面。
 
-- `voice-call.ts`：一次一通、接手、狀態、補送與念出、所有結束條件。`voice-codex.ts`：和 Codex 的協定。`voice-utterances.ts`：句子與轉交的配對和去重。`voice-tools.ts`：後端能用的看板工具，新增操作時加在這裡並標 `kind: 'write'`，同一句話的重複操作由配對處理。
-- 工具經 `inner-request.ts` 呼叫看板自己的接口，帶開始通話那台裝置的登入，所以權限和在頁面上操作相同，裝置登出後即失效。
+- `voice-call.ts`：一次一通、接手、狀態、補送與念出、所有結束條件。`voice-codex.ts`：和 Codex 的協定。`voice-utterances.ts`：句子與轉交的配對和去重。`voice-tools.ts`：後端能用的查看工具。`voice-actions.ts`：會改變看板的工具。常用動作各有一個，其餘走 `board_operate`，清單直接取自 `pass-rules.ts`，`passkey` 與 `login` 兩類一律拒絕；新增接口時要在 `OPERATION_FIELDS` 寫它收什麼欄位，漏寫時測試失敗。
+- 改變看板的工具先 `prepare` 認出對象，再以認出的對象當 `key` 交給 `UtteranceBook.once`，所以同一句話換個說法指同一個對象也只做一次。動作行與後端聽到的結果（`tell_user`）都只依接口的回應產生。
+- 工具經 `inner-request.ts` 呼叫看板自己的接口，帶開始通話那台裝置的登入，所以權限和在頁面上操作相同，裝置登出後即失效；這些請求的 `locals.via` 是 `voice`，送出紀錄與待決紀錄據此寫「看板語音」。
 - 後端沒有主機、網路或其他 Agent 的工具：執行緒不給執行環境（`environments: []`）、MCP 全部關閉，其餘功能由預設指令的 `-c` 關閉；工作目錄是每通電話專用的空資料夾。升級 Codex 後要重新確認工具清單。
 - `appendSpeech` 在有人說話時會被丟掉，語音模型也可能把已在背景看過的結果略過，所以看板等雙方安靜才送、加上標記，沒聽到聲音就重送，最後改用文字顯示。
 - 後端的模型是 hcom-spawn 模型設定的固定用途 `voice-call`（設定頁「模型」的「語音助理」），每次開始通話時讀取。
