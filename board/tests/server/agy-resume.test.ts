@@ -431,6 +431,11 @@ test('a second agy is never made beside one that still has the conversation open
 });
 
 const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
+const grey = (text: string) => `\x1b[38;5;8m${text}\x1b[0m`;
+
+function agyInputScreens(target: string, input: string, styled: string) {
+	return { screens: { [target]: [agyScreen(input)] }, recent: { [target]: agyScreen(styled) } };
+}
 
 function herdrChanges(fields: object) {
 	const file = join(fixture.dir, 'herdr.json');
@@ -502,7 +507,7 @@ test('a reconnect waiting for permission is typed once, and its late registratio
 	expect(existsSync(pauseFile())).toBe(false);
 });
 
-test('1126 restart protects a draft, then waits for the original agy with a fresh agy still open', async () => {
+test('1126 restart protects a draft, then exits over a suggestion with a fresh agy still open', async () => {
 	const old = await pausable('idle', { exitDelayMs: 1_200 });
 	expect(await linkAction('pause')).toMatchObject({ ok: true });
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
@@ -510,7 +515,8 @@ test('1126 restart protects a draft, then waits for the original agy with a fres
 	herdrChanges({ screens: { [pane]: [agyScreen('keep the terminal draft')] }, exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
 	expect(await linkAction('relink')).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
 	expect(calls('r')).toEqual([]);
-	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	const suggestion = 'Show me the next step.';
+	herdrChanges(agyInputScreens(pane, suggestion, grey(suggestion)));
 	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
 	const fresh = standaloneAgy([SKIP]);
 	try {
@@ -681,7 +687,7 @@ test('a paused agy whose restart cannot confirm exit keeps its pause and starts 
 	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('paused');
 }, 30_000);
 
-test.each(['board close', 'terminal close'])('an agy that ends while paused by %s leaves the pause list', async (how) => {
+test.each(['board close', 'terminal close'])('1126 suggestion: a paused agy leaves the pause list after %s', async (how) => {
 	const old = await pausable();
 	expect(await linkAction('pause')).toMatchObject({ ok: true });
 	expect(existsSync(pauseFile())).toBe(true);
@@ -689,7 +695,8 @@ test.each(['board close', 'terminal close'])('an agy that ends while paused by %
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'existing' }) + '\n');
 	if (how === 'board close') {
-		herdrChanges({ endOnClose: { [pane]: old.pid } });
+		const suggestion = 'Can you give another example?';
+		herdrChanges({ ...agyInputScreens(pane, suggestion, grey(suggestion)), endOnClose: { [pane]: old.pid } });
 		const reply = await fixture.fetch('/api/agents/close', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie });
 		expect(await reply.json()).toMatchObject({ ok: true });
 	} else {
@@ -1491,6 +1498,26 @@ test('1098 Agent switches the same agy conversation after one verified exit', as
 	expect(typed()).toEqual([]);
 }, 25_000);
 
+test('1126 suggestion: a wrapped suggestion permits switch but identical and partially accepted drafts do not', async () => {
+	await switchableAgy();
+	const first = 'Can you show an example of that?';
+	const second = '  Use the smallest useful example.';
+	const suggestion = `${first}\n${second}`;
+	const partial = first.slice(0, 3) + grey(first.slice(3) + '\n' + second);
+	const inverse = `\x1b[7;38;5;8m${first[0]}\x1b[0m` + grey(suggestion.slice(1));
+	for (const styled of [suggestion, partial, inverse, grey(first), `\x1b[32m${suggestion}\x1b[0m`]) {
+		herdrChanges(agyInputScreens(pane, suggestion, styled));
+		expect(await agentSwitch()).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+		expect(prompts()).toEqual([]);
+		expect(calls('r')).toEqual([]);
+	}
+	const { screens } = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	herdrChanges({ ...agyInputScreens(pane, suggestion, grey(suggestion)), screens: { ...screens, [pane]: [agyScreen(suggestion)] } });
+	expect(await agentSwitch()).toMatchObject({ ok: true, entry: { state: 'done' } });
+	expect(prompts().filter((call) => call[3] === '/exit')).toEqual([['agent', 'prompt', pane, '/exit']]);
+	expect(calls('r')).toHaveLength(1);
+}, 30_000);
+
 test('1098 controller info accepts the same choice as the Agent route', async () => {
 	await switchableAgy();
 	expect(await r8Request(fixture, cookie, '/api/model', { controllerId: session, ...agyChoice })).toMatchObject({
@@ -2042,6 +2069,16 @@ test('1098 a closed resume keeps the message when the plan hint words were typed
 	expect(calls('r')).toHaveLength(1);
 }, 20_000);
 
+test('1126 suggestion: Wake submits just the requested first message over a suggestion', async () => {
+	await setupStartupRoute('Wake');
+	const suggestion = 'Could you explain the next step?';
+	herdrChanges(agyInputScreens(pane, suggestion, grey(suggestion)));
+	const message = 'Show only the final result.';
+	expect(await sendStartupMessage('Wake', message)).toMatchObject({ ok: true });
+	expect(typed()).toEqual([message]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);
+
 const permissionPath = '/api/agents/permission';
 const agyPermission = async () => (await fixture.fetch(`${permissionPath}?session=${session}&client=agy`, { cookie })).json();
 const pickAgyMode = async (mode = 'accept-edits', board = fixture, auth = cookie) => {
@@ -2140,6 +2177,20 @@ test('agy treats a grey mode hint as empty but refuses the same words typed as a
 	herdrChanges({ recent: { [pane]: agyScreen(`\x1b[38;5;8m${hint}\x1b[0m`) } });
 	const switched = pickAgyMode('auto');
 	await until(() => modeKeys().length === 1, 8_000, 'press at the untouched hint');
+	agySaid(fixture.dir, session, { pid, mode: 'auto' });
+	expect(await switched).toMatchObject({ ok: true });
+}, 20_000);
+
+test('1126 suggestion: a grey next sentence permits a permission change', async () => {
+	const pid = await modeFixture();
+	agySaid(fixture.dir, session, { pid, mode: 'accept-edits' });
+	const suggestion = 'Please show the commands I need.';
+	herdrChanges(agyInputScreens(pane, suggestion, grey(suggestion)));
+	const switched = pickAgyMode('auto');
+	const pressed = await Promise.race([
+		switched.then(() => false), until(() => modeKeys().length === 1, 8_000, 'press at the untouched suggestion').then(() => true)
+	]);
+	expect(pressed).toBe(true);
 	agySaid(fixture.dir, session, { pid, mode: 'auto' });
 	expect(await switched).toMatchObject({ ok: true });
 }, 20_000);

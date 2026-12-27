@@ -223,7 +223,7 @@ async function terminalInputRefusal(board: Board, sessionId: string, pane: strin
 	if (status === 'blocked') return { refuse: '它停在需要你到終端機確認的畫面' };
 	if (status === 'working') return { refuse: '它正在工作' };
 	if (status !== 'idle' && status !== 'done') return { refuse: '無法判斷它有沒有在工作', starting: true };
-	const input = await notEmptyNow(board, 'agy', pane, { prefix, mode: () => readAgyState(board.config, sessionId)?.mode });
+	const input = await notEmptyNow(board, 'agy', pane, prefix);
 	return input ? { refuse: input.why, ...(input.kind !== 'draft' && { starting: true }) } : null;
 }
 

@@ -54,15 +54,22 @@ const MODE_LINE = /(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|ac
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
 
-/** Text in a complete agy input frame at the bottom of the terminal. A frame still drawing
- *  does not tell whether the box is empty. */
-export function agyInputText(screen: string): string | null {
+/** Rows in a complete agy input frame at the bottom of the terminal. A frame still drawing
+ *  does not tell whether the box is empty. Input can wrap across several terminal rows. */
+export function agyInputFrame(screen: string): { text: string; first: number; end: number } | null {
 	const lines = screen.trimEnd().split('\n').map((line) => line.trimEnd());
-	const [top, input, bottom, footer] = lines.slice(-4);
-	if (top !== bottom || !/^─{8,}$/.test(top ?? '') || !/ · .+ · (?:5h|7d) /.test(footer ?? '')) return null;
-	if (input === '>') return '';
-	return input?.startsWith('> ') ? input.slice(2) : null;
+	const end = lines.length - 2;
+	const bottom = lines[end];
+	if (end < 2 || !/^─{8,}$/.test(bottom) || !/ · .+ · (?:5h|7d) /.test(lines[end + 1])) return null;
+	const first = lines.lastIndexOf(bottom, end - 1) + 1;
+	const input = lines[first];
+	if (!first || first >= end || (input !== '>' && !input.startsWith('> '))) return null;
+	const continuation = lines.slice(first + 1, end);
+	if (continuation.some((line) => line && !line.startsWith('  '))) return null;
+	return { text: [input.slice(2), ...continuation].join('\n'), first, end };
 }
+
+export const agyInputText = (screen: string): string | null => agyInputFrame(screen)?.text ?? null;
 
 /** The line of the input box's bottom rule: the last rule with the `❯` line just above it, after a rule; -1 when none. */
 function claudeInputBottom(lines: string[]): number {

@@ -3,7 +3,7 @@
 // input box is empty, and a Claude shows that box, not a dialog, with no background subagents left.
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON, type AgyMode } from '../board/permissions.ts';
+import { agyInputFrame, agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
 import { screenLines } from '../board/screen.ts';
 import type { Board } from './board.ts';
 import type { ExternalResult } from './external.ts';
@@ -135,46 +135,48 @@ export async function busyNow(board: Board, sessionId: string, pane: string): Pr
 	return status === 'idle' || status === 'done' ? null : { kind: 'unknown', why: 'Herdr 說不出它現在的狀態，不確定它有沒有在工作' };
 }
 
-type AgyInput = { prefix?: string; mode: () => AgyMode | null | undefined };
-const AGY_HINTS: Partial<Record<AgyMode, string>> = {
-	'accept-edits': 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
-	auto: 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
-	plan: 'Plan mode: research & plan only (shift+tab to cycle)'
-};
-const AGY_INPUT_ROWS = 4;
-
-/** In agy 1.6.4 the untouched hint is colour 8. The same words typed as a draft use the default
- *  colour. Herdr's detection source drops the style, so verify it at the bottom using recent ANSI. */
-async function agyHintInput(board: Board, pane: string, agy: AgyInput): Promise<'empty' | 'draft' | 'unknown'> {
-	const screen = await readPaneScreen(board.config, pane, AGY_INPUT_ROWS);
+/** In agy 1.6.4 the untouched mode hint is colour 8 and typed text uses the default colour.
+ *  Herdr's detection source drops style. Check the same complete frame in recent ANSI before
+ *  treating visible text as a hint, including when it spans several rows. */
+async function styledAgyInput(board: Board, pane: string, input: string): Promise<'empty' | 'draft' | 'unknown'> {
+	const screen = await readPaneScreen(board.config, pane);
 	if ('reason' in screen) return 'unknown';
 	const lines = screenLines(screen.text.trimEnd());
-	const input = agyInputText(lines.map((line) => line.map((run) => run.text).join('')).join('\n'));
-	if (input === null) return 'unknown';
-	if (input === '') return 'empty';
-	const hint = lines.at(-3)?.at(-1);
-	if (hint?.text === input && hint.style === 'color:var(--ansi-8)') {
-		const mode = agy.mode();
-		return mode && AGY_HINTS[mode] === input ? 'empty' : 'unknown';
+	const plain = lines.map((line) => line.map((run) => run.text).join(''));
+	const frame = agyInputFrame(plain.join('\n'));
+	if (!frame || frame.text !== input) return 'unknown';
+	const styles = new Set<string>();
+	for (let row = frame.first; row < frame.end; row++) {
+		const end = plain[row].trimEnd().length;
+		let at = 0;
+		for (const run of lines[row]) {
+			const next = at + run.text.length;
+			// The first two columns hold the prompt marker or its continuation gutter.
+			if (end > 2 && next > 2 && at < end) styles.add(run.style);
+			at = next;
+		}
 	}
-	return 'draft';
+	if (styles.has('')) return 'draft';
+	return styles.size === 1 && styles.has('color:var(--ansi-8)') ? 'empty' : 'unknown';
 }
 
 /** Why `/exit` must not be typed now: `herdr agent prompt` would submit a draft with it. Null when
  *  the input box is seen to be empty. */
-export const whyNotEmpty = async (board: Board, client: string, pane: string, agy?: AgyInput): Promise<string | null> => (await notEmptyNow(board, client, pane, agy))?.why ?? null;
+export const whyNotEmpty = async (board: Board, client: string, pane: string): Promise<string | null> => (await notEmptyNow(board, client, pane))?.why ?? null;
 
 /** The same, by kind. A Codex dialog cannot be told from a draft, so it is `unknown`. */
-export async function notEmptyNow(board: Board, client: string, pane: string, agy?: AgyInput): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
+export async function notEmptyNow(board: Board, client: string, pane: string, agyPrefix?: string): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
 	const screen = await readScreen(board.config, pane, 'detection');
 	if ('reason' in screen) return { kind: 'unread', why: `${screen.reason}，不知道它的輸入框是不是空的` };
 	const why = '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去';
 	if (client === 'agy') {
 		const input = agyInputText(screen.text);
 		if (input === null) return { kind: 'unknown', why };
-		if (input === (agy?.prefix ?? '')) return null;
-		const kind = agy && agy.prefix === undefined && Object.values(AGY_HINTS).includes(input) ? await agyHintInput(board, pane, agy) : 'draft';
-		return kind === 'empty' ? null : { kind, why };
+		if (!input && agyPrefix === undefined) return null;
+		const kind = await styledAgyInput(board, pane, input);
+		if (agyPrefix === undefined && kind === 'empty') return null;
+		if (input === agyPrefix && kind === 'draft') return null;
+		return { kind: kind === 'empty' ? 'unknown' : kind, why };
 	}
 	if (inputBoxEmpty(client, screen.text)) return null;
 	const atInput = client === 'claude' && readClaudeScreen(screen.text).mode !== null;

@@ -21,7 +21,7 @@ import { everyController, type Agent, type Controller } from '../board/types.ts'
 import type { Board } from './board.ts';
 import { afterStop, busyNow, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyHeld, agyPermissionRecovery, findAgy, readAgyState, reconcileAgyOperation, recoverAgyPermission } from './agy-resume.ts';
+import { agyAtInput, agyHeld, agyPermissionRecovery, findAgy, reconcileAgyOperation, recoverAgyPermission } from './agy-resume.ts';
 import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
@@ -295,7 +295,7 @@ async function agyCloseInputRefusal(board: Board, sessionId: string, pane: strin
 	const busy = await busyNow(board, sessionId, pane);
 	if (busy?.kind === 'working') return '它正在工作，沒有關閉。等它停下後再按一次關閉。';
 	if (busy) return `${busy.why}，沒有關閉。請先到 Herdr 查看，等它閒置且輸入框是空的，再按一次關閉。`;
-	const input = await notEmptyNow(board, 'agy', pane, { mode: () => readAgyState(board.config, sessionId)?.mode });
+	const input = await notEmptyNow(board, 'agy', pane);
 	return input ? `${input.why.split('；')[0]}，沒有關閉。請先到 Herdr 查看，保留或處理草稿後再按一次關閉。` : null;
 }
 
