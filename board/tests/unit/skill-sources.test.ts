@@ -96,7 +96,7 @@ describe("Claude's skills", () => {
 	});
 });
 
-describe('the default Codex skill command in a background service', () => {
+describe('the default Codex commands in a background service', () => {
 	const home = join(base, 'codex-home');
 	const bin = join(home, '.bun/bin');
 	const onPath = join(base, 'on-path');
@@ -106,12 +106,24 @@ describe('the default Codex skill command in a background service', () => {
 	writeFileSync(join(onPath, 'codex'), '#!/bin/sh\n', { mode: 0o755 });
 
 	test('finds the installed Bun executable when the service PATH omits it', () => {
-		expect(loadConfig({ HOME: home, PATH: onPath + '/missing' }).skillsCommand).toEqual([join(bin, 'codex'), 'app-server']);
+		const config = loadConfig({ HOME: home, PATH: join(onPath, 'missing') });
+		expect(config.skillsCommand).toEqual([join(bin, 'codex'), 'app-server']);
+		expect(config.voiceCall.command.slice(0, 2)).toEqual([join(bin, 'codex'), 'app-server']);
 	});
-	test('keeps PATH precedence and explicit command overrides', () => {
-		expect(loadConfig({ HOME: home, PATH: onPath }).skillsCommand).toEqual(['codex', 'app-server']);
+	test('prefers Codex on PATH even if Bun also has it', () => {
+		const config = loadConfig({ HOME: home, PATH: onPath });
+		expect(config.skillsCommand).toEqual(['codex', 'app-server']);
+		expect(config.voiceCall.command.slice(0, 2)).toEqual(['codex', 'app-server']);
+	});
+	test('leaves the command name for startup to report a missing Codex', () => {
+		const config = loadConfig({ HOME: join(base, 'missing-home'), PATH: join(base, 'missing-path') });
+		expect(config.skillsCommand).toEqual(['codex', 'app-server']);
+		expect(config.voiceCall.command.slice(0, 2)).toEqual(['codex', 'app-server']);
+	});
+	test('keeps explicit command overrides and the test default', () => {
 		expect(loadConfig({ HOME: home, PATH: '', LAT_BOARD_SKILLS_COMMAND: '["codex","custom"]' }).skillsCommand).toEqual(['codex', 'custom']);
-		expect(loadConfig({ HOME: join(base, 'missing-home'), PATH: '' }).skillsCommand).toEqual(['codex', 'app-server']);
+		expect(loadConfig({ HOME: home, PATH: '', LAT_BOARD_VOICE_CALL_COMMAND: '["custom","app-server"]' }).voiceCall.command).toEqual(['custom', 'app-server']);
+		expect(loadConfig({ HOME: home, PATH: '', NODE_ENV: 'test' }).voiceCall.command).toEqual(['false']);
 	});
 });
 
