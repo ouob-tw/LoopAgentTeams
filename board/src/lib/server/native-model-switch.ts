@@ -6,7 +6,7 @@ import { pendingBackgroundAgents, readInputScreen, startedAt, startTicks } from 
 import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
-import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput } from './herdr.ts';
+import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { acknowledgedAfter, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
@@ -33,6 +33,7 @@ type Screen = { text: string } | { reason: string };
 
 async function terminalNow(board: Board, target: Terminal, menu = false): Promise<Screen> {
 	if (performance.now() >= target.deadline) return { reason: PENDING_REASON };
+	if (isOwnPane(board.config, target.pane)) return { reason: OWN_PANE_REASON };
 	const [links, herdr, pane] = await Promise.all([
 		listAgents(board.config), listHerdrAgents(board.config), paneProcess(board.config, target.pane)
 	]);
@@ -68,6 +69,22 @@ async function terminalNow(board: Board, target: Terminal, menu = false): Promis
 	} catch { return { reason: CHANGED_REASON }; }
 	return shown;
 }
+
+/** Keep the actual pre-write screen for confirmation, after Herdr's voice guard. */
+async function promptNative(board: Board, target: Terminal, command: string, start?: () => void): Promise<{ result: HerdrAct; before: string }> {
+	let before = '';
+	const result = await agentCommand(board.config, ['prompt', target.pane, command], async () => {
+		const screen = await terminalNow(board, target);
+		if ('reason' in screen) return screen.reason;
+		if (!nativeComposerEmpty(target.client, screen.text)) return INPUT_REASON;
+		before = screen.text;
+		start?.();
+		return null;
+	});
+	return { result, before };
+}
+
+const neverWrote = (result: Extract<HerdrAct, { ok: false }>) => result.code === 'held' || result.code === 'before_input';
 
 function installedVersion(client: NativeClient, file: string): string | null {
 	return new RegExp(`/${client}/versions/(\\d+\\.\\d+\\.\\d+)(?:/bin/${client})?(?: \\(deleted\\))?$`).exec(file)?.[1] ?? null;
@@ -139,17 +156,20 @@ export async function switchNative(
 			actions.start(pane, pair, true);
 			return { unchanged: true };
 		}
-		actions.start(pane, pair);
+		const start = () => actions.start(pane, pair);
 		if (client === 'codex') {
-			const sent = await agentCommand(board.config, ['prompt', pane, `/model ${pair.model} --reasoning=${pair.effort}`]);
-			if (!sent.ok) return { reason: sent.reason, sent: true, applied: false, definite: sent.code === 'pane_not_found' || sent.code === 'invalid_request' };
-			return observedResult(await confirmed(board, target, before.text, pair, 'model'));
+			const sent = await promptNative(board, target, `/model ${pair.model} --reasoning=${pair.effort}`, start);
+			if (!sent.result.ok) return neverWrote(sent.result) ? deny(sent.result.reason) : {
+				reason: sent.result.reason, sent: true, applied: false,
+				definite: sent.result.code === 'pane_not_found' || sent.result.code === 'invalid_request'
+			};
+			return observedResult(await confirmed(board, target, sent.before, pair, 'model'));
 		}
 		const kinds: PickerKind[] = entry.to.model ? ['model', 'effort'] : ['effort'];
 		for (const [index, kind] of kinds.entries()) {
-			const ready = index === 0 ? before : await terminalNow(board, target);
-			if ('reason' in ready || !nativeComposerEmpty(client, ready.text)) return observedResult(false);
-			const result = await chooseClaude(board, target, ready.text, kind, pair);
+			const opened = await promptNative(board, target, `/${kind}`, index === 0 ? start : undefined);
+			if (!opened.result.ok) return index === 0 && neverWrote(opened.result) ? deny(opened.result.reason) : observedResult(false);
+			const result = await chooseClaude(board, target, opened.before, kind, pair);
 			if (result !== 'applied') return { ...observedResult(false), ...(result === 'refused' && index === 0 && { definite: true }) };
 		}
 		return observedResult(!!entry.to.model || !!choice?.modelProven);
@@ -197,27 +217,24 @@ async function readPicker(board: Board, target: Terminal, kind: PickerKind, prev
 async function chooseClaude(
 	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativeModelPair
 ): Promise<'applied' | 'refused' | 'pending'> {
-	const opened = await agentCommand(board.config, ['prompt', target.pane, `/${kind}`]);
-	if (!opened.ok) return 'pending';
 	let frame = await readPicker(board, target, kind, before);
 	if (!frame) return 'pending';
+	const ownsPicker = (owned: PickerFrame) => async () =>
+		await readPicker(board, target, kind, owned.text, owned.picker) ? null : PENDING_REASON;
 	const goal = pickerGoal(frame.picker, kind, pair[kind]);
 	if (goal < 0) {
-		if (!await readPicker(board, target, kind, frame.text, frame.picker)) return 'pending';
-		const escaped = await sendPaneInput(board.config, target.pane, { key: 'esc' });
+		const escaped = await sendPaneInput(board.config, target.pane, { key: 'esc' }, ownsPicker(frame));
 		return escaped.ok ? 'refused' : 'pending';
 	}
 	while (frame.picker.selected !== goal) {
 		const direction = Math.sign(goal - frame.picker.selected);
 		const key = kind === 'model' ? (direction > 0 ? 'down' : 'up') : (direction > 0 ? 'right' : 'left');
-		if (!await readPicker(board, target, kind, frame.text, frame.picker)) return 'pending';
-		const moved = await sendPaneInput(board.config, target.pane, { key });
+		const moved = await sendPaneInput(board.config, target.pane, { key }, ownsPicker(frame));
 		if (!moved.ok) return 'pending';
 		const next = await readPicker(board, target, kind, frame.text, { ...frame.picker, selected: frame.picker.selected + direction }, true);
 		if (!next) return 'pending';
 		frame = next;
 	}
-	if (!await readPicker(board, target, kind, frame.text, frame.picker)) return 'pending';
-	const applied = await sendPaneInput(board.config, target.pane, { text: 's' });
+	const applied = await sendPaneInput(board.config, target.pane, { text: 's' }, ownsPicker(frame));
 	return applied.ok && await confirmed(board, target, before, pair, kind, frame.text) ? 'applied' : 'pending';
 }

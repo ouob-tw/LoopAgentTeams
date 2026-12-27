@@ -9,7 +9,7 @@ import type { HelperQuestion } from '../../src/lib/board/types.ts';
 import type { VoiceLine } from '../../src/lib/board/voice-call.ts';
 import { validateTask } from '../../src/lib/server/automation.ts';
 import { createVoiceCalls } from '../../src/lib/server/voice-call.ts';
-import { jsonLines, NODE, question, sleep, until, type Fixture } from '../harness.ts';
+import { jsonLines, NODE, question, sleep, until, versionedModelProcess, type Fixture } from '../harness.ts';
 import { begin, hangUp, listen, page, setVoice, step, voiceBoard, voiceLog } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
@@ -378,6 +378,55 @@ test('nothing is typed or pressed into an agy by voice unless its terminal shows
 	const [text, esc, other] = await speak(fixture, '現在可以了', [send('s-an', '繼續'), { name: 'interrupt', args: { target: 's-an' } }, send('kilo', '嗨')]);
 	expect([text.state, esc.state, other.state]).toEqual(['done', 'done', 'done']);
 }, 60_000);
+
+for (const [client, opened] of [['claude', false], ['codex', false], ['claude', true]] as const) {
+	test(`voice model switch: ${client} that starts working before ${opened ? 'the picker key' : 'the prompt'} receives no further input`, async () => {
+		const { fixture, cookie } = await board();
+		const pane = 'wA:p-s-an';
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		const version = client === 'claude' ? '2.1.358' : '0.180.0';
+		const model = client === 'claude' ? 'claude-sonnet-5-6' : 'gpt-6.1-sol';
+		const child = versionedModelProcess(fixture.dir, client, version);
+		try {
+			const border = '─'.repeat(62);
+			const screen = client === 'claude'
+				? [`Claude Code v${version}`, border, '❯', border, '  ⏵⏵ auto mode on (shift+tab to cycle)']
+				: [`>_ OpenAI Codex (v${version})`, border, '› Ask Codex to do anything', border, '  GPT-6.1 Sol medium · /project'];
+			Object.assign(plan.agents[0], { agent: client, agent_status: 'idle' });
+			plan.screens = { [pane]: [screen.join('\n')] };
+			plan.nativeCodexStyle = client === 'codex';
+			plan.processes = { [pane]: { shell_pid: 42, foreground_process_group_id: child.pid, foreground_processes: [{ pid: child.pid, name: client, argv: [client] }] } };
+			if (opened) {
+				const picker = readFileSync(join(import.meta.dir, '../fixtures/claude-effort-picker.txt'), 'utf8');
+				plan.inputSteps = { [pane]: [{ action: 'agent prompt /effort', screen: picker }] };
+			}
+			plan.workingAfterModelReads = { pane, count: opened ? 4 : 2 };
+			writeFileSync(file, JSON.stringify(plan));
+			mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+			writeFileSync(join(fixture.dir, 'transcripts', 's-an.jsonl'), '');
+			writeFileSync(join(fixture.dir, 'transcripts', 's-an.current.json'), JSON.stringify({ model, effort: 'medium', time: new Date().toISOString() }));
+			fixture.setHcom({ agents: [{ name: 'an', session_id: 's-an', tool: client, status: 'listening', launch_context: { pane_id: pane } }] });
+			await fixture.refresh(cookie);
+			await begin(fixture, cookie);
+			const [result] = await speak(fixture, '切換模型', [operate('POST /api/agents/model', { body: { session: 's-an', model: opened ? null : model, effort: 'high' } })], 20_000);
+
+			expect(jsonLines(join(fixture.dir, 'herdr-model-busy.jsonl'))).toContain(pane);
+			const writes = jsonLines(join(fixture.dir, 'external-calls.jsonl')).filter((call: string[]) =>
+				['herdr agent prompt', 'herdr pane send-keys', 'herdr pane send-text', 'hcom kill', 'hcom r'].some((action) => call.join(' ').startsWith(`${action} `)));
+			expect(writes).toEqual(opened ? [['herdr', 'agent', 'prompt', pane, '/effort']] : []);
+			expect(result).toMatchObject(opened
+				? { state: 'partly', tell_user: expect.stringContaining('待確認') }
+				: { state: 'failed', tell_user: expect.stringContaining('它正在工作') });
+			expect(sentLog(fixture).filter((entry) => entry.kind === 'switch')).toEqual([
+				expect.objectContaining({ route: opened ? 'in-place' : null, client, state: opened ? 'sent' : 'refused' })
+			]);
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 35_000);
+}
 
 test('one sentence sends the same words to someone once, by whichever tool; two different launches are both made', async () => {
 	const { fixture, cookie, heard } = await board();

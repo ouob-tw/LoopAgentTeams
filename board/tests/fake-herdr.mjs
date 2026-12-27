@@ -41,6 +41,7 @@
 // `afterTabCreate: { panes, ... }` takes the place of these lists once `tab create` made its tab;
 // `swapLinks: { remove, add: [target, path] }` then also takes one link away and makes another.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// `workingAfterModelReads: { pane, count }` makes a pane turn busy after those input screen reads.
 // `barriers: { <command>: { ready, release } }` signals when it captures its plan and waits to answer.
 // `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
 // socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
@@ -122,6 +123,17 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'workspace list') {
 		stdout += JSON.stringify({ id: 'cli:workspace:list', result: { type: 'workspace_list', workspaces: plan.workspaces ?? [] } });
 	} else if (command === 'agent list') {
+		const busy = plan.workingAfterModelReads;
+		if (busy) {
+			const reads = readFileSync(join(dir, 'external-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+			const count = reads.filter(([program, noun, action, pane, source, value]) => program === 'herdr' && noun === 'pane' &&
+				action === 'read' && pane === busy.pane && source === '--source' && (value === 'detection' || value === 'recent')).length;
+			const agent = plan.agents?.find((/** @type {any} */ row) => row.pane_id === busy.pane);
+			if (agent && count >= busy.count) {
+				agent.agent_status = 'working';
+				appendFileSync(join(dir, 'herdr-model-busy.jsonl'), JSON.stringify(busy.pane) + '\n');
+			}
+		}
 		stdout += JSON.stringify({ id: 'cli:agent:list', result: { agents: plan.agents ?? [] } });
 	} else if (command === 'tab list') {
 		const workspace = args[2] === '--workspace' ? args[3] : null;
