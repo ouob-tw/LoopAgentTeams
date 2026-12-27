@@ -1,12 +1,12 @@
 """Tell hcom what each controller and dispatched agent is responsible for, and how far it is.
 
-One ledger is one source: its whole current state goes to `hcom scope sync`, so the next write repairs
-a missed one. hcom only displays it, so nothing here ever fails a LAT action.
+One ledger is one source: its whole current state goes to `hcom scope sync`, which compares it with what
+it holds and writes only a difference. So the watcher's next round repairs a missed write and lost data.
+hcom only displays it, so nothing here ever fails a LAT action.
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ from _lat_common import shared_lat_dir
 from lat_session import CLIENTS, changed_ledgers, session_path, write
 
 LIMIT = 2  # seconds one LAT action may lose to hcom, whatever number of ledgers it changed
+LIST_LIMIT = 5  # seconds `scope fill`, which holds up no other work, waits for the agent list
 TITLE = 40
 
 
@@ -88,9 +89,12 @@ def ledgers(record):
     return result
 
 
+def moved_at(row):
+    return max((h['at'] for h in row['history'] if h['action'] == 'reassign'), default='')
+
+
 def held_since(row):
-    moves = [h['at'] for h in row['history'] if h['action'] == 'reassign']
-    return max([row.get('started_at') or row['assigned_at'], *moves])
+    return max(row.get('started_at') or row['assigned_at'], moved_at(row))
 
 
 def holder(row, agent=None):
@@ -98,46 +102,49 @@ def holder(row, agent=None):
     return f"{row['id']}:{short(agent or row['agent'])}"
 
 
-def taken_over(row, rows):
-    """Whether a done row's ticket went to someone else in a row opened after it was done."""
-    return any(other['agent'] and other['status'] != 'cancelled' and short(other['agent']) != short(row['agent'])
-               and held_since(other) > row['done_at'] for other in rows)
+def session_of(row, known):
+    return row.get('session_id') or known.get(holder(row))
+
+
+def successors(row, rows):
+    """The rows that took a done row's ticket on after it was done."""
+    return [other for other in rows if other['agent'] and other['status'] != 'cancelled'
+            and held_since(other) > row['done_at']]
 
 
 def learn_sessions(doc, known, end):
-    """Rows whose agent has not recorded its session itself: take the one of the agent that has the name
-    now, unless it was launched after the row was its work, so it is another one. '' marks no answer."""
-    rows = [r for r in doc['items'] if r['agent'] and r['status'] != 'cancelled' and 'session_id' not in r
-            and holder(r) not in known]
+    """Find the sessions of rows whose agent has not recorded its own. A name alone proves nothing, since
+    another agent can have it by now: the agent must carry the row's launch tag, or have been running
+    already when the controller reassigned the row to that name."""
+    rows = [r for r in doc['items'] if r['agent'] and r['status'] != 'cancelled' and not session_of(r, known)
+            and (r.get('tag') or moved_at(r))]
     if not rows:
         return
-    code, text = run(['hcom', 'list', '--json'], '', end)
-    if code:
+    try:
+        # Part of the time, so a stuck list still leaves some for the rows that are known.
+        code, text = run(['hcom', 'list', '--json'], '', (time.monotonic() + end) / 2)
+        agents = [] if code else json.loads(text)
+    except ValueError:
         return
-    live = {a.get('base_name') or a['name']: a for a in json.loads(text) if a.get('status') != 'inactive'}
+    live = {a.get('base_name') or a['name']: a for a in agents if a.get('status') != 'inactive' and a.get('session_id')}
     for row in rows:
-        agent, done = live.get(short(row['agent'])), row['status'] == 'done'
-        since = row['done_at'] if done else held_since(row)
-        if agent and agent.get('created_at', 0) > datetime.fromisoformat(since).timestamp():
-            if done or row['started_at']:  # else it was launched for this row
-                known[holder(row)] = ''
-        elif agent and agent.get('session_id'):
+        agent, moved = live.get(short(row['agent'])), moved_at(row)
+        if agent and (row.get('tag') and agent.get('tag') == row['tag'] or moved and agent.get('created_at')
+                      and agent['created_at'] <= datetime.fromisoformat(moved).timestamp()):
             known[holder(row)] = agent['session_id']
-        elif done:
-            known[holder(row)] = ''
 
 
 def entries(doc, own, running, known):
-    """The complete state of one ledger, in the format of `hcom scope sync`."""
+    """The complete state of one ledger, in the format of `hcom scope sync`. A row whose agent's session is
+    unknown is left out: hcom would give it to whoever has the name now."""
     workspace, result = Path(doc['workspace']), []
     repo = lat_ledger.tracker_repo(workspace) or ''
     project = shared_lat_dir(workspace).parent.name
     boss = short((running or own)['agent'])
     duty = read(lat_duty.duty_path(own['session_id'])) if running is own else {}
     if duty.get('text'):
-        # hcom may list agy without a session; it then binds the entry to the live agent of that name.
         result.append(dict(id='controller', agent=boss, role='controller', project=project, tickets=[],
-                           session_id=own['session_id'] if own['client'] != 'agy' else None,
+                           session_id=own['session_id'],
                            summary=lat_duty.shown_duty(duty['text']), controller=boss, stage='controller',
                            state='in_progress', directory=str(workspace), progress_at=utc(duty['time']),
                            resources=None))
@@ -155,17 +162,20 @@ def entries(doc, own, running, known):
                     controller=boss, stage=row['stage'], directory=row['worktree'] or str(workspace),
                     resources=row.get('owned_resources') or None)
         moves = [h for h in row['history'] if h['action'] == 'reassign']
-        former = {short(h['was']): h for h in moves if h.get('was') and 'was_session' in h}
+        former = {short(h['was']): h for h in moves if h.get('was')}
         former.pop(short(row['agent']), None)
         for name, move in former.items():
-            result.append(dict(base, id=f"row-{row['id']}-{name}", agent=name, session_id=move['was_session'] or known.get(holder(row, name)) or None,
-                               state='former', progress_at=utc(move['at'])))
-        done = row['status'] == 'done'
-        sid = row['session_id'] if 'session_id' in row else known.get(holder(row))
-        if 'session_id' not in row and (sid == '' or done and not sid):
-            continue  # Nobody can say who that was; the name may be another agent's by now.
+            if sid := move.get('was_session') or known.get(holder(row, name)):
+                result.append(dict(base, id=f"row-{row['id']}-{name}", agent=name, session_id=sid,
+                                   state='former', progress_at=utc(move['at'])))
+        sid, done = session_of(row, known), row['status'] == 'done'
+        if not sid:
+            continue
         if done:
-            state = 'former' if taken_over(row, lat_ledger.same_ticket(doc, row['ticket'])) else 'standby'
+            later = successors(row, lat_ledger.same_ticket(doc, row['ticket']))
+            if any(session_of(other, known) == sid for other in later):
+                continue  # The same agent's next stage of this ticket stands for it.
+            state = 'former' if any(short(other['agent']) != short(row['agent']) for other in later) else 'standby'
         else:
             state = 'blocked' if row['status'] == 'blocked' else 'in_progress'
         at = row['done_at'] if done else max(held_since(row), row.get('blocked_changed_at') or '')
@@ -187,7 +197,7 @@ def run(command, text, end):
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-            raise ValueError(f'hcom did not answer within {LIMIT} seconds') from None
+            raise ValueError('hcom did not answer in time') from None
         stream = err if code else out
         stream.seek(0)
         return code, stream.read()
@@ -209,8 +219,8 @@ def exclusive(path, end):
         yield
 
 
-def sync(path, end, force=False):
-    """Send the ledger's state when it differs from what hcom last stored. Return what happened."""
+def sync(path, end):
+    """Send the ledger's state. Return what happened."""
     own, running = chain(path)
     if not own or own['agent'] == own['session_id']:
         return 'not on hcom'
@@ -225,29 +235,22 @@ def sync(path, end, force=False):
         before = dict(known)
         learn_sessions(doc, known, end)
         text = json.dumps(dict(version=1, entries=entries(doc, own, running, known)), ensure_ascii=False)
-        digest = hashlib.sha256(text.encode()).hexdigest()
-        if not force and saved.get('sent') == digest:
-            if known != before:
-                write(saved_path, saved)
-            return 'unchanged'
-        # A write cut off at the limit may still have been stored: until one succeeds nothing counts as sent.
-        if saved.pop('sent', None) or known != before:
+        if known != before:
             write(saved_path, saved)
         code, error = run(['hcom', 'scope', 'sync', '--source', f'lat:{path.stem}'], text, end)
         if code:
             if run(['hcom', 'scope', '--help'], '', end)[0]:
                 return 'hcom has no scope command'
             raise ValueError((error.strip().splitlines() or [f'exit {code}'])[-1])
-        write(saved_path, dict(saved, sent=digest))
         return 'sent'
 
 
-def attempt(paths, force=False):
+def attempt(paths):
     """Sync each ledger within one shared limit. Return the result of each; at most one warning line."""
     end, results, failure = time.monotonic() + LIMIT, {}, None
     for path in paths:
         try:
-            results[path] = sync(path, end, force)
+            results[path] = sync(path, end)
         except FileNotFoundError as error:
             results[path] = f'{error.filename or "hcom"} not found'
         except Exception as error:  # noqa: BLE001 - a display never fails the action it describes
@@ -275,7 +278,7 @@ def flush():
 
 
 def reconcile(record):
-    """The watcher's comparison: what hcom last stored against the ledgers as they are now."""
+    """The watcher's comparison, each round: hcom checks what it holds against the ledgers as they are now."""
     touch(record)
     flush()
 
@@ -283,7 +286,14 @@ def reconcile(record):
 def fill(args):
     """Send the current state of every active controller that hcom lists as running."""
     import lat_watch
-    agents = lat_watch.roster()
+    try:
+        code, text = run(['hcom', 'list', '--json'], '', time.monotonic() + LIST_LIMIT)
+        if code:
+            raise ValueError((text.strip().splitlines() or [f'exit {code}'])[-1])
+        agents = lat_watch.entries(text)
+    except (OSError, ValueError) as error:
+        print(f'hcom did not list its agents, so nothing was sent: {error}', file=sys.stderr)
+        return 1
     failed = False
     for path in sorted(session_path('codex', 'sid').parent.glob('*.json')):
         record = read(path)
@@ -294,7 +304,7 @@ def fill(args):
             print(f"{record['agent']}: not running, skipped")
             continue
         for ledger in ledgers(record):
-            result = attempt([ledger], force=True)[ledger]
+            result = attempt([ledger])[ledger]
             failed |= result != 'sent'
             print(f"{record['agent']} {ledger.stem}: {result}")
     return int(failed)

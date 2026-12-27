@@ -716,8 +716,7 @@ def record_session(row, by):
     """A name can go to another agent later; the session says who did this row."""
     from lat_scope import caller_session
     if sid := caller_session(row, by):
-        # hcom may list agy without a session, so its rows go by name.
-        row['session_id'] = None if sid == os.environ.get(CLIENTS['agy']) else sid
+        row['session_id'] = sid
 
 
 def transition(doc, args):

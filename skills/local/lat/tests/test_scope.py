@@ -17,14 +17,21 @@ args = sys.argv[1:]
 mode = (root / 'mode').read_text() if (root / 'mode').exists() else ''
 with open(root / 'calls', 'a') as log:
     print(*args, file=log)
-if args == ['list', '--json']:
-    print((root / 'agents').read_text())
-    sys.exit()
-if args[:1] != ['scope'] or mode == 'old':
-    sys.exit("Error: Unknown command '%s'" % args[0])
 if mode == 'hang':  # A grandchild keeps the output open after its parent is killed.
     subprocess.Popen(['sleep', '20'])
     time.sleep(20)
+if args == ['list', '--json']:
+    if mode == 'no list':
+        sys.exit('Error: database is locked')
+    print((root / 'agents').read_text())
+    sys.exit()
+if args[:1] == ['send']:
+    if len(args) != 8 or args[1][:1] != '@' or args[2:5:2] != ['--intent', '--name'] or args[3] != 'inform' or args[6] != '--':
+        sys.exit('Error: usage')
+    names = {n for a in json.loads((root / 'agents').read_text()) for n in (a['name'], a.get('base_name'))}
+    sys.exit(0 if {args[1][1:], args[5]} <= names else 'Error: No active agent')
+if args[:1] != ['scope'] or mode == 'old':
+    sys.exit("Error: Unknown command '%s'" % args[0])
 if args == ['scope', '--help']:
     sys.exit()
 if mode == 'fail':
@@ -49,8 +56,11 @@ for e in doc['entries']:
     ids.add(e['id'])
 stored = root / 'stored'
 state = json.loads(stored.read_text()) if stored.exists() else {}
-state[args[3]] = doc['entries']
-stored.write_text(json.dumps(state))
+if state.get(args[3], []) != doc['entries']:  # the same state again writes nothing
+    state[args[3]] = doc['entries']
+    stored.write_text(json.dumps(state))
+    with open(root / 'writes', 'a') as log:
+        print(args[3], file=log)
 """
 
 
@@ -64,7 +74,13 @@ class Scope(unittest.TestCase):
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.tool('hcom', f'#!{sys.executable}\n{HCOM}')
-        self.tool('gh', '#!/bin/sh\ncat "${0%/*}/issue"\n')
+        self.tool('gh', '''#!/bin/sh
+case "$*" in
+    'issue view '[0-9]*' --json body,state,labels,title'|'issue view '[0-9]*' --json body,state,labels,title -R owner/api')
+        cat "${0%/*}/issue";;
+    *) exit 2;;
+esac
+''')
         self.title('Pay by card')
         self.agents()
         self.env = dict(HOME=str(self.root), XDG_STATE_HOME=str(self.root), CODEX_THREAD_ID='sid',
@@ -80,6 +96,7 @@ class Scope(unittest.TestCase):
         (self.bin / 'issue').write_text(json.dumps(dict(body='- [ ] test', state='OPEN', title=text)))
 
     def agents(self, *agents):
+        """What hcom lists besides the controller."""
         (self.bin / 'agents').write_text(json.dumps([
             dict(name='boss', base_name='boss', tool='codex', session_id='sid', status='active', created_at=1), *agents]))
 
@@ -92,6 +109,10 @@ class Scope(unittest.TestCase):
         self.assertEqual(result.returncode == 0, not fail, (args, result.stdout, result.stderr))
         self.stderr = result.stderr
         return result.stdout
+
+    def agent(self, name, *, sid=None, tag=None, created=1):
+        return dict(name=f'{tag}-{name}' if tag else name, base_name=name, tag=tag, tool='codex',
+                    session_id=sid or f'{name}-sid', status='active', created_at=created)
 
     def ledger(self, *args, by='boss', **kwargs):
         """As the agent `by`, whose session is `<name>-sid`."""
@@ -109,14 +130,16 @@ class Scope(unittest.TestCase):
 
     def stored(self, source='lat:sid-r1'):
         path = self.bin / 'stored'
-        return json.loads(path.read_text()).get(source, []) if path.exists() else []
+        found = json.loads(path.read_text()).get(source, []) if path.exists() else []
+        self.assertTrue(all(e['session_id'] for e in found), found)  # hcom would guess who a null one is
+        return found
 
     def states(self):
         return {(e['agent'], e['id'].split('-')[1]): e['state'] for e in self.stored() if e['role'] == 'worker'}
 
-    def syncs(self):
-        path = self.bin / 'calls'
-        return path.read_text().count('scope sync') if path.exists() else 0
+    def count(self, name, text):
+        path = self.bin / name
+        return path.read_text().count(text) if path.exists() else 0
 
     def test_the_duty_is_the_controllers_summary_until_it_deactivates(self):
         self.activate('--duty-text', '帶 [結帳](https://example.com) 改版', '--duty-expected', '上線')
@@ -161,7 +184,8 @@ class Scope(unittest.TestCase):
         self.activate()
         for title, shown in (('長' * 41, '長' * 39 + '…'), ('', '#7 other'), ('a\nb', 'a b')):
             self.title(title)
-            self.add('peer')
+            row = self.add('peer')
+            self.ledger('start', row, by='peer')
             self.assertEqual(self.stored()[-1]['summary'], shown)
 
     def test_reassigning_makes_the_first_agent_former_and_keeps_its_other_row(self):
@@ -169,9 +193,9 @@ class Scope(unittest.TestCase):
         self.add('first')
         self.add('first', '8')
         self.ledger('start', '1', by='first')
+        self.ledger('start', '2', by='first')
         # Launched after the first agent started, and before it got the row.
-        self.agents(dict(name='team-second', base_name='second', tool='claude', session_id='s2', status='active',
-                         created_at=time.time()))
+        self.agents(self.agent('second', sid='s2', tag='team', created=time.time()))
         self.ledger('reassign', '1', '--to', 'team-second', '--reason', 'quota')
         self.assertEqual(self.states(), {('second', '1'): 'in_progress', ('first', '1'): 'former',
                                          ('first', '2'): 'in_progress'})
@@ -183,13 +207,26 @@ class Scope(unittest.TestCase):
     def test_a_done_row_is_current_until_its_ticket_gets_a_new_open_row(self):
         self.activate()
         self.add('first')
-        self.add('other', '9')
         self.ledger('start', '1', by='first')
         self.ledger('done', '1', '--file', self.report, by='first')
         self.assertEqual(self.states()['first', '1'], 'standby')
         self.add('second')
-        self.assertEqual(self.states(), {('first', '1'): 'former', ('other', '2'): 'in_progress',
-                                         ('second', '3'): 'in_progress'})
+        self.ledger('start', '2', by='second')
+        self.assertEqual(self.states(), {('first', '1'): 'former', ('second', '2'): 'in_progress'})
+        self.ledger('cancel', '2', '--reason', 'dropped')
+        self.assertEqual(self.states(), {('first', '1'): 'standby'})
+
+    def test_the_next_stage_of_a_ticket_replaces_the_row_of_the_same_worker(self):
+        self.activate()
+        self.add('first')
+        self.ledger('start', '1', by='first')
+        self.ledger('done', '1', '--file', self.report, by='first')
+        self.add('first', '#7', 'research')
+        self.assertEqual(self.states(), {('first', '1'): 'standby'})
+        self.ledger('start', '2', by='first')
+        self.assertEqual(self.states(), {('first', '2'): 'in_progress'})
+        self.ledger('cancel', '2', '--reason', 'dropped')
+        self.assertEqual(self.states(), {('first', '1'): 'standby'})
 
     def test_a_broken_hcom_costs_one_line_and_at_most_two_seconds(self):
         self.activate()
@@ -205,12 +242,13 @@ class Scope(unittest.TestCase):
         self.add('peer')
         self.assertEqual(self.stderr, '')
 
-    def test_the_watcher_repairs_missed_writes_and_then_writes_nothing(self):
+    def test_the_watcher_repairs_missed_writes_and_then_nothing_is_written(self):
         self.activate()
         for agent, ticket in (('ends', '1'), ('moves', '2'), ('drops', '3')):
             self.add(agent, ticket)
             self.ledger('start', ticket, by=agent)
-        self.mode('fail')
+        self.mode('hang')
+        self.agents(self.agent('fresh'))
         self.ledger('done', '1', '--file', self.report, by='ends')
         self.ledger('reassign', '2', '--to', 'fresh', '--reason', 'quota')
         self.ledger('cancel', '3', '--reason', 'dropped')
@@ -219,34 +257,57 @@ class Scope(unittest.TestCase):
         self.watch()
         self.assertEqual(self.states(), {('ends', '1'): 'standby', ('moves', '2'): 'former',
                                          ('fresh', '2'): 'in_progress'})
-        count = self.syncs()
+        writes, syncs = self.count('writes', 'lat:'), self.count('calls', 'scope sync')
         self.watch()
-        self.assertEqual(self.syncs(), count)
+        self.assertEqual((self.count('writes', 'lat:'), self.count('calls', 'scope sync')), (writes, syncs + 1))
 
-    def test_a_write_cut_off_at_the_limit_is_undone_by_the_next_one(self):
+    def test_the_watcher_restores_what_hcom_lost(self):
         self.activate('--duty-text', '結帳', '--duty-expected', '上線')
         kept = self.stored()
-        self.mode('hang')
-        self.add('peer')
-        # hcom stored that row after all; cancelling it returns to the state sent before.
-        (self.bin / 'stored').write_text(json.dumps({'lat:sid-r1': [*kept, dict(kept[0], id='row-1')]}))
-        self.mode('')
-        self.ledger('cancel', '1', '--reason', 'dropped')
+        (self.bin / 'stored').unlink()
+        self.watch()
         self.assertEqual(self.stored(), kept)
+
+    def test_a_row_is_left_out_until_its_agent_is_known(self):
+        self.activate()
+        self.add('peer', '7', 'other', '--tag', 'boss-r1-1')
+        self.add('plain', '8')
+        # A failed list, another agent that got the name since, and one that merely has the tag.
+        self.mode('no list')
+        self.watch()
+        self.assertEqual(self.states(), {})
+        self.mode('')
+        later = time.time() + 60
+        self.agents(self.agent('peer', sid='stranger', created=later), self.agent('plain', sid='stranger2', created=later),
+                    self.agent('extra', tag='boss-r1-1'))
+        self.watch()
+        self.assertEqual(self.states(), {})
+        self.agents(self.agent('peer', tag='boss-r1-1', created=later))
+        self.watch()
+        self.assertEqual([(e['agent'], e['session_id']) for e in self.stored()], [('peer', 'peer-sid')])
+        self.mode('no list')
+        self.ledger('start', '2', by='plain')
+        self.assertEqual({e['session_id'] for e in self.stored()}, {'peer-sid', 'plain-sid'})
+
+    def test_a_reassigned_row_never_goes_to_a_later_namesake(self):
+        self.activate()
+        self.add('first', '7', 'other', '--tag', 'boss-r1-1')
+        self.ledger('start', '1', by='first')
+        self.ledger('reassign', '1', '--to', 'second', '--reason', 'quota')
+        self.agents(self.agent('second', created=time.time() + 60))
+        self.watch()
+        self.assertEqual(self.states(), {('first', '1'): 'former'})
 
     def test_fill_sends_running_controllers_and_leaves_reused_names_out(self):
         self.mode('old')
         self.activate('--duty-text', '結帳', '--duty-expected', '上線')
-        self.add('stays')
-        self.add('reused')
-        path = self.work / '.lat/v2/ledgers/sid-r1.json'
         for row, name in (('1', 'stays'), ('2', 'reused')):
+            self.add(name, row, 'other', '--tag', f'boss-r1-{row}')
             # A ledger from before sessions were recorded: the caller's session is unknown.
             self.ledger('start', row, '--by', name)
+        path = self.work / '.lat/v2/ledgers/sid-r1.json'
         self.assertNotIn('session_id', json.loads(path.read_text())['items'][0])
-        self.agents(dict(name='x-stays', base_name='stays', tool='claude', session_id='s1', status='active', created_at=1),
-                    dict(name='reused', base_name='reused', tool='claude', session_id='s2', status='active',
-                         created_at=time.time() + 60))
+        self.agents(self.agent('stays', sid='s1', tag='boss-r1-1'), self.agent('reused', sid='s2'))
         stale = json.loads((self.root / 'lat2/sessions/codex-sid.json').read_text())
         stale.update(session_id='gone', agent='gone')
         (self.root / 'lat2/sessions/codex-gone.json').write_text(json.dumps(stale))
@@ -258,6 +319,16 @@ class Scope(unittest.TestCase):
         self.assertIn('gone: not running', self.cli('scope', 'fill'))
         self.assertEqual([(e['agent'], e['session_id']) for e in self.stored()], [('boss', 'sid'), ('stays', 's1')])
 
+    def test_fill_stops_when_hcom_cannot_list_its_agents(self):
+        self.activate()
+        for mode in ('no list', 'hang'):
+            with self.subTest(mode):
+                self.mode(mode)
+                start = time.monotonic()
+                self.assertEqual(self.cli('scope', 'fill', fail=True), '')
+                self.assertLess(time.monotonic() - start, 7)
+                self.assertIn('nothing was sent', self.stderr)
+
     def test_after_a_handover_the_rows_name_the_successor(self):
         self.activate('--duty-text', '結帳', '--duty-expected', '上線')
         self.add('peer')
@@ -265,8 +336,6 @@ class Scope(unittest.TestCase):
         self.activate('--duty-text', '接手結帳', '--duty-expected', '上線', CODEX_THREAD_ID='next', HCOM_INSTANCE_NAME='heir')
         self.agents(dict(name='heir', tool='codex', session_id='next', status='active'),
                     dict(name='peer', tool='codex', session_id='peer-sid', status='active'))
-        fake = (self.bin / 'hcom').read_text()
-        self.tool('hcom', fake.replace("if args[:1] != ['scope']", "if args[:1] == ['send']:\n    sys.exit()\nif args[:1] != ['scope']"))
         self.cli('handover', '--successor', 'heir')
         self.assertEqual([(e['agent'], e['controller']) for e in self.stored()], [('peer', 'heir')])
         self.assertEqual([e['summary'] for e in self.stored('lat:next-r1')], ['接手結帳'])
