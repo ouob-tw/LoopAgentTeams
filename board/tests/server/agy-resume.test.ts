@@ -6,9 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { VOICE_TOOLS } from '../../src/lib/server/voice-tools.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
-import { jsonLines, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { jsonLines, NODE, question, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const SKIP = '--dangerously-skip-permissions';
 const ASKS = ['--settings', '{"agentMode":""}'];
@@ -2342,4 +2343,46 @@ for (const mode of ['request-review', null]) {
 		expect(modeKeys()).toHaveLength(1);
 		expect(calls('stop')).toEqual([]);
 	}, 20000);
+}
+
+for (const controller of [false, true]) {
+	test(`merge voice tools follow terminal approval for an agy ${controller ? 'controller' : 'agent'}`, async () => {
+		if (controller) await closed([], { mode: 'request-review' });
+		await modeFixture();
+		const other = fixture.bound('other', 'other', { questions: [question({ title: '保留這一題' })] });
+		fixture.list([...fixture.listed(), other]);
+		fixture.setHcom({ agents: [{ name: other.hcom_name, tool: 'claude', session_id: other.session_id, status: 'listening' }] });
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({
+			kind: 'user', text: '讀取狀態', time: new Date().toISOString()
+		}) + '\n');
+		const context: Parameters<(typeof VOICE_TOOLS)[number]['run']>[1] = {
+			signal: new AbortController().signal,
+			async board(method, path) {
+				const response = await fixture.fetch(path, { method, cookie });
+				return { status: response.status, body: await response.json() };
+			}
+		};
+		const statusTool = VOICE_TOOLS.find((tool) => tool.name === 'board_status')!;
+		const progressTool = VOICE_TOOLS.find((tool) => tool.name === 'read_progress')!;
+		const states = [
+			[agyDialog, '等你到終端機確認'],
+			['partial repaint', '無法判斷終端機狀態'],
+			[agyScreen(), controller ? '已交付' : '閒置']
+		];
+		for (const [screen, label] of states) {
+			herdrChanges({ screens: { [pane]: [screen] } });
+			await fixture.refresh(cookie);
+			const status = await statusTool.run({}, context);
+			const progress = await progressTool.run({ target: session }, context);
+			expect(status).toMatchObject({ ok: true, data: {
+				waiting_question_count: 1, waiting_questions: [expect.objectContaining({ title: '保留這一題' })],
+				[controller ? 'controllers' : 'agents']: expect.arrayContaining([expect.objectContaining({
+					id: session, status: label, ...(controller && { waiting_questions: 0 })
+				})])
+			} });
+			expect(status.ok && status.data).not.toHaveProperty('agent_prompts_waiting');
+			expect(progress).toMatchObject({ ok: true, data: { status: label } });
+		}
+	}, 30000);
 }
