@@ -262,7 +262,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		const exit = await promptPane(board, sessionId, pane, '/exit', async () => {
 			const preflight = await agyBeforeRestartExit(board, sessionId, ready, extraArgs, switching?.choice);
 			if (preflight) return preflight;
-			const current = await agyAtInput(board, sessionId, { expected: ready });
+			const current = await agyAtInput(board, sessionId, { expected: ready, beforeExit: true });
 			if ('refuse' in current) return current.refuse;
 			const refused = agyRestartRefusal(config, before, current, folder);
 			if (refused) return refused;

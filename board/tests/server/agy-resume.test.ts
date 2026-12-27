@@ -1464,6 +1464,32 @@ test.each(['--continue', '--resume=', '--conversation=', '-r='])('1126 switch le
 	}
 }, 25_000);
 
+test.each(['another agy', 'a draft'])('1126 refuses before exit when %s appears during the replay read', async (change) => {
+	const old = await switchableAgy();
+	const release = join(peerDir, session + '-replay-release');
+	rmSync(crashMark('reached'), { force: true });
+	writeFileSync(crashMark('armed'), JSON.stringify({ boundary: 'replay read', release }));
+	const switching = agentSwitch();
+	let other: ReturnType<typeof Bun.spawn> | undefined;
+	try {
+		try {
+			await until(() => existsSync(crashMark('reached')), 14_000, 'the replay read');
+			if (change === 'another agy') other = standaloneAgy(['--continue']);
+			else herdrChanges({ screens: { [pane]: [agyScreen('keep this new draft')] } });
+		} finally {
+			rmSync(crashMark('armed'), { force: true });
+			writeFileSync(release, '');
+		}
+		expect(await switching).toMatchObject({ ok: false, reason: expect.stringContaining(change === 'another agy' ? '可能就是它' : '還沒送出的文字') });
+		expect(prompts()).toEqual([]);
+		expect(calls('r')).toEqual([]);
+		expect(old.exitCode).toBeNull();
+		expect(old.signalCode).toBeNull();
+	} finally {
+		other?.kill();
+	}
+}, 35_000);
+
 test.each(['presence', 'conversations'])('1126 switch refuses before exit when another agy has a %s file for the same conversation', async (folder) => {
 	const old = await switchableAgy();
 	const dir = join(fixture.dir, folder);

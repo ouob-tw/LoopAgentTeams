@@ -23,6 +23,8 @@ interface Target {
 	client: string;
 }
 
+type RunningCheck = { ending?: ProcessRun; refuseUnknown?: boolean };
+
 /** Native agy identity even without an HCOM registration. A nested or ambiguous pane tells nothing. */
 export function agySessionInPane(foreground: { pid: number }[]): string | null {
 	try {
@@ -150,11 +152,11 @@ function look(pid: number, argv: string[], target: Target, claudeSessionsDir: st
 		// What was read is this run's only when the PID is still its own.
 		if (startTicks(pid).ticks !== run.ticks) return { ...run, open: [], state: 'unknown' };
 		if (open.includes(target.id)) return { ...run, open, state: 'holds' };
-		if (named || (agy && byName)) return { ...run, open, state: 'named' };
+		if (named) return { ...run, open, state: 'named' };
 		if (open.length) return { ...run, open, state: 'other' };
 		// agy 1.6.4 keeps a presence lock once it has a conversation, including one chosen in /resume.
 		// A native launch with no selector and readable descriptors for neither file can be idle here.
-		if (agy && !agyDatabase && basename(argv[0]) === 'agy' &&
+		if (agy && !byName && !agyDatabase && basename(argv[0]) === 'agy' &&
 			!argv.slice(1).some((arg) => /^--?(?:c|continue|conversation|r|resume|remote-agent)(?:=|$)/.test(arg)))
 			return { ...run, open, state: 'other' };
 	} catch (error) {
@@ -337,17 +339,18 @@ export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldCl
  * or why neither can be told. What only hcom or Herdr still lists does not count here: the wake has
  * asked them itself.
  */
-export async function findRunning(board: Board, target: Target, ending?: ProcessRun): Promise<HeldClient | { gone: true } | { unsure: string }> {
+export async function findRunning(board: Board, target: Target, check?: RunningCheck): Promise<HeldClient | { gone: true } | { unsure: string }> {
 	if (!CLIENTS.includes(target.client)) return { gone: true };
-	const found = await find(board, target, null, ending);
+	const found = await find(board, target, null, check);
 	return 'refuse' in found ? { unsure: found.why } : found;
 }
 
 const NOT_SEEN = '找不到它的程序';
 
 /** `act` null: for a message. `why` is the reason alone, without what a close tells to do. */
-async function find(board: Board, target: Target, act: Act | null, ending?: ProcessRun): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
+async function find(board: Board, target: Target, act: Act | null, check?: RunningCheck): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
 	const { config } = board;
+	const ending = check?.ending;
 	const refuse = (why: string, next = RETRY) => ({ refuse: act ? tell(why, act, next) : why, why });
 	if (!CLIENTS.includes(target.client)) return { why: '看板認不出這個 client 在跑哪段對話', refuse: `看板認不出 ${target.client || '這個 client'} 在跑哪段對話，所以沒有關閉。請自己結束它；回報滿 7 天封存後，卡片會自己離開。` };
 	const [herdr, hcom, { paused }] = await Promise.all([listHerdrAgents(config), listAgents(config), board.sources()]);
@@ -392,7 +395,7 @@ async function find(board: Board, target: Target, act: Act | null, ending?: Proc
 		const place = places.find(({ pids }) => pids.includes(pid));
 		return `${folderOf(pid, config)}，${startOf(pid)} 啟動，${place ? `在 ${tabOf(place.agent)}` : '不在 Herdr 的分頁裡'}（PID ${pid}）`;
 	};
-	const unsure = clients.filter(({ state }) => state === 'named' || (!holders.length && state === 'unknown'));
+	const unsure = clients.filter(({ state }) => state === 'named' || (state === 'unknown' && (!holders.length || check?.refuseUnknown)));
 	if (unsure.length) {
 		return { why: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它：${unsure.map(about).join('；')}`, refuse: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它，所以沒有關閉：${unsure.map(about).join('；')}。是你開的，就讓它正常結束，再按一次關閉；不確定就別動它，卡片先留著。` };
 	}

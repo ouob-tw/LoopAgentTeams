@@ -144,7 +144,7 @@ export interface AgyClient extends RunningAgy {
 	name: string;
 }
 type AgyMissing = { gone: true } | { unsure: string; runs?: true };
-type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; permissionPress?: boolean; inputPrefix?: string };
+type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; permissionPress?: boolean; inputPrefix?: string; beforeExit?: boolean };
 
 function uniqueInactiveAgy(agent: HcomAgent, agents: HcomAgent[]): boolean {
 	return inactiveAgy(agent) && ONE_AGENT_NAME.test(agent.name) && !agents.some((other) => other !== agent && other.name === agent.name);
@@ -155,7 +155,7 @@ function uniqueInactiveAgy(agent: HcomAgent, agents: HcomAgent[]): boolean {
 export function findAgy(board: Board, sessionId: string): Promise<AgyClient | AgyMissing>;
 export function findAgy(board: Board, sessionId: string, allowUnlinked: true, control?: ControlCheck): Promise<RunningAgy | AgyMissing>;
 export async function findAgy(board: Board, sessionId: string, allowUnlinked = false, control?: ControlCheck): Promise<RunningAgy | AgyMissing> {
-	const running = await findRunning(board, { id: sessionId, client: 'agy' });
+	const running = await findRunning(board, { id: sessionId, client: 'agy' }, control?.beforeExit ? { refuseUnknown: true } : undefined);
 	if (!('pane' in running)) return running;
 	// Identify a moved pane against the same HCOM registration we are checking. The
 	// roster's cached registrations may still predate a just-completed reconnect.
@@ -396,7 +396,7 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 }
 
 async function otherAgyRefusal(board: Board, sessionId: string, ending: ProcessRun): Promise<string | null> {
-	const other = await findRunning(board, { id: sessionId, client: 'agy' }, ending);
+	const other = await findRunning(board, { id: sessionId, client: 'agy' }, { ending });
 	if ('gone' in other) return null;
 	return 'unsure' in other ? other.unsure : '這段對話已在另一個 agy 執行，沒有接回。';
 }
