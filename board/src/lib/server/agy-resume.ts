@@ -386,7 +386,7 @@ async function look(board: Board, plan: AgyLimits & { sessionId: string }, befor
 	if ('unsure' in found) return found;
 	// Finish the terminal read before checking the holder and its permission limits.
 	const shown = await agyStatusInPane(board.config, found.pane, plan.sessionId);
-	if (shown === 'blocked') return { unsure: '它停在需要你到終端機確認的畫面', runs: true, occupied: true };
+	if (shown === 'blocked') return { unsure: beforeText ? '它停在需要你到終端機確認的畫面' : '它停在需要你回答的畫面', runs: true, occupied: true };
 	if (shown === 'working' && beforeText) return { unsure: '它正在工作', runs: true, occupied: true };
 	if (!shown) return { unsure: 'Herdr 看不到它的狀態', runs: true };
 	if (!stillRuns(found)) return { unsure: '找不到它的程序' };
