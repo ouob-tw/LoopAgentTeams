@@ -15,7 +15,7 @@ import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
 import { AGY_MODE_LABEL as MODES, isAgyMode, type AgyMode } from '../board/permissions.ts';
-import { reserveAgyInput } from './agy-input.ts';
+import { agyPermissionUnconfirmed, reserveAgyInput, settleAgyPermissions } from './agy-input.ts';
 import { modelOptionsNow } from './model-config.ts';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
@@ -29,7 +29,7 @@ import { EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startedAt } from '.
 import { eventRecordNow } from './event-wait.ts';
 import { findResumingAgent, inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
 import { agyStatusInPane, listHerdrAgents, paneExists } from './herdr.ts';
-import { findRunning } from './held-conversation.ts';
+import { agyHoldsSession, findRunning } from './held-conversation.ts';
 import { readTranscript } from './helper.ts';
 import { isConnected } from './paused.ts';
 import { queued, tryInject } from './send.ts';
@@ -143,7 +143,7 @@ export interface AgyClient extends RunningAgy {
 	name: string;
 }
 type AgyMissing = { gone: true } | { unsure: string; runs?: true };
-type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; finalCheck?: boolean; inputPrefix?: string };
+type ControlCheck = { reclaimName?: string; expected?: RunningAgy; requireGuard?: boolean; requireListening?: boolean; permissionPress?: boolean; inputPrefix?: string };
 
 function uniqueInactiveAgy(agent: HcomAgent, agents: HcomAgent[]): boolean {
 	return inactiveAgy(agent) && ONE_AGENT_NAME.test(agent.name) && !agents.some((other) => other !== agent && other.name === agent.name);
@@ -169,7 +169,8 @@ export async function findAgy(board: Board, sessionId: string, allowUnlinked = f
 	const claims = list.agents.filter((agent) => agent.client === 'agy' && agent.sessionId === sessionId);
 	const [claim] = claims;
 	const link = claim && isConnected(claim) ? claim : null;
-	if (control?.requireListening && link?.status !== 'listening')
+	if ((control?.requireListening && link?.status !== 'listening') ||
+		(control?.permissionPress && link?.status === 'active' && !board.agyHcomBehind(sessionId, running.pane, link.name)))
 		return { unsure: 'agy 尚未閒置，請等這回合結束再切換', runs: true };
 	const inactive = allowUnlinked && claims.length === 1 && uniqueInactiveAgy(claim, list.agents);
 	// Use the fresh claim and pane list for a disconnected client. A stale link alone
@@ -228,13 +229,14 @@ async function terminalInputRefusal(board: Board, sessionId: string, pane: strin
 /** A control action must reach the idle, empty agy input in the pane identified by its process. */
 export async function agyAtInput(board: Board, sessionId: string, control?: ControlCheck): Promise<RunningAgy | AgyInputRefusal> {
 	const found = await findAgy(board, sessionId, true, control);
-	if (!('pane' in found)) return { refuse: 'unsure' in found ? found.unsure : '找不到開著這段對話的 agy' };
+	if (!('pane' in found)) return { refuse: agyPermissionUnconfirmed(board.config, sessionId)
+		? agyPermissionRecovery(sessionId) : 'unsure' in found ? found.unsure : '找不到開著這段對話的 agy' };
 	const { expected } = control ?? {};
 	if (expected && (found.pid !== expected.pid || found.ticks !== expected.ticks || found.pane !== expected.pane || found.name !== expected.name))
 		return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
 	const first = await terminalInputRefusal(board, sessionId, found.pane, control?.inputPrefix);
 	if (first) return first;
-	if (control?.requireListening || control?.finalCheck) {
+	if (control?.requireListening || control?.permissionPress) {
 		const final = await findAgy(board, sessionId, true, control);
 		if ('unsure' in final) return { refuse: final.unsure };
 		if (!('pane' in final) || final.pid !== found.pid || final.ticks !== found.ticks || final.name !== found.name || final.pane !== found.pane)
@@ -253,6 +255,7 @@ export async function agyAtInput(board: Board, sessionId: string, control?: Cont
 		}
 	}
 	if (!stillRuns(found)) return { refuse: '原本的 agy 已結束' };
+	if (!control?.permissionPress && !recoverAgyPermission(board.config, sessionId, found)) return { refuse: agyPermissionRecovery(sessionId) };
 	return found;
 }
 
@@ -328,9 +331,28 @@ function leftIn(config: BoardConfig, sessionId: string): Omit<AgyState, 'pid'> |
 	return { refuse: `上次接回沒有確認成功，之後的權限模式又和原本不同，沒有接回；請${byHand(sessionId)}，看過權限模式後在看板按「${AGY_CONFIRM_LABEL}」。` };
 }
 
+export const agyPermissionRecovery = (sessionId: string) =>
+	`上次切換權限的結果不明。請先在終端機確認模式。若原程序已關閉，請${byHand(sessionId)}，並確認權限模式後再使用看板。`;
+
+/** Verify the replacement's own recorded limits before letting it supersede an unresolved press. */
+export function recoverAgyPermission(config: BoardConfig, sessionId: string, holder: RunningAgy): boolean {
+	if (!agyPermissionUnconfirmed(config, sessionId)) return true;
+	const state = currentAgyState(config, sessionId, holder);
+	if (!state || state.sandbox === null || state.settings === null) return false;
+	try {
+		const live = limitsOf(argsOf(holder.pid));
+		return live.skip === state.skip && live.sandbox === state.sandbox && live.settings === state.settings &&
+			(!state.skip || agyGuarded(config.agyHooksFile)) && agyHoldsSession(holder, sessionId) && settleAgyPermissions(config, sessionId, holder);
+	} catch {
+		return false;
+	}
+}
+
 /** Everything that must hold before hcom resumes an agy conversation. Nothing is started or ended here. */
 export async function prepareAgyResume(board: Board, sessionId: string, beforeExit?: RunningAgy): Promise<AgyPlan | { refuse: string }> {
 	const { config } = board;
+	if (beforeExit ? !recoverAgyPermission(config, sessionId, beforeExit) : agyPermissionUnconfirmed(config, sessionId))
+		return { refuse: agyPermissionRecovery(sessionId) };
 	const runs = !beforeExit && await agyGone(board, sessionId);
 	if (runs) return { refuse: runs };
 	const state = leftIn(config, sessionId);
@@ -612,6 +634,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 	}
 	const beforeDispatch = await findRunning(board, { id: plan.sessionId, client: 'agy' });
 	if (!('gone' in beforeDispatch)) return preflightRefused('無法確認這段對話的 agy 已經結束，沒有接回。');
+	if (agyPermissionUnconfirmed(config, plan.sessionId)) return preflightRefused(agyPermissionRecovery(plan.sessionId));
 	if (expectedModelArgs && eventRecordNow(board, plan.sessionId)) return preflightRefused(EVENT_WAIT_REASON);
 	if (plansOf(config, plan.sessionId).abandoned.has(id)) return preflightRefused('已放棄這次接回，沒有啟動。');
 	// The last HCOM read can finish after the guard has gone away. The remaining

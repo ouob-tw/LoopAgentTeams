@@ -456,10 +456,13 @@ export async function agyStatusInPane(config: BoardConfig, pane: string, session
 export async function agyTerminalInPane(config: BoardConfig, pane: string): Promise<AgyTerminal> {
 	const screen = await readScreen(config, pane, 'detection');
 	if ('reason' in screen) return 'unknown';
-	const bottom = screen.text.trimEnd().split('\n').slice(-14).join('\n');
-	if (/^Requesting permission for:/m.test(bottom) && /^\s*[> ]\s*\d+\. No, cancel\s*$/m.test(bottom) &&
-		/^\s*↑\/↓ Navigate · tab Amend/m.test(bottom)) return 'waiting';
-	return agyInputText(screen.text) === null ? 'unknown' : 'clear';
+	// A complete prompt at the bottom is newer than any approval text in scrollback.
+	if (agyInputText(screen.text) !== null) return 'clear';
+	const heading = screen.text.lastIndexOf('\nRequesting permission for:');
+	if (heading < 0 && !screen.text.startsWith('Requesting permission for:')) return 'unknown';
+	const latest = screen.text.slice(heading + 1);
+	return /^\s*[> ]?\s*\d+\. No,\s+cancel\s*$/m.test(latest) &&
+		/^\s*↑\/↓ Navigate\s*·\s*tab\s+Amend/m.test(latest) ? 'waiting' : 'unknown';
 }
 
 /** How long the session IDs hcom gave for agy panes are used before hcom's list is read again,

@@ -98,6 +98,7 @@ export interface Board {
 	readonly config: BoardConfig;
 	/** The latest snapshot, reading the sources first if nothing has been read yet. */
 	current(): Promise<BoardSnapshot>;
+	agyHcomBehind(sessionId: string, pane: string, name: string): boolean;
 	/** Re-read every source now; resolves with a snapshot read after the call. */
 	refresh(): Promise<BoardSnapshot>;
 	/** The board's own record of an agent it saw in Herdr (`seen-agents.json`, kept 7×24 hours after
@@ -1337,6 +1338,7 @@ function createBoard(): Board {
 	const board: Board = {
 		config,
 		current: async () => snapshot ?? (await (running ?? refresh())),
+		agyHcomBehind: agentRoster.agyHcomBehind,
 		refresh,
 		seenAgent: (sessionId) => closedRoster.seen(sessionId),
 		sentLogError: () => sentLogError,
