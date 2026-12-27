@@ -253,6 +253,7 @@ function createBoard(): Board {
 			const seen = closedRoster.seen(id, clientPause);
 			if (clientPause) {
 				if (pausedClientEnded(config, pause, observed)) {
+					closedRoster.notePausedExit(pause, config.now());
 					ended.set(id, pause);
 					endedClients.add(id);
 				}

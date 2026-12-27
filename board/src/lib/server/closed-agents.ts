@@ -79,6 +79,8 @@ export interface SeenAgent {
 	workspaceLabel: string | null;
 	/** Board clock milliseconds, refreshed at most once an hour. */
 	seenAt: number;
+	/** First verified native exit for the current Claude or Codex pause, on this board. */
+	pausedExit?: { pausedAt: string; observedAt: number };
 }
 
 /** What is known, now, of the agents a closed one must not be: Herdr's list and hcom's running
@@ -162,6 +164,8 @@ interface ClosedRoster {
 	/** The board's record of a session it saw in Herdr, for 7×24 hours after its stop (or, with no
 	 *  stop known, after it was last seen); null for one it never saw or saw longer ago. */
 	seen(sessionId: string, keepPaused?: boolean): SeenAgent | null;
+	/** Preserve the first verified native exit, even before the closed list can be read. */
+	notePausedExit(pause: PauseRecord, now: number): void;
 	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
 	stoppedAt(): Map<string, number>;
 	/** Keep the records of a `readStops` made between two updates. */
@@ -229,7 +233,8 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 				tab: agent.herdr.tabPlace?.label ?? before?.tab ?? null,
 				workspace: agent.herdr.workspace,
 				workspaceLabel: agent.herdr.workspaceLabel,
-				seenAt: before && now - before.seenAt < SEEN_REFRESH_MS ? before.seenAt : now
+				seenAt: before && now - before.seenAt < SEEN_REFRESH_MS ? before.seenAt : now,
+				pausedExit: before?.pausedExit
 			};
 			if (before && JSON.stringify(before) === JSON.stringify(next)) continue;
 			seen.set(agent.id, next);
@@ -275,6 +280,13 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			const stop = agent && lastStops(lastStopList ?? []).get(sessionId);
 			return agent && (keepPaused || config.now() - (stop?.time ?? agent.seenAt) < CLOSED_KEEP_MS) ? agent : null;
 		},
+		notePausedExit(pause, now) {
+			const id = pause.session_id;
+			const agent = seen.get(id);
+			if (!agent || agent.pausedExit?.pausedAt === pause.paused_at) return;
+			seen.set(id, { ...agent, pausedExit: { pausedAt: pause.paused_at, observedAt: now } });
+			save();
+		},
 		readStops: (timeoutMs = config.hcomListTimeoutMs) => listStops({ ...config, hcomListTimeoutMs: timeoutMs }, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, endedPauses = new Map(), clientPauses, now }) {
 			if (agents && remember(agents, now)) unsaved = true;
@@ -293,15 +305,17 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 				if (pause.client === 'agy' && actual && closesAgent(actual) && actual.time >= Date.parse(pause.paused_at)) continue;
 				const agent = seen.get(id);
 				if (!agent) continue;
-				let inferred = inferredStops.get(id);
-				if (!inferred || inferred.pausedAt !== pause.paused_at) {
+				const agy = pause.client === 'agy';
+				let inferred = agy ? inferredStops.get(id) : agent.pausedExit;
+				if (agy && (!inferred || inferred.pausedAt !== pause.paused_at)) {
 					inferred = { pausedAt: pause.paused_at, observedAt: now };
 					inferredStops.set(id, inferred);
 				}
+				if (!inferred || inferred.pausedAt !== pause.paused_at) continue;
 				const time = inferred.observedAt;
 				observedStops = [...observedStops.filter((stop) => stop.sessionId !== id), {
 					id: -time, time, sessionId: id, name: pause.hcom_name, folder: agent.folder, by: 'board',
-					reason: pause.client === 'agy' ? 'agy-exit' : 'pause-exit', client: pause.client, createdAt: null
+					reason: agy ? 'agy-exit' : 'pause-exit', client: pause.client, createdAt: null
 				}];
 			}
 			const last = lastStops(observedStops);

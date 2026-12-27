@@ -162,7 +162,9 @@ export function agentPageOf<Closed extends Pick<Agent, 'id'>, Recorded, Left>(
 ): AgentPage<Closed, Recorded, Left> | null {
 	const agent = from.agents?.find((candidate): candidate is KnownAgent => candidate.id === id);
 	if (agent) {
-		const controller = agent.controller && agent.inHerdr ? from.agentControllers?.find((candidate) => candidate.id === id) : undefined;
+		const controller = agent.controller && (agent.inHerdr || agent.pausedUnconfirmed)
+			? from.agentControllers?.find((candidate) => candidate.id === id)
+			: undefined;
 		return controller ? { source: 'controller', agent, controller } : { source: 'live', agent };
 	}
 	const closed = from.closed?.find((candidate) => candidate.id === id);

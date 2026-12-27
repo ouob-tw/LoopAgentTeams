@@ -491,10 +491,11 @@ function eventWaitController(binding: HelperController, file: ReportFile | undef
 
 /** A controller whose LAT round is no longer bound: 閒置 while its conversation is in hcom's list
  *  or paused, or before any list was read; 已關閉 once it is gone from it. */
-function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'paused' | 'agents' | 'aways' | 'ledgers' | 'ledgersError' | 'unattended'>, duty: RecordedDuty | undefined): Controller {
+function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'paused' | 'agents' | 'endedClientPauses' | 'aways' | 'ledgers' | 'ledgersError' | 'unattended'>, duty: RecordedDuty | undefined): Controller {
 	const latest = file.reports.at(-1)!;
 	const running = sources.running;
-	const paused = isPaused(sources, file.sessionId);
+	const closed = isGone(sources, file.sessionId);
+	const paused = !closed && isPaused(sources, file.sessionId);
 	const noHooks = runsWithoutHooks(sources, file.sessionId) || relinking.has(file.sessionId);
 	return {
 		id: file.sessionId,
@@ -502,8 +503,8 @@ function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'p
 		project: basename(latest.workspace),
 		workspace: latest.workspace,
 		client: latest.client,
-		status: running === null || running.has(file.sessionId) || paused || noHooks ? 'idle' : 'closed',
-		running: (running?.has(file.sessionId) ?? false) || paused || noHooks,
+		status: closed ? 'closed' : 'idle',
+		running: !closed && ((running?.has(file.sessionId) ?? false) || paused || noHooks),
 		paused,
 		eventWait: eventWaitOf(sources, file.sessionId),
 		phase: latest.summary,
@@ -660,8 +661,10 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		// A controller on the roster or off it is one on the Herdr tab too: bound, as the agent list
 		// already tells, or ended with a report not yet archived.
 		agents: sources.agents.filter((agent) => !agent.pausedUnconfirmed || !agent.id ||
-			(!isController(agent.id) && !(sources.endedPauses?.has(agent.id) &&
-				sources.closed.agents.some((closed) => closed.id === agent.id && closed.endedWhilePaused)))).map((agent) =>
+			(agent.client === 'agy'
+				? !isController(agent.id) && !(sources.endedPauses?.has(agent.id) &&
+					sources.closed.agents.some((closed) => closed.id === agent.id && closed.endedWhilePaused))
+				: !sources.endedClientPauses?.has(agent.id))).map((agent) =>
 			agent.controller || !agent.id || !isController(agent.id) ? agent : { ...agent, controller: true }
 		),
 		workspaces: sources.workspaces,

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
 import { RESUME_UNCONFIRMED_REASON } from '../../src/lib/board/wake.ts';
 import { noticeTime } from '../../src/lib/board/format.ts';
+import { AgentPages } from '../../src/lib/board/navigation.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
 import { answerHerdrList, DAY, morariPass, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
@@ -242,6 +243,103 @@ for (const [client, controller] of [['claude', false], ['claude', true], ['codex
 		}
 	}, 30_000);
 }
+
+test.each(['old pause record', 'HCOM list failure', 'stale Herdr session ID'])('no paused-controller text reaches a reused pane: %s', async (cause) => {
+	const agent = await pauseInOpenPane('claude', true);
+	try {
+		await agent.exit();
+		const file = pauseFile(agent.session);
+		if (cause === 'old pause record') {
+			const old = JSON.parse(readFileSync(file, 'utf8'));
+			delete old.client_process;
+			writeFileSync(file, JSON.stringify(old));
+		} else fixture.setHcom({ agents: [], listFail: { stderr: 'list unavailable' } });
+		const other = { ...agent.shown, agent_session: { kind: 'id', value: randomUUID() } };
+		agent.showPane([cause === 'stale Herdr session ID' ? agent.shown : other]);
+		await fixture.refresh(cookie);
+		const requests = [
+			['/api/messages', { controllerId: agent.session, text: 'must stay unsent' }],
+			['/api/agents/send', { session: agent.session, text: 'must stay unsent' }],
+			['/api/agents/keys', { session: agent.session, keys: [{ text: 'must stay unsent' }, { key: 'enter' }], recovery: 'test' }],
+			['/api/agents/interrupt', { session: agent.session }]
+		] as const;
+		for (const [url, body] of requests) {
+			const response = await fixture.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie });
+			expect(response.status).toBeGreaterThanOrEqual(400);
+		}
+		const calls = ['herdr-calls.jsonl', 'herdr-socket-calls.jsonl'].flatMap((name) => {
+			const file = join(fixture.dir, name);
+			return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+		});
+		expect(calls.filter((call) => ['prompt', 'send-text', 'send-keys'].includes(call[1]))).toEqual([]);
+	} finally {
+		await agent.dispose();
+	}
+}, 30_000);
+
+test('the open Herdr page for a paused controller stays paused when Herdr loses its session', async () => {
+	const agent = await pauseInOpenPane('codex', true);
+	try {
+		const pages = new AgentPages();
+		const page = async () => {
+			const snapshot = await fixture.refresh(cookie);
+			pages.see(snapshot.agents);
+			return pages.pageOf(agent.session, { agents: snapshot.agents, agentControllers: snapshot.controllers, closed: snapshot.closed.agents });
+		};
+		expect(await page()).toMatchObject({ source: 'controller', controller: { paused: true } });
+		agent.showPane([{ ...agent.shown, agent_session: undefined }]);
+		expect(await page()).toMatchObject({ source: 'controller', controller: { paused: true } });
+		agent.showPane();
+		expect(await page()).toMatchObject({ source: 'controller', controller: { paused: true } });
+		await agent.exit();
+		expect(await page()).toMatchObject({ source: 'closed', agent: { controller: true } });
+	} finally {
+		await agent.dispose();
+	}
+});
+
+test('a reported controller whose binding ended is closed on verified paused exit', async () => {
+	const agent = await pauseInOpenPane('codex', true);
+	try {
+		fixture.list([]);
+		await agent.exit();
+		const snapshot = await fixture.refresh(cookie);
+		expect(snapshot.closed.agents).toMatchObject([{ id: agent.session, controller: true, endedWhilePaused: true }]);
+		expect(snapshot.controllers.find((row) => row.id === agent.session)).toMatchObject({ status: 'closed', running: false, paused: false });
+	} finally {
+		await agent.dispose();
+	}
+});
+
+test('a verified paused exit keeps its first date and expires through outages and restarts', async () => {
+	const agent = await pauseInOpenPane('claude', false);
+	try {
+		const first = Date.now();
+		fixture.setClock(first);
+		fixture.setHcom({ agents: [], eventsFail: { stderr: 'stop event list unavailable' } });
+		await fixture.stop();
+		await fixture.start({ anyPort: true });
+		await agent.exit();
+		const stopped = new Date(first).toISOString();
+		expect(await ids()).not.toContain(agent.session);
+		fixture.setClock(first + DAY);
+		fixture.setHcom({ agents: [] });
+		expect(await closedOf()).toMatchObject([{ id: agent.session, stoppedAt: stopped }]);
+		fixture.setHcom({ agents: [], listFail: { stderr: 'outage' } });
+		expect(await ids()).not.toContain(agent.session);
+		fixture.setHcom({ agents: [] });
+		expect(await closedOf()).toMatchObject([{ id: agent.session, stoppedAt: stopped }]);
+		await fixture.stop();
+		await fixture.start({ anyPort: true });
+		expect(await closedOf()).toMatchObject([{ id: agent.session, stoppedAt: stopped }]);
+		fixture.setClock(first + CLOSED_KEEP_MS);
+		await fixture.stop();
+		await fixture.start({ anyPort: true });
+		expect(await ids()).not.toContain(agent.session);
+	} finally {
+		await agent.dispose();
+	}
+}, 30_000);
 
 test('preview projects a verified exit and reconnection without writing the shared pause', async () => {
 	const agent = await pauseInOpenPane('claude', false);
