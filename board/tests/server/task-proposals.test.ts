@@ -4,10 +4,13 @@
 // the proposal in its folder and lists it through its logged-in API. Agents here are stand-in
 // processes named `claude` or `codex` that run the command as their child; hcom is the fake one.
 // Every folder, the socket and hcom are the fixture's own.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { DAY, logged, runCli, until, uvPython, type Fixture } from '../harness.ts';
+import { agySaid } from '../agy-fixture.ts';
+import { call, ORIGIN, RP_ID } from '../event-task-fixture.ts';
+import { SoftPasskey } from '../soft-passkey.ts';
 import { writeSession, type LatSession } from '../lat-session.ts';
 import { agentFolder, asAgent, CLI, clientBinary, commandEnv, commandTask, filesIn, listed, parsed, proposalsDir, stored, submit, agentTask, withAgents as startWithAgents, type AgentDouble } from '../task-proposal-fixture.ts';
 
@@ -358,3 +361,153 @@ test('the list and detail APIs give a device not logged in, expired or revoked o
 	board.setClock(start + 31 * DAY);
 	await generic(cookie);
 });
+
+/** Run the actual CLI beneath a stand-in agy holding its native presence FD. The test runner is
+ * itself sometimes an agent's descendant, so this independent pane is orphaned before it starts. */
+async function agyProposal(board: Fixture, what: string, afterStart?: (agent: { folder: string; sessionId: string; pid: number }) => Promise<void>) {
+	const folder = agentFolder(board, 'agy-' + what);
+	const sessionId = 'ba26bce0-db81-430c-8600-13bb325f3180';
+	const proposal = join(folder, 'proposal.json');
+	const gate = join(folder, 'go');
+	const pidFile = join(folder, 'pid');
+	const result = join(folder, 'result');
+	const agy = join(folder, 'agy');
+	const lock = join(folder, 'presence', sessionId + '.lock');
+	mkdirSync(join(folder, 'presence'));
+	writeFileSync(lock, '');
+	const event = what === 'park';
+	const selfClose = what === 'close-self';
+	writeFileSync(proposal, JSON.stringify(event
+		? { name: '等檔案', trigger: 'event', handoff: 'resume', deadlineMinutes: 30, event: { type: 'file', path: join(folder, 'ready') } }
+		: commandTask(folder)));
+	writeFileSync(agy, `#!/bin/sh
+if [ "$1" = nested ]; then shift; "$0" "$@"; exit; fi
+if [ -n "$LOCK" ]; then exec 8<"$LOCK"; fi
+echo $$ >"$PID_FILE"
+while [ ! -e "$GATE" ]; do sleep 0.05; done
+"$@" >"$RESULT.tmp"
+mv "$RESULT.tmp" "$RESULT"
+if [ -n "$AFTER" ]; then
+	while [ ! -e "$AFTER" ]; do sleep 0.05; done
+	"$LAT_PY" "$PROPOSALS" --json away "$(cat "$AFTER")" >"$RESULT.away.tmp"
+	mv "$RESULT.away.tmp" "$RESULT.away"
+fi
+if [ -n "$KEEP_OPEN" ]; then
+	while :; do sleep 0.05; done
+fi
+`, { mode: 0o700 });
+	const nested = what === 'nested-agy' ? ['nested'] : [];
+	const parent = what === 'nested-codex' ? [clientBinary(board, 'codex')] : [];
+	const submitArgs = [uvPython(), CLI, '--json', 'submit', proposal];
+	const closeScript = join(import.meta.dir, '../../../skills/local/closed-when-done/scripts/close-self.py');
+	const task = selfClose
+		? ['/bin/sh', '-c', `out=$("$@"); jq -n --arg text "$out" --argjson status "$?" '{status:$status,text:$text}'`, 'close-self', uvPython(), closeScript]
+		: what === 'withdraw-verified'
+		? ['/bin/sh', '-c', '"$@" >"$RESULT.submit"; id=$(jq -r .id "$RESULT.submit"); "$1" "$2" --json withdraw "$id"', 'withdraw', ...submitArgs]
+		: submitArgs;
+	const env = commandEnv(board, undefined, {
+		HCOM_INSTANCE_NAME: 'qube', HCOM_TOOL: 'antigravity', HCOM_PROCESS_ID: 'agy-launch',
+		LOCK: what === 'missing-lock' ? '' : lock, PID_FILE: pidFile, GATE: gate, RESULT: result,
+		...(event && { AFTER: join(folder, 'approved'), LAT_PY: uvPython(), PROPOSALS: CLI }),
+		...((event || selfClose) && { KEEP_OPEN: '1' })
+	});
+	const command = runCli('/bin/sh', ['-c', 'cd "$1" && shift && ( timeout 45 "$@" </dev/null >/dev/null 2>&1 & )', 'new-pane', folder, ...parent, agy, ...nested, ...task], { env });
+	await until(() => existsSync(pidFile), 10_000, 'the proposal caller');
+	const pid = Number(readFileSync(pidFile, 'utf8'));
+	const ticks = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1)!.split(' ')[19]);
+	const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+	const pane = 'wA:p-agy';
+	if (event || selfClose) {
+		if (event) writeSession(board, { sessionId, workspace: folder, agent: 'qube', client: 'agy' });
+		mkdirSync(join(board.dir, 'processes'), { recursive: true });
+		symlinkSync(`/proc/${pid}`, join(board.dir, 'processes', String(pid)));
+		agySaid(board.dir, sessionId, { mode: 'auto', pid });
+		const rule = '─'.repeat(45);
+		const screen = [rule, '>', rule, 'Gemini Helium L · /tmp · 5h 100% · 7d 100%'].join('\n');
+		const place = { pane_id: pane, tab_id: 'wA:t-agy', workspace_id: 'wA', cwd: folder };
+		writeFileSync(join(board.dir, 'herdr.json'), JSON.stringify({
+			agents: [{ ...place, agent: 'agy', agent_status: 'idle' }],
+			panes: [place, { ...place, pane_id: 'wA:p-spare', tab_id: 'wA:t-spare' }],
+			tabs: [{ ...place, label: 'agy' }, { ...place, tab_id: 'wA:t-spare', label: 'shell' }],
+			workspaces: [{ workspace_id: 'wA', number: 1, label: 'proj' }],
+			processes: { [pane]: { pane_id: pane, shell_pid: 1, foreground_processes: [{ pid, name: 'agy', argv: [agy] }] } },
+			screens: { [pane]: [screen] },
+			endOnClose: { [pane]: pid }
+		}));
+	}
+	board.setHcom({ agents: [{
+		name: 'grp-qube', base_name: 'qube', tool: 'antigravity', status: event || selfClose ? 'listening' : 'active', process_bound: true,
+		directory: what === 'other-folder' ? board.dir : folder,
+		session_id: what === 'other-session' ? '6de09510-ebe2-4539-9a57-c37463381a3c' : sessionId,
+		launch_context: {
+			process_id: what === 'taken-over' ? 'other-launch' : 'agy-launch',
+			pid_identity: `linux:${boot}:${what === 'reused-pid' ? ticks - 1 : ticks}`,
+			...((event || selfClose) && { pane_id: pane })
+		}
+	}] });
+	writeFileSync(gate, '');
+	await command;
+	await until(() => existsSync(result), 10_000, 'the proposal result');
+	if (afterStart) {
+		try {
+			await afterStart({ folder, sessionId, pid });
+		} finally {
+			try { process.kill(pid, 'SIGTERM'); } catch {}
+		}
+	}
+	return JSON.parse(readFileSync(result, 'utf8'));
+}
+
+test('agy submits via the existing proposal socket with native conversation evidence', async () => {
+	const { board } = await withAgents([]);
+	const reply = await agyProposal(board, 'verified');
+	expect(reply).toMatchObject({ ok: true, status: 'pending' });
+	expect(stored(board, reply.id).proposer).toMatchObject({ client: 'agy', name: 'grp-qube' });
+});
+
+for (const what of ['nested-agy', 'nested-codex', 'missing-lock', 'taken-over', 'reused-pid', 'other-session', 'other-folder']) {
+	test(`agy proposal refuses ${what} before writing a proposal`, async () => {
+		const { board } = await withAgents([]);
+		expect(await agyProposal(board, what)).toMatchObject({ ok: false, error: 'refused' });
+		expect(filesIn(board)).toEqual([]);
+	});
+}
+
+test('agy withdraws its own pending proposal from the same conversation and process', async () => {
+	const { board } = await withAgents([]);
+	expect(await agyProposal(board, 'withdraw-verified')).toMatchObject({ ok: true, status: 'withdrawn' });
+});
+
+test('an agy controller parks and closes after the user approves its event with a passkey', async () => {
+	const { board } = await withAgents([], { env: {
+		LAT_BOARD_URL: ORIGIN, LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1', LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.2'
+	} });
+	const cookie = await board.login('phone');
+	const key = new SoftPasskey(ORIGIN, RP_ID);
+	const { options, enrollment } = await (await call(board, 'POST', '/api/passkeys/options', { cookie })).json();
+	expect((await call(board, 'POST', '/api/passkeys', { cookie, body: { enrollment, response: key.register(options) } })).status).toBe(200);
+	await agyProposal(board, 'park', async ({ folder, sessionId }) => {
+		const result = join(folder, 'result');
+		const { id } = JSON.parse(readFileSync(result, 'utf8'));
+		const card = await (await call(board, 'GET', `/api/task-proposals/${id}`, { cookie })).json();
+		expect(card.proposer).toMatchObject({ client: 'agy', role: 'controller', sessionId });
+		expect((await (await call(board, 'GET', '/api/automation', { cookie })).json()).tasks).toEqual([]);
+		const { options } = await (await call(board, 'POST', `/api/task-proposals/${id}/challenge`, { cookie, body: { contentHash: card.contentHash } })).json();
+		const approval = await (await call(board, 'POST', `/api/task-proposals/${id}/approve`, { cookie, body: { response: key.answer(options) } })).json();
+		expect(approval).toMatchObject({ ok: true, status: 'approved' });
+		writeFileSync(join(folder, 'approved'), approval.taskId);
+		await until(() => existsSync(result + '.away'), 10_000, 'the agy away result');
+		expect(JSON.parse(readFileSync(result + '.away', 'utf8'))).toMatchObject({ ok: true, status: 'away' });
+		await until(() => logged(board.serverOutput(), 'event_task_away_closed').length, 15_000, 'the verified agy pane to close');
+		const park = JSON.parse(readFileSync(join(board.serverEnv().LAT_HCOM_PAUSED_DIR, sessionId + '.json'), 'utf8'));
+		expect(park).toMatchObject({ reason: 'event-task', task_id: approval.taskId });
+	});
+}, 35_000);
+
+test('the close-self script closes the verified agy process without an event park', async () => {
+	const { board } = await withAgents([], { env: { LAT_BOARD_SELF_CLOSE_SECONDS: '0.2' } });
+	const reply = await agyProposal(board, 'close-self', async () => {
+		await until(() => logged(board.serverOutput(), 'self_close_done').length, 15_000, 'the verified process to close');
+	});
+	expect(reply).toMatchObject({ status: 0, text: expect.stringContaining('看板已收下') });
+}, 25_000);

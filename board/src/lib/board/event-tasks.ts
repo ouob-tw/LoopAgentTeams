@@ -140,6 +140,8 @@ export interface EventAway {
 	workspace: string | null;
 	/** UTC ISO 8601, as the pause record's `paused_at`. */
 	pausedAt: string;
+	agyProcess?: { pid: number; ticks: number };
+	closeDispatched?: true;
 }
 
 /** The roster's words for a controller waiting on its event task. */

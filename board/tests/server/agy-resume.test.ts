@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VOICE_TOOLS } from '../../src/lib/server/voice-tools.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
+import { eventually } from '../event-task-fixture.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
 import { jsonLines, NODE, question, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
@@ -26,7 +27,7 @@ let homeProject: string;
 let held: ReturnType<typeof Bun.spawn> | null = null;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2', LAT_BOARD_PEER_STATE_DIR: peerDir,
+	fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '4', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.2', LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1', LAT_BOARD_UNPAUSE_WAIT_SECONDS: '2', LAT_BOARD_PEER_STATE_DIR: peerDir,
 		NODE_OPTIONS: `--require=${join(import.meta.dir, '../agy-switch-crash.cjs')}`,
 		LAT_TEST_AGY_CRASH_DIR: peerDir
 	} });
@@ -2386,3 +2387,97 @@ for (const controller of [false, true]) {
 		}
 	}, 30000);
 }
+
+/** An already approved event and saved park, restored by the board's normal startup. */
+async function parkedEvent(extra: object | null = {}) {
+	await closed([], {});
+	await fixture.stop();
+	const root = join(fixture.serverEnv().LAT_BOARD_STATE_DIR, 'automation');
+	const proposalId = randomUUID().replaceAll('-', '').slice(0, 12);
+	const id = `proposal-${proposalId}`;
+	const folder = homeProject;
+	const at = new Date().toISOString();
+	mkdirSync(join(root, 'away'), { recursive: true });
+	writeFileSync(join(root, id + '.json'), JSON.stringify({
+		id, name: '等檔案', trigger: 'event', createdAt: at, updatedAt: at,
+		event: { event: { type: 'file', path: join(folder, id + '.ready') }, deadlineMinutes: 1440, repeat: false, handoff: 'resume' },
+		source: { kind: 'proposal', proposalId, proposer: { name: 'lead', client: 'agy', sessionId: session, role: 'controller', folder }, proposedAt: at, approvedAt: at, deviceId: 'phone', passkeyId: 'test-passkey' }
+	}));
+	if (extra) writeFileSync(join(root, 'away', id + '.json'), JSON.stringify({
+		version: 1, taskId: id, sessionId: session, hcomName: 'lead', client: 'agy',
+		pane: 'wA:p-old', workspace: 'wA', pausedAt: at, ...extra
+	}));
+	await fixture.start();
+	cookie = await fixture.login();
+	return id;
+}
+
+async function triggerEvent(id: string) {
+	const response = await fixture.fetch(`/api/automation/${id}/trigger`, { method: 'POST', headers: { 'content-type': 'application/json' }, cookie });
+	expect(response.status).toBe(202);
+}
+
+async function eventOutcome(id: string) {
+	return eventually(async () => {
+		const snapshot = await (await fixture.fetch('/api/automation', { cookie })).json();
+		const handoff: { status: string; reason?: string } | undefined = snapshot.tasks.find((entry: { task: { id: string } }) => entry.task.id === id)?.runs[0]?.handoff;
+		return handoff && handoff.status !== 'handing' ? handoff : undefined;
+	}, 'the event handoff to settle', 15_000);
+}
+
+test('the parked agy receives its owning event on the original conversation once', async () => {
+	const id = await parkedEvent();
+	expect((await wake()).status).toBe(409);
+	writeFileSync(join(homeProject, id + '.ready'), 'first event');
+	expect(await eventOutcome(id)).toMatchObject({ status: 'handed' });
+	expect(calls('r')).toHaveLength(1);
+	expect(calls('r')[0][1]).toBe(session);
+	expect(typed()).toEqual([expect.stringContaining(id)]);
+	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(false);
+}, 30_000);
+
+test('an agy event input timeout leaves the park and needs manual retry', async () => {
+	const id = await parkedEvent();
+	writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { sleepMs: 2_000 } }));
+	await triggerEvent(id);
+	expect(await eventOutcome(id)).toMatchObject({ status: 'unknown' });
+	expect(calls('r')).toHaveLength(1);
+	expect(typed()).toHaveLength(1);
+	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(true);
+}, 30_000);
+
+test('an event cannot resume a parked agy while its closing process is still alive', async () => {
+	held = Bun.spawn(['sleep', '30'], { stdio: ['ignore', 'ignore', 'ignore'] });
+	const pid = held.pid;
+	const ticks = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1)!.split(' ')[19]);
+	const id = await parkedEvent({ agyProcess: { pid, ticks }, closeDispatched: true });
+	await triggerEvent(id);
+	// The fixture's whole first-message resume fits within this window. It must stay
+	// blocked even though neither fake roster lists the closing process.
+	await Bun.sleep(2_000);
+	expect(calls('r')).toHaveLength(0);
+	held.kill();
+	await held.exited;
+	expect(await eventOutcome(id)).toMatchObject({ status: 'handed' });
+	expect(calls('r')).toHaveLength(1);
+}, 30_000);
+
+test('an agy event before park reaches the verified live original conversation', async () => {
+	const id = await parkedEvent(null);
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan'], cwd: homeProject });
+	herdrChanges({ screens: { [pane]: [agyScreen()] } });
+	await triggerEvent(id);
+	expect(await eventOutcome(id)).toMatchObject({ status: 'handed' });
+	expect(calls('r')).toEqual([]);
+	expect(typed()).toEqual([expect.stringContaining(id)]);
+}, 30_000);
+
+test('unreadable agy permission evidence prevents event resume and preserves the park', async () => {
+	const id = await parkedEvent();
+	writeFileSync(join(fixture.dir, 'usage', session + '.json'), 'invalid');
+	await triggerEvent(id);
+	expect(await eventOutcome(id)).toMatchObject({ status: 'failed', reason: expect.stringContaining('權限模式') });
+	expect(calls('r')).toEqual([]);
+	expect(typed()).toEqual([]);
+	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(true);
+}, 30_000);

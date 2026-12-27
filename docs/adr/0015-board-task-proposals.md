@@ -12,7 +12,7 @@ status: accepted
    - 為什麼：與看板提問（[ADR 0009](0009-board-asks-shared-folder.md)）不同，提案要知道是誰送的，只靠檔案查不出送出的程序。
    - 代價：看板沒在執行時送不出提案。
 
-2. **提案者比照 pd 查證。** 看板看管的一支 Python 接收程式對每條連線用 SO_PEERCRED 取得程序，沿父程序找到 `claude` 或 `codex`，以 hcom 目前的紀錄對到 HCOM 名稱；查不到就拒收，不接受自稱。是不是 LAT 主控依 LAT session 紀錄另外標示。
+2. **提案者比照 pd 查證。** 看板看管的一支 Python 接收程式對每條連線用 SO_PEERCRED 取得程序，沿父程序找到 `claude`、`codex` 或 `agy`，以 hcom 目前的紀錄對到 HCOM 名稱。agy 另須核對程序啟動時間、原生對話紀錄與工作資料夾，並拒絕在另一個 Agent 裡啟動的對話。查不到就拒收，不接受自稱。是不是 LAT 主控依 LAT session 紀錄另外標示。
    - 為什麼：Node 取不到 socket 對端憑證；卡片上的名稱要是看板查到的。
    - 代價：看板多一支要看管的子程序，只有接 HCOM 的 Agent 能提案。
 

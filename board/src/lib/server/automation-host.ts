@@ -4,9 +4,9 @@
 // (CPA or not, #710), through the helper. It never touches a Codex account.
 import { readFile } from 'node:fs/promises';
 import { isAssistantReply } from '../board/transcript.ts';
-import { agyHeld, prepareAgyResume, resumeAgy } from './agy-resume.ts';
+import { agyAtInput, agyHeld, agyWorkingFolder, currentAgyState, findAgy, prepareAgyResume, resumeAgy } from './agy-resume.ts';
 import { closeAgent, sendToAgent } from './agent-control.ts';
-import type { AgentHost, Cut } from './automation-agent.ts';
+import type { AgentHost, Cut, EventAttempt } from './automation-agent.ts';
 import type { Board } from './board.ts';
 import { backgroundGoesOn } from './claude-background.ts';
 import type { BoardConfig } from './config.ts';
@@ -17,7 +17,11 @@ import { startLaunch } from './launch.ts';
 import { markUnderWay } from './peer-records.ts';
 import { launchWithRetry } from './launch-retry.ts';
 import { keepPermission } from './permission.ts';
-import { queued } from './send.ts';
+import { reserveAgyInput } from './agy-input.ts';
+import { EXIT_WAIT_MS, POLL_MS } from './client-exit.ts';
+import { stillRuns } from './untracked-stop.ts';
+import { readPauses, isEventWait } from './paused.ts';
+import { queued, tryInject } from './send.ts';
 
 /** The sender an event task's message to its controller carries (#764). */
 export const EVENT_SENDER = 'lat-board';
@@ -49,7 +53,7 @@ export async function closeHalfLaunched(config: BoardConfig, tag: string): Promi
 /** The host every agent task's run goes through; `board` is read when a run first needs it. */
 export function boardAgentHost(config: BoardConfig, board: () => Board, retry: { waitsMs?: readonly number[]; pause?: (ms: number, halted: () => Cut | null) => Promise<void> } = {}): AgentHost {
 	/** `hcom r`, unless the other board is at this conversation, and announced to it meanwhile. */
-	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = []) {
+	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = [], event?: EventAttempt) {
 		const agy = client === 'agy' ? await prepareAgyResume(board(), sessionId) : null;
 		if (agy && 'refuse' in agy) return { refused: agy.refuse };
 		const busy = board().peerBusy(sessionId, null, client === 'agy');
@@ -61,7 +65,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			return { refused: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
 		}
 		const resumed = agy
-			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs], markId: done.id })
+			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs], markId: done.id, event, folder: event?.folder })
 			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs });
 		// One that may still come up is left announced, for the launch wait.
 		if (agy || resumed.outcome === 'started' || resumed.outcome === 'failed') done();
@@ -158,11 +162,51 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			return killed.failure ? `關不掉這個 Agent：${why ? `${why}；` : ''}hcom kill ${killed.failure}` : null;
 		},
 		inTurn: queued,
-		async resumeController(sessionId, client, workspace, prompt) {
+		async resumeController(sessionId, client, workspace, prompt, event) {
+			if (event) {
+				const fail = (reason: string) => ({ outcome: 'failed' as const, name: null, reason });
+				const deadline = Date.now() + EXIT_WAIT_MS;
+				while (event.closing && stillRuns(event.closing)) {
+					if (!event.current() || Date.now() >= deadline)
+						return fail('原本的 agy 還在關閉，請到 Herdr 確認後再重試。');
+					await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+				}
+				const live = await findAgy(board(), sessionId, true);
+				if ('unsure' in live) return fail(live.unsure);
+				const pause = readPauses(config.pausedDir).get(sessionId);
+				if (pause && (!isEventWait(pause) || pause.task_id !== event.taskId))
+					return fail('主控正在暫停通訊或等待另一個事件任務，請在看板確認後再重試。');
+				if (!event.current()) return fail('事件任務已變更，請重新整理。');
+				if ('pane' in live) {
+					const held = await agyHeld(board(), sessionId);
+					if (held) return fail(held);
+					const check = async (inputPrefix?: string) => {
+						const ready = await agyAtInput(board(), sessionId, { expected: live, requireGuard: true, requireListening: true, inputPrefix });
+						if ('refuse' in ready) return ready.refuse;
+						if (agyWorkingFolder(ready) !== event.folder || (workspace && ready.workspace !== workspace))
+							return '原主控所在的工作資料夾或工作區已變更，請到 Herdr 查看。';
+						if (!currentAgyState(config, sessionId, ready)) return '無法確認原主控目前的權限模式，請到 Herdr 查看。';
+						return event.current() ? board().peerBusy(sessionId, ready.name, true) : '事件任務已變更，請重新整理。';
+					};
+					const refuse = await check();
+					if (refuse) return fail(refuse);
+					if (!live.name) return fail('原主控尚未接上 HCOM，請先恢復通訊。');
+					const input = reserveAgyInput(config, sessionId, live, 'message', event.id);
+					if ('refuse' in input || !input.sending()) return fail('無法留下送出紀錄，請查看後重試。');
+					const delivered = await tryInject(config, live.name, prompt, check);
+					if (delivered?.unsure) input.unknown();
+					else input.release();
+					return delivered
+						? delivered.unsure ? { outcome: 'pending', name: live.name, reason: delivered.reason } : fail(delivered.reason)
+						: { outcome: 'started', name: live.name, reason: null };
+				}
+			}
 			if (!workspace) return { outcome: 'failed', name: null, reason: '不知道原主控開在哪個 Herdr 工作區' };
 			// Nobody watches this resume: it comes back in the permission mode it had when it closed.
-			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt, await keepPermission(config, client, sessionId));
+			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt, await keepPermission(config, client, sessionId), event);
 			if ('refused' in resumed) return { outcome: 'failed', name: null, reason: resumed.refused };
+			if (event && resumed.unsent && resumed.outcome === 'started')
+				return { outcome: 'failed', name: resumed.hcomName, reason: resumed.reason };
 			return { outcome: resumed.outcome === 'started' ? 'started' : resumed.outcome === 'failed' ? 'failed' : 'pending', name: resumed.hcomName, reason: resumed.reason };
 		},
 		async message(name, text, sessionId) {

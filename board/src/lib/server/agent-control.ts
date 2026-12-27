@@ -423,7 +423,14 @@ async function hcomTarget(board: Board, name: string, pane: string): Promise<{ p
  * the user takes off with a second close (#1008); with `ownClose` (it closes itself, #1021) that card
  * goes at once, as nobody is there to close it again.
  */
-export function closeAgent(board: Board, agentId: string, { userClose = false, ownClose = false } = {}) {
+interface OwnedAgyClose {
+	process: ProcessRun;
+	beforeDispatch?: () => boolean;
+}
+
+export function closeAgent(board: Board, agentId: string, { userClose = false, ownClose = false, agy }: {
+	userClose?: boolean; ownClose?: boolean; agy?: OwnedAgyClose;
+} = {}) {
 	return queued(agentId, async () => {
 		const finishController = async (client: string): Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>> => {
 			const opening = client === 'agy' ? agyOperation(board.config, agentId) : null;
@@ -448,14 +455,15 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
 			const opening = agent.client === 'agy' ? await reconcileAgyOperation(board, agentId) : null;
 			if (opening) return { route: null, reason: opening.refuse };
-			if (agent.client === 'agy' && await closeAgyByProcess(board, agent)) {
+			if (agy && agent.client !== 'agy') return { route: null, reason: '送出關閉的 agy 對話已變更。' };
+			if (agent.client === 'agy' && (agy || await closeAgyByProcess(board, agent))) {
 				const controller = userClose && await closesAsController(board, agentId);
 				const { helperError } = await board.sources();
 				if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
 				const pause = userClose ? ordinaryPauseOf(board, agentId, agent.client) : undefined;
 				if (pause && pausedProcessGone(board, pause, agyAbsent)) return closePause(pause, agent.folder, controller);
 				return queued(HERDR_CLOSES, () => closeByProcess(board, { id: agentId, client: agent.client, workspace: agent.folder },
-					controller ? () => finishController(agent.client) : async () => ({ reason: null }), true));
+					controller ? () => finishController(agent.client) : async () => ({ reason: null }), true, agy));
 			}
 			const pane = agent.herdr.pane;
 			if (agent.client === 'agy' && agyPermissionUnconfirmed(board.config, agentId)) {
@@ -542,7 +550,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 				if (!controller.controllerClosed) await board.refresh();
 				return { route, ...controller };
 			});
-		}, userClose ? async () => {
+		}, userClose && !agy ? async () => {
 			const controller = everyController(await board.current()).find((known) => known.id === agentId);
 			if (eventRecordNow(board, agentId)) return null;
 			const pause = ordinaryPauseOf(board, agentId, 'agy');
@@ -564,7 +572,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
  * A listed agy taking this path must be idle with an empty input. Check the holder again before
  * closing its pane. When closing a controller, finish its binding only once no client is left.
  */
-async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 'client' | 'workspace'>, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>, guardAgyInput = false): Promise<ActionResult> {
+async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 'client' | 'workspace'>, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>, guardAgyInput = false, owned?: OwnedAgyClose): Promise<ActionResult> {
 	const { config } = board;
 	const target = { id: controller.id, client: controller.client };
 	const found = await findHeld(board, target, CLOSE_ACT);
@@ -574,6 +582,8 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 		if (opening) return { route: null, reason: opening.refuse, status: 409 };
 		return { route: null, ...(guardAgyInput ? { reason: tell('它的程序剛剛結束了', CLOSE_ACT, RETRY) } : await finish()) };
 	}
+	if (owned && !found.processes.some(({ pid, ticks }) => pid === owned.process.pid && ticks === owned.process.ticks))
+		return { route: null, reason: '送出關閉的 agy 程序已變更。' };
 	const { pane } = found;
 	if (target.client === 'agy' && agyPermissionUnconfirmed(config, target.id) &&
 		(found.processes.length !== 1 || !(await recoverAgyPermission(config, target.id, found.processes[0]))))
@@ -601,6 +611,7 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	const opening = target.client === 'agy' ? agyOperation(config, target.id) : null;
 	if (opening) return refused(opening.refuse);
 	const failed = (reason: string): ActionResult => ({ route: 'herdr', pane, reason: reason + cmdTabNote });
+	if (owned?.beforeDispatch && !owned.beforeDispatch()) return refused('事件任務已變更，沒有關閉。');
 	const act = await closePane(config, pane);
 	if (!act.ok) return failed(herdrReason(act, 'close'));
 	const closed = await paneGone(board, pane);

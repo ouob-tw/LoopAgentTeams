@@ -26,6 +26,7 @@ import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { agyGuarded } from './agy-guard.ts';
 import { EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startedAt } from './client-exit.ts';
+import type { EventAttempt } from './automation-agent.ts';
 import { eventRecordNow } from './event-wait.ts';
 import { findResumingAgent, inactiveAgy, killAgent, listAgents, resumeAgent, stopAgent, storedLaunchArgs, type HcomAgent, type LaunchResult } from './hcom.ts';
 import { agyStatusInPane, listHerdrAgents, paneExists } from './herdr.ts';
@@ -554,7 +555,7 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
  * no second one is started beside it. Input that ran out of time counts as started: only the
  * conversation tells whether it arrived (`wake-message.ts`), and it is never typed again.
  */
-type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string; switchId?: string; modelChoice?: ModelChoice };
+type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string; switchId?: string; modelChoice?: ModelChoice; event?: EventAttempt };
 
 export async function resumeAgy(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
 	if (resume.markId) return dispatchAgyResume(board, plan, resume);
@@ -588,6 +589,13 @@ async function beforeDeadline<T>(deadline: number, read: () => Promise<T>): Prom
 async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
 	const { config } = board;
 	const refuse = (reason: string): LaunchResult => ({ outcome: 'failed', hcomName: null, reason });
+	const waiting = () => {
+		const park = eventRecordNow(board, plan.sessionId);
+		return resume.event
+			? !resume.event.current() || (!!park && park.taskId !== resume.event.taskId)
+			: !!park;
+	};
+	if (resume.event && waiting()) return refuse(EVENT_WAIT_REASON);
 	const running = await findRunning(board, { id: plan.sessionId, client: 'agy' });
 	if (!('gone' in running)) return refuse('unsure' in running ? `無法確認 agy 已結束，沒有接回：${running.unsure}` : '這段對話已在 Herdr 執行，沒有再接回。');
 	if (resume.folder && !insideHome(resume.folder, config.trustFiles.home)) return refuse(AGY_OUTSIDE_HOME_REASON);
@@ -640,7 +648,8 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 	const beforeDispatch = await findRunning(board, { id: plan.sessionId, client: 'agy' });
 	if (!('gone' in beforeDispatch)) return preflightRefused('無法確認這段對話的 agy 已經結束，沒有接回。');
 	if (agyPermissionUnconfirmed(config, plan.sessionId)) return preflightRefused(agyPermissionRecovery(plan.sessionId));
-	if (expectedModelArgs && eventRecordNow(board, plan.sessionId)) return preflightRefused(EVENT_WAIT_REASON);
+
+	if ((expectedModelArgs || resume.event) && waiting()) return preflightRefused(EVENT_WAIT_REASON);
 	if (plansOf(config, plan.sessionId).abandoned.has(id)) return preflightRefused('已放棄這次接回，沒有啟動。');
 	// The last HCOM read can finish after the guard has gone away. The remaining
 	// argument and environment operations before dispatch are synchronous.
@@ -690,7 +699,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			const readInput = async (inputPrefix?: string): Promise<AgyInputRefusal | null> => {
 				const ready = await agyAtInput(board, plan.sessionId, { expected: firstHolder, requireGuard: true, requireListening: true, inputPrefix });
 				if ('refuse' in ready) return ready;
-				if (eventRecordNow(board, plan.sessionId)) return { refuse: EVENT_WAIT_REASON };
+				if (waiting()) return { refuse: EVENT_WAIT_REASON };
 				const state = currentAgyState(config, plan.sessionId, ready);
 				if (!state) return { refuse: '讀不到新程序的權限模式', starting: true };
 				if (!folder || agyWorkingFolder(ready) !== folder) return { refuse: '它的工作資料夾已變更，請查看後再試。' };
@@ -715,7 +724,8 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			settle(config, plan.sessionId, 'checked');
 			if (abandoned) return { outcome: 'started', hcomName: seen.client.name, reason: '已放棄前一次接回，沒有送出訊息。', unsent: true };
 			if (hasPrompt && Date.now() >= deadline) return expired();
-			const input = hasPrompt ? reserveAgyInput(config, plan.sessionId, seen.client, 'message', resume.wakeId) : null;
+			if (hasPrompt && waiting()) return unsent(EVENT_WAIT_REASON);
+			const input = hasPrompt ? reserveAgyInput(config, plan.sessionId, seen.client, 'message', resume.event?.id ?? resume.wakeId) : null;
 			if (input && ('refuse' in input || !input.sending())) return unsent('無法留下送出紀錄');
 			if (input && Date.now() >= deadline) {
 				input.release();
@@ -724,6 +734,8 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			const typed = hasPrompt ? await tryInject(config, seen.client.name, resume.prompt, async (prefix) => (await readInput(prefix))?.refuse ?? null) : null;
 			if (typed?.unsure) input?.unknown();
 			else input?.release();
+			if (typed?.unsure && resume.event)
+				return { outcome: 'pending', hcomName: seen.client.name, reason: typed.reason };
 			if (typed && !typed.unsure) return { ...failed(`已接回，但訊息沒有送出：${typed.reason}`), unsent: true };
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };
 		}

@@ -55,6 +55,7 @@ import { loadUsageStyle, saveUsageStyle } from './usage-style.ts';
 import type { UsageStyle } from '../board/usage.ts';
 import { loadTranslateMode, saveTranslateMode } from './translate-mode.ts';
 import { createAutomation, eventNoticeText, isDirectory, type Automation, type AutomationEvent } from './automation.ts';
+import { agyWorkingFolder, findAgy, prepareAgyResume } from './agy-resume.ts';
 import { AGENT_GONE_REASON, closeAgent, closeOutlook } from './agent-control.ts';
 import type { EventAway } from '../board/event-tasks.ts';
 import { reviewModels } from './model-config.ts';
@@ -576,7 +577,25 @@ function createBoard(): Board {
 		createTask: (approval) => automation.createApproved(approval),
 		reviewModels: () => reviewModels(config),
 		// 為事件任務暫停並關閉自己 (#764): the record now, the client closed once the answer is back.
-		away: (proposer, taskId) => {
+		away: async (proposer, taskId) => {
+			if (proposer.client === 'agy') {
+				const sessionId = proposer.sessionId;
+				if (proposer.role !== 'controller' || !sessionId)
+					return { ok: false, error: 'not-yours', reason: '只有註冊事件任務的主控能暫停並關閉自己。' };
+				if (selfCloses.has(sessionId))
+					return { ok: false, error: 'busy', reason: '你已要求關閉這段對話，請等關閉完成。' };
+				const own = await findOwnAgy(proposer);
+				if ('refuse' in own) return { ok: false, error: 'cannot-close', reason: own.refuse };
+				const busy = board.peerBusy(sessionId, proposer.name, true);
+				if (busy) return { ok: false, error: 'busy', reason: busy };
+				const plan = await prepareAgyResume(board, sessionId, own);
+				if ('refuse' in plan) return { ok: false, error: 'cannot-close', reason: plan.refuse };
+				if (selfCloses.has(sessionId))
+					return { ok: false, error: 'busy', reason: '你已要求關閉這段對話，請等關閉完成。' };
+				const went = automation.away(proposer, taskId, { pane: own.pane, workspace: own.workspace, closeAfterMs: config.eventAwayCloseMs, close: closeAway });
+				return went.ok ? { ok: true, id: went.task.id, status: 'away', existed: went.existed }
+					: { ok: false, error: went.error, reason: went.message };
+			}
 			const agent = sources?.agents.find((entry) => entry.id !== null && entry.id === proposer.sessionId);
 			const went = automation.away(proposer, taskId, { pane: agent?.herdr.pane ?? null, workspace: agent?.herdr.workspace ?? null, closeAfterMs: config.eventAwayCloseMs, close: closeAway });
 			if (!went.ok) return { ok: false, error: went.error, reason: went.message };
@@ -618,10 +637,26 @@ function createBoard(): Board {
 	/** Close a controller that went away for its event task, as the board's 關閉 Agent does; its
 	 *  事件等待 record stays. One that cannot be closed is pushed to the user, the record kept: the
 	 *  event still reaches it, by an HCOM message while it runs. */
-	async function closeAway(away: EventAway) {
+	async function findOwnAgy(proposer: Proposer) {
+		if (!proposer.sessionId) return { refuse: '無法確認 agy 的對話編號。' };
+		const found = await findAgy(board, proposer.sessionId);
+		if (!('pane' in found) || found.pid !== proposer.pid || found.ticks !== proposer.startTime ||
+			found.name !== proposer.name || agyWorkingFolder(found) !== proposer.folder)
+			return { refuse: '無法確認 agy 的程序、工作資料夾與 Herdr 窗格，請到 Herdr 查看。' };
+		return found;
+	}
+
+	async function closeAway(away: EventAway, beforeDispatch?: () => boolean) {
 		let reason: string | null = null;
 		try {
-			const closed = await closeAgent(board, away.sessionId);
+			let cancelled = false;
+			const closed = await closeAgent(board, away.sessionId, away.agyProcess ? {
+				agy: { process: away.agyProcess, beforeDispatch: () => {
+					cancelled = beforeDispatch?.() !== true;
+					return !cancelled;
+				} }
+			} : {});
+			if (cancelled) return;
 			reason = closed.body.ok ? null : (closed.body.reason ?? '原因不明');
 		} catch (error) {
 			reason = (error as Error).message;
@@ -647,14 +682,17 @@ function createBoard(): Board {
 			return { ok: false, error: 'cannot-close', reason };
 		};
 		if (!sessionId) return refuse('看板不知道你的對話編號，沒有關閉。');
+		const own = proposer.client === 'agy' ? await findOwnAgy(proposer) : null;
+		if (own && 'refuse' in own) return refuse(own.refuse);
 		const outlook = await closeOutlook(board, sessionId);
 		if ('refuse' in outlook) return refuse(outlook.refuse);
 		// Past the acceptor's 30 seconds the sender is told that no answer came: do not close it then.
 		if (performance.now() - asked > SELF_CLOSE_ANSWER_MS) return refuse('看板查了太久，沒有關閉；請再試一次。');
+		if (own && automation.aways().has(sessionId)) return refuse('這段對話已在等待事件任務。要重試關閉，請重新執行暫停指令。');
 		if (!selfCloses.has(sessionId)) {
 			selfCloses.add(sessionId);
 			setTimeout(() => {
-				void (closed ? Promise.resolve() : closeAsked(name, sessionId, outlook)).finally(() => selfCloses.delete(sessionId));
+				void (closed ? Promise.resolve() : closeAsked(name, sessionId, outlook, own ?? undefined)).finally(() => selfCloses.delete(sessionId));
 			}, config.selfCloseMs).unref?.();
 			log('INFO', 'board', 'self_close_accepted', { agent: name, session_id: sessionId });
 		}
@@ -662,10 +700,10 @@ function createBoard(): Board {
 	}
 
 	/** The close itself. The agent was told it is being closed, so one that fails is pushed to the user. */
-	async function closeAsked(name: string, sessionId: string, { pane, controller }: { pane: string | null; controller: boolean }) {
+	async function closeAsked(name: string, sessionId: string, { pane, controller }: { pane: string | null; controller: boolean }, agy?: { pid: number; ticks: number }) {
 		let reason: string | null = null;
 		try {
-			const { body } = await closeAgent(board, sessionId, { userClose: true, ownClose: true });
+			const { body } = await closeAgent(board, sessionId, { userClose: true, ownClose: true, ...(agy && { agy: { process: agy } }) });
 			if (!body.ok) {
 				reason = body.reason ?? '原因不明';
 				// Closed by someone else meanwhile: its pane is gone, as it asked.
