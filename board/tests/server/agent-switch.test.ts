@@ -99,7 +99,9 @@ const launchArgs = (session: string, args: string[]) => {
 };
 const hcomPlan = (plan: object) => fixture.setHcom({ agents: [hcomAgent('clio', 's-claude'), hcomAgent('coxa', 's-codex')], ...plan });
 
-const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
+// A poll can read the log while the last record is still being appended.
+const lines = (file: string): any[] =>
+	existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line)) : [];
 /** Every hcom command that acts (`kill`, `r`), and every Herdr one that acts, not the lists. */
 const hcomCalls = (): string[][] => lines(join(fixture.dir, 'hcom-calls.jsonl')).map((call: { args: string[] }) => call.args);
 const herdrActs = (): string[][] =>
@@ -150,23 +152,32 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 	expect(JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8')).tabs).toEqual(tabsBefore);
 });
 
-/** Make the fake Herdr's `pane split` wait this long, or fail. */
-function splitPlan(plan: { slowMs?: number; fail?: boolean }) {
+/** Hold the fake Herdr's `pane split` at a barrier, or make it fail. */
+function splitPlan(plan: { barrier?: { ready: string; release: string }; fail?: boolean }) {
 	const file = join(fixture.dir, 'herdr.json');
 	const herdr = JSON.parse(readFileSync(file, 'utf8'));
-	if (plan.slowMs) herdr.slowMs = { 'pane split': plan.slowMs };
+	if (plan.barrier) herdr.barriers = { 'pane split': plan.barrier };
 	if (plan.fail) herdr.fail = { 'pane split': { exit: 1, stderr: 'split refused' } };
 	writeFileSync(file, JSON.stringify(herdr));
 }
 
 test('an agent that starts working while its shell is split off is not stopped, and the shell is closed again', async () => {
 	hcomPlan({ holdTerminal: true });
-	splitPlan({ slowMs: 1500 });
+	const barrier = { ready: join(fixture.dir, 'split-ready'), release: join(fixture.dir, 'split-release') };
+	splitPlan({ barrier });
 	const switching = change('s-claude', 'claude-sonnet-5-6', 'high');
-	await new Promise((resolve) => setTimeout(resolve, 500));
-	hcomPlan({ holdTerminal: true, agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
+	let refused: Awaited<typeof switching>;
+	try {
+		await until(() => existsSync(barrier.ready), 5_000, 'the pane split waiting to finish');
+		hcomPlan({ holdTerminal: true, agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
+	} finally {
+		try {
+			writeFileSync(barrier.release, '');
+		} finally {
+			refused = await switching;
+		}
+	}
 
-	const refused = await switching;
 	expect(refused.status).toBe(409);
 	expect(hcomCalls()).toEqual([]);
 	expect(herdrActs()).toEqual([
@@ -451,7 +462,10 @@ test('a give-up sent while the stop runs waits for it to end', async () => {
 	const switching = change('s-claude', null, 'high').then((result) => (order.push('switch'), result));
 	await Bun.sleep(150);
 	const giving = giveUp('s-claude').then((result) => (order.push('give up'), result));
-	const [switched, given] = await Promise.all([switching, giving]);
+	const pending = [switching, giving] as const;
+	const [switched, given] = await Promise.all(pending).finally(async () => {
+		await Promise.allSettled(pending);
+	});
 	expect(order).toEqual(['switch', 'give up']);
 	expect(switched.body.entry).toMatchObject({ state: 'stop-failed' });
 	expect(given.status).toBe(200);
@@ -611,13 +625,14 @@ test('a fresh start is not launched when the other board has begun to wake it si
 	// Holds the relaunch at the workspace it picks, between the stop and the launch.
 	const file = join(fixture.dir, 'herdr.json');
 	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), slowMs: { 'workspace list': 1_000 } }));
+	const switching = change('s-claude', null, 'medium');
 	try {
-		const switching = change('s-claude', null, 'medium');
 		await until(() => hcomCalls().some((call) => call[0] === 'kill'), 5_000, 'the stop');
 		appendSent(peerDir, { id: 'peer-wake', kind: 'wake', time: new Date().toISOString(), controllerId: 's-claude', hcomName: 'clio', text: '', route: 'resume', herdrWorkspace: 'wA', herdrWorkspaceLabel: 'Alpha', workspaceCreated: false, resumedName: null, pane: null, extraArgs: [], switchId: null, outcome: 'pending', error: null });
 		expect((await switching).body.reason).toContain('另一個看板正在喚醒它');
 		expect(launches()).toEqual([]);
 	} finally {
+		await Promise.allSettled([switching]);
 		rmSync(join(peerDir, 'sent-log.jsonl'), { force: true });
 	}
 }, 20_000);
