@@ -144,7 +144,7 @@ export type EventNotice = 'deadline' | 'handoff-failed' | 'handoff-unknown' | 'e
 export const EVENT_NOTICE_TEXT: Record<EventNotice, string> = {
 	deadline: '等到期限，事件沒有發生；看板照樣接手',
 	'handoff-failed': '接手失敗，請到任務頁按重試接手',
-	'handoff-unknown': '接手結果不明：看板在接手途中停止，請到任務頁確認',
+	'handoff-unknown': '接手結果不明，請先確認對話是否收到訊息，再重試',
 	'expired-paused': '已到期（暫停中），沒有接手',
 	'controller-waiting': '事件任務已結束'
 };
@@ -1768,15 +1768,25 @@ export function createAutomation(options: {
 			const away = readAway(task.id);
 			const proposer = task.source?.proposer;
 			if (proposer?.client === 'agy') {
-				const resumed = await host.resumeController(sessionId, 'agy', away?.workspace ?? null, text, {
+				const prompt = (id: string) => `${text}\n事件接手編號 ${id}`;
+				const current = () => !closed && tasks.has(task.id) && readAway(task.id) === away &&
+					latestHandoff(runs.get(task.id) ?? [])?.id === run.id && handoffOf().status === 'handing';
+				const previous = (runs.get(task.id) ?? []).flatMap((attempt) =>
+					attempt.id !== run.id && attempt.handoff?.occurrence === handoffOf().occurrence && attempt.handoff.inputAt !== undefined
+						? [{ id: attempt.id, text: prompt(attempt.id), at: attempt.handoff.inputAt }] : []);
+				const resumed = await host.resumeController(sessionId, 'agy', away?.workspace ?? null, prompt(run.id), {
 					id: run.id,
 					taskId: task.id,
 					folder: proposer.folder,
 					closing: away?.closeDispatched ? away.agyProcess : undefined,
-					current: () => !closed && tasks.has(task.id) && readAway(task.id) === away &&
-						latestHandoff(runs.get(task.id) ?? [])?.id === run.id && handoffOf().status === 'handing'
+					current, previous, inputAt: () => handoffOf().inputAt,
+					sending: () => {
+						if (!current()) return false;
+						record(run, { handoff: { ...handoffOf(), inputAt: Date.now() } });
+						return true;
+					}
 				});
-				if (resumed.outcome === 'started') return handed({ sessionId, resumed: { name: resumed.name } });
+				if (resumed.transcriptAttempt) return handed({ sessionId, transcriptAttempt: resumed.transcriptAttempt });
 				if (resumed.outcome === 'pending') return unsure(`接手結果不明：${resumed.reason ?? '原因不明'}`);
 				return fail(`接手失敗：${resumed.reason ?? '原因不明'}`);
 			}
@@ -2224,7 +2234,9 @@ export function createAutomation(options: {
 			const task = typeof taskId === 'string' && ID.test(taskId) ? tasks.get(taskId) : undefined;
 			if (!task?.event) return refuse(404, 'not-found', '找不到這個事件任務');
 			const proposer = task.source?.proposer;
-			if (controller.role !== 'controller' || !controller.sessionId || proposer?.sessionId !== controller.sessionId || (controller.client === 'agy' && proposer.client !== 'agy')) return refuse(403, 'not-yours', '只有註冊這個事件任務的主控能為它暫停並關閉自己');
+			if (controller.role !== 'controller' || !controller.sessionId || proposer?.sessionId !== controller.sessionId ||
+				((controller.client === 'agy' || proposer.client === 'agy') && proposer.client !== controller.client))
+				return refuse(403, 'not-yours', '只有註冊這個事件任務的主控能為它暫停並關閉自己');
 			if (!resumes(task)) return refuse(409, 'not-resume', '這個事件任務由開新 Agent 接手：請照一般方式結束本輪再關掉自己，不寫事件等待');
 			const view = eventView(task, runs.get(task.id) ?? []);
 			if (view?.ended) return refuse(409, 'ended', `這個事件任務已經結束：${EVENT_STATE_TEXT[view.state]}`);

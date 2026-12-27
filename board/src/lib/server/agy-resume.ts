@@ -731,6 +731,10 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 				input.release();
 				return expired();
 			}
+			if (input && resume.event && !resume.event.sending()) {
+				input.release();
+				return unsent(EVENT_WAIT_REASON);
+			}
 			const typed = hasPrompt ? await tryInject(config, seen.client.name, resume.prompt, async (prefix) => (await readInput(prefix))?.refuse ?? null) : null;
 			if (typed?.unsure) input?.unknown();
 			else input?.release();

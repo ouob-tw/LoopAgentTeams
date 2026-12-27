@@ -187,6 +187,7 @@ export interface HcomAgent {
 	launchFailed?: string;
 	/** hcom recorded the client's process: the client was started. */
 	processStarted?: boolean;
+	processIdentity?: string;
 	/** When this run of it was launched or resumed (milliseconds); missing when hcom gave none. */
 	createdAt?: number;
 }
@@ -250,6 +251,7 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 			...(agent.status === 'blocked' && agent.status_context === 'launch_blocked' ? { launchBlocked: true } : {}),
 			...(agent.status_context === 'launch_failed' ? { launchFailed: (textOf(agent.status_detail) ?? 'launch_failed').replace(/\s*\n\s*/g, ' ') } : {}),
 			...(agent.launch_context?.pid_identity ? { processStarted: true } : {}),
+			...(typeof agent.launch_context?.pid_identity === 'string' ? { processIdentity: agent.launch_context.pid_identity } : {}),
 			...(typeof agent.created_at === 'number' && Number.isFinite(agent.created_at) ? { createdAt: Math.round(agent.created_at * 1000) } : {}),
 			tag: typeof agent.tag === 'string' && agent.tag ? agent.tag : null,
 			processBound: agent.process_bound === true

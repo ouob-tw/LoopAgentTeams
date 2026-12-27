@@ -26,7 +26,7 @@ import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyIn
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
-import { agyAbsent, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver } from './held-conversation.ts';
+import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver } from './held-conversation.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
@@ -425,6 +425,7 @@ async function hcomTarget(board: Board, name: string, pane: string): Promise<{ p
  */
 interface OwnedAgyClose {
 	process: ProcessRun;
+	name: string;
 	beforeDispatch?: () => boolean;
 }
 
@@ -606,6 +607,16 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	if (guardAgyInput) {
 		const reason = await agyCloseInputRefusal(board, target.id, pane);
 		if (reason) return refused(reason);
+	}
+	if (owned) {
+		const listed = await listAgents(config);
+		const claims = listed.ok ? listed.agents.filter((entry) => entry.name === owned.name || (entry.client === 'agy' && entry.sessionId === target.id)) : [];
+		const [claim] = claims;
+		const boot = linuxBootId();
+		if (claims.length !== 1 || claim.name !== owned.name || claim.client !== 'agy' || claim.sessionId !== target.id ||
+			claim.pane !== pane || !isConnected(claim) || !claim.processBound || !boot || claim.processIdentity !== `linux:${boot}:${owned.process.ticks}` ||
+			!agyHoldsSession(owned.process, target.id))
+			return refused('原本的 agy 程序或 HCOM 登記已變更，沒有關閉。請查看後再試。');
 	}
 	if (runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
 	const opening = target.client === 'agy' ? agyOperation(config, target.id) : null;

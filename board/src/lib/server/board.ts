@@ -586,12 +586,12 @@ function createBoard(): Board {
 					return { ok: false, error: 'busy', reason: '你已要求關閉這段對話，請等關閉完成。' };
 				const own = await findOwnAgy(proposer);
 				if ('refuse' in own) return { ok: false, error: 'cannot-close', reason: own.refuse };
-				const busy = board.peerBusy(sessionId, proposer.name, true);
-				if (busy) return { ok: false, error: 'busy', reason: busy };
 				const plan = await prepareAgyResume(board, sessionId, own);
 				if ('refuse' in plan) return { ok: false, error: 'cannot-close', reason: plan.refuse };
 				if (selfCloses.has(sessionId))
 					return { ok: false, error: 'busy', reason: '你已要求關閉這段對話，請等關閉完成。' };
+				const busy = board.peerBusy(sessionId, proposer.name, true);
+				if (busy) return { ok: false, error: 'busy', reason: busy };
 				const went = automation.away(proposer, taskId, { pane: own.pane, workspace: own.workspace, closeAfterMs: config.eventAwayCloseMs, close: closeAway });
 				return went.ok ? { ok: true, id: went.task.id, status: 'away', existed: went.existed }
 					: { ok: false, error: went.error, reason: went.message };
@@ -651,7 +651,7 @@ function createBoard(): Board {
 		try {
 			let cancelled = false;
 			const closed = await closeAgent(board, away.sessionId, away.agyProcess ? {
-				agy: { process: away.agyProcess, beforeDispatch: () => {
+				agy: { process: away.agyProcess, name: away.hcomName, beforeDispatch: () => {
 					cancelled = beforeDispatch?.() !== true;
 					return !cancelled;
 				} }
@@ -703,7 +703,7 @@ function createBoard(): Board {
 	async function closeAsked(name: string, sessionId: string, { pane, controller }: { pane: string | null; controller: boolean }, agy?: { pid: number; ticks: number }) {
 		let reason: string | null = null;
 		try {
-			const { body } = await closeAgent(board, sessionId, { userClose: true, ownClose: true, ...(agy && { agy: { process: agy } }) });
+			const { body } = await closeAgent(board, sessionId, { userClose: true, ownClose: true, ...(agy && { agy: { process: agy, name } }) });
 			if (!body.ok) {
 				reason = body.reason ?? '原因不明';
 				// Closed by someone else meanwhile: its pane is gone, as it asked.

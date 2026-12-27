@@ -511,3 +511,17 @@ test('the close-self script closes the verified agy process without an event par
 	});
 	expect(reply).toMatchObject({ status: 0, text: expect.stringContaining('看板已收下') });
 }, 25_000);
+
+test('an accepted agy self-close refuses a rebound HCOM name at dispatch', async () => {
+	const { board } = await withAgents([], { env: { LAT_BOARD_SELF_CLOSE_SECONDS: '2' } });
+	const reply = await agyProposal(board, 'close-self', async ({ sessionId, pid }) => {
+		board.setHcom({ agents: [{
+			name: 'changed', tool: 'antigravity', status: 'listening', session_id: sessionId,
+			launch_context: { pane_id: 'wA:p-agy' }
+		}] });
+		await until(() => logged(board.serverOutput(), 'self_close_undone').length, 12_000, 'the delayed close to refuse the rebound agent');
+		expect(existsSync(`/proc/${pid}`)).toBe(true);
+		expect(logged(board.serverOutput(), 'self_close_done')).toEqual([]);
+	});
+	expect(reply).toMatchObject({ status: 0 });
+}, 25_000);

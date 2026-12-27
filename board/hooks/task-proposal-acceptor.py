@@ -143,7 +143,7 @@ def agent_ancestor(pid):
         pid = taken[1]
     if any(taken[3] == 'agy' for taken, _ in clients):
         if len(clients) != 1 or pid > 1:
-            raise Refused('送出指令的 agy 在另一個 Agent 裡，無法確認是自己的請求')
+            raise Refused('送出指令的 Agy 在另一個 Agent 裡，無法確認是自己的請求')
     if clients:
         taken, end = clients[0]
         return taken, chain[:end]

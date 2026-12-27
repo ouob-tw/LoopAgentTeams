@@ -7,6 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VOICE_TOOLS } from '../../src/lib/server/voice-tools.ts';
+import { eventNoticeText } from '../../src/lib/server/automation.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { eventually } from '../event-task-fixture.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
@@ -2436,15 +2437,44 @@ test('the parked agy receives its owning event on the original conversation once
 	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(false);
 }, 30_000);
 
-test('an agy event input timeout leaves the park and needs manual retry', async () => {
+test('an agy event that is lost when the client exits keeps its park and can be retried', async () => {
 	const id = await parkedEvent();
-	writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { sleepMs: 2_000 } }));
+	fixture.setHcom({
+		agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } },
+		prompt: { lost: true, afterMs: 800 }
+	});
 	await triggerEvent(id);
-	expect(await eventOutcome(id)).toMatchObject({ status: 'unknown' });
+	expect(await eventOutcome(id)).toMatchObject({ status: 'failed' });
 	expect(calls('r')).toHaveLength(1);
 	expect(typed()).toHaveLength(1);
 	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(true);
 }, 30_000);
+
+test('a manual retry after restart reconciles its own late transcript entry without resending', async () => {
+	const id = await parkedEvent();
+	fixture.setHcom({
+		agents: [], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: pane } },
+		prompt: { silent: true }
+	});
+	writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ lead: { sleepMs: 2_000 } }));
+	await triggerEvent(id);
+	expect(await eventOutcome(id)).toMatchObject({ status: 'unknown' });
+	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(true);
+	expect(typed()).toHaveLength(1);
+	appendFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({
+		kind: 'user', time: new Date().toISOString(), text: '/plan ' + typed()[0]
+	}) + '\n');
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+	writeFileSync(join(fixture.dir, 'inject.json'), '{}');
+	const retry = await fixture.fetch(`/api/automation/${id}/retry`, { method: 'POST', headers: { 'content-type': 'application/json' }, cookie });
+	expect(retry.status).toBe(202);
+	expect(await eventOutcome(id)).toMatchObject({ status: 'handed' });
+	expect(calls('r')).toHaveLength(1);
+	expect(typed()).toHaveLength(1);
+	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(false);
+}, 35_000);
 
 test('an event cannot resume a parked agy while its closing process is still alive', async () => {
 	held = Bun.spawn(['sleep', '30'], { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -2481,3 +2511,7 @@ test('unreadable agy permission evidence prevents event resume and preserves the
 	expect(typed()).toEqual([]);
 	expect(existsSync(join(fixture.serverEnv().LAT_HCOM_PAUSED_DIR, session + '.json'))).toBe(true);
 }, 30_000);
+
+test('an online handoff timeout notice asks the user to verify delivery before retry', () => {
+	expect(eventNoticeText('handoff-unknown')).toMatch(/確認.*再重試/);
+});

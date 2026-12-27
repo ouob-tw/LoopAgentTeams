@@ -22,6 +22,7 @@ import { EXIT_WAIT_MS, POLL_MS } from './client-exit.ts';
 import { stillRuns } from './untracked-stop.ts';
 import { readPauses, isEventWait } from './paused.ts';
 import { queued, tryInject } from './send.ts';
+import { eventMessageOutcome, transcriptHasMessage } from './wake-message.ts';
 
 /** The sender an event task's message to its controller carries (#764). */
 export const EVENT_SENDER = 'lat-board';
@@ -163,8 +164,23 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 		},
 		inTurn: queued,
 		async resumeController(sessionId, client, workspace, prompt, event) {
+			const fail = (reason: string) => ({ outcome: 'failed' as const, name: null, reason });
+			const observe = async (name: string | null, reason: string | null) => {
+				const at = event?.inputAt();
+				if (at === undefined || !event) return fail(reason ?? '訊息沒有送出，請查看後再重試。');
+				const outcome = await eventMessageOutcome(board(), sessionId, name, prompt, at, event.current);
+				if (outcome === 'delivered') return { outcome: 'started' as const, name, reason: null, transcriptAttempt: event.id };
+				if (outcome === 'lost') return fail('agy 在收到事件訊息前已結束，請重試接手。');
+				return { outcome: 'pending' as const, name, reason: reason ?? '還無法確認對話已收到事件訊息，請查看後再重試。' };
+			};
 			if (event) {
-				const fail = (reason: string) => ({ outcome: 'failed' as const, name: null, reason });
+				let unreadable = false;
+				for (const prior of event.previous) {
+					const delivered = await transcriptHasMessage(board(), 'agy', sessionId, prior.text, prior.at, Date.now() + 1_000);
+					if (delivered && event.current()) return { outcome: 'started', name: null, reason: null, transcriptAttempt: prior.id };
+					if (delivered === null) unreadable = true;
+				}
+				if (unreadable) return { outcome: 'pending', name: null, reason: '讀不到對話，無法確認上一次是否已送達，請查看後再重試。' };
 				const deadline = Date.now() + EXIT_WAIT_MS;
 				while (event.closing && stillRuns(event.closing)) {
 					if (!event.current() || Date.now() >= deadline)
@@ -193,20 +209,25 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 					if (!live.name) return fail('原主控尚未接上 HCOM，請先恢復通訊。');
 					const input = reserveAgyInput(config, sessionId, live, 'message', event.id);
 					if ('refuse' in input || !input.sending()) return fail('無法留下送出紀錄，請查看後重試。');
+					if (!event.sending()) {
+						input.release();
+						return fail('事件任務已變更，沒有送出。');
+					}
 					const delivered = await tryInject(config, live.name, prompt, check);
 					if (delivered?.unsure) input.unknown();
 					else input.release();
-					return delivered
-						? delivered.unsure ? { outcome: 'pending', name: live.name, reason: delivered.reason } : fail(delivered.reason)
-						: { outcome: 'started', name: live.name, reason: null };
+					if (delivered && !delivered.unsure) return fail(delivered.reason);
+					return observe(live.name, delivered?.reason ?? null);
 				}
 			}
 			if (!workspace) return { outcome: 'failed', name: null, reason: '不知道原主控開在哪個 Herdr 工作區' };
 			// Nobody watches this resume: it comes back in the permission mode it had when it closed.
 			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt, await keepPermission(config, client, sessionId), event);
 			if ('refused' in resumed) return { outcome: 'failed', name: null, reason: resumed.refused };
-			if (event && resumed.unsent && resumed.outcome === 'started')
-				return { outcome: 'failed', name: resumed.hcomName, reason: resumed.reason };
+			if (event && event.inputAt() !== undefined && !resumed.unsent)
+				return observe(resumed.hcomName, resumed.reason);
+			if (event && resumed.outcome === 'started')
+				return fail(resumed.reason ?? '訊息沒有送出，請查看後再重試。');
 			return { outcome: resumed.outcome === 'started' ? 'started' : resumed.outcome === 'failed' ? 'failed' : 'pending', name: resumed.hcomName, reason: resumed.reason };
 		},
 		async message(name, text, sessionId) {
