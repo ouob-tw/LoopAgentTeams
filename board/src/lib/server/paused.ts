@@ -14,11 +14,11 @@ import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HerdrAgentList } from './agents.ts';
 import type { BoardConfig } from './config.ts';
-import type { AgentList, HcomAgent } from './hcom.ts';
-import { paneExists } from './herdr.ts';
+import { listAgents, type AgentList, type HcomAgent } from './hcom.ts';
+import { listHerdrAgents, paneExists } from './herdr.ts';
 import { agyOperation } from './agy-plan.ts';
 import { agyAbsent, agyHoldsSession } from './held-conversation.ts';
-import { settleAgyInput, settleExitedAgyInputs } from './agy-input.ts';
+import { agyPauseObserved, settleAgyInput, settleExitedAgyInputs } from './agy-input.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
 export interface PauseRecord {
@@ -156,54 +156,93 @@ export function clearReconnectedAgyPause(dir: string, record: PauseRecord): void
 	});
 }
 
-/** Use fresh evidence to project a dormant pause. The same lock protects both boards' writes. */
-function projectAgyPause(dir: string, id: string, hcom: Extract<AgentList, { ok: true }>, herdr: Extract<HerdrAgentList, { ok: true }>, listedAt: number): boolean {
+type PauseLists = { hcom: AgentList; herdr: HerdrAgentList; listedAt: number };
+type AgyPauseProjection = {
+	pause?: PauseRecord;
+	fallback?: PauseRecord;
+	handled: boolean;
+	stop?: { run: ProcessRun; name: string; listedAt: number; unpauseCycle?: string };
+};
+
+/** Decide which pause belongs in the roster from one paired read of the lists. */
+function projectAgyPause(dir: string, id: string, pause: PauseRecord | undefined, fallback: PauseRecord | undefined,
+	{ hcom, herdr, listedAt }: PauseLists): AgyPauseProjection {
+	if (!hcom.ok || !herdr.ok || isEventWait(pause) || pausing.has(id) ||
+		(pause?.client === 'agy' && typeof pause.stop_check === 'object' && pause.stop_check.pid !== process.pid && stillRuns(pause.stop_check)))
+		return { pause, fallback, handled: !!fallback };
+	// A legacy pause supplies the dormant record until the main board (or an action) writes it.
+	if (!fallback && pause?.client === 'agy' && pause.agy_process && Date.parse(pause.paused_at) < listedAt && stillRuns(pause.agy_process)) {
+		fallback = {
+			...pause, stop_check: undefined,
+			agy_observed_at: Date.parse(typeof pause.stop_check === 'string' ? pause.stop_check : pause.paused_at)
+		};
+	}
+	const run = fallback?.agy_process;
+	if (!fallback || !run) return { pause, fallback, handled: false };
+	if (!stillRuns(run)) return { pause, handled: false };
+	const unchanged = { pause, fallback, handled: true };
+	if (listedAt <= (fallback.agy_observed_at ?? Date.parse(fallback.paused_at)) || !agyHoldsSession(run, id)) return unchanged;
+	const panes = herdr.agents.filter((agent) => agent.sessionId === id && agent.client === 'agy');
+	const shown = panes.length === 1 ? panes[0] : undefined;
+	const claims = hcom.agents.filter((agent) => agent.sessionId === id && agent.status !== 'inactive');
+	const [link] = claims;
+	const observed = { ...fallback, agy_observed_at: listedAt };
+	if (shown && claims.length === 1 && isConnected(link) && (!link.tool || link.tool === 'antigravity') &&
+		(link.pane === null || link.pane === shown.pane || link.pane === shown.agyMovedFrom)) {
+		if (!pause || !sameAgyRun(pause, fallback)) return { ...unchanged, fallback: observed };
+		const name = pause.hcom_name;
+		if (!agyPauseObserved({ pausedDir: dir }, id, run, name, listedAt)) return unchanged;
+		return { fallback: observed, handled: true, stop: { run, name, listedAt, unpauseCycle: String(Date.parse(pause.paused_at)) } };
+	}
+	const name = fallback.hcom_name;
+	if (!shown || claims.length || hcom.agents.some((agent) => agent.name === name && agent.sessionId !== id && isConnected(agent)) ||
+		!agyPauseObserved({ pausedDir: dir }, id, run, name, listedAt)) return unchanged;
+	if (!pause || (sameAgyRun(pause, fallback) && typeof pause.stop_check === 'object')) {
+		const now = new Date().toISOString();
+		pause = { ...fallback, pane: shown.pane, paused_at: pause?.paused_at ?? now, stop_check: now, agy_observed_at: undefined };
+	}
+	return { pause, fallback: observed, handled: true, stop: { run, name, listedAt } };
+}
+
+/** Both boards use the same lock for a disk update. Recheck the stop claim before changing files. */
+function applyAgyPause(dir: string, id: string, lists: PauseLists, expectedRun?: ProcessRun): AgyPauseProjection {
 	return withLock(dir, () => {
 		const pause = readPause(dir, id);
 		const fallbackDir = agyFallbacks(dir);
-		let fallback = readPause(fallbackDir, id);
-		if (isEventWait(pause)) return !!fallback;
-		if (pause?.client === 'agy' && typeof pause.stop_check === 'object' && pause.stop_check.pid !== process.pid && stillRuns(pause.stop_check)) return !!fallback;
-		// Upgrade a legacy pause once we have a read that could have been used to clear it.
-		if (!fallback && pause?.client === 'agy' && pause.agy_process && Date.parse(pause.paused_at) < listedAt) {
-			if (!stillRuns(pause.agy_process)) return false;
-			fallback = {
-				...pause, stop_check: undefined,
-				agy_observed_at: Date.parse(typeof pause.stop_check === 'string' ? pause.stop_check : pause.paused_at)
-			};
-			writePause(fallbackDir, fallback);
+		const fallback = readPause(fallbackDir, id);
+		const savedRun = (pause ?? fallback)?.agy_process;
+		if (expectedRun && savedRun && (savedRun.pid !== expectedRun.pid || savedRun.ticks !== expectedRun.ticks))
+			return { handled: true };
+		const next = projectAgyPause(dir, id, pause, fallback, lists);
+		const stop = next.stop;
+		if (stop && !settleAgyInput({ pausedDir: dir }, id, stop.run, 'pause', stop.name, stop.listedAt))
+			return { pause, fallback, handled: true };
+		if (stop?.unpauseCycle !== undefined)
+			settleAgyInput({ pausedDir: dir }, id, stop.run, 'unpause', stop.unpauseCycle);
+		// Preserve the recovery data before removing an ordinary pause after a reconnect.
+		if (next.fallback !== fallback && next.fallback) writePause(fallbackDir, next.fallback);
+		if (next.pause !== pause) {
+			if (next.pause) writePause(dir, next.pause);
+			else clearOrdinaryPause(dir, id, pause);
 		}
-		if (!fallback?.agy_process) return false;
-		if (!stillRuns(fallback.agy_process)) {
-			clearPause(fallbackDir, id);
-			return false;
-		}
-		if (listedAt <= (fallback.agy_observed_at ?? Date.parse(fallback.paused_at))) return true;
-		if (!agyHoldsSession(fallback.agy_process, id)) return true;
-		const panes = herdr.agents.filter((agent) => agent.sessionId === id && agent.client === 'agy');
-		const shown = panes.length === 1 ? panes[0] : undefined;
-		const claims = hcom.agents.filter((agent) => agent.sessionId === id && agent.status !== 'inactive');
-		const [link] = claims;
-		const linked = shown && claims.length === 1 && isConnected(link) && (!link.tool || link.tool === 'antigravity') &&
-			(link.pane === null || link.pane === shown.pane || link.pane === shown.agyMovedFrom);
-		if (linked) {
-			if (pause && sameAgyRun(pause, fallback)) {
-				if (!settleAgyInput({ pausedDir: dir }, id, fallback.agy_process, 'pause', pause.hcom_name, listedAt)) return true;
-				settleAgyInput({ pausedDir: dir }, id, fallback.agy_process, 'unpause', String(Date.parse(pause.paused_at)));
-				clearOrdinaryPause(dir, id, pause);
-			}
-		} else if (shown && !claims.length && !hcom.agents.some((agent) => agent.name === fallback.hcom_name && agent.sessionId !== id && isConnected(agent))) {
-			if (!settleAgyInput({ pausedDir: dir }, id, fallback.agy_process, 'pause', fallback.hcom_name, listedAt)) return true;
-			if (!pause || (sameAgyRun(pause, fallback) && typeof pause.stop_check === 'object')) {
-				const now = new Date().toISOString();
-				writePause(dir, { ...fallback, pane: shown.pane, paused_at: pause?.paused_at ?? now, stop_check: now, agy_observed_at: undefined });
-			}
-		} else {
-			return true;
-		}
-		writePause(fallbackDir, { ...fallback, agy_observed_at: listedAt });
-		return true;
+		if (fallback && !next.fallback) clearPause(fallbackDir, id);
+		return next;
 	});
+}
+
+/** Resume and Restart from preview can need a durable pause even when the roster has a virtual one. */
+export async function agyPauseForInput(config: BoardConfig, id: string, run: ProcessRun): Promise<PauseRecord | undefined> {
+	if (!config.preview) return readPause(config.pausedDir, id);
+	const listedAt = Date.now();
+	const linked = listAgents(config);
+	const [hcom, herdr] = await Promise.all([linked, listHerdrAgents(config, { began: listedAt, list: linked })]);
+	if (!hcom.ok || !herdr.ok) return;
+	try {
+		const { pause, stop } = applyAgyPause(config.pausedDir, id, { hcom, herdr, listedAt }, run);
+		if (pause && !isEventWait(pause) && (!pause.agy_process || stop)) return pause;
+	} catch {
+		// An action that needs recovery data can retry when the shared directory is writable.
+	}
 }
 
 /** hcom's statuses of an agent whose link works; `launching` and `inactive` are not one yet, or no
@@ -251,17 +290,21 @@ export const pausing = new Set<string>();
  * again at the next read. A 事件等待 record is never ended here: its controller is closed on purpose,
  * and is resumed by its event task, which removes it.
  */
-export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<() => Map<string, PauseRecord>> {
+export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: HerdrAgentList, listedAt: number, askHerdr = true, hookless: Set<string> = new Set()): Promise<(lists?: PauseLists | null) => Map<string, PauseRecord>> {
 	if (!config.preview && askHerdr) settleExitedAgyInputs(config);
-	const backups = readPauses(agyFallbacks(config.pausedDir));
+	const dir = config.pausedDir;
+	const lists = { hcom, herdr, listedAt };
+	const backups = readPauses(agyFallbacks(dir));
 	const dismissed = new Map<string, PauseRecord>();
 	for (const record of readPauses(config.pausedDir).values()) {
 		const id = record.session_id;
 		if (isEventWait(record) || pausing.has(id)) continue;
 		if (record.client === 'agy' && record.agy_process && hcom.ok && herdr.ok) {
+			const fallback = backups.get(id);
 			backups.delete(id);
 			try {
-				if (projectAgyPause(config.pausedDir, id, hcom, herdr, listedAt)) continue;
+				const next = config.preview ? projectAgyPause(dir, id, record, fallback, lists) : applyAgyPause(dir, id, lists);
+				if (next.handled) continue;
 			} catch {
 				continue;
 			}
@@ -308,19 +351,31 @@ export async function settlePauses(config: BoardConfig, hcom: AgentList, herdr: 
 			// Still paused as far as anyone reading the folder knows; the next read tries again.
 		}
 	}
-	if (hcom.ok && herdr.ok) {
+	if (!config.preview && hcom.ok && herdr.ok) {
 		for (const id of backups.keys()) {
 			if (pausing.has(id)) continue;
 			try {
-				projectAgyPause(config.pausedDir, id, hcom, herdr, listedAt);
+				applyAgyPause(dir, id, lists);
 			} catch {
 				// Keep the fallback for the next read.
 			}
 		}
 	}
-	return () => {
-		const current = readPauses(config.pausedDir);
+	return (observation = lists) => {
+		const current = readPauses(dir);
+		if (config.preview && observation?.hcom.ok && observation.herdr.ok) {
+			const fallbacks = readPauses(agyFallbacks(dir));
+			const ids = new Set([...fallbacks.keys(), ...[...current.values()]
+				.filter((record) => record.client === 'agy' && record.agy_process).map((record) => record.session_id)]);
+			for (const id of ids) {
+				const pause = current.get(id);
+				const next = projectAgyPause(dir, id, pause, fallbacks.get(id), observation);
+				if (next.pause) current.set(id, next.pause);
+				else current.delete(id);
+			}
+		}
 		for (const [id, record] of dismissed) {
+			if (record.client === 'agy' && observation?.listedAt !== listedAt) continue;
 			if (samePause(current.get(id), record)) current.delete(id);
 		}
 		return current;

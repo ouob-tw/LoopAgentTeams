@@ -104,6 +104,22 @@ export function agyInputPending(config: Config, sessionId: string, run: ProcessR
 	}
 }
 
+function outcomeKnown(claim: Claim, listedAt: number): boolean {
+	return listedAt >= (claim.settledAt ?? claim.unknownAt ?? (stillRuns(claim.owner) ? Infinity : 0));
+}
+
+/** Can this list settle a stop claim, without updating the shared file? */
+export function agyPauseObserved(config: Config, sessionId: string, run: ProcessRun, name: string, listedAt: number): boolean {
+	const file = claimFile(config, sessionId, run, 'pause', name);
+	if (!file) return false;
+	try {
+		const claim = readClaim(file);
+		return !claim || outcomeKnown(claim, listedAt);
+	} catch {
+		return false;
+	}
+}
+
 /** Retire a claim only from an observation of its outcome. A list asked for during the stop
  *  cannot tell how it ended. A verified reconnect or exit can settle a queued input directly. */
 export function settleAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle: string | undefined, listedAt?: number): boolean {
@@ -114,11 +130,8 @@ export function settleAgyInput(config: Config, sessionId: string, run: ProcessRu
 		return withLock(directory(config), () => {
 			const claim = readClaim(file);
 			if (!claim) return true;
-			if (claim.settledAt !== undefined) return listedAt === undefined || listedAt >= claim.settledAt;
-			if (listedAt !== undefined) {
-				const knownAfter = claim.unknownAt ?? (stillRuns(claim.owner) ? Infinity : 0);
-				if (listedAt < knownAfter) return false;
-			}
+			if (listedAt !== undefined && !outcomeKnown(claim, listedAt)) return false;
+			if (claim.settledAt !== undefined) return true;
 			if (operation === 'pause') writeJson(file, { ...claim, settledAt: Date.now() });
 			else unlinkSync(file);
 			return true;

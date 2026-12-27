@@ -31,7 +31,7 @@ import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResp
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
 import { closeController as closeLatController } from './helper.ts';
-import { clearOrdinaryPause, clearPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, pausing, readPause, readPauses, rememberAgyPause, writePause, type PauseRecord } from './paused.ts';
+import { agyPauseForInput, clearOrdinaryPause, clearPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, pausing, readPause, readPauses, rememberAgyPause, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, promptPane, queued, typedText } from './send.ts';
 import { typing, typingOver } from './relayed.ts';
@@ -777,15 +777,15 @@ export function unpauseAgent(board: Board, agentId: string) {
 				if (hooks === 'none') return { route: null, reason: AGENT_NO_HOOKS_UNPAUSE_REASON };
 				if (hooks === 'unknown') return { route: null, reason: `確認不了它的程序有沒有經 hcom 啟動${'reason' in info ? `（${info.reason}）` : ''}，沒有送出接回指令；暫停紀錄保留，等確認得到再按。` };
 			}
-			const record = readPauses(config.pausedDir).get(agent.id!);
-			if (!record) return { route: null, reason: '找不到它的暫停紀錄，沒有送出接回指令。' };
 			const ended = await endedPauseReason(board, agentId, agent.client);
 			if (ended) return ended;
-			const name = record.hcom_name;
-			if (!ONE_AGENT_NAME.test(name)) return { route: null, reason: `暫停紀錄裡的 HCOM 名稱 ${name} 不能打進接回指令，沒有送出。` };
 			const agy = agent.client === 'agy' ? await agyAtInput(board, agentId) : null;
 			if (agy && 'refuse' in agy) return { route: null, reason: `${agy.refuse}，沒有恢復通訊。` };
 			if (agy?.name) return { route: null, reason: '它已連上 HCOM，請查看更新後的通訊名稱。' };
+			const record = agy ? await agyPauseForInput(config, agentId, agy) : readPause(config.pausedDir, agentId);
+			if (!record || isEventWait(record)) return { route: null, reason: '找不到它的暫停紀錄，沒有送出接回指令。' };
+			const name = record.hcom_name;
+			if (!ONE_AGENT_NAME.test(name)) return { route: null, reason: `暫停紀錄裡的 HCOM 名稱 ${name} 不能打進接回指令，沒有送出。` };
 			if (agent.status === 'working' || agent.status === 'blocked') {
 				const why = agent.status === 'working' ? '它正在工作' : '它停在需要核准的確認畫面';
 				return { route: null, reason: `${why}，接回指令送不進輸入框，沒有送出；等它停下再按「恢復通訊」。` };

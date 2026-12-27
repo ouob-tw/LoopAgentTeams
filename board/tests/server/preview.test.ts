@@ -1,7 +1,7 @@
 // The preview board (#1041) beside a live one, both built boards on temporary folders: what it
 // refuses, what it leaves to the live board, what it shows of the live board's, and its mark.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -10,7 +10,10 @@ import { PREVIEW_RULES, previewRefusal } from '../../src/lib/server/preview-rule
 import { readPeerLines } from '../../src/lib/server/sent-log.ts';
 import { createProposalStore } from '../../src/lib/server/task-proposals.ts';
 import { FAKE_CPA_KEY, startFakeCpa, usageBody, type FakeCpa } from '../fake-cpa.ts';
-import { NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { startTicks } from '../../src/lib/server/client-exit.ts';
+import { agyHoldsSession } from '../../src/lib/server/held-conversation.ts';
+import { guardAgy, lateAgy } from '../agy-fixture.ts';
+import { NODE, jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 /** Friday 2026-11-20 01:00 in Taipei. */
@@ -181,6 +184,163 @@ test('reading changes nothing the boards share: no heartbeat, no cleared pause, 
 	expect(existsSync(old)).toBe(true);
 	for (const name of liveBeat) expect(readFileSync(join(live.dir, 'board-asks', name), 'utf8')).toBe('from-live');
 	expect([cpa.patches(), cpa.calls.filter((call) => call.path.endsWith('/cooldown/reset')), cpa.accounts[0]!.disabled]).toEqual([[], [], false]);
+}, 30_000);
+
+const agySession = 'a1800000-0000-4000-8000-000000000001';
+const agyPane = 'wA:p-agy';
+const agyLink = { name: 'lead', session_id: agySession, status: 'listening', tool: 'antigravity', launch_context: { pane_id: agyPane } };
+
+async function withPreviewAgy(run: (board: Fixture, as: string, child: Awaited<ReturnType<typeof lateAgy>>) => Promise<void>) {
+	const board = await startFixture({ env: { LAT_BOARD_PREVIEW: '1', LAT_BOARD_STATUS_POLL_SECONDS: '0.5' } });
+	let child: Awaited<ReturnType<typeof lateAgy>> | undefined;
+	try {
+		const project = join(board.dir, 'home/project');
+		mkdirSync(project);
+		guardAgy(join(board.dir, 'home'), true);
+		child = await lateAgy(board, { session: agySession, pane: agyPane, name: 'lead', args: ['--mode', 'plan'], cwd: project, says: { staysUnlinked: true } });
+		const herdr = join(board.dir, 'herdr.json');
+		const screen = ['─'.repeat(45), '> ', '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
+		writeFileSync(herdr, JSON.stringify({ ...JSON.parse(readFileSync(herdr, 'utf8')), screens: { [agyPane]: [screen] }, reconnect: { [agyPane]: agyLink } }));
+		await run(board, await board.login(), child);
+	} finally {
+		child?.kill();
+		await child?.exited;
+		await board.cleanup();
+	}
+}
+
+const pauseBytes = (dir: string) => stateFiles(dir).map((name) => {
+	const file = join(dir, name);
+	return [name, statSync(file).isFile() ? readFileSync(file).toString('base64') : null];
+});
+
+for (const read of ['full', 'light'] as const) {
+	test.each(['linked', 'disconnected', 'delayed stop', 'legacy record', 'exited run'])(
+		`preview agy ${read} read keeps pause files byte-for-byte for %s`, async (state) => {
+			await withPreviewAgy(async (board, as, child) => {
+				const dir = join(board.dir, 'hcom-paused');
+				const links = join(board.dir, 'hcom-added.json');
+				const ordinary = join(dir, `${agySession}.json`);
+				const related = { session_id: agySession, hcom_name: 'lead', client: 'agy', pane: agyPane, paused_at: new Date(Date.now() - 10_000).toISOString(), agy_process: { pid: child.pid, ticks: startTicks(child.pid).ticks } };
+				const { pid, ticks } = related.agy_process;
+				const shouldLink = state === 'linked' || state === 'legacy record';
+				const agent = (snapshot?: Awaited<ReturnType<Fixture['refresh']>>) => snapshot?.agents.find((entry) => entry.id === agySession);
+				writeFileSync(links, JSON.stringify([{ ...agyLink, name: 'before' }]));
+				await board.refresh(as);
+				const page = read === 'light' ? board.watch(as) : undefined;
+				try {
+					if (page) await until(() => agent(page.latest())?.hcomName === 'before', 5_000, 'initial link from SSE');
+					mkdirSync(join(dir, 'agy-input'), { recursive: true });
+					mkdirSync(join(dir, 'agy-pause'), { recursive: true });
+					if (state !== 'legacy record') writeFileSync(join(dir, 'agy-pause', `${agySession}.json`), JSON.stringify(related));
+					if (state === 'linked' || state === 'disconnected' || state === 'legacy record') writeFileSync(ordinary, JSON.stringify({ ...related, stop_check: related.paused_at }));
+					const claim = { id: 'preview-test', owner: { pid: 99999999, ticks: 1 }, run: related.agy_process, unknownAt: 0, stage: 'sending' };
+					writeFileSync(join(dir, 'agy-input', `${agySession}-${pid}-${ticks}-pause-lead`), JSON.stringify(claim));
+					writeFileSync(join(dir, 'agy-input', `${agySession}-${pid}-${ticks}-unpause-${Date.parse(related.paused_at)}`), JSON.stringify(claim));
+					if (state === 'exited run') {
+						child.kill();
+						await child.exited;
+						const file = join(board.dir, 'herdr.json');
+						writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), agents: [], panes: [] }));
+					}
+					const before = pauseBytes(dir);
+					const matches = (snapshot?: Awaited<ReturnType<Fixture['refresh']>>) => {
+						const shown = agent(snapshot);
+						if (!snapshot) return false;
+						if (state === 'exited run') return shown === undefined;
+						return shown?.hcom === (shouldLink ? 'linked' : 'paused') && shown.hcomName === 'lead';
+					};
+					writeFileSync(links, JSON.stringify(shouldLink ? [agyLink] : []));
+					if (page) {
+						await until(() => matches(page.latest()), 8_000, 'updated agy status from the light poll');
+					} else {
+						expect(matches(await board.refresh(as))).toBe(true);
+					}
+					expect(pauseBytes(dir)).toEqual(before);
+					if (state === 'delayed stop' && read === 'full') {
+						expect(existsSync(ordinary)).toBe(false);
+						const response = await send(board, as, 'POST', '/api/agents/unpause', { session: agySession });
+						expect(await response.json()).toMatchObject({ ok: true });
+						expect(agent(await board.refresh(as))).toMatchObject({ hcom: 'linked', hcomName: 'lead' });
+						expect(child.exitCode).toBeNull();
+					}
+				} finally {
+					page?.close();
+				}
+			});
+		}, 30_000
+	);
+}
+
+test('pressing Pause for agy on preview writes the shared pause and stops its link', async () => {
+	await withPreviewAgy(async (board, as, child) => {
+		const response = await send(board, as, 'POST', '/api/agents/pause', { session: agySession });
+		expect(await response.json()).toMatchObject({ ok: true });
+		const dir = join(board.dir, 'hcom-paused');
+		expect(JSON.parse(readFileSync(join(dir, `${agySession}.json`), 'utf8'))).toMatchObject({ hcom_name: 'lead', agy_process: { pid: child.pid } });
+		expect((await board.refresh(as)).agents.find((entry) => entry.id === agySession)).toMatchObject({ hcom: 'paused' });
+		expect(child.exitCode).toBeNull();
+	});
+}, 30_000);
+
+test.each(['relink', 'close', 'wake'])('preview %s works with only an agy pause fallback', async (action) => {
+	await withPreviewAgy(async (board, as, child) => {
+		const project = join(board.dir, 'home/project');
+		const dir = join(board.dir, 'hcom-paused');
+		const ordinary = join(dir, `${agySession}.json`);
+		const file = join(board.dir, 'herdr.json');
+		const herdr = JSON.parse(readFileSync(file, 'utf8'));
+		delete herdr.reconnect;
+		mkdirSync(join(dir, 'agy-pause'), { recursive: true });
+		writeFileSync(join(dir, 'agy-pause', `${agySession}.json`), JSON.stringify({
+			session_id: agySession, hcom_name: 'lead', client: 'agy', pane: agyPane,
+			paused_at: new Date(Date.now() - 10_000).toISOString(),
+			agy_process: { pid: child.pid, ticks: startTicks(child.pid).ticks }
+		}));
+		writeFileSync(join(board.dir, 'hcom-added.json'), '[]');
+		if (action === 'relink') {
+			herdr.exitOnPrompt = { [agyPane]: { ends: child.pid, foreground: [] } };
+			mkdirSync(join(board.dir, 'transcripts'));
+			writeFileSync(join(board.dir, 'transcripts', `${agySession}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: 'fixture conversation' }) + '\n');
+			board.setHcom({ agents: [], agyClient: {}, resumed: { ...agyLink, launch_context: { pane_id: 'wA:p-back' } } });
+		} else if (action === 'close') {
+			herdr.endOnClose = { [agyPane]: child.pid };
+		} else {
+			board.list([board.bound('project', 'lead', { client: 'agy', session_id: agySession, session_status: 'inactive', herdr_pane: agyPane })]);
+			board.report(agySession, { tag: 'DONE', summary: 'fixture', hcom_name: 'lead', client: 'agy', workspace: project });
+		}
+		writeFileSync(file, JSON.stringify(herdr));
+		expect((await board.refresh(as)).agents.find((entry) => entry.id === agySession)).toMatchObject({ hcom: 'paused' });
+		expect(existsSync(ordinary)).toBe(false);
+		try {
+			const response = action === 'wake'
+				? await send(board, as, 'POST', '/api/wake', { controllerId: agySession, text: 'fixture wake' })
+				: await send(board, as, 'POST', `/api/agents/${action}`, { session: agySession });
+			expect(await response.json()).toMatchObject({ ok: true });
+			const resumes = jsonLines(join(board.dir, 'hcom-calls.jsonl')).filter((call: { args: string[] }) => call.args[0] === 'r');
+			expect(resumes).toHaveLength(action === 'relink' ? 1 : 0);
+			if (action === 'wake') {
+				expect(child.exitCode).toBeNull();
+				expect(jsonLines(join(board.dir, 'herdr-calls.jsonl'))).toContainEqual(['agent', 'prompt', agyPane, 'fixture wake']);
+			} else {
+				await until(() => child.exitCode !== null || child.signalCode !== null, 5_000, 'the original agy to exit');
+			}
+			expect(existsSync(ordinary)).toBe(false);
+		} finally {
+			// The isolated fake HCOM may have started a replacement for Restart.
+			if (action === 'relink') {
+				for (const pid of readdirSync(join(board.dir, 'processes')).map(Number)) {
+					if (pid !== child.pid && Number.isSafeInteger(pid) && pid > 0) {
+						try {
+							if (agyHoldsSession({ pid, ticks: startTicks(pid).ticks }, agySession)) process.kill(pid);
+						} catch (error) {
+							if (!['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+						}
+					}
+				}
+			}
+		}
+	});
 }, 30_000);
 
 test('a message and a close from preview reach the agent, and are recorded as the live board reads them', async () => {

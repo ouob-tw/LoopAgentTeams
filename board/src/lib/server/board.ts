@@ -813,7 +813,7 @@ function createBoard(): Board {
 		const rosterNow = () => {
 			const hcom = newer(agents, listedAt, newest.agents);
 			const herdr = newer(herdrAgents, listedAt, newest.herdr);
-			const pauses = ordinaryPauses(pausesNow());
+			const pauses = ordinaryPauses(pausesNow(preview ? newerPauseLists(listedAt) : undefined));
 			// An unreadable hcom list leaves the last known running sessions standing.
 			if (hcom.ok) lastRunning = new Set(hcom.agents.flatMap((agent) => (agent.sessionId && !inactiveAgy(agent) ? [agent.sessionId] : [])));
 			const roster = agentRoster.update(herdr, hcom, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, pauses, hookless);
@@ -1075,6 +1075,15 @@ function createBoard(): Board {
 	}
 	/** `own`, read from `at`, unless a list that began after `at` has been read since. */
 	const newer = <T>(own: T, at: number, kept: { at: number; list: T } | null): T => (kept && kept.at > at ? kept.list : own);
+	/** Use a newer observation for preview only when both lists came from the same read. */
+	function newerPauseLists(at: number) {
+		const { agents, herdr } = newest;
+		if (Math.max(agents?.at ?? 0, herdr?.at ?? 0) <= at) return undefined;
+		return agents && herdr && agents.at === herdr.at
+			? { hcom: agents.list, herdr: herdr.list, listedAt: agents.at }
+			: null;
+	}
+
 	/** A poll asked for while one was under way: its lists may predate the ask, so one more follows. */
 	let pollAgain = false;
 	let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1123,7 +1132,7 @@ function createBoard(): Board {
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId && !inactiveAgy(agent) ? [agent.sessionId] : [])));
-			const records = ordinaryPauses(pausesNow());
+			const records = ordinaryPauses(pausesNow(preview ? newerPauseLists(began) : undefined));
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, records, hookless);
 			// A pause from the other board can first arrive on a light poll. Keep its controller
 			// running even when the new hcom list no longer includes it.

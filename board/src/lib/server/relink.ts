@@ -23,7 +23,7 @@ import { eventWaitRead, eventRecordNow } from './event-wait.ts';
 import { readLaunchArgs, readTranscript } from './helper.ts';
 import { hasHoldTerminal, listAgents, resumeAgent, stopAgent, storedLaunchArgs } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readScreen, type PaneProcess } from './herdr.ts';
-import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause } from './paused.ts';
+import { agyPauseForInput, clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause } from './paused.ts';
 import { bypassArgs, codexKeepArgs } from './permission.ts';
 import { isClient, isIdleShell, judgeHooks, relinkable, relinking } from './process-hooks.ts';
 import { promptPane, queued } from './send.ts';
@@ -168,8 +168,10 @@ async function relinkAgy(board: Board, agent: Agent, sessionId: string): Promise
 	const old = await agyAtInput(board, sessionId);
 	if ('refuse' in old) return refuse(`${old.refuse}，沒有重新啟動。`);
 	if (old.name !== null) return refuse('它已連上 HCOM。暫停通訊後才能重新啟動並接回。');
-	const pause = readPauses(config.pausedDir).get(sessionId);
-	if (pause?.agy_process && !settleAgyInput(config, sessionId, pause.agy_process, 'pause', pause.hcom_name, listedAt))
+	const pause = await agyPauseForInput(config, sessionId, old);
+	if (config.preview && agent.hcom === 'paused' && !pause)
+		return refuse('無法確認暫停紀錄，沒有重新啟動。請重新整理後再試。');
+	if (!config.preview && pause?.agy_process && !settleAgyInput(config, sessionId, pause.agy_process, 'pause', pause.hcom_name, listedAt))
 		return refuse('暫停通訊仍在進行或結果不明。請先查看它的通訊狀態。');
 	const reconnecting = () => pause && agyInputPending(config, sessionId, old, 'unpause', String(Date.parse(pause.paused_at)));
 	const reconnectUnknown = '恢復通訊仍在進行或結果不明。請先到 Herdr 查看。';
