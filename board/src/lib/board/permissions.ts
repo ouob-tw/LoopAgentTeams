@@ -73,10 +73,10 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	// This result is only evidence of possible input, never evidence that the composer is empty.
 	const first = lines.findLastIndex((line) => /^>(?:\s|$)/.test(line));
 	if (first < 0) return null;
-	let end = first + 1;
-	while (end < lines.length && (!lines[end] || lines[end].startsWith('  '))) end++;
-	const text = [lines[first].slice(2), ...lines.slice(first + 1, end)].join('\n');
-	return text.trim() ? { text, first, end } : null;
+	let partialEnd = first + 1;
+	while (partialEnd < lines.length && (!lines[partialEnd] || lines[partialEnd].startsWith('  '))) partialEnd++;
+	const text = [lines[first].slice(2), ...lines.slice(first + 1, partialEnd)].join('\n');
+	return text.trim() ? { text, first, end: partialEnd } : null;
 }
 
 export const agyInputText = (screen: string): string | null => agyInputFrame(screen)?.text ?? null;
