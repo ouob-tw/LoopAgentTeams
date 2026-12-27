@@ -23,7 +23,9 @@ import {
 } from '../../src/lib/board/models.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import type { WakeResponse, WakeView } from '../../src/lib/board/wake.ts';
-import { appendSent } from '../../src/lib/server/sent-log.ts';
+import { appendSent, type Line } from '../../src/lib/server/sent-log.ts';
+import { marksOf } from '../../src/lib/server/sent-views.ts';
+import { withPeerNativeSwitches } from '../../src/lib/server/switch-record.ts';
 import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, legacyModelProcesses, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-model-'));
@@ -1047,6 +1049,18 @@ test('the latest settings sent are the newest switch that went out, or a resume 
 	] as SentEntry[];
 	expect(lastApplied(entries)).toEqual({ time: '2026-10-14T10:02:00Z', to: { model: 'b', effort: null } });
 	expect(lastApplied([])).toBe(null);
+});
+
+test('adding a peer native switch keeps local answer state transitions in append order', () => {
+	const waiting: Line = { kind: 'answer-state', answerId: 'answer', state: 'waiting', time: '2026-10-14T10:02:00Z' };
+	const recorded: Line = { kind: 'answer-state', answerId: 'answer', state: 'recorded', time: '2026-10-14T09:00:00Z' };
+	const peerSwitch: Line = {
+		id: 'switch', kind: 'switch', time: '2026-10-14T10:01:00Z', controllerId: 'c', hcomName: 'n', client: 'codex',
+		from: null, to: { model: null, effort: 'high' }, error: null, pane: null, route: 'in-place', state: 'sent'
+	};
+	const merged = withPeerNativeSwitches([waiting, recorded], [peerSwitch], 'c');
+	expect(merged).toEqual([peerSwitch, waiting, recorded]);
+	expect(marksOf(merged).get('answer')?.state).toBe('recorded');
 });
 
 test('malformed switches are rejected, and a browser that is not logged in can neither switch nor look', async () => {

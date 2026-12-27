@@ -142,11 +142,22 @@ export function readSwitches(lines: readonly Line[], sessionId: string, now: num
 
 /** Show native settings from both boards without importing the peer's other conversation actions. */
 export function withPeerNativeSwitches(lines: readonly Line[], peer: readonly Line[], sessionId: string): readonly Line[] {
-	const fromPeer = peer.filter((line) => line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place');
-	const ids = new Set([...lines, ...fromPeer].flatMap((line) =>
+	const ids = new Set([...lines, ...peer].flatMap((line) =>
 		line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place' ? [line.id] : []));
-	return [...lines, ...fromPeer, ...peer.filter((line) => line.kind === 'switch-step' && ids.has(line.switchId))]
-		.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
+	const nativePeerLines = peer.filter((line) =>
+		(line.kind === SWITCH && line.controllerId === sessionId && line.route === 'in-place') ||
+		(line.kind === 'switch-step' && ids.has(line.switchId)));
+	if (!nativePeerLines.length) return lines;
+	// State transitions use append order. A recorded answer can carry the original question's timestamp.
+	const merged: Line[] = [];
+	let next = 0;
+	for (const line of lines) {
+		while (next < nativePeerLines.length && Date.parse(nativePeerLines[next].time) < Date.parse(line.time)) {
+			merged.push(nativePeerLines[next++]);
+		}
+		merged.push(line);
+	}
+	return merged.concat(nativePeerLines.slice(next));
 }
 
 /** The switch with this ID as it stands now. */
