@@ -2,32 +2,22 @@
 // action, and one for every other operation of the board, taken from the pass rules' own list
 // (pass-rules.ts). Each goes through the board's own route as the calling device, so the login,
 // test-device and preview checks are that route's, made again at that moment. What the conversation
-// shows and the backend is told of an action comes only from what the route answered.
+// shows and the backend is told of an action comes only from what the route answered
+// (voice-results.ts). A tool only says which request it makes; `effectOf` tells whether two are the same.
 import { randomUUID } from 'node:crypto';
 import { lastSegment, shortName } from '../board/agents.ts';
-import type { AnswerResponse } from '../board/answers.ts';
-import { CLIENT_LABEL, isLaunchClient, type LaunchList, type LaunchResponse } from '../board/launch.ts';
+import { CLIENT_LABEL, isLaunchClient, type LaunchList } from '../board/launch.ts';
+import type { QuotaSnapshot } from '../board/quota.ts';
 import { everyController, isInactive, needsWake, type Agent, type BoardSnapshot, type Controller } from '../board/types.ts';
 import { PASS_RULES } from './pass-rules.ts';
-
-/** What became of an action, by the board's own answer. `partly`: it is done, but something after it
- *  went wrong; `unknown`: it may or may not be done. `reason` is there for every state but `done`,
- *  where it is only something worth knowing. */
-export interface ActionResult {
-	state: 'done' | 'partly' | 'failed' | 'unknown';
-	reason?: string;
-	/** What the backend may use on top, such as a new agent's name. */
-	data?: unknown;
-}
+import { resultOf, whyUnread, type ActionResult, type BoardRequest } from './voice-results.ts';
 
 /** An action whose target is settled. */
 export interface VoiceAction {
-	/** The same action again has the same key, however the call names its target. */
-	key: string;
 	/** What is done and to whom, then with what: the two parts of its line. */
 	title: string;
 	content: string;
-	run(): Promise<ActionResult>;
+	request: BoardRequest;
 }
 
 /** An action, or why there is none: `ask`, it is not clear for whom or what, so nothing was tried
@@ -47,6 +37,8 @@ export interface SeenQuestion {
 	title: string;
 	kind: 'single' | 'multi' | 'text';
 	options: { letter: string; label: string }[];
+	/** Its text changed under the same version since the backend was given it: the user heard the old one. */
+	rewritten?: true;
 }
 export const questionKey = (controllerId: string, questionId: string) => `${controllerId} ${questionId}`;
 
@@ -93,57 +85,59 @@ export function named(board: BoardSnapshot, wanted: unknown): Target | { reason:
 }
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
-/** The same words, whatever the spaces and punctuation: another turn may write them otherwise. */
-const plain = (value: string) => value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '') || value;
-const LOGGED_OUT = '這台裝置已登出';
-/** The board says in these words that it cannot tell whether something it tried went through. */
-const UNSURE = /逾時|可能已|結果不明|不確定/;
+/** The same arguments in any order are the same. */
+const stable = (value: unknown): string =>
+	JSON.stringify(value, (_key, entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1))) : entry));
 
-/** What a route's answer means for the action, for the routes that answer `ok`, `reason` and
- *  `logError`, or only an error. */
-export function resultOf(status: number, body: unknown): ActionResult {
-	const said = (body && typeof body === 'object' ? body : {}) as { ok?: unknown; reason?: unknown; message?: unknown; error?: unknown; logError?: unknown };
-	// SvelteKit's own words for an exception say nothing.
-	const reason = [said.reason, said.message].find((entry): entry is string => typeof entry === 'string' && !!entry && entry !== 'Internal Error');
-	if (status === 401) return { state: 'failed', reason: LOGGED_OUT };
-	if (status >= 200 && status < 300 && said.ok !== false) {
-		if (said.logError) return { state: 'partly', reason: '已經做了，但送出紀錄沒寫成' };
-		return { state: 'done', ...(reason ? { reason } : {}) };
-	}
-	// An error without a word of the board's own says nothing of how far it came.
-	if (status >= 500 && (!reason || UNSURE.test(reason))) return { state: 'unknown', reason: reason ?? '看板出錯，不確定有沒有做' };
-	return { state: 'failed', reason: reason ?? (typeof said.error === 'string' ? `看板不接受這個內容（${said.error}）` : `看板拒絕（${status}）`) };
+/** A request with a body, by its line in the pass rules, whose address has no value in it. */
+const post = (path: string, body: Record<string, unknown>): BoardRequest => ({ operation: `POST ${path}`, path, body });
+
+/** What a route wants of its own for each request, which says nothing of what is done. */
+const ownId = (operation: string): string | null =>
+	operation === 'POST /api/agents/keys' || operation === 'POST /api/agents/screen/recover' ? 'recovery' : operation.startsWith('POST /api/residents/[id]/') ? 'requestId' : null;
+
+/** The fields with words to someone: another turn may write the same ones with other pauses. Only
+ *  that is looked past, never a sign inside a word or number. */
+const WORDS = new Set(['text', 'note', 'reason']);
+const sameWords = (value: string) => value.normalize('NFC').replace(/\s*[,，、;；]\s*/g, (sign) => sign.trim().replace(/[，、;；]/, ',')).replace(/\s+/g, ' ').trim().replace(/[\s,.。!！]+$/, '') || value;
+
+/** The ways to say something to someone: which one it takes depends on whether they are at work then. */
+const SAYING = new Set(['POST /api/messages', 'POST /api/wake', 'POST /api/agents/send', 'POST /api/agents/closed/resume']);
+const MODEL = new Set(['POST /api/model', 'POST /api/agents/model']);
+
+/** What a request does, from the request alone: two with the same effect are one change for a
+ *  sentence, whichever tool or name they came by, and any difference makes them two. */
+export function effectOf({ operation, path, body = {} }: BoardRequest): string {
+	// A question takes one answer, so a sentence gives it one, whatever version is read meanwhile.
+	if (operation === 'POST /api/answers') return stable(['answer', body.controllerId, body.questionId]);
+	const own = ownId(operation);
+	const fields = Object.fromEntries(Object.entries(body).filter(([key]) => key !== own).map(([key, value]) => [key, WORDS.has(key) && typeof value === 'string' ? sameWords(value) : value]));
+	const { controllerId, session = controllerId, ...rest } = fields;
+	if (SAYING.has(operation)) return stable(['say', session, rest]);
+	if (MODEL.has(operation)) return stable(['model', session, rest]);
+	return stable([operation, path, fields]);
 }
 
-const post = async (context: ActionContext, path: string, body: object) => {
-	const answer = await context.board('POST', path, { body });
-	return { ...answer, result: resultOf(answer.status, answer.body) };
-};
+/** Ask it of the board, once; what came of it by the board's answer. */
+export async function perform(request: BoardRequest, board: ActionContext['board']): Promise<ActionResult> {
+	const own = ownId(request.operation);
+	const body = own ? { ...request.body, [own]: randomUUID() } : request.body;
+	const { status, body: answer } = await board(request.operation.split(' ')[0], request.path, body ? { body } : {});
+	return resultOf({ ...request, body }, status, answer);
+}
 
 const TARGET = { type: 'string', description: 'board_status 給的 id；沒有 id 時用名稱' };
 
 /** Say something to a controller or agent, the way the board's own box does: one that is not at work
  *  is woken with it. */
-function saying({ id, name, controller, closed }: Target, message: string, waking: boolean, context: ActionContext): Pick<VoiceAction, 'title' | 'run'> {
+function saying({ id, name, controller, closed }: Target, message: string, waking: boolean): VoiceAction {
 	const wakes = controller ? waking || needsWake(controller) : closed;
-	const [path, body] = controller
-		? [wakes ? '/api/wake' : '/api/messages', { controllerId: id, text: message }]
-		: [closed ? '/api/agents/closed/resume' : '/api/agents/send', { session: id, text: message }];
 	return {
 		title: waking ? `喚醒 ${name}` : wakes ? `喚醒並傳話給 ${name}` : `傳話給 ${name}`,
-		async run() {
-			const { result, body: answer } = await post(context, path as string, body as object);
-			const outcome = (answer as { entry?: { outcome?: string } } | null)?.entry?.outcome;
-			// Started, but not known to be ready.
-			return result.state === 'done' && outcome === 'pending' ? { state: 'partly', reason: '已經叫它起來，但還不確定它準備好了沒' } : result;
-		}
+		content: message,
+		request: controller ? post(wakes ? '/api/wake' : '/api/messages', { controllerId: id, text: message }) : post(closed ? '/api/agents/closed/resume' : '/api/agents/send', { session: id, text: message })
 	};
 }
-
-/** Why nothing is typed or pressed into this agent by voice: an agy stopped at a confirmation in its
- *  terminal would take it as the answer, which is the user's alone to give there. */
-const heldByTerminal = (agent: Agent | null | undefined): string | null =>
-	agent?.client === 'agy' && agent.status === 'blocked' ? '它停在終端機的確認畫面，要你自己到終端機處理' : null;
 
 async function targetOf(args: Record<string, unknown>, context: ActionContext): Promise<{ target: Target; board: BoardSnapshot } | { ask: string }> {
 	const board = await context.snapshot();
@@ -161,10 +155,7 @@ const sendMessage: VoiceWriteTool = {
 		const message = text(args.text);
 		if (!message) return { ask: '沒有說要傳什麼' };
 		const found = await targetOf(args, context);
-		if ('ask' in found) return found;
-		const action = saying(found.target, message, false, context);
-		const held = heldByTerminal(found.target.agent);
-		return held ? { title: action.title, content: message, refused: held } : { key: `send ${found.target.id} ${plain(message)}`, content: message, ...action };
+		return 'ask' in found ? found : saying(found.target, message, false);
 	}
 };
 
@@ -176,11 +167,7 @@ const wake: VoiceWriteTool = {
 	kind: 'write',
 	async prepare(args, context) {
 		const found = await targetOf(args, context);
-		if ('ask' in found) return found;
-		const message = text(args.text) || WAKE_TEXT;
-		const action = saying(found.target, message, true, context);
-		const held = heldByTerminal(found.target.agent);
-		return held ? { title: action.title, content: message, refused: held } : { key: `wake ${found.target.id}`, content: message, ...action };
+		return 'ask' in found ? found : saying(found.target, text(args.text) || WAKE_TEXT, true);
 	}
 };
 
@@ -194,10 +181,8 @@ const onAgent = (name: 'interrupt' | 'close', verb: string, description: string)
 		if ('ask' in found) return found;
 		const { target } = found;
 		const title = `${verb} ${target.name}`;
-		// Interrupting presses Esc.
-		const refused = target.closed ? '它已經關閉了' : name === 'interrupt' ? heldByTerminal(target.agent) : null;
-		if (refused) return { title, content: '', refused };
-		return { key: `${name} ${target.id}`, title, content: '', run: async () => (await post(context, `/api/agents/${name}`, { session: target.id })).result };
+		if (target.closed) return { title, content: '', refused: '它已經關閉了' };
+		return { title, content: '', request: post(`/api/agents/${name}`, { session: target.id }) };
 	}
 });
 
@@ -223,6 +208,10 @@ const answerQuestion: VoiceWriteTool = {
 		const questionId = text(args.question_id);
 		const seen = context.seen.get(questionKey(controllerId, questionId));
 		if (!seen || seen.revision !== args.revision) return { ask: '還沒讀過這一題的這個版本，請先用 board_status 讀題目' };
+		if (seen.rewritten) {
+			delete seen.rewritten;
+			return { ask: '這一題的內容剛才改過，還沒回答；請把現在的題目和選項告訴使用者，問他要怎麼回答' };
+		}
 		const letters = Array.isArray(args.options) ? args.options.map((option) => text(option).toUpperCase()) : [];
 		const select = letters.map((letter) => seen.options.findIndex((option) => option.letter.toUpperCase() === letter) + 1);
 		const own = text(args.text);
@@ -234,33 +223,12 @@ const answerQuestion: VoiceWriteTool = {
 		const note = text(args.note);
 		const chosen = [...select.map((position) => seen.options[position - 1].label), ...(own ? [own] : [])].join('、');
 		return {
-			// One sentence answers a question once, whatever it is asked again meanwhile.
-			key: `answer ${controllerId} ${questionId}`,
 			title: `回答${controller ? ` ${lastSegment(controller.hcomName)}` : ''}：${seen.title}`,
 			content: note ? `${chosen}（${note}）` : chosen,
-			async run() {
-				const { status, body } = await context.board('POST', '/api/answers', { body: { controllerId, questionId, revision: seen.revision, sectionSha256: seen.sectionSha256, select, text: own, note } });
-				return answerResult(status, body as AnswerResponse | null);
-			}
+			request: post('/api/answers', { controllerId, questionId, revision: seen.revision, sectionSha256: seen.sectionSha256, select, text: own, note })
 		};
 	}
 };
-
-export function answerResult(status: number, body: Partial<AnswerResponse> | null): ActionResult {
-	if (body?.status === 'submitted') {
-		const troubles = [
-			...(body.readOnReturn ? ['主控目前不在，要等它回來才會讀到'] : body.notified ? [] : ['還沒通知到主控，它要稍後才會讀到']),
-			...(body.logError ? ['送出紀錄沒寫成'] : [])
-		];
-		return troubles.length ? { state: 'partly', reason: `答案已經記下，但${troubles.join('，')}；不用再答一次` } : { state: 'done' };
-	}
-	if (body?.status === 'question_changed') return { state: 'failed', reason: '題目剛才改版了，沒有送出' };
-	if (body?.status === 'not_pending') return { state: 'failed', reason: '這一題已經回答過了' };
-	if (body?.status === 'invalid_answer') return { state: 'failed', reason: '這個答案不符合題目的作答方式，沒有送出' };
-	// The helper broke off: whether anything was written is not known. A refusal before it was asked is.
-	if (body?.status === 'error') return status === 409 ? { state: 'failed', reason: body.reason ?? '沒有送出' } : { state: 'unknown', reason: '看板寫答案時出錯，不確定有沒有記下' };
-	return resultOf(status, body);
-}
 
 const launch: VoiceWriteTool = {
 	name: 'launch',
@@ -285,7 +253,7 @@ const launch: VoiceWriteTool = {
 		if (!task) return { ask: '沒有說要它做什麼' };
 		const [board, launches] = await Promise.all([context.snapshot(), context.board('GET', '/api/launches')]);
 		if (!board.ok) return { ask: `看板讀不到，什麼都沒做：${board.reason}` };
-		if (launches.status !== 200) return { ask: `讀不到專案清單，什麼都沒做：${resultOf(launches.status, launches.body).reason ?? ''}` };
+		if (launches.status !== 200) return { ask: `讀不到專案清單，什麼都沒做：${whyUnread(launches.status, launches.body)}` };
 		const list = launches.body as LaunchList;
 		const lately = list.launches.find((entry) => entry.role !== 'agent');
 		let folder: string | undefined;
@@ -315,17 +283,9 @@ const launch: VoiceWriteTool = {
 			...(controller ? { mode: 'manual' } : { agent: { tabName: text(args.name).slice(0, 60) }, workspace: known ? { kind: 'existing', id: workspace } : { kind: 'auto' } })
 		};
 		return {
-			key: `launch ${args.kind} ${folder} ${plain(task)}`,
 			title: `開新${controller ? '主控' : ' Agent'}（${folder.split('/').at(-1)}，${CLIENT_LABEL[client]}）`,
 			content: task,
-			async run() {
-				const { result, body: answer } = await post(context, '/api/launches', body);
-				const entry = (answer as LaunchResponse | null)?.entry;
-				const name = entry?.hcomName ? lastSegment(entry.hcomName) : null;
-				const data = name ? { name } : undefined;
-				if (result.state === 'done' && entry?.outcome === 'pending') return name ? { state: 'partly', reason: `${name} 已經啟動，但還不確定它準備好了沒`, data } : { state: 'unknown', reason: '啟動指令沒有說結果，請到 Herdr 分頁查看' };
-				return { ...result, ...(name && result.state === 'done' ? { reason: `名稱是 ${name}` } : {}), data };
-			}
+			request: post('/api/launches', body)
 		};
 	}
 };
@@ -359,10 +319,10 @@ export const OPERATION_FIELDS: Record<string, string> = {
 	'POST /api/asks/answer': '權限請求 {id, decision: allow|deny, reason?}；提問 {id, picks: [{select: [選項序號，從 1 起], other: 布林, text: 其他答案}]}，每題一個；看 board_status 的 agent_prompts',
 	'POST /api/asks/resend': 'id',
 	'POST /api/inbox/read': 'key（board_status 的 unread_reports）', 'POST /api/inbox/unread': 'key',
-	'POST /api/agents/agy-confirm': 'session', 'POST /api/agents/keys': 'session, keys: [{key: "enter"} 或 {text}], recovery: 任意編號',
+	'POST /api/agents/agy-confirm': 'session', 'POST /api/agents/keys': 'session, keys: [{key: "enter"} 或 {text}]',
 	'POST /api/agents/model': 'session, model, effort（null 是預設）', 'POST /api/agents/model/abandon': 'session',
 	'POST /api/agents/pause': 'session', 'POST /api/agents/unpause': 'session', 'POST /api/agents/permission': 'session, mode（可用的看 GET /api/agents/permission）',
-	'POST /api/agents/relink': 'session', 'POST /api/agents/screen/recover': 'session, recovery: 任意編號',
+	'POST /api/agents/relink': 'session', 'POST /api/agents/screen/recover': 'session',
 	'POST /api/agents/tab/move': 'workspace, tab, session, onto: 目標分頁', 'POST /api/agents/tab/rename': 'workspace, tab, session, label',
 	'POST /api/agents/workspace/close': 'workspace, agents: 數量, tabs: 數量（先讀 GET /api/agents/workspace/close）', 'POST /api/agents/workspace/move': 'workspace, onto: 目標工作區',
 	'POST /api/model': 'controllerId, model, effort（null 是預設）', 'POST /api/wake/abandon': 'controllerId, wakeId', 'POST /api/delegated/seen': 'controllerId, id',
@@ -379,10 +339,10 @@ export const OPERATION_FIELDS: Record<string, string> = {
 	'PUT /api/usage-style': 'style: detailed|compact', 'PUT /api/translate-mode': 'mode: auto|manual',
 	'POST /api/quota/redeem': 'resetKey, creditKey（看 GET /api/quota）', 'POST /api/quota/account': 'resetKey，再加 weight 或 enabled', 'POST /api/quota/reserve': 'resetKey, reserve',
 	'POST /api/quota/codex-use': '要改的開關: 布林（看 GET /api/quota/codex-use）', 'POST /api/model-settings': 'item, model, version（看 GET /api/model-settings）',
-	'POST /api/refresh': '', 'POST /api/translate': 'texts: [文字]',
-	// They take a file, a recording or a page's own report, or name another sender: of no use when spoken.
-	'POST /api/voice': '錄音', 'POST /api/uploads': '檔案', 'PUT /api/uploads/[id]': '檔案', 'POST /api/client-error': '頁面錯誤', 'POST /api/ask-user': 'kind, id'
+	'POST /api/refresh': ''
 };
+/** They take a file, a recording or a page's own report, or stand in for another sender: not to be asked for by voice. */
+const NOT_SPOKEN = new Set(['POST /api/translate', 'POST /api/voice', 'POST /api/uploads', 'PUT /api/uploads/[id]', 'POST /api/client-error', 'POST /api/ask-user']);
 
 /** Whether an operation of the pass rules can be asked for by voice: `users`, only the user may do
  *  it; null for what is no operation here (the call itself, streams, pages). */
@@ -391,7 +351,7 @@ export function operationKind(operation: string): 'open' | 'users' | null {
 	if (!rule) return null;
 	if (rule === 'passkey' || rule === 'login' || USERS_OWN.has(operation)) return 'users';
 	const path = operation.split(' ')[1];
-	if (rule === 'later' || !path.startsWith('/api/') || path.startsWith('/api/voice-call') || path.endsWith('/events')) return null;
+	if (rule === 'later' || NOT_SPOKEN.has(operation) || !path.startsWith('/api/') || path.startsWith('/api/voice-call') || path.endsWith('/events')) return null;
 	return 'open';
 }
 
@@ -438,7 +398,7 @@ export const boardRead = {
 		const path = addressOf(operation, args);
 		if (!path) return { ok: false as const, reason: '少了網址裡的值' };
 		const { status, body } = await board('GET', path, { signal });
-		if (status !== 200) return { ok: false as const, reason: resultOf(status, body).reason ?? '看板沒有回應' };
+		if (status !== 200) return { ok: false as const, reason: whyUnread(status, body) };
 		const whole = JSON.stringify(body);
 		return { ok: true as const, data: whole.length > READ_CHARS ? `${whole.slice(0, READ_CHARS)}…（太長，後面省略）` : body };
 	}
@@ -470,10 +430,6 @@ function nameIn(data: unknown, id: string): string | null {
 const saidValue = (value: unknown): string =>
 	typeof value === 'boolean' ? (value ? '是' : '否') : value === null ? '預設' : Array.isArray(value) ? value.map(saidValue).join('、') : typeof value === 'object' ? Object.entries(value).map(([key, entry]) => `${FIELD_NAME[key] ?? key}：${saidValue(entry)}`).join('，') : String(value);
 
-/** The same arguments in any order are the same call. */
-export const stable = (value: unknown): string =>
-	JSON.stringify(value, (_key, entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1))) : entry));
-
 const operate: VoiceWriteTool = {
 	name: 'board_operate',
 	description: `做看板的其他操作。需要編號或現況時先用 board_status 或 board_read 讀。可用的：\n${listed(false)}`,
@@ -494,25 +450,20 @@ const operate: VoiceWriteTool = {
 		const parts = [...Object.entries((args.path ?? {}) as Record<string, unknown>), ...Object.entries(body)].filter(([key]) => !UNSAID.has(key));
 		const collection = /^\/api\/([\w-]+)\/\[id\]/.exec(operation.split(' ')[1])?.[1];
 		const [board, list] = await Promise.all([context.snapshot(), collection && operationKind(`GET /api/${collection}`) === 'open' ? context.board('GET', `/api/${collection}`) : null]);
+		// An account goes by a key that says nothing; its card has the address it is logged in with.
+		let account: string[] = [];
+		if (typeof body.resetKey === 'string') {
+			const quota = await context.board('GET', '/api/quota');
+			const email = quota.status === 200 ? (quota.body as QuotaSnapshot).codex.accounts?.find((entry) => entry.resetKey === body.resetKey)?.email : undefined;
+			if (!email) return { ask: '額度清單上找不到這個帳號，什麼都沒做；請先讀 GET /api/quota' };
+			account = [`帳號：${email}`];
+		}
 		const said = parts.map(([key, value]) => {
 			const name = typeof value === 'string' ? (nameIn(list?.body, value) ?? (board.ok ? nameIn(board.value, value) : null)) : null;
 			return name ?? `${FIELD_NAME[key] ?? key}：${saidValue(value)}`;
 		});
-		const content = said.join('，').slice(0, 1_000);
-		const agent = board.ok ? board.value.agents.find((entry) => entry.id && (entry.id === body.session || entry.id === body.controllerId)) : undefined;
-		if (operation === 'POST /api/agents/keys' && (!board.ok || agent?.client === 'agy')) return { title, content, refused: USERS_OWN_TEXT };
-		const held = heldByTerminal(agent);
-		if (held) return { title, content, refused: held };
-		return {
-			key: `${method} ${path} ${stable(body)}`,
-			title,
-			content,
-			// A resident's routes keep a request apart from its repeat by an ID of its own.
-			run: async () => {
-				const answer = await context.board(method, path, method === 'DELETE' ? {} : { body: collection === 'residents' ? { ...body, requestId: randomUUID() } : body });
-				return resultOf(answer.status, answer.body);
-			}
-		};
+		const content = [...account, ...said].join('，').slice(0, 1_000);
+		return { title, content, request: { operation, path, ...(method === 'DELETE' ? {} : { body }) } };
 	}
 };
 

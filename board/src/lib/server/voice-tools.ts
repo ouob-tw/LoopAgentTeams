@@ -6,7 +6,8 @@ import type { TranscriptUpdate } from '../board/transcript.ts';
 import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type BoardSnapshot, type Controller } from '../board/types.ts';
 import { lastSegment, shortName } from '../board/agents.ts';
 import type { BoardCaller } from './inner-request.ts';
-import { boardRead, type ActionResult, named, questionKey, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
+import { boardRead, named, questionKey, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
+import type { ActionResult } from './voice-results.ts';
 
 export type ReadResult = { ok: true; data: unknown } | { ok: false; reason: string };
 export type VoiceToolResult = ReadResult | ActionReport;
@@ -83,7 +84,10 @@ const boardStatus: VoiceReadTool = {
 			const n = (nth.get(item.controllerId) ?? 0) + 1;
 			nth.set(item.controllerId, n);
 			const { id, revision, section_sha256: sectionSha256, title, kind, options } = item.question;
-			context.seen.set(questionKey(item.controllerId, id), { revision, sectionSha256, title, kind, options });
+			const key = questionKey(item.controllerId, id);
+			const before = context.seen.get(key);
+			const rewritten = before?.revision === revision && (before.rewritten || before.sectionSha256 !== sectionSha256);
+			context.seen.set(key, { revision, sectionSha256, title, kind, options, ...(rewritten ? { rewritten } : {}) });
 			return {
 				controller: lastSegment(item.hcomName),
 				controller_id: item.controllerId,

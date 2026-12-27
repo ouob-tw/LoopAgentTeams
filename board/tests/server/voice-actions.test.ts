@@ -6,7 +6,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VoiceLine } from '../../src/lib/board/voice-call.ts';
-import { jsonLines, question, sleep, until, type Fixture } from '../harness.ts';
+import { validateTask } from '../../src/lib/server/automation.ts';
+import { createVoiceCalls } from '../../src/lib/server/voice-call.ts';
+import { jsonLines, NODE, question, sleep, until, type Fixture } from '../harness.ts';
 import { begin, listen, page, setVoice, step, voiceBoard, voiceLog } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
@@ -59,6 +61,7 @@ const send = (target: string, text: string): Tool => ({ name: 'send_message', ar
 const operate = (operation: string, more: object = {}): Tool => ({ name: 'board_operate', args: { operation, ...more } });
 const answerOf = (question_id: string, options: string[], revision = 1, more: object = {}): Tool => ({ name: 'answer_question', args: { controller_id: 's-poster', question_id, revision, options, ...more } });
 const READ: Tool = { name: 'board_status' };
+const PROPOSAL = '0123456789ab';
 
 test('two things in one sentence are both done, each with its line and marked 看板語音; the same sentence again does them again, a late hand-off of it does not', async () => {
 	const { fixture, cookie, heard } = await board();
@@ -132,6 +135,19 @@ test('a question changed or answered since it was read is told so, and the new o
 	await settled(heard, 2);
 	expect(shown(heard).map(([state]) => state)).toEqual(['failed', 'failed']);
 	expect(fixture.listed().find((entry) => entry.session_id === 's-poster')!.questions.map((entry) => entry.answer)).toEqual(['', '別人答的', 'A']);
+}, 30_000);
+
+test('a question rewritten under the same version since the user heard it is put to them again first', async () => {
+	const { fixture, cookie } = await board();
+	await begin(fixture, cookie);
+	await speak(fixture, '有哪些題', [READ]);
+	fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-1' ? { ...entry, title: '要不要刪除？', section_sha256: 'f'.repeat(64) } : entry)) })));
+	await fixture.refresh(cookie);
+	const [, asked] = await speak(fixture, '第一題選 A', [READ, answerOf('Q-1', ['A'])]);
+	expect(asked).toMatchObject({ ok: false, reason: expect.stringContaining('剛才改過') });
+	expect(fixture.helperArgs('answer')).toEqual([]);
+	const [sure] = await speak(fixture, '還是選 A', [answerOf('Q-1', ['A'])]);
+	expect(sure.state).toBe('done');
 }, 30_000);
 
 test('interrupt, close, wake and a new controller or agent each go the board\'s own way', async () => {
@@ -234,24 +250,106 @@ test('an action the board does not answer in time is 結果不明 and is not don
 	expect(heard.views.some((view) => view.phase === 'acting' && view.lines.some((line) => line.state === 'doing'))).toBe(true);
 }, 30_000);
 
-test('an agy stopped at a confirmation in its terminal gets no text, key or Esc by voice, and no agy gets keys', async () => {
+const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
+const AGY_DIALOG = ['Requesting permission for:', '  rm -r build', '', '> 1. Yes', '  2. Yes, always', '  3. No, cancel', '', '↑/↓ Navigate · tab Amend'].join('\n');
+
+test('nothing is typed or pressed into an agy by voice unless its terminal shows the input box now, whatever the lists say of it', async () => {
 	const { fixture, cookie, heard } = await board();
 	const file = join(fixture.dir, 'herdr.json');
 	const plan = JSON.parse(readFileSync(file, 'utf8'));
-	const agy = (session: string, status: string) => ({ ...plan.agents.find((agent: any) => agent.agent_session.value === session), agent: 'agy', agent_status: status });
-	writeFileSync(file, JSON.stringify({ ...plan, agents: [agy('s-an', 'blocked'), agy('s-le', 'idle')] }));
-	fixture.setHcom({ agents: [] });
-	const listed = (await fixture.refresh(cookie)).agents.map((agent) => [agent.id, agent.client, agent.status]);
-	expect(listed).toEqual(expect.arrayContaining([['s-an', 'agy', 'blocked'], ['s-le', 'agy', 'idle']]));
+	// hcom still says the turn goes on; s-le's screen cannot be read.
+	const screens = (an: string) => writeFileSync(file, JSON.stringify({ ...plan, agents: plan.agents.map((agent: any) => (agent.agent_session.value === 's-shop' ? agent : { ...agent, agent: 'agy' })), screens: { 'wA:p-s-an': [an] } }));
+	screens(AGY_DIALOG);
+	const linked = (name: string, session: string) => ({ name, session_id: session, tool: 'antigravity', status: 'active', launch_context: { pane_id: `wA:p-${session}` } });
+	fixture.setHcom({ agents: [linked('an', 's-an'), linked('le', 's-le'), { name: 'kilo', session_id: 's-shop', tool: 'claude', status: 'listening', launch_context: { pane_id: 'wA:p-s-shop' } }] });
+	const listed = (await fixture.refresh(cookie)).agents.map((agent) => [agent.id, agent.client]);
+	expect(listed).toEqual(expect.arrayContaining([['s-an', 'agy'], ['s-le', 'agy']]));
 	await begin(fixture, cookie);
-	const keys = (session: string) => operate('POST /api/agents/keys', { body: { session, keys: [{ key: 'enter' }], recovery: 'x' } });
-	const results = await speak(fixture, '幫它按確認', [send('s-an', '1'), { name: 'wake', args: { target: 's-an' } }, { name: 'interrupt', args: { target: 's-an' } }, keys('s-an'), keys('s-le'), operate('POST /api/agents/permission', { body: { session: 's-an', mode: 'plan' } })]);
-	for (const result of results) expect(result.reason).toMatch(/終端機|自己在看板上/);
-	expect(typed(fixture)).toEqual([]);
-	expect(jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).filter((call) => /send|prompt/.test(call.join(' ')))).toEqual([]);
-	// Both agents' tabs have one name, so the two key presses read alike and share a line.
-	await settled(heard, 5);
-}, 30_000);
+	const all = (target: string) => [send(target, '1'), { name: 'wake', args: { target } }, { name: 'interrupt', args: { target } }, operate('POST /api/agents/keys', { body: { session: target, keys: [{ key: 'enter' }] } })];
+	const pressed = () => [...typed(fixture), ...['herdr-calls.jsonl', 'herdr-socket-calls.jsonl'].flatMap((name) => (existsSync(join(fixture.dir, name)) ? jsonLines(join(fixture.dir, name)) : [])).map((call) => call.join(' ')).filter((call) => /send|prompt/.test(call))];
+	for (const result of await speak(fixture, '幫它按確認', [...all('s-an'), ...all('s-le')], 30_000)) expect([result.state, result.tell_user]).toEqual(['failed', expect.stringContaining('等你到終端機確認')]);
+	expect(pressed()).toEqual([]);
+	await settled(heard, 8);
+	// At its input box, and for another client, all goes as before.
+	screens(agyScreen());
+	const [text, esc, other] = await speak(fixture, '現在可以了', [send('s-an', '繼續'), { name: 'interrupt', args: { target: 's-an' } }, send('kilo', '嗨')]);
+	expect([text.state, esc.state, other.state]).toEqual(['done', 'done', 'done']);
+}, 60_000);
+
+test('one sentence sends the same words to someone once, by whichever tool; two different launches are both made', async () => {
+	const { fixture, cookie, heard } = await board();
+	for (const controller of fixture.listed()) mkdirSync(join(controller.workspace, '.git'), { recursive: true });
+	await begin(fixture, cookie);
+	const [woken, sent] = await speak(fixture, '叫 an 起來繼續', [{ name: 'wake', args: { target: 'an', text: '繼續做' } }, send('s-an', '繼續做')]);
+	expect(typed(fixture)).toEqual(['繼續做']);
+	expect(woken.state).toBe('done');
+	expect(sent).toMatchObject({ tell_user: woken.tell_user, note: expect.stringContaining('沒有再做') });
+	const launch = (client: string) => ({ name: 'launch', args: { kind: 'agent', task: '檢查這個專案', beside: 'kilo', client } });
+	const both = await speak(fixture, '開 Claude 和 Codex 檢查', [launch('claude'), launch('codex')], 20_000);
+	expect(both.map((result) => [result.state, /Claude|Codex/.exec(result.tell_user)?.[0]])).toEqual([['done', 'Claude'], ['done', 'Codex']]);
+	expect(jsonLines(join(fixture.dir, 'hcom-calls.jsonl')).map((call) => call.args[0]).filter((name) => name === 'claude' || name === 'codex')).toEqual(['claude', 'codex']);
+	await settled(heard, 3);
+	// A decimal point is no punctuation to look past.
+	await speak(fixture, '兩個數字', [send('kilo', '改成 1.5'), send('kilo', '改成 15')]);
+	expect(typed(fixture).slice(1)).toEqual(['改成 1.5', '改成 15']);
+}, 60_000);
+
+test('what is written down names 看板語音 beside the device, for automation tasks too', async () => {
+	const { fixture, cookie } = await board();
+	await begin(fixture, cookie);
+	const task = { name: '每日整理', kind: 'command', schedule: { type: 'monthly', fromDay: 1, toDay: 3 }, time: '03:00', paused: true, limitMinutes: 5, command: { folder: fixture.dir, command: 'true', checks: [] }, review: { enabled: false, checklist: [] } };
+	const [made] = await speak(fixture, '新增一個任務', [operate('POST /api/automation', { body: task })]);
+	expect(made.tell_user).toContain('完成');
+	const saves = () => sentLog(fixture).filter((line) => line.kind === 'automation-task-save');
+	expect(saves()).toMatchObject([{ via: 'voice', deviceId: expect.any(String) }]);
+	const id = saves()[0].taskId;
+	const [edited] = await speak(fixture, '改名字', [operate('PUT /api/automation/[id]', { path: { id }, body: { ...task, name: '每晚整理' } })]);
+	expect(edited.state).toBe('done');
+	expect(saves().map((line) => line.via)).toEqual(['voice', 'voice']);
+
+	// A proposal the user turns down.
+	const at = Date.now();
+	const checked = validateTask({ name: '每天備份', schedule: { type: 'daily' }, time: '09:30', limitMinutes: 30, kind: 'command', command: { command: 'echo hi', folder: fixture.dir, checks: [] } });
+	if (!('task' in checked)) throw new Error('the task does not pass');
+	const folder = fixture.serverEnv().LAT_BOARD_PROPOSALS_DIR ?? join(fixture.serverEnv().XDG_STATE_HOME ?? join(fixture.serverEnv().HOME, '.local/state'), 'lat/task-proposals');
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, `${PROPOSAL}.json`), JSON.stringify({ version: 1, id: PROPOSAL, createdAt: new Date(at).toISOString(), expiresAt: new Date(at + 3_600_000).toISOString(), proposer: { name: 'luna', client: 'codex', role: 'agent', folder: fixture.dir, pid: 1, startTime: 1, processId: 'p1', sessionId: null }, input: {}, task: checked.task, brief: null }));
+	const [turned] = await speak(fixture, '不要那個提案', [operate('POST /api/task-proposals/[id]/reject', { path: { id: PROPOSAL }, body: { reason: '先不用' } })]);
+	expect([turned.state, turned.tell_user]).toEqual(['done', expect.stringContaining('先不用')]);
+	expect(JSON.parse(readFileSync(join(folder, `${PROPOSAL}.result.json`), 'utf8'))).toMatchObject({ status: 'rejected', via: 'voice', deviceId: expect.any(String) });
+}, 40_000);
+
+test('looking up and doing share one time limit from the moment the tool is called', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-voice-limit-'));
+	dirs.push(dir);
+	const agent = { id: 's-an', name: 'an', client: 'claude', status: 'idle', controller: false, herdr: { pane: 'p' } };
+	const snapshot = { controllers: [], offRoster: [], agents: [agent], closed: { agents: [], controllers: [] }, workspaces: [], inbox: [], errors: [] };
+	const posted: string[] = [];
+	let view: { lines: VoiceLine[] } = { lines: [] };
+	const calls = createVoiceCalls(
+		{ command: [NODE, join(import.meta.dir, '../fake-voice-codex.mjs'), dir], idleMs: 60_000, awayMs: 60_000, connectMs: 60_000, toolMs: 2_000, turnMs: 60_000 },
+		() => true,
+		(told) => (view = told)
+	);
+	try {
+		writeFileSync(join(dir, 'voice.json'), JSON.stringify({ turns: { 慢: { tools: [send('an', '嗨')] } } }));
+		const board = async (method: string, path: string) => {
+			if (method === 'GET') return sleep(1_400).then(() => ({ status: 200, body: snapshot }));
+			posted.push(path);
+			return sleep(1_400).then(() => ({ status: 200, body: { ok: true, reason: null, logError: null } }));
+		};
+		const key = crypto.randomUUID();
+		const started = await calls.start({ offer: 'v=0', model: 'x', key, resume: null, deviceId: 'd', board, snapshot: snapshot as never });
+		expect(started.ok).toBe(true);
+		if (started.ok) calls.news({ callId: started.value.callId, key, connected: true }, 'd');
+		writeFileSync(join(dir, 'voice-steps.jsonl'), JSON.stringify({ handoff: 'item_1', words: ['慢'] }) + '\n');
+		await until(() => view.lines.some((line) => line.kind === 'action' && line.state !== 'doing'), 8_000, 'the line');
+		expect(posted).toEqual(['/api/agents/send']);
+		expect(view.lines.find((line) => line.kind === 'action')).toMatchObject({ state: 'unknown' });
+	} finally {
+		calls.close();
+	}
+}, 20_000);
 
 test('a name nobody or two have changes nothing, leaves no line, and is asked about', async () => {
 	const { fixture, cookie, heard } = await board();

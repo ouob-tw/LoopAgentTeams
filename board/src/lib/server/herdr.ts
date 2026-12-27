@@ -1,6 +1,7 @@
 // Which Herdr workspace a controller's new tab opens in. Only where Herdr's panes are matters,
 // never the agent state Herdr shows for them. The Herdr 分頁 is the exception: it lists every
 // agent Herdr detects, and shows Herdr's state for those hcom does not reach (ADR 0003).
+import { spokenPaneRefusal } from './voice-terminal.ts';
 import { randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
@@ -557,8 +558,9 @@ export async function listHerdrAgents(
 export type HerdrAct = { ok: true } | { ok: false; timedOut: boolean; code: string | null; reason: string };
 
 /** Runs `herdr agent <args>` against one agent. */
-export function agentCommand(config: BoardConfig, args: string[]): Promise<HerdrAct> {
-	return herdrAct(config, ['agent', ...args]);
+export async function agentCommand(config: BoardConfig, args: string[]): Promise<HerdrAct> {
+	const held = args[0] === 'prompt' || args[0] === 'send-keys' ? await spokenPaneRefusal(config, args[1]) : null;
+	return held ? { ok: false, timedOut: false, code: 'held', reason: held } : herdrAct(config, ['agent', ...args]);
 }
 
 /** What of a pane to read: `visible` is what it shows now, scrollback when it is scrolled up;
@@ -616,9 +618,11 @@ const REFUSED = new Map([
  * Herdr's answer to this very request says whether it was typed; without one, or with an error
  * that is none of `REFUSED`, it may have been.
  */
-export function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput): Promise<PaneInputAct> {
+export async function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput): Promise<PaneInputAct> {
+	const held = await spokenPaneRefusal(config, pane);
+	if (held) return { ok: false, unsure: false, reason: held };
 	// As a command, which cannot carry one.
-	if ('text' in input && input.text.includes('\0')) return Promise.resolve({ ok: false, unsure: false, reason: '文字含有 NUL 字元' });
+	if ('text' in input && input.text.includes('\0')) return { ok: false, unsure: false, reason: '文字含有 NUL 字元' };
 	const id = randomUUID();
 	// Half a surrogate pair becomes U+FFFD, as in a command's argument.
 	const request = 'key' in input ? { id, method: 'pane.send_keys', params: { pane_id: pane, keys: [input.key] } } : { id, method: 'pane.send_text', params: { pane_id: pane, text: input.text.toWellFormed() } };

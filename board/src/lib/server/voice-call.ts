@@ -11,7 +11,8 @@ import type { BoardCaller } from './inner-request.ts';
 import { log } from './log.ts';
 import { toTraditionalChars } from './traditional.ts';
 import { startVoiceCodex, type VoiceCodex } from './voice-codex.ts';
-import type { ActionResult, SeenQuestion, VoiceAction, VoiceWriteTool } from './voice-actions.ts';
+import { effectOf, perform, type SeenQuestion, type VoiceAction, type VoiceWriteTool } from './voice-actions.ts';
+import type { ActionResult } from './voice-results.ts';
 import { controllerName, snapshotOf, VOICE_TOOLS, type ReadResult, type VoiceReadTool, type VoiceTool, type VoiceToolResult } from './voice-tools.ts';
 import { UtteranceBook } from './voice-utterances.ts';
 
@@ -326,15 +327,19 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		if (!reply || reply.toLowerCase().replace(/[.。]$/, '') === SKIP) return;
 		if (turn.own) return say(current, reply);
 		// The voice says a hand-off's result by itself; said for it when it does not.
-		const before = current.began.assistant;
+		const { user, assistant } = current.began;
 		const talk = current.talking.assistant;
 		const at = now();
-		void until(current, () => current.began.assistant > before || (!!talk && talk.at > at), SAY_WAIT_MS + 500).then((spoken) => {
-			if (!spoken && call === current) say(current, reply);
+		const spoken = () => current.began.assistant > assistant || (!!talk && talk.at > at);
+		// When the user spoke first, what the voice says next answers that.
+		void until(current, () => spoken() || current.began.user > user, SAY_WAIT_MS + 500).then(() => {
+			if (call === current && !(spoken() && current.began.user === user)) say(current, reply);
 		});
 	}
 
 	async function runTool(current: Call, turnId: string, name: string, args: Record<string, unknown>): Promise<VoiceToolResult> {
+		// One limit for all of it, looking up its target too.
+		const deadline = now() + config.toolMs;
 		// Which sentence it is for is known once the board's own turn has its ID.
 		await current.asking;
 		if (call !== current) return { ok: false, reason: '通話已結束' };
@@ -349,7 +354,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		current[running]++;
 		changed();
 		try {
-			return tool.kind === 'write' ? await runWrite(current, turnId, tool, args) : await runRead(current, tool, args);
+			return tool.kind === 'write' ? await runWrite(current, turnId, tool, args, deadline) : await runRead(current, tool, args, deadline);
 		} catch (error) {
 			log('ERROR', 'board.voice', 'voice_tool_failed', { tool: name, exc_type: (error as Error).name });
 			return { ok: false, reason: '看板出錯' };
@@ -360,16 +365,16 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			changed();
 		}
 	}
-	/** What `work` gives, or `late` once a tool's time is over. */
-	async function inTime<T>(work: Promise<T>, late: () => T): Promise<T> {
+	/** What `work` gives, or `late` once the tool's time is over. */
+	async function inTime<T>(deadline: number, work: Promise<T>, late: () => T): Promise<T> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			return await Promise.race([work, new Promise<T>((resolve) => (timer = setTimeout(() => resolve(late()), config.toolMs)))]);
+			return await Promise.race([work, new Promise<T>((resolve) => (timer = setTimeout(() => resolve(late()), Math.max(0, deadline - now()))))]);
 		} finally {
 			clearTimeout(timer);
 		}
 	}
-	async function runRead(current: Call, tool: VoiceReadTool, args: Record<string, unknown>): Promise<ReadResult> {
+	async function runRead(current: Call, tool: VoiceReadTool, args: Record<string, unknown>, deadline: number): Promise<ReadResult> {
 		const line = add('read', tool.label);
 		const abort = new AbortController();
 		const failed = (reason: string) => {
@@ -377,7 +382,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			return { ok: false as const, reason };
 		};
 		try {
-			const result = await inTime<ReadResult>(tool.run(args, { board: current.board, signal: abort.signal, seen: current.seen }), () => {
+			const result = await inTime<ReadResult>(deadline, tool.run(args, { board: current.board, signal: abort.signal, seen: current.seen }), () => {
 				abort.abort();
 				return { ok: false, reason: LATE_TEXT };
 			});
@@ -389,10 +394,11 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			return failed('看板出錯');
 		}
 	}
-	async function runWrite(current: Call, turnId: string, tool: VoiceWriteTool, args: Record<string, unknown>): Promise<VoiceToolResult> {
+	async function runWrite(current: Call, turnId: string, tool: VoiceWriteTool, args: Record<string, unknown>, deadline: number): Promise<VoiceToolResult> {
 		// Settling the target reads the board and changes nothing.
 		const prepared = await inTime(
-			tool.prepare(args, { board: current.board, seen: current.seen, snapshot: () => snapshotOf({ board: current.board, signal: AbortSignal.timeout(config.toolMs) }) }),
+			deadline,
+			tool.prepare(args, { board: current.board, seen: current.seen, snapshot: () => snapshotOf({ board: current.board, signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - now()))) }) }),
 			() => ({ ask: `${LATE_TEXT}，什麼都沒做` })
 		);
 		// The call or the turn may have ended meanwhile.
@@ -407,7 +413,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		}
 		let repeated = false;
 		let unsure = false;
-		const result = await current.book.once(turnId, prepared.key, () => act(tool, prepared), (maybeLeftOut) => {
+		// One not run again is told of in its own words: the line there is.
+		const { said, result } = await current.book.once(turnId, effectOf(prepared.request), async () => ({ said: prepared, result: await act(current, tool, prepared, deadline) }), (maybeLeftOut) => {
 			repeated = true;
 			unsure = maybeLeftOut;
 		});
@@ -416,17 +423,18 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		return {
 			ok: state === 'done' || state === 'partly',
 			state,
-			tell_user: tellUser(title, content, result),
+			tell_user: tellUser(said.title, said.content, result),
 			...(repeated ? { note: '同一句話已經做過這件事，這次沒有再做；這是那一次的結果' } : {}),
 			...(state === 'unknown' ? { note: '不可重做；先讀看板查現況，再告訴使用者' } : {}),
 			...(data === undefined ? {} : { data })
 		};
 	}
 	/** Do it, with a line that says how it stands. The line keeps to the board's answer even when the call is over by then. */
-	async function act(tool: VoiceWriteTool, { title, content, run }: VoiceAction): Promise<ActionResult> {
+	async function act(current: Call, tool: VoiceWriteTool, { title, content, request }: VoiceAction, deadline: number): Promise<ActionResult> {
 		const line = addAction(title, content, { state: 'doing' });
 		const result = await inTime<ActionResult>(
-			run().catch((error: Error) => {
+			deadline,
+			perform(request, current.board).catch((error: Error) => {
 				log('ERROR', 'board.voice', 'voice_action_failed', { tool: tool.name, exc_type: error.name });
 				return { state: 'unknown', reason: '看板出錯，不確定有沒有做' };
 			}),
