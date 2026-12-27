@@ -233,7 +233,7 @@
 				onkeydown={(event) => event.key === 'Escape' && (event.preventDefault(), close(true))}
 				{@attach focusFirst}
 			>
-				<p><strong>切換未完成：{switchStateText(open, true)}</strong></p>
+				<p><strong>切換未完成：{switchStateText({ route: 'restart', state: open.state }, true)}</strong></p>
 				{#if open.error}<p class="failed">{open.error}</p>{/if}
 				<p class="note">舊設定：{open.from ? settingsText(open.from) : '不明'}</p>
 				<p class="note">新設定：{choiceText(open.to)}</p>
