@@ -7,7 +7,7 @@ import { startTicks } from './client-exit.ts';
 import { withLock, writeJson } from './state-file.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
-type Operation = 'pause' | 'unpause' | 'exit';
+type Operation = 'pause' | 'unpause' | 'exit' | 'message';
 type Config = Pick<BoardConfig, 'pausedDir'>;
 type Claim = { id: string; owner: ProcessRun; run?: ProcessRun; stage?: 'reserved' | 'sending'; unknownAt: number | null; settledAt?: number };
 const unsent = (claim: Claim): boolean => claim.stage === 'reserved' && !stillRuns(claim.owner);

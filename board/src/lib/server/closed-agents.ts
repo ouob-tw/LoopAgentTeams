@@ -24,6 +24,8 @@ import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import { TIME_ZONE } from '../board/automation.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
+import { chose, offered, NOT_OFFERED_REASON } from '../board/models.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
 import { MESSAGE_TEXT, type SentWake, type WakeRequest } from '../board/wake.ts';
@@ -391,7 +393,7 @@ export const CLOSED_GONE_REASON = '它已不在「已關閉」清單上（可能
 const CLOSED_BUSY_REASON = '它正在接回，請稍候。';
 export const CLOSED_LISTED_REASON = 'hcom 的清單上還有它（可能仍在啟動，或卡住了），請到 Herdr 分頁查看，沒有再接回。';
 
-/** What a 接回 goes with: a first message (may be empty) and, for a controller only, a model and
+/** What a 接回 goes with: a first message (may be empty) and, for a controller or an agy agent, a model and
  *  effort (null keeps the current one). */
 type ClosedWake = Pick<WakeRequest, 'text' | 'model' | 'effort' | 'id'>;
 
@@ -419,6 +421,9 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	// Before the list too: one this board never saw is not on it, and is still refused for what it waits.
 	if (await eventWaitRead(board, sessionId)) return refuse(EVENT_WAIT_REASON);
 	if (!row) return refuse(CLOSED_GONE_REASON);
+	const choice = { model: wake.model, effort: wake.effort };
+	if (row.client === 'agy' && chose(choice) && !offered((await modelOptionsNow(config)).options.agy, choice, 'agy'))
+		return refuse(NOT_OFFERED_REASON);
 	// A row kept from earlier lists does not show it is not running again, or was not stopped
 	// since by someone else.
 	const { hcomError, herdrError } = await board.sources();
@@ -466,7 +471,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const followBack = async (where: string, front: ReturnType<typeof frontTab> | null, sent: Pick<SentWake, 'id' | 'controllerId' | 'messageClient'> | null, tabLabel: string | null = null) => {
 		let appeared: Awaited<ReturnType<typeof waitToAppear>>;
 		try {
-			appeared = await waitToAppear(config, { sessionId }, started + config.launchWaitMs, `@${row.hcomName}`, front ?? undefined);
+			appeared = await waitToAppear(config, { sessionId, client: row.client }, started + config.launchWaitMs, `@${row.hcomName}`, front ?? undefined);
 		} catch (error) {
 			appeared = { found: null, reason: `確認不了它有沒有在執行：${(error as Error).message}` };
 		}
@@ -516,10 +521,10 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	if (!workspace.ok) return { value: fail(`沒有接回：${workspace.reason}`) };
 	const extraArgs = await keepPermission(config, row.client, sessionId);
 	const front = frontTab(config, workspace.id, await tabsBefore(config, workspace.id));
-	const folder = row.endedWhilePaused ? row.folder : last?.by === 'board' ? last.folder ?? undefined : undefined;
+	const folder = row.endedWhilePaused || (row.client === 'agy' && chose(choice)) ? row.folder : last?.by === 'board' ? last.folder ?? undefined : undefined;
 	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake, workspace, extraArgs, folder);
 	// hcom's command waits until the client is ready; its tab goes first before that.
-	const early = frontWhileLaunching(config, () => ({ sessionId }), front, resuming);
+	const early = frontWhileLaunching(config, () => ({ sessionId, client: row.client }), front, resuming);
 	const { entry, abandon, logError, settled } = await resuming;
 	if (entry.outcome === 'failed' || entry.outcome === 'refused') {
 		settled();

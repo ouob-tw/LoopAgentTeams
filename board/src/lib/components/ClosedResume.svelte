@@ -10,7 +10,9 @@
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { closedResumeText, type ClosedAgent } from '#lib/board/closed-agents.ts';
 	import { messaging } from '#lib/board/messaging.svelte.ts';
-	import { wakeChoice } from '#lib/board/models.ts';
+	import { request } from '#lib/board/api.ts';
+	import type { LaunchList } from '#lib/board/launch.ts';
+	import { modelShort, type ClientOptions, wakeChoice } from '#lib/board/models.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
@@ -42,10 +44,25 @@
 	const resume = $derived(agentControl.resumeOf(agent));
 	const busy = $derived(asking[id] || resume?.state === 'resuming');
 	const controller = $derived(controllers.find((candidate) => candidate.id === id));
+	const agy = $derived(agent.client === 'agy');
+	const agyPlain = $derived(!agent.controller && agy);
+	const chosen = $derived(agy
+		? { model: agentControl.closedAgyChoices[id]?.model ?? '', effort: agentControl.closedAgyChoices[id]?.effort ?? '' }
+		: { model: model[id] ?? '', effort: effort[id] ?? '' });
+	const chooses = $derived(agent.controller || agyPlain);
+	let agyOptions = $state<ClientOptions | null>(null);
+	let optionsFailed = $state(false);
+
+	async function readAgyOptions() {
+		optionsFailed = false;
+		const result = await request<LaunchList>('/api/launches', { signal: AbortSignal.timeout(20_000) });
+		if (result.ok) agyOptions = result.value.modelOptions.agy;
+		else optionsFailed = true;
+	}
 
 	async function bringBack(agent: ClosedAgent) {
 		const id = agent.id;
-		const wake = agent.controller ? wakeChoice(switching.status[id], model[id], effort[id]) : {};
+		const wake = agent.controller && !agy ? wakeChoice(switching.status[id], model[id], effort[id]) : {};
 		asking[id] = true;
 		const outcome = await agentControl.resumeClosed(agent, wake);
 		delete asking[id];
@@ -68,7 +85,10 @@
 
 	function toggleWake() {
 		if (waking[id]) delete waking[id];
-		else waking[id] = true;
+		else {
+			waking[id] = true;
+			if (agyPlain) void readAgyOptions();
+		}
 	}
 </script>
 
@@ -86,9 +106,9 @@
 			type="button"
 			data-action="resume"
 			disabled={busy || testDevice.view !== null}
-			aria-expanded={agent.controller ? !!waking[id] : undefined}
+			aria-expanded={chooses ? !!waking[id] : undefined}
 			title={agent.controller ? '以主控喚醒接回，先選喚醒選項' : '接回同一段對話，開在原工作區的新分頁'}
-			onclick={() => (agent.controller ? toggleWake() : void bringBack(agent))}>{busy ? '接回中…' : '接回'}</button
+			onclick={() => (chooses ? toggleWake() : void bringBack(agent))}>{busy ? '接回中…' : '接回'}</button
 		>
 	</div>
 	{#if abandonable[id]}
@@ -97,12 +117,33 @@
 			<button type="button" data-action="abandon" onclick={() => void abandon(agent)}>放棄前一次接回</button>
 		</div>
 	{/if}
-	{#if agent.controller && waking[id]}
+	{#if chooses && waking[id]}
 		<div class="wake" data-wake={id}>
-			<div class="pills">
-				<ModelPicker {controller} chosen={{ model: model[id] ?? '', effort: effort[id] ?? '' }} onchoose={(kind, value) => ((kind === 'model' ? model : effort)[id] = value)} />
-			</div>
-			<button type="button" data-action="wake" disabled={busy} onclick={() => void bringBack(agent)}>{busy ? '接回中…' : '喚醒接回'}</button>
+			{#if agent.controller}
+				<div class="pills">
+					<ModelPicker {controller} {chosen} onchoose={(kind, value) => {
+						if (agy) agentControl.chooseClosedAgy(id, kind, value);
+						else (kind === 'model' ? model : effort)[id] = value;
+					}} />
+				</div>
+			{:else if agyOptions}
+				<label>模型
+					<select value={agentControl.closedAgyChoices[id]?.model ?? ''} onchange={(event) => agentControl.chooseClosedAgy(id, 'model', event.currentTarget.value)} disabled={busy}>
+						<option value="">沿用目前模型</option>
+						{#each agyOptions.models as value (value)}<option {value}>{modelShort(value)}</option>{/each}
+					</select>
+				</label>
+				<label>思考強度
+					<select value={agentControl.closedAgyChoices[id]?.effort ?? ''} onchange={(event) => agentControl.chooseClosedAgy(id, 'effort', event.currentTarget.value)} disabled={busy}>
+						<option value="">沿用目前強度</option>
+						{#each agyOptions.efforts as value (value)}<option {value}>{value}</option>{/each}
+					</select>
+				</label>
+			{:else}
+				<p role="status">{optionsFailed ? '讀不到模型與思考強度。' : '讀取選項中…'}</p>
+				{#if optionsFailed}<button type="button" onclick={readAgyOptions}>重新讀取</button>{/if}
+			{/if}
+			<button type="button" data-action="wake" disabled={busy || (agyPlain && !agyOptions)} onclick={() => void bringBack(agent)}>{busy ? '接回中…' : agent.controller ? '喚醒接回' : '接回對話'}</button>
 		</div>
 	{/if}
 	{/if}
@@ -162,7 +203,17 @@
 		min-width: min(13rem, 100%);
 		max-width: min(22rem, 100%);
 	}
+	.wake label {
+		display: grid;
+		gap: 0.4rem;
+		min-width: 0;
+	}
+	.wake select {
+		min-height: 44px;
+		max-width: 100%;
+		font-size: max(1rem, var(--min-font, 0px));
+	}
 	.wake button {
-		min-height: 2.4rem;
+		min-height: 44px;
 	}
 </style>

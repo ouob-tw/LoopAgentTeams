@@ -6,7 +6,7 @@
 // twice. Wakes share the per-controller queue of messages, and an event task's hand-back is in it
 // too; a controller closed for its event task is not woken (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
-import { FOLDER_UNTRUSTED_REASON, isLaunchClient, isSwitchClient } from '../board/launch.ts';
+import { FOLDER_UNTRUSTED_REASON, isLaunchClient } from '../board/launch.ts';
 import { actingVia } from './acting.ts';
 import { folderIsTrusted } from './trust-gate.ts';
 import {
@@ -53,7 +53,6 @@ import { appendWake, WAKE } from './wake-record.ts';
 import { appendMessage, appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
 import { followMessage, messageAwaited } from './wake-message.ts';
 import { openSwitch } from './switch-record.ts';
-import { runsWithoutHooks } from './model.ts';
 import { findRunning } from './held-conversation.ts';
 import { clientGone } from './process-hooks.ts';
 import { modelOptionsNow } from './model-config.ts';
@@ -146,7 +145,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (entry.text.trim()) typing(entry.id, { sessionId: entry.controllerId, text: entry.text, at: Date.parse(entry.time) });
 	const choice = { model: request.model, effort: request.effort };
 	if (chose(choice)) {
-		if (!isSwitchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
+		if (!isLaunchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
 		if (!offered((await modelOptionsNow(board.config)).options[client], choice)) return refuse(NOT_OFFERED_REASON);
 	}
 	if (await eventWaitNow(board, controller.id)) return refuse(EVENT_WAIT_REASON);
@@ -155,10 +154,11 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	// hcom's list cannot tell that it runs, so a resume would make a second process, and its input does not reach it.
 	await board.refresh();
 	const { agents } = await board.sources();
-	const hookless = runsWithoutHooks({ agents }, controller.id);
+	const placed = agents.filter((agent) => agent.client === client && agent.id === controller.id && agent.inHerdr);
+	const hookless = placed.some((agent) => agent.noHooks);
 	// Herdr may go on listing a closed session in its old pane, so its list alone does not say it
 	// runs. Asked of that pane now; one that cannot be told is taken to run.
-	const listed = plan.agent && !hookless ? undefined : agents.find((agent) => agent.id === controller.id && agent.client === client && agent.inHerdr);
+	const listed = plan.agent && !hookless ? undefined : (placed.length === 1 ? placed[0] : undefined);
 	if (listed && !(await clientGone(board.config, listed.herdr.pane))) {
 		// A delivered controller whose client runs off hcom's list, or without its hooks (#1006): the
 		// message goes to it through Herdr, as `send.ts` does; a second process is never made.
@@ -189,7 +189,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			if (!typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
 			return typeThroughHerdr(board, running.pane, entry);
 		}
-		if (chose(choice) && isSwitchClient(client)) {
+		if (chose(choice) && isLaunchClient(client)) {
 			if (client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
 			}
@@ -287,18 +287,18 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
  * run the client (`runningIn`): hcom lists a resumed client for a while that has already exited.
  * Such a resume is closed as failed once `switchResumeVerdict` says so.
  */
-export async function check(board: Board, controllerId: string, client: string, name: string | null, confirm = false, markId?: string): Promise<Plan> {
+export async function check(board: Board, controllerId: string, client: string, name: string | null, confirm = false, markId?: string, switchId?: string): Promise<Plan> {
 	const { stateDir, peerStateDir, launchWaitMs } = board.config;
 	const now = board.config.now();
 	const list = await listAgents(board.config);
 	if (!list.ok) return { refuse: `${WAKE_UNKNOWN_REASON}：${list.reason}` };
 	const agy = client === 'agy';
 	if (agy) {
-		const blocked = await blockingAgyResume(board, controllerId, markId);
+		const blocked = await blockingAgyResume(board, controllerId, markId, switchId);
 		if (blocked) return blocked;
 	}
 	const peer = agy && peerStateDir ? readPeerLines(peerStateDir) : [];
-	const open = openResume([...readLines(stateDir, now), ...peer], controllerId, now, launchWaitMs);
+	const open = openResume([...readLines(stateDir, now), ...peer], controllerId, now, launchWaitMs, client);
 	const agents = agy ? list.agents.filter((agent) => agent.sessionId !== controllerId || !inactiveAgy(agent)) : list.agents;
 	const listed = findAgent(agents, client, controllerId, [name, open?.resumedName ?? null]);
 	let running = listed ?? null;
@@ -308,8 +308,8 @@ export async function check(board: Board, controllerId: string, client: string, 
 		const herdr = await listHerdrAgents(board.config);
 		if (!herdr.ok) return { refuse: `無法確認它有沒有在 Herdr 執行，沒有送出：${herdr.reason}` };
 		const places = herdr.agents.filter((agent) => agent.client === client);
-		if (!running || !runningIn({ sessionId: controllerId }, [running], places).herdr) running = null;
-		if (open?.switchId) verdict = switchResumeVerdict(open, listed ? [listed] : [], places, now, launchWaitMs);
+		if (!running || !runningIn({ sessionId: controllerId, client }, [running], places).herdr) running = null;
+		if (open?.switchId) verdict = switchResumeVerdict(open, client, listed ? [listed] : [], places, now, launchWaitMs);
 	}
 	if (open) {
 		if (running) closeResume(appendTo(stateDir), open.id, 'succeeded', now);
@@ -369,7 +369,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	// A switch to Claude's bypass permissions adds what turns it on instead of keeping the mode.
 	const bypass = controller.client === 'claude' && entry.choice?.permission === 'bypassPermissions';
 	const keptArgs = ended?.keptArgs ?? [];
-	const given = keptArgs.length && !(await storedLaunchArgs(board.config, entry.controllerId))?.length ? keptArgs : [];
+	const given = keptArgs.length && !(await storedLaunchArgs(board.config, entry.controllerId, controller.client === 'agy' ? 'agy' : undefined))?.length ? keptArgs : [];
 	entry.extraArgs = [
 		...given,
 		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given)),
@@ -381,7 +381,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		entry.error = again;
 		return { abandon: null, logged: false, logError: null };
 	}
-	const earlier = before.ok ? before.agents.filter((agent) => agent.sessionId === entry.controllerId).map((agent) => agent.pane) : [];
+	const earlier = before.ok ? before.agents.filter((agent) => agent.client === controller.client && agent.sessionId === entry.controllerId).map((agent) => agent.pane) : [];
 	if (earlier.length) entry.earlierPanes = earlier;
 	if (!stopped && eventRecordNow(board, entry.controllerId)) {
 		entry.route = null;
@@ -391,7 +391,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// Read before hcom runs: the board's record of its tab follows the new tab's default name after.
 	const tabLabel = board.seenAgent(entry.controllerId)?.tab ?? null;
-	const run = await runResume(board, entry, controller.client, workspace);
+	const run = await runResume(board, entry, controller.client, workspace, controller.client === 'agy' && chose(entry.choice) ? { folder: controller.workspace } : undefined);
 	if (!run.logged || run.logError) fronting.delete(entry.id);
 	else toFront(board, entry, entry.outcome !== 'failed', entry.switchId ? null : tabLabel);
 	return run;
@@ -442,7 +442,7 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 	fronting.add(entry.id);
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
-		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, wakeId: entry.id, markId: restart?.markId ?? mark?.id }).finally(mark)
+		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
 		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
@@ -477,9 +477,9 @@ async function runResume(board: Board, entry: SentWake, client: string, workspac
 
 /** A restart has already verified exit and holds the session queue. Use the same resume record as
  *  wake and closed resume, so either entry point can see a late launch or abandon an unknown one. */
-export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, modelArgs: string[], markId?: string): Promise<SentWake> {
-	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: modelArgs };
-	const checked = await check(board, plan.sessionId, 'agy', hcomName, false, markId).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
+export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, args: string[], markId?: string, switching?: { id: string; choice: NonNullable<SentWake['choice']> }): Promise<SentWake> {
+	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: args, ...(switching && { switchId: switching.id, choice: switching.choice }) };
+	const checked = await check(board, plan.sessionId, 'agy', hcomName, false, markId, switching?.id).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
 	if ('refuse' in checked || checked.agent) {
 		entry.error = 'refuse' in checked ? ('abandon' in checked && checked.abandon ? RESUME_BUSY_REASON : checked.refuse) : AGENT_RUNNING_WAKE_REASON;
 		return entry;
@@ -506,7 +506,7 @@ export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: stri
 export function resumePlain(
 	board: Board,
 	agent: { sessionId: string; hcomName: string; client: string },
-	message: Pick<WakeRequest, 'text' | 'id'>,
+	message: Pick<WakeRequest, 'text' | 'id' | 'model' | 'effort'>,
 	workspace: { id: string; label: string | null; created: boolean },
 	extraArgs: string[],
 	folder?: string
@@ -514,6 +514,12 @@ export function resumePlain(
 	return queued(agent.sessionId, async () => {
 		const text = typedText(message.text);
 		const entry: SentWake = { ...untried(message.id, board.config.now(), agent.sessionId, agent.hcomName, text.trim() ? forClient(agent.client, text) : ''), extraArgs };
+		const choice = { model: message.model, effort: message.effort };
+		if (agent.client === 'agy' && chose(choice)) {
+			entry.choice = choice;
+			const sent = resumeChoice(choice, await readCurrent(board.config, 'agy', agent.sessionId));
+			entry.extraArgs = [...extraArgs, ...modelArgs('agy', sent)];
+		}
 		const settled = () => void fronting.delete(entry.id);
 		const refuse = (reason: string, abandon: string | null = null) => ((entry.error = reason), { entry, abandon, logError: null, settled });
 		const plan: Plan = await check(board, agent.sessionId, agent.client, agent.hcomName).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
@@ -604,13 +610,14 @@ const RESUME_RUN_GRACE_MS = 15_000;
  */
 function switchResumeVerdict(
 	wake: WakeView,
+	client: string,
 	agents: HcomAgent[],
 	herdr: HerdrAgent[] | null,
 	now: number,
 	waitMs: number
 ): 'succeeded' | 'wait' | { failed: string } {
 	if (!herdr) return 'wait';
-	const running = runningIn({ sessionId: wake.controllerId }, agents, herdr);
+	const running = runningIn({ sessionId: wake.controllerId, client }, agents, herdr);
 	if (running.herdr) return 'succeeded';
 	if (wake.overdue) return { failed: `接回後等了 ${Math.round(waitMs / 1000)} 秒，Herdr 一直沒有執行它` };
 	if (wake.resultAt && now - Date.parse(wake.resultAt) >= RESUME_RUN_GRACE_MS) {

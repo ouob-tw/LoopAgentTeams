@@ -20,7 +20,7 @@
 // stop does not make it one closed for its task, so the switch goes on to its resume.
 import { randomUUID } from 'node:crypto';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
-import { AGY_NO_SWITCH_REASON, isSwitchClient, type LaunchClient } from '../board/launch.ts';
+import { isLaunchClient, type LaunchClient } from '../board/launch.ts';
 import { UNKNOWN_CONTROLLER_REASON } from '../board/messages.ts';
 import {
 	AGENT_BUSY_REASON,
@@ -50,18 +50,21 @@ import {
 import { addHcomDir, codexMode, withoutPermissionFlags } from '../board/permissions.ts';
 import type { Controller } from '../board/types.ts';
 import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
+import { checkAgyChoice, reconcileAgyOperation } from './agy-resume.ts';
+import { plansOf, retireUndispatchedSwitchResume } from './agy-plan.ts';
+import { relinkAgy, type AgySwitchRestart } from './relink.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
-import { hasHoldTerminal, holdTerminal, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
+import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
 import { bypassArgs } from './permission.ts';
 import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
 import { switchPlace } from './agents.ts';
 import { queued } from './send.ts';
 import { appendTo, readLines } from './sent-log.ts';
-import { appendStep, appendSwitch, openSwitch, SWITCH, switchView, type SwitchStep } from './switch-record.ts';
+import { appendStep, appendSwitch, openSwitch, readSwitches, SWITCH, switchView, type SwitchStep } from './switch-record.ts';
 import { appendWake, WAKE } from './wake-record.ts';
 import { relaunchSwitch } from './relaunch.ts';
 import { ownLaunchArgs } from './running-args.ts';
@@ -121,16 +124,18 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		lockReason: null
 	};
 	const [offer, list, lock] = await Promise.all([
-		isSwitchClient(client) ? modelOptionsNow(board.config) : null,
+		isLaunchClient(client) ? modelOptionsNow(board.config) : null,
 		listAgents(board.config),
 		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null)
 	]);
-	if (offer && isSwitchClient(client)) {
+	if (offer && isLaunchClient(client)) {
 		status.options = offer.options[client];
 		status.notice = offer.notice;
 	}
 	if (list.ok) {
-		const agent = list.agents.find((candidate) => candidate.sessionId === controller.id);
+		const agent = client === 'agy'
+			? findAgent(list.agents.filter((candidate) => !inactiveAgy(candidate)), client, controller.id, [controller.hcomName])
+			: list.agents.find((candidate) => candidate.sessionId === controller.id);
 		status.running = agent !== undefined;
 		status.status = agent?.status ?? null;
 	} else status.reason = list.reason;
@@ -141,8 +146,17 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	return status;
 }
 
+export function peerAgySwitch(board: Board, sessionId: string): Result<SwitchResponse> | null {
+	const { config } = board;
+	const open = openSwitch(board.peerLog.lines(), sessionId, config.now(), config.launchWaitMs);
+	return open?.client === 'agy'
+		? answer(open, { reason: '請回到開始這次切換的看板，再按「繼續切換」或「放棄切換」。' }, null)
+		: null;
+}
+
 export function switchModel(board: Board, request: SwitchRequest): Promise<Result<SwitchResponse>> {
-	return queued(request.controllerId, () => attempt(board, request));
+	const requestedAt = board.config.now();
+	return queued(request.controllerId, () => attempt(board, request, requestedAt));
 }
 
 /** What one step of a switch came to: the response's failure, if any, and an abandon offer. */
@@ -152,11 +166,15 @@ interface Outcome {
 	status?: number;
 }
 
-async function attempt(board: Board, request: SwitchRequest): Promise<Result<SwitchResponse>> {
+async function attempt(board: Board, request: SwitchRequest, requestedAt: number): Promise<Result<SwitchResponse>> {
+	const peer = peerAgySwitch(board, request.controllerId);
+	if (peer) return peer;
 	const config = board.config;
 	const found = await findController(board, request.controllerId);
 	// Where Herdr lists it, kept with the switch for the Herdr 分頁.
-	const row = found && (await board.current()).agents.find((agent) => agent.id === found.id && agent.inHerdr);
+	const row = found && (await (found.client === 'agy' ? board.refresh() : board.current())).agents.find((agent) =>
+		agent.id === found.id && agent.client === found.client && agent.inHerdr
+	);
 	const controller: SwitchTarget | undefined = found && (row ? { ...found, agent: switchPlace(row) } : found);
 	const choice: ModelChoice = { model: request.model, effort: request.effort };
 	const entry = newEntry(board, request.controllerId, controller, choice);
@@ -165,10 +183,6 @@ async function attempt(board: Board, request: SwitchRequest): Promise<Result<Swi
 	if (!controller) return refused(UNKNOWN_CONTROLLER_REASON);
 	const busy = board.peerBusy(controller.id, controller.hcomName);
 	if (busy) return refused(busy);
-	const client = controller.client;
-	if (!isSwitchClient(client)) return refused(client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
-	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
-
 	let open: SwitchView | null;
 	try {
 		const now = config.now();
@@ -176,8 +190,15 @@ async function attempt(board: Board, request: SwitchRequest): Promise<Result<Swi
 	} catch (error) {
 		return refused(`讀不到送出紀錄，沒有切換：${(error as Error).message}`);
 	}
+	const client = open?.client === 'agy' ? open.client : controller.client;
+	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
+	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
 	if (open) return continueSwitch(board, controller, open, choice);
-	return startSwitch(board, controller, entry);
+	if (client === 'agy' && !chose(choice)) {
+		const done = completedAgySwitch(board, controller.id, choice, requestedAt);
+		if (done) return done;
+	}
+	return startSwitch(board, controller, entry, requestedAt);
 }
 
 export function newEntry(board: Board, controllerId: string, controller: SwitchTarget | undefined, choice: ModelChoice): SentSwitch {
@@ -203,10 +224,16 @@ export function newEntry(board: Board, controllerId: string, controller: SwitchT
  * stopped and resumed with the new settings. Nothing is ever typed into the conversation: Claude's
  * `/model` and `/effort` would also save the choice as the user's default for new sessions.
  */
-export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch): Promise<Result<SwitchResponse>> {
+export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, requestedAt = board.config.now()): Promise<Result<SwitchResponse>> {
 	const refused = (reason: string) => finish(board, entry, { reason });
 	if (!chose(entry.to)) return refused('沒有選要改的模型或思考強度。');
 	if (await eventWaitNow(board, controller.id)) return refused(EVENT_WAIT_REASON);
+	if (controller.client === 'agy') {
+		const duplicate = completedAgySwitch(board, controller.id, entry.to, requestedAt);
+		if (duplicate) return duplicate;
+		entry.from = await readCurrent(board.config, 'agy', controller.id);
+		return switchAgy(board, controller, entry);
+	}
 	const list = await listAgents(board.config);
 	if (!list.ok) return refused(`${WAKE_UNKNOWN_REASON}：${list.reason}`);
 	const agent = list.agents.find((candidate) => candidate.sessionId === controller.id);
@@ -252,6 +279,70 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 	entry.from = record.ok ? (record.page.current ?? null) : null;
 	if (carriesEffort(entry.to)) entry.carriedEffort = entry.from?.effort ?? null;
 	return restartSwitch(board, controller, entry, agent);
+}
+
+export function completedAgySwitch(board: Board, sessionId: string, choice: ModelChoice, requestedAt: number): Result<SwitchResponse> | null {
+	const { config } = board;
+	const now = config.now();
+	const done = readSwitches(readLines(config.stateDir, now), sessionId, now, config.launchWaitMs).find((entry) =>
+		entry.agyFinishedAt && Date.parse(entry.agyFinishedAt) > requestedAt &&
+		(!chose(choice) || (entry.to.model === choice.model && entry.to.effort === choice.effort && !choice.permission))
+	);
+	return done ? respondLogged(board, done.id, { reason: null }, null) : null;
+}
+
+/** agy uses the native restart and its permission checks, with the existing switch record
+ *  keeping the original run, user choice and progress available after board restart. */
+async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, continued = false): Promise<Result<SwitchResponse>> {
+	const { config } = board;
+	const choice = switchResumeChoice(entry);
+	let logged = continued;
+	const stage: AgySwitchRestart['stage'] = (state) => {
+		const error = step(board, entry.id, { state, error: null });
+		if (error) throw new Error(error);
+	};
+	const answer = (reason: string | null, abandon?: string) =>
+		logged ? respondLogged(board, entry.id, { reason, abandon }, null) : finish(board, entry, { reason });
+
+	try {
+		if (continued && 'wakeId' in entry && typeof entry.wakeId === 'string' && entry.agyRun &&
+			!retireUndispatchedSwitchResume(config, target.id, entry.id, entry.wakeId)) {
+			const run = entry.agyRun;
+			const blocked = await reconcileAgyOperation(board, target.id, undefined, entry.id);
+			if (blocked?.active) return answer(blocked.refuse);
+			const { last: plan, dispatching } = plansOf(config, target.id);
+			if (plan?.wakeId === entry.wakeId) {
+				const pair = dispatching.get(plan.id);
+				const refusal = pair ? await checkAgyChoice(board, plan, pair, run.folder) : '找不到送出時的模型與思考強度紀錄';
+				if (!refusal) {
+					stage('done');
+					return answer(null);
+				}
+				return answer(`接回結果不明：${refusal}。請到 Herdr 查看。`, blocked?.pending ?? blocked?.wake);
+			}
+			return answer(blocked?.refuse ?? '接回結果不明：找不到這次接回的紀錄。請到 Herdr 查看。', blocked?.pending ?? blocked?.wake);
+		}
+
+		if (!offered((await modelOptionsNow(config)).options.agy, entry.to, 'agy')) return answer(NOT_OFFERED_REASON);
+		const agent = (await board.current()).agents.find((row) => row.client === 'agy' && row.id === target.id);
+		const restart = await relinkAgy(board, { hcom: agent?.hcom ?? 'unknown', hcomName: target.hcomName }, target.id, {
+			id: entry.id,
+			choice,
+			run: entry.agyRun,
+			reserve(run) {
+				appendSwitch(appendTo(config.stateDir), { ...entry, route: 'restart', state: 'stopping', pane: run.pane, agyRun: run });
+				logged = true;
+			},
+			stage
+		});
+		if (logged && restart.reason) {
+			const logError = step(board, entry.id, { error: restart.reason });
+			return respondLogged(board, entry.id, { reason: restart.reason }, logError);
+		}
+		return answer(restart.reason);
+	} catch (error) {
+		return answer(`無法完成 agy 的切換：${(error as Error).message}。請到 Herdr 查看。`);
+	}
 }
 
 /**
@@ -617,6 +708,10 @@ async function isGone(board: Board, target: SwitchTarget, pane: string | null): 
  */
 export async function continueSwitch(board: Board, controller: SwitchTarget, open: SwitchView, choice: ModelChoice): Promise<Result<SwitchResponse>> {
 	if (await eventWaitNow(board, controller.id)) return respondLogged(board, open.id, { reason: EVENT_WAIT_REASON, status: 409 }, null);
+	if (open.client === 'agy') {
+		const target = { ...controller, client: open.client, hcomName: open.hcomName, agent: open.agent };
+		return switchAgy(board, target, open, true);
+	}
 	if (controller.client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 		return respondLogged(board, open.id, { reason: fixedModelReason(controller), status: 409 }, null);
 	}
@@ -663,7 +758,7 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 		return respondLogged(board, open.id, { reason, status: 409 }, null);
 	}
 	// Ended by hand, its command line can no longer be read: what its record tells is kept.
-	const told = untracked && !open.keptArgs && !open.relaunch && isSwitchClient(controller.client) ? await readCurrent(board.config, controller.client, controller.id) : null;
+	const told = untracked && !open.keptArgs && !open.relaunch && isLaunchClient(controller.client) ? await readCurrent(board.config, controller.client, controller.id) : null;
 	const keptArgs = told && modelArgs(controller.client as LaunchClient, { model: told.model, effort: told.effort });
 	const logError = step(board, open.id, { state: 'stopped', error: null, ...(untracked && { untracked }), ...(keptArgs && { keptArgs }) });
 	if (logError) return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有接回：${logError}`, status: 500 }, logError);

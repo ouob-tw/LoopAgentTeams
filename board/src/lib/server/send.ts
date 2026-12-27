@@ -85,20 +85,25 @@ export async function inject(board: Board, sessionId: string, hcomName: string, 
 }
 
 /** The same through Herdr, for a client hcom's input does not reach. */
-export async function promptPane(board: Board, sessionId: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>, pausedClient?: string): Promise<HerdrAct> {
-	const held = (await agyHeld(board, sessionId)) ?? (beforeTyping ? await beforeTyping() : null);
+export async function promptPane(
+	board: Board, sessionId: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>,
+	options?: { pausedClient?: string; switching?: { id: string; markId?: string } }
+): Promise<HerdrAct> {
+	const held = await agyHeld(board, sessionId, options?.switching?.id, options?.switching?.markId);
 	if (held) return { ok: false, timedOut: false, code: 'agy_held', reason: held };
-	const refused = await pausedInputRefusal(board.config, sessionId, pane, pausedClient);
-	return refused ? { ok: false, timedOut: false, code: 'pause_unverified', reason: refused } : agentCommand(board.config, ['prompt', pane, text]);
+	const refused = await pausedInputRefusal(board.config, sessionId, pane, options?.pausedClient);
+	if (refused) return { ok: false, timedOut: false, code: 'pause_unverified', reason: refused };
+	const final = beforeTyping ? await beforeTyping() : null;
+	return final ? { ok: false, timedOut: false, code: 'agy_held', reason: final } : agentCommand(board.config, ['prompt', pane, text]);
 }
 
 /** The same, telling a definite failure from one that is not known. */
-export async function tryInject(config: BoardConfig, hcomName: string, text: string): Promise<InputFailure | null> {
-	for (const args of injectCalls(text)) {
-		const failure = await runInject(config, hcomName, args);
-		if (failure) return failure;
-	}
-	return null;
+export async function tryInject(config: BoardConfig, hcomName: string, text: string, beforeRemainder?: (prefix: string) => Promise<string | null>): Promise<InputFailure | null> {
+	const [first, remainder] = injectCalls(text);
+	const failure = await runInject(config, hcomName, first);
+	if (failure || !remainder) return failure;
+	const reason = beforeRemainder ? await beforeRemainder(first[0]) : null;
+	return reason ? { reason, unsure: false } : runInject(config, hcomName, remainder);
 }
 
 // Two messages typed into one input box at the same time would mix, and two wakes could resume
@@ -168,7 +173,7 @@ async function attempt(board: Board, controllerId: string, rawText: string, id: 
 			} else {
 				typedAt = Date.now();
 				typing(id, { sessionId: controllerId, text, at: typedAt });
-				const act = await promptPane(board, controllerId, panes[0].pane, text, undefined, paused ? binding.client : undefined);
+				const act = await promptPane(board, controllerId, panes[0].pane, text, undefined, { pausedClient: paused ? binding.client : undefined });
 				reason = act.ok ? null : `${hookless ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
 				status = reason ? 502 : 200;
 			}

@@ -5,7 +5,7 @@ import type { AgentAction, AgentActionResponse, WorkspaceContents } from './agen
 import { request } from './api.ts';
 import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
-import type { AgentModelStatus, ModelChoice, SwitchResponse, SwitchView } from './models.ts';
+import { NO_CHOICE, type AgentModelStatus, type ModelChoice, type SwitchResponse, type SwitchView } from './models.ts';
 import type { PermissionStatus } from './permissions.ts';
 
 /** No answer came back, so the action may or may not have been done. */
@@ -179,17 +179,25 @@ class AgentControl {
 
 	/** Switch the model and effort, or with both null continue the open switch, after the user
 	 *  confirmed it. */
-	switchModel(agentId: string, choice: ModelChoice): Promise<Outcome> {
-		return this.#post('/api/agents/model', agentId, choice);
+	switchModel(agentId: string, choice: ModelChoice, agy = false): Promise<Outcome> {
+		return this.#post('/api/agents/model', agentId, choice, agy ? AbortSignal.timeout(20_000) : undefined);
+	}
+
+	closedAgyChoices = $state<Record<string, ModelChoice>>({});
+
+	chooseClosedAgy(id: string, part: 'model' | 'effort', value: string): void {
+		this.closedAgyChoices[id] = { ...(this.closedAgyChoices[id] ?? NO_CHOICE), [part]: value || null };
 	}
 
 	/** Bring back a closed agent of the 已關閉 section, a controller with its wake's options; its
 	 *  row shows how it goes on. */
-	async resumeClosed(agent: Pick<ClosedAgent, 'id'> & { resume?: ClosedResume | null }, wake: object): Promise<Outcome> {
+	async resumeClosed(agent: Pick<ClosedAgent, 'id'> & Partial<Pick<ClosedAgent, 'client' | 'resume'>>, wake: object): Promise<Outcome> {
 		const { id } = agent;
 		const asked = { prior: agent.resume?.time ?? null };
 		this.#asked[id] = asked;
-		const outcome = await this.#post('/api/agents/closed/resume', id, wake, AbortSignal.timeout(RESUME_MS));
+		const choice = agent.client === 'agy' ? this.closedAgyChoices[id] : undefined;
+		const outcome = await this.#post('/api/agents/closed/resume', id, { ...wake, ...choice }, AbortSignal.timeout(RESUME_MS));
+		if (outcome.ok && this.closedAgyChoices[id] === choice) delete this.closedAgyChoices[id];
 		// Once it started, the board's own word for it may still be on its way.
 		setTimeout(() => this.#asked[id]?.prior === asked.prior && delete this.#asked[id], outcome.ok ? ASKED_KEPT_MS : 0);
 		return outcome;

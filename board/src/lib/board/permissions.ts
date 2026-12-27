@@ -54,6 +54,16 @@ const MODE_LINE = /(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|ac
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
 
+/** Text in a complete agy input frame at the bottom of the terminal. A frame still drawing
+ *  does not tell whether the box is empty. */
+export function agyInputText(screen: string): string | null {
+	const lines = screen.trimEnd().split('\n').map((line) => line.trimEnd());
+	const [top, input, bottom, footer] = lines.slice(-4);
+	if (top !== bottom || !/^─{8,}$/.test(top ?? '') || !/ · .+ · (?:5h|7d) /.test(footer ?? '')) return null;
+	if (input === '>') return '';
+	return input?.startsWith('> ') ? input.slice(2) : null;
+}
+
 /** The line of the input box's bottom rule: the last rule with the `❯` line just above it, after a rule; -1 when none. */
 function claudeInputBottom(lines: string[]): number {
 	for (let at = lines.length - 1; at >= 2; at--) {
@@ -62,22 +72,16 @@ function claudeInputBottom(lines: string[]): number {
 	return -1;
 }
 
-/** Whether the screen shows the client's input box with nothing typed in it. A box not recognised,
- *  or one showing anything but what an empty one shows, is not empty: it may hold a draft. */
-export function inputBoxEmpty(client: string, screen: string): boolean {
+/** Whether the screen shows an empty input box (or exactly the prefix just typed into agy).
+ *  A box not recognised, or containing other text, may hold a draft. */
+export function inputBoxEmpty(client: string, screen: string, expectedAgyInput = ''): boolean {
 	const lines = screen.split('\n');
 	if (client === 'claude') {
 		const bottom = claudeInputBottom(lines);
 		// One line, between its two rules: a `❯` line lower in a longer draft is not the box's first.
 		return bottom >= 0 && lines[bottom - 1].trim() === '❯' && RULE.test(lines[bottom - 2]);
 	}
-	if (client === 'agy') {
-		while (lines.length && !lines.at(-1)?.trim()) lines.pop();
-		const visible = lines.map((line) => line.trimEnd());
-		const [top, input, bottom, footer] = visible.slice(-4);
-		// The plain screen cannot tell a mode hint apart from a draft that spells it out.
-		return top === bottom && /^─{8,}$/.test(top ?? '') && input === '>' && / · .+ · (?:5h|7d) /.test(footer ?? '');
-	}
+	if (client === 'agy') return agyInputText(screen) === expectedAgyInput;
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.
 	const box = lines.findLastIndex((line) => line.startsWith('›'));

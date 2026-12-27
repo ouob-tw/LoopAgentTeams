@@ -439,6 +439,17 @@ const isListedAgent = (value: unknown): value is ListedAgent =>
 		(field) => typeof (value as Record<string, unknown>)?.[field] === 'string'
 	);
 
+/** A fresh terminal status without workspace labels or another HCOM lookup after the read. */
+export async function agyStatusInPane(config: BoardConfig, pane: string, sessionId: string): Promise<string | null> {
+	const reply = await socketRequest(config, 'agent.list', {});
+	if ('reason' in reply) return null;
+	const agents = (reply.result as Record<string, unknown> | null)?.agents;
+	if (!Array.isArray(agents) || !agents.every(isListedAgent)) return null;
+	const rows = agents.filter((agent) => agent.pane_id === pane && agent.agent === 'agy');
+	const reported = rows[0]?.agent_session?.value;
+	return rows.length === 1 && (!reported || reported === sessionId) ? rows[0].agent_status : null;
+}
+
 /** How long the session IDs hcom gave for agy panes are used before hcom's list is read again,
  *  and how soon after one read another may run for a pane it did not cover. */
 const AGY_SESSIONS_MS = 2_000;
@@ -458,7 +469,7 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[], hcomRe
 		const at = hcomRead?.began ?? now;
 		const listed = await (hcomRead?.list ?? listAgents(config));
 		if (listed.ok) {
-			known = { at, byPane: new Map(listed.agents.flatMap((agent) => (agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
+			known = { at, byPane: new Map(listed.agents.flatMap((agent) => (agent.client === 'agy' && agent.pane && agent.sessionId ? [[agent.pane, agent.sessionId] as const] : []))), links: listed.agents };
 			const cached = agySessions.get(config);
 			if (!cached || at >= cached.at) agySessions.set(config, known);
 		}
@@ -468,8 +479,8 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[], hcomRe
 		const pane = await paneProcess(config, agent.pane);
 		const native = 'reason' in pane ? null : agySessionInPane(pane.foreground);
 		if (native) {
-			const links = known?.links.filter((link) => link.sessionId === native && isConnected(link)) ?? [];
-			const old = links.length === 1 && links[0].tool === 'antigravity' ? links[0].pane : null;
+			const links = known?.links.filter((link) => link.client === 'agy' && link.sessionId === native && isConnected(link)) ?? [];
+			const old = links.length === 1 ? links[0].pane : null;
 			const present = old && old !== agent.pane ? await paneExists(config, old) : null;
 			return { ...agent, sessionId: native, ...(old && present && 'exists' in present && !present.exists && { agyMovedFrom: old }) };
 		}
@@ -577,9 +588,9 @@ async function paneRead(config: BoardConfig, pane: string, params: { source: 'vi
  * moving it, over Herdr's socket: the `recent` source ends at the pane's bottom row that shows
  * anything. `rows` is how many were asked for.
  */
-export async function readPaneScreen(config: BoardConfig, pane: string): Promise<{ text: string; rows: number } | { reason: string }> {
-	const read = await paneRead(config, pane, { source: 'recent', format: 'ansi', lines: SCREEN_LINES });
-	return 'reason' in read ? { reason: `讀不到它的 Herdr 畫面：${read.reason}` } : { text: read.text, rows: SCREEN_LINES };
+export async function readPaneScreen(config: BoardConfig, pane: string, rows = SCREEN_LINES): Promise<{ text: string; rows: number } | { reason: string }> {
+	const read = await paneRead(config, pane, { source: 'recent', format: 'ansi', lines: rows });
+	return 'reason' in read ? { reason: `讀不到它的 Herdr 畫面：${read.reason}` } : { text: read.text, rows };
 }
 
 /** The pane's last `lines` lines as plain text with the lines it wrapped joined back (the

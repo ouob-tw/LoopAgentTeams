@@ -81,8 +81,10 @@ async function gone(board: Board, wake: WakeView): Promise<boolean | null> {
 	if (!hcom.ok || !herdr.ok) return null;
 	// Under its name only while it has no session yet: another conversation may have taken the name.
 	const names = [wake.hcomName, wake.resumedName];
-	if (hcom.agents.some((agent) => agent.sessionId === wake.controllerId || (!agent.sessionId && names.includes(agent.name)))) return false;
-	const shown = resumedIn(wake, herdr.agents);
+	const client = wake.resumeClient ?? wake.messageClient;
+	if (hcom.agents.some((agent) => agent.client === client &&
+		(agent.sessionId === wake.controllerId || (agent.sessionId === null && (names.includes(agent.name) || (agent.baseName && names.includes(agent.baseName))))))) return false;
+	const shown = resumedIn(wake, herdr.agents.filter((agent) => agent.client === client));
 	return !shown || (await clientGone(board.config, shown.pane));
 }
 

@@ -291,7 +291,7 @@ export function stopAgent(config: BoardConfig, name: string): Promise<ExternalRe
 /** The arguments hcom repeats when it resumes this session: those its latest `stopped` event kept
  *  of the launch before. An empty list when hcom never stopped it (a session started outside hcom
  *  has none to repeat); null when they cannot be read. */
-export async function storedLaunchArgs(config: BoardConfig, sessionId: string): Promise<string[] | null> {
+export async function storedLaunchArgs(config: BoardConfig, sessionId: string, client?: string): Promise<string[] | null> {
 	// Only the session's own events. The ID goes into hcom's SQL: nothing but letters, digits, underscores and dashes.
 	if (!/^[\w-]+$/.test(sessionId)) return null;
 	const sql = `data like '%${sessionId}%'`;
@@ -301,7 +301,7 @@ export async function storedLaunchArgs(config: BoardConfig, sessionId: string): 
 	let latest: { id: number; args: string[] | null } | null = null;
 	for (const line of run.stdout.split('\n')) {
 		if (!line.trim()) continue;
-		let event: { id?: unknown; data?: { snapshot?: { session_id?: unknown; launch_args?: unknown } } };
+		let event: { id?: unknown; data?: { snapshot?: { session_id?: unknown; tool?: unknown; launch_args?: unknown } } };
 		try {
 			event = JSON.parse(line);
 		} catch {
@@ -309,6 +309,7 @@ export async function storedLaunchArgs(config: BoardConfig, sessionId: string): 
 		}
 		const snapshot = event?.data?.snapshot;
 		if (typeof event?.id !== 'number' || snapshot?.session_id !== sessionId || (latest && latest.id > event.id)) continue;
+		if (client && latClient(snapshot.tool) !== client) continue;
 		latest = { id: event.id, args: launchArgsOf(snapshot.launch_args) };
 	}
 	return latest ? latest.args : [];
