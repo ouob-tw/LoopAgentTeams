@@ -105,6 +105,7 @@ const keys: Rule = (answer) => {
 	return results.includes('sent') ? partly(reason) : failed(reason);
 };
 
+export const ANSWERED_TEXT = '這一題已經回答過了';
 export const CHANGED_TEXT = '這一題剛才改過，沒有送出；請到看板上回答';
 /** An answer to a waiting question. */
 const answered: Rule = ({ status, body: said }) => {
@@ -117,7 +118,7 @@ const answered: Rule = ({ status, body: said }) => {
 		return troubles.length ? partly(`答案已經記下，但${troubles.join('，')}；不用再答一次`) : DONE;
 	}
 	if (body.status === 'question_changed') return failed(CHANGED_TEXT);
-	if (body.status === 'not_pending') return failed('這一題已經回答過了');
+	if (body.status === 'not_pending') return failed(ANSWERED_TEXT);
 	if (body.status === 'invalid_answer') return failed('這個答案不符合題目的作答方式，沒有送出');
 	// The helper broke off: whether anything was written is not known. A refusal before it was asked is.
 	if (body.status === 'error') return status === 409 ? failed(body.reason ?? '沒有送出') : unknown('看板寫答案時出錯，不確定有沒有記下');

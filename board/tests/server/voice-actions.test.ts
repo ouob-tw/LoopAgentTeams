@@ -5,6 +5,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { HelperQuestion } from '../../src/lib/board/types.ts';
 import type { VoiceLine } from '../../src/lib/board/voice-call.ts';
 import { validateTask } from '../../src/lib/server/automation.ts';
 import { createVoiceCalls } from '../../src/lib/server/voice-call.ts';
@@ -114,7 +115,7 @@ test('an answer goes to the version that was read, once, and its line tells a fa
 	const [, partly, same] = await speak(fixture, '海報用第三張', [READ, answerOf('Q-2', [], 1, { text: '第三張' }), answerOf('Q-2', [], 1, { text: '用第三張' })]);
 	expect(partly).toMatchObject({ ok: true, state: 'partly' });
 	expect(partly.tell_user).toContain('答案已經記下，但還沒通知到主控');
-	expect(same.note).toContain('沒有再做');
+	expect(same).toMatchObject({ ok: true, state: 'partly', note: expect.stringContaining('沒有再做') });
 	expect(fixture.helperArgs('answer')).toHaveLength(2);
 	await settled(heard, 2);
 	expect(shown(heard)[1].slice(0, 3)).toEqual(['partly', '回答 bure：海報用哪一張？', '第三張']);
@@ -127,13 +128,14 @@ test('a question changed or answered since it was read is told so, and the new o
 	const change = (id: string, to: object) => fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === id ? { ...entry, ...to } : entry)) })));
 	change('Q-1', { revision: 2, title: '改成要不要刪除？', section_sha256: 'b'.repeat(64) });
 	change('Q-2', { status: 'submitted', answer: '別人答的' });
-	const results = await speak(fixture, '第一題選 A，第二題用第一張', [answerOf('Q-1', ['A']), READ, answerOf('Q-1', ['A'], 2), answerOf('Q-2', [], 1, { text: '第一張' })]);
+	const results = await speak(fixture, '第一題選 A，第二題用第一張', [answerOf('Q-1', ['A']), answerOf('Q-2', [], 1, { text: '第一張' }), READ, answerOf('Q-1', ['A'], 2)]);
 	expect(results[0].tell_user).toContain('沒做成，這一題剛才改過，沒有送出；請到看板上回答');
 	// Read again and tried on the new version within the same sentence: the user may have meant the old one.
-	expect(results[2]).toMatchObject({ ok: false, reason: expect.stringContaining('這一題剛才改過') });
-	expect(results[3].tell_user).toContain('已經回答過了');
+	expect(results[3].tell_user ?? results[3].reason).toContain('這一題剛才改過');
+	expect(results[1].tell_user ?? results[1].reason).toContain('已經回答過了');
 	await settled(heard, 2);
 	expect(shown(heard).map(([state]) => state)).toEqual(['failed', 'failed']);
+	expect(actions(heard).map((line) => !!line.item)).toEqual([true, false]);
 	expect(fixture.listed().find((entry) => entry.session_id === 's-poster')!.questions.map((entry) => entry.answer)).toEqual(['', '別人答的', 'A']);
 }, 30_000);
 
@@ -152,7 +154,7 @@ for (const [what, change] of [
 	['context alone', { context: '同意就會刪掉全部備份。' }],
 	['effect of a choice alone', { options: choices('合併', '先不要').map((option) => ({ ...option, impact: '會刪掉全部備份' })) }]
 ] as const) {
-	test(`a question whose ${what} changed since the backend first read it is left to the user on the board, for the rest of the talk`, async () => {
+	test(`a question whose ${what} changed during the talk is left to the user on the board, for the rest of the talk`, async () => {
 		const { fixture, cookie, heard } = await board();
 		const call = await begin(fixture, cookie);
 		await speak(fixture, '有哪些題', [READ]);
@@ -176,21 +178,54 @@ for (const [what, change] of [
 	}, 60_000);
 }
 
-test('whichever tool first gave a question counts; one first read just now is answered at once', async () => {
+/** Another version of the shop's question, and what else its controller asks. */
+async function shopAsks(fixture: Fixture, cookie: string, change: object, ...more: HelperQuestion[]) {
+	fixture.list(fixture.listed().map((entry) => (entry.session_id === 's-shop' ? { ...entry, questions: [{ ...entry.questions[0], ...change }, ...more] } : entry)));
+	await fixture.refresh(cookie);
+}
+const shopAnswer = (id: string, revision: number) => ({ name: 'answer_question', args: { controller_id: 's-shop', question_id: id, revision, options: [], text: 'CSV' } });
+
+test('a question is known from the start of the talk or from the first tool that ran while it waited, whatever that tool reads', async () => {
 	const { fixture, cookie } = await board();
 	await begin(fixture, cookie);
-	await speak(fixture, '看板全部', [{ name: 'board_read', args: { operation: 'GET /api/board' } }]);
-	await speak(fixture, 'kilo 做到哪', [{ name: 'read_progress', args: { target: 'kilo' } }]);
+	// Nothing was read of it: it waited when the talk began, and the user may know it from the page.
 	await revise(fixture, cookie, { title: '要不要刪除備份？' });
-	const kilo = fixture.listed().find((entry) => entry.session_id === 's-shop')!;
-	fixture.list(fixture.listed().map((entry) => (entry === kilo || entry.session_id === 's-shop' ? { ...entry, questions: [{ ...entry.questions[0], revision: 2, section_sha256: 'c'.repeat(64) }, question({ id: 'Q-9', title: '新的一題' })] } : entry)));
-	await fixture.refresh(cookie);
-	const answers = await speak(fixture, '都回答', [READ, answerOf('Q-1', ['A'], 2), { name: 'answer_question', args: { controller_id: 's-shop', question_id: 'Q-1', revision: 2, options: [], text: 'CSV' } }, { name: 'answer_question', args: { controller_id: 's-shop', question_id: 'Q-9', revision: 1, options: [], text: '好' } }], 20_000);
+	await shopAsks(fixture, cookie, {}, question({ id: 'Q-8', title: '要整理備份嗎？' }));
+	await speak(fixture, '所有主控最近的回報', [{ name: 'board_read', args: { operation: 'GET /api/reports' } }]);
+	await shopAsks(fixture, cookie, {}, question({ id: 'Q-8', title: '要刪除備份嗎？', revision: 2, section_sha256: 'd'.repeat(64) }), question({ id: 'Q-9', title: '新的一題' }));
+	const answers = await speak(fixture, '都回答', [READ, answerOf('Q-1', ['A'], 2), shopAnswer('Q-8', 2), shopAnswer('Q-9', 1), shopAnswer('Q-1', 1)], 20_000);
 	expect(answers[1]).toEqual(CHANGED);
 	expect(answers[2]).toMatchObject({ ok: false, reason: expect.stringContaining('這一題剛才改過') });
-	expect(answers[3].state).toBe('done');
-	expect(fixture.helperArgs('answer')).toHaveLength(1);
+	expect([answers[3].state, answers[4].state]).toEqual(['done', 'done']);
+	expect(fixture.helperArgs('answer')).toHaveLength(2);
 }, 40_000);
+
+test('a question put back as it was stays with the user, and one answered elsewhere is told as answered, with nowhere to go', async () => {
+	const { fixture, cookie, heard } = await board();
+	const { section_sha256 } = fixture.listed().find((entry) => entry.session_id === 's-shop')!.questions[0];
+	await begin(fixture, cookie);
+	await shopAsks(fixture, cookie, { section_sha256: 'e'.repeat(64) });
+	await speak(fixture, '有哪些題', [READ]);
+	await shopAsks(fixture, cookie, { section_sha256 });
+	expect(await speak(fixture, '用 CSV', [READ, shopAnswer('Q-1', 1)])).toMatchObject([{ ok: true }, { ok: false, reason: expect.stringContaining('這一題剛才改過') }]);
+	const answered = { ok: false, reason: expect.stringMatching(/沒做成，這一題已經回答過了$/) };
+	// Written down, then recorded by its controller; the answer in it gives it another hash.
+	await shopAsks(fixture, cookie, { status: 'submitted', answer: 'CSV', section_sha256: 'f'.repeat(64) });
+	expect((await speak(fixture, '還是用 CSV', [{ name: 'read_progress', args: { target: 'kilo' } }, shopAnswer('Q-1', 1)]))[1]).toEqual(answered);
+	await shopAsks(fixture, cookie, { status: 'recorded', answer: 'CSV', recorded_at: new Date().toISOString() });
+	expect(await speak(fixture, '就用 CSV', [shopAnswer('Q-1', 1)])).toEqual([answered]);
+	expect(fixture.helperArgs('answer')).toEqual([]);
+	await settled(heard, 3);
+	expect(actions(heard).map((line) => !!line.item)).toEqual([true, false, false]);
+}, 40_000);
+
+test('no other tool sends an answer to a question', async () => {
+	const { fixture, cookie } = await board();
+	await begin(fixture, cookie);
+	const results = await speak(fixture, '第一題選 A', [operate('POST /api/answers', { body: { controllerId: 's-poster', questionId: 'Q-1', revision: 1, select: [1], text: '', note: '' } })]);
+	expect(results[0].ok).toBe(false);
+	expect(fixture.helperArgs('answer')).toEqual([]);
+}, 20_000);
 
 test('interrupt, close, wake and a new controller or agent each go the board\'s own way', async () => {
 	const { fixture, cookie, heard } = await board();

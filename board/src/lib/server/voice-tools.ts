@@ -7,7 +7,7 @@ import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type Agen
 import { lastSegment, shortName } from '../board/agents.ts';
 import { agyTerminalLabel } from '../board/permissions.ts';
 import type { BoardCaller } from './inner-request.ts';
-import { boardRead, named, remember, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
+import { boardRead, named, VOICE_ACTIONS, type VoiceWriteTool } from './voice-actions.ts';
 import type { ActionResult } from './voice-results.ts';
 
 export type ReadResult = { ok: true; data: unknown } | { ok: false; reason: string };
@@ -25,8 +25,6 @@ export interface ActionReport {
 export interface VoiceToolContext {
 	board: BoardCaller;
 	signal: AbortSignal;
-	/** The waiting questions as this call was last given them. */
-	seen: Map<string, SeenQuestion>;
 }
 
 export interface VoiceReadTool {
@@ -92,7 +90,6 @@ const boardStatus: VoiceReadTool = {
 		if (!result.ok) return result;
 		const board = result.value;
 		const waiting = board.inbox.flatMap((item) => (item.kind === 'question' && item.unsent ? [item] : []));
-		remember(context.seen, waiting);
 		const nth = new Map<string, number>();
 		const questions = waiting.map((item) => {
 			const n = (nth.get(item.controllerId) ?? 0) + 1;
@@ -154,8 +151,6 @@ const agentProgress: VoiceReadTool = {
 		if (!board.ok) return board;
 		const target = named(board.value, args.target);
 		if ('reason' in target) return { ok: false, reason: target.reason };
-		// Its conversation may tell of its questions, as they were by now.
-		remember(context.seen, board.value.inbox.filter((item) => item.controllerId === target.id));
 		const id = encodeURIComponent(target.id);
 		const [talk, reports] = await Promise.all([
 			read<TranscriptUpdate>(context, target.controller ? `/api/transcript?controller=${id}` : `/api/agents/transcript?session=${id}`),

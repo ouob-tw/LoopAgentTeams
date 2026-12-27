@@ -11,8 +11,8 @@ import type { BoardCaller } from './inner-request.ts';
 import { log } from './log.ts';
 import { toTraditionalChars } from './traditional.ts';
 import { startVoiceCodex, type VoiceCodex } from './voice-codex.ts';
-import { effectOf, perform, type SeenQuestion, type VoiceAction, type VoiceWriteTool } from './voice-actions.ts';
-import type { ActionResult } from './voice-results.ts';
+import { effectOf, perform, remember, type SeenQuestion, type VoiceAction, type VoiceWriteTool } from './voice-actions.ts';
+import { CHANGED_TEXT, type ActionResult } from './voice-results.ts';
 import { controllerName, snapshotOf, VOICE_TOOLS, type ReadResult, type VoiceReadTool, type VoiceTool, type VoiceToolResult } from './voice-tools.ts';
 import { UtteranceBook } from './voice-utterances.ts';
 
@@ -125,7 +125,7 @@ interface Call {
 	codex: VoiceCodex;
 	board: BoardCaller;
 	book: UtteranceBook;
-	/** The waiting questions as its backend was last given them, and before it broke off too. */
+	/** The questions met in this conversation, before it broke off too. */
 	seen: Map<string, SeenQuestion>;
 	begun: number;
 	connected: boolean;
@@ -397,7 +397,11 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		current[running]++;
 		changed();
 		try {
-			return tool.kind === 'write' ? await runWrite(current, turnId, tool, args, deadline) : await runRead(current, tool, args, deadline);
+			if (tool.kind === 'read') return await runRead(current, tool, args, deadline);
+			const result = await runWrite(current, turnId, tool, args, deadline);
+			// What was done is told of whether or not this can be read.
+			await inTime(deadline, look(current, AbortSignal.timeout(config.toolMs)).catch(() => null), () => null);
+			return result;
 		} catch (error) {
 			log('ERROR', 'board.voice', 'voice_tool_failed', { tool: name, exc_type: (error as Error).name });
 			return { ok: false, reason: '看板出錯' };
@@ -417,6 +421,13 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			clearTimeout(timer);
 		}
 	}
+	/** Note the questions as the board has them now; why not, when it cannot be read. */
+	async function look(current: Call, signal: AbortSignal): Promise<string | null> {
+		const board = await snapshotOf({ board: current.board, signal });
+		if (!board.ok) return board.reason;
+		remember(current.seen, board.value.inbox);
+		return null;
+	}
 	async function runRead(current: Call, tool: VoiceReadTool, args: Record<string, unknown>, deadline: number): Promise<ReadResult> {
 		const line = add('read', tool.label);
 		const abort = new AbortController();
@@ -424,8 +435,18 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			if (call === current) replace(line, { ...line, kind: 'read-failed', reason });
 			return { ok: false as const, reason };
 		};
+		// What it reads may tell of any question in any words: as it was before, or asked meanwhile.
+		const read = async (): Promise<ReadResult> => {
+			const before = await look(current, abort.signal);
+			if (before) return { ok: false, reason: before };
+			const result = await tool.run(args, { board: current.board, signal: abort.signal });
+			const after = await look(current, abort.signal);
+			if (after) return { ok: false, reason: after };
+			if (result.ok && tool.name === 'board_status') for (const question of current.seen.values()) question.listed = true;
+			return result;
+		};
 		try {
-			const result = await inTime<ReadResult>(deadline, tool.run(args, { board: current.board, signal: abort.signal, seen: current.seen }), () => {
+			const result = await inTime<ReadResult>(deadline, read(), () => {
 				abort.abort();
 				return { ok: false, reason: LATE_TEXT };
 			});
@@ -450,26 +471,26 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		if ('ask' in prepared) return { ok: false, reason: prepared.ask };
 		const { title, content } = prepared;
 		turn.settled = true;
-		if ('refused' in prepared) {
+		const refused = 'refused' in prepared;
+		const run = async (): Promise<ActionResult> => {
+			if (!('refused' in prepared)) return act(current, tool, prepared, deadline);
 			const result: ActionResult = { state: 'failed', reason: prepared.refused };
-			// Asked again for the same sentence, it has its line already; a question tried in its old version too.
-			const { said, result: first } = await current.book.once(turnId, prepared.question ? effectOf(prepared.question) : `refused ${title} ${content}`, async () => {
-				addAction(title, content, result, prepared.item);
-				turn.results.push({ text: tellUser(title, content, result), after: lastLine });
-				return { said: { title, content }, result };
-			});
-			return { ok: false, reason: tellUser(said.title, said.content, first) };
-		}
+			addAction(title, content, result, prepared.item);
+			return result;
+		};
+		// A question refused now may have been tried, or answered, by the same sentence before.
+		const effect = !('refused' in prepared) ? effectOf(prepared.request) : prepared.question ? effectOf(prepared.question) : `refused ${title} ${content}`;
 		let repeated = false;
 		let unsure = false;
 		// One not run again is told of in its own words: the line there is.
-		const { said, result } = await current.book.once(turnId, effectOf(prepared.request), async () => ({ said: prepared, result: await act(current, tool, prepared, deadline) }), (maybeLeftOut) => {
+		const { said, result } = await current.book.once(turnId, effect, async () => ({ said: { title, content }, result: await run() }), (maybeLeftOut) => {
 			repeated = true;
-			unsure = maybeLeftOut;
+			unsure = maybeLeftOut && !refused;
 		});
 		if (unsure && call === current) trouble(current, ONCE_TEXT);
 		const { state, data } = result;
 		if (!repeated) turn.results.push({ text: tellUser(said.title, said.content, result), after: lastLine });
+		if (refused && state === 'failed') return { ok: false, reason: tellUser(said.title, said.content, result) };
 		return {
 			ok: state === 'done' || state === 'partly',
 			state,
@@ -491,7 +512,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			() => ({ state: 'unknown', reason: LATE_TEXT })
 		);
 		log(result.state === 'done' ? 'INFO' : 'WARNING', 'board.voice', 'voice_action', { tool: tool.name, state: result.state });
-		replace(line, { ...line, state: result.state, ...(result.reason ? { reason: result.reason } : {}), ...(result.state === 'failed' && item ? { item } : {}) });
+		replace(line, { ...line, state: result.state, ...(result.reason ? { reason: result.reason } : {}), ...(result.reason === CHANGED_TEXT && item ? { item } : {}) });
 		return result;
 	}
 
@@ -578,6 +599,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 					lost: (reason) => here(() => finish(current, { kind: 'lost', reason }, 'codex_lost'))
 				}
 			});
+			const seen = again ? before!.seen : new Map<string, SeenQuestion>();
+			remember(seen, snapshot.inbox);
 			call = current = {
 				id: randomUUID(),
 				key,
@@ -586,7 +609,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 				codex,
 				board,
 				book: new UtteranceBook(now),
-				seen: again ? before!.seen : new Map(),
+				seen,
 				begun: at,
 				connected: false,
 				muted: false,

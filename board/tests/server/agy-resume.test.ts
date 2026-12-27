@@ -2535,7 +2535,6 @@ for (const controller of [false, true]) {
 			kind: 'user', text: '讀取狀態', time: new Date().toISOString()
 		}) + '\n');
 		const context: VoiceToolContext = {
-			seen: new Map(),
 			signal: new AbortController().signal,
 			async board(method, path) {
 				const response = await fixture.fetch(path, { method, cookie });
