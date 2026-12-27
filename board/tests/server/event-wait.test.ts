@@ -212,7 +212,8 @@ test('a model switch of one still running with its record goes on from its own s
 	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '60' });
 	mkdirSync(join(s.board.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(s.board.dir, 'transcripts/session-ctrl.jsonl'), JSON.stringify({ kind: 'user', time: null, text: 'hi' }) + '\n');
-	ctrlRunning(s, { agents: [ctrlListed(s, { status: 'listening' }), listed(s.luna)] });
+	writeFileSync(join(s.board.dir, 'legacy-model-switch'), JSON.stringify('claude'));
+	ctrlRunning(s, { agents: [ctrlListed(s, { status: 'listening', process_bound: true }), listed(s.luna)] });
 	await seenInHerdr(s);
 	bind(s);
 	const task = await resumeTask(s, { type: 'file', path: join(s.work, 'out.txt') });
@@ -227,8 +228,9 @@ test('繼續切換 of a switch whose resume failed is refused once the controlle
 	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '60' });
 	mkdirSync(join(s.board.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(s.board.dir, 'transcripts/session-ctrl.jsonl'), JSON.stringify({ kind: 'user', time: null, text: 'hi' }) + '\n');
+	writeFileSync(join(s.board.dir, 'legacy-model-switch'), JSON.stringify('claude'));
 	// The resume fails and, with no `resumed`, lists nothing: the switch's stop leaves the client gone.
-	ctrlRunning(s, { agents: [ctrlListed(s, { status: 'listening' }), listed(s.luna)], resumed: null, exit: 1, stderr: 'hcom: cannot resume' });
+	ctrlRunning(s, { agents: [ctrlListed(s, { status: 'listening', process_bound: true }), listed(s.luna)], resumed: null, exit: 1, stderr: 'hcom: cannot resume' });
 	await seenInHerdr(s);
 	bind(s);
 	const task = await resumeTask(s, { type: 'file', path: join(s.work, 'out.txt') });

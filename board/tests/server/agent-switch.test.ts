@@ -74,6 +74,7 @@ const hcomAgent = (name: string, session: string, status = 'listening', paneId =
 	tool: session === 's-codex' ? 'codex' : 'claude',
 	session_id: session,
 	status,
+	process_bound: true,
 	launch_context: { pane_id: paneId }
 });
 function setHerdr(sessions: string[]) {

@@ -83,12 +83,14 @@ interface Agent {
 	name: string;
 	session_id: string | null;
 	status: string;
+	process_bound?: boolean;
 	launch_context: { pane_id?: string };
 }
 const agent = (name: string, sessionId: string | null, status = 'listening', pane?: string): Agent => ({
 	name,
 	session_id: sessionId,
 	status,
+	process_bound: true,
 	launch_context: pane ? { pane_id: pane } : {}
 });
 type HcomPlan = {
@@ -101,8 +103,8 @@ type HcomPlan = {
 	kill?: { exit?: number; stderr?: string; sleepMs?: number; stays?: boolean; closes?: string[] };
 };
 const hcomPlan = (plan: HcomPlan) => writeFileSync(join(commandDir, 'hcom.json'), JSON.stringify(plan));
-const herdrPanes = (panes: { workspace_id: string; cwd: string; pane_id: string }[]) =>
-	writeFileSync(join(commandDir, 'herdr.json'), JSON.stringify({ panes, workspaces: [{ workspace_id: 'wP', number: 1, label: 'proj' }] }));
+const herdrPanes = (panes: { workspace_id: string; cwd: string; pane_id: string }[], agents: object[] = []) =>
+	writeFileSync(join(commandDir, 'herdr.json'), JSON.stringify({ panes, agents, workspaces: [{ workspace_id: 'wP', number: 1, label: 'proj' }] }));
 const launchArgs = (sessionId: string, stored: string[] | { unknown: string }) => {
 	const file = join(fixture.dir, 'launch-args.json');
 	const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
@@ -129,7 +131,8 @@ async function running(client: 'claude' | 'codex', status = 'listening') {
 	herdrPanes([
 		{ workspace_id: 'wP', cwd: binding.workspace, pane_id: pane },
 		{ workspace_id: 'wP', cwd: binding.workspace, pane_id: `wP:shell${n}` }
-	]);
+	], [{ agent: client, agent_status: 'idle', agent_session: { value: binding.session_id }, pane_id: pane,
+		cwd: binding.workspace, tab_id: `wP:t${n}`, workspace_id: 'wP' }]);
 	lastTurn(binding.session_id, { model: client === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5', effort: 'medium', time: '2026-10-14T09:00:00Z' });
 	await fixture.refresh(cookie);
 	return { id: binding.session_id, name: binding.hcom_name, workspace: binding.workspace, pane, self };

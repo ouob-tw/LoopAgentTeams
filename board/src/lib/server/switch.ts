@@ -56,7 +56,7 @@ import { relinkAgy, type AgySwitchRestart } from './relink.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
-import { copyResumeCommand, pairForSwitch, pairForResume, nativePairArgs } from './model-resume.ts';
+import { copyResumeCommand, pairForSwitch, pairForResume, nativePairArgs, recordedModelChoice } from './model-resume.ts';
 import { nativeModelAvailable, switchNative } from './native-model-switch.ts';
 import { nativeComposerEmpty } from './native-model-screen.ts';
 import type { ExternalResult } from './external.ts';
@@ -149,7 +149,7 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		status.lock = lock.lock;
 		status.lockReason = lock.reason;
 		const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
-		if (lock.lock === 'fixed' && (command || await nativeModelAvailable(board, 'codex', pane))) {
+		if (lock.lock === 'fixed' && (status.running ? await nativeModelAvailable(board, 'codex', pane) : !!recordedModelChoice(board.config, 'codex', controller.id))) {
 			status.lock = 'free';
 			status.lockReason = null;
 		}

@@ -105,6 +105,7 @@ export interface RestartMark {
 	sessionId: string;
 	op: 'restart' | 'resume' | 'terminal-input';
 	owner?: { pid: number; ticks: number };
+	expiresAt?: string;
 	done?: true;
 }
 

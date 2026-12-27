@@ -89,8 +89,9 @@ export function acknowledgedAfter(client: NativeClient, before: string, after: s
 	if (last !== target && !(client === 'claude' && kind === 'effort' && last?.startsWith(target + ': '))) return false;
 	if (client === 'claude' && later.at(-2) !== `❯ /${kind}`) return false;
 	const added = client === 'claude' ? 2 : 1;
-	// One stable row immediately before the new result ties it to the earlier screen.
-	// A reflow that changes that boundary leaves the outcome pending.
-	const anchor = earlier.at(-1);
-	return !!anchor && later.at(-added - 1) === anchor;
+	// The retained tail immediately before the new result must match the earlier screen.
+	// A reflow changing any shared row leaves the outcome pending.
+	const prefix = later.slice(0, -added);
+	const retained = Math.min(earlier.length, prefix.length);
+	return retained > 0 && earlier.slice(-retained).every((row, index) => row === prefix[prefix.length - retained + index]);
 }

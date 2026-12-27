@@ -175,14 +175,14 @@ export async function resumeAgent(
 	const folder = resume.folder ? ['--dir', resume.folder] : [];
 	const resolved = resume.native?.resolved;
 	const carried = resume.native?.args ?? [];
-	const dispatched = config.now();
+	const dispatched = resolved?.recorded ? config.now() : null;
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs, ...carried];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
 	const result = launchResult(run, '接回');
-	if (!resolved?.recorded || result.outcome !== 'started') return result;
+	if (!resolved?.recorded || dispatched === null || result.outcome !== 'started') return result;
 	try {
 		const fresh = recordedModelChoice(config, resolved.client, resume.sessionId);
 		if (fresh?.switchId === resolved.recorded.switchId && fresh.time === resolved.recorded.time)

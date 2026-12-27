@@ -376,7 +376,10 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		...given,
 		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given))
 	];
-	const native = controller.client === 'agy' ? null : await prepareNativeResume(board.config, controller.client, entry.controllerId, kept, entry.choice);
+	const client = controller.client;
+	const carry = (client === 'claude' || client === 'codex') &&
+		(!entry.switchId || recordedModelChoice(board.config, client, entry.controllerId));
+	const native = carry ? await prepareNativeResume(board.config, client, entry.controllerId, kept, entry.choice) : null;
 	entry.extraArgs = [...kept, ...(native ? [] : entry.extraArgs)];
 	const [before, hcom] = await Promise.all([listHerdrAgents(board.config), ended ? listAgents(board.config) : null]);
 	const again = hcom && whyRunsAgain(entry.controllerId, controller.client, hcom, before);
@@ -430,6 +433,8 @@ async function runResume(
 		entry.client = 'agy';
 		entry.extraArgs = [...agy.args, ...entry.extraArgs];
 	}
+	const extraArgs = entry.extraArgs;
+	if (native) entry.extraArgs = [...extraArgs, ...native.args];
 	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
 	const busy = board.peerBusy(entry.controllerId, entry.hcomName, client === 'agy');
 	if (busy) {
@@ -448,7 +453,7 @@ async function runResume(
 		return { abandon: null, logged: false, logError: (error as Error).message };
 	}
 	fronting.add(entry.id);
-	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs: entry.extraArgs, intoPane: entry.holdPane };
+	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
 		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
 		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId, native });

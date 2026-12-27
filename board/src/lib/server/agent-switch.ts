@@ -61,7 +61,7 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
 	const status: AgentModelStatus = { options: offer && isLaunchClient(client) ? offer.options[client] : null, notice: offer?.notice ?? null, lock: null, lockReason: null };
 	if (client === 'codex' && agent.hcom === 'linked') ({ lock: status.lock, reason: status.lockReason } = await modelLock(board.config, agentId, signal));
 	status.resumeCommand = await copyResumeCommand(board.config, client, agentId, () => storedLaunchArgs(board.config, agentId, client));
-	if (status.lock === 'fixed' && (status.resumeCommand || await nativeModelAvailable(board, 'codex', agent.herdr.pane))) {
+	if (status.lock === 'fixed' && await nativeModelAvailable(board, 'codex', agent.herdr.pane)) {
 		status.lock = 'free';
 		status.lockReason = null;
 	}

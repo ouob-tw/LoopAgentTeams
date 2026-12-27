@@ -82,10 +82,10 @@ const busy = (doing: string) => `另一個看板正在${doing}，這裡沒有執
 /** Tell the other board, in this board's own log, that a restart or an automation's resume is under
  *  way; call what is returned once it can start no further client. Nothing is written without
  *  another board. Throws when the start cannot be written: the action must not go on then. */
-export function markUnderWay(config: BoardConfig, sessionId: string, op: RestartMark['op'], trackOwner = false): (() => void) & { id?: string } {
+export function markUnderWay(config: BoardConfig, sessionId: string, op: RestartMark['op'], trackOwner = false, expiresAt?: string): (() => void) & { id?: string } {
 	if (!config.peerStateDir && !trackOwner) return () => {};
 	const owner = trackOwner ? { pid: process.pid, ticks: startTicks(process.pid).ticks } : undefined;
-	const mark = { kind: 'restart-mark' as const, id: randomUUID(), sessionId, op, ...(owner && { owner }) };
+	const mark = { kind: 'restart-mark' as const, id: randomUUID(), sessionId, op, ...(owner && { owner }), ...(expiresAt && { expiresAt }) };
 	appendSent(config.stateDir, { ...mark, time: new Date(config.now()).toISOString() });
 	const finish = () => {
 		try {
@@ -102,7 +102,7 @@ export function markUnderWay(config: BoardConfig, sessionId: string, op: Restart
 export function marked(lines: readonly Line[], sessionId: string, now: number, waitMs: number): RestartMark | null {
 	const marks = lines.filter((line) => line.kind === 'restart-mark' && line.sessionId === sessionId) as RestartMark[];
 	const done = new Set(marks.filter((mark) => mark.done).map((mark) => mark.id));
-	return marks.find((mark) => !done.has(mark.id) && (
+	return marks.find((mark) => !done.has(mark.id) && (!mark.expiresAt || now < Date.parse(mark.expiresAt)) && (
 		mark.owner ? stillRuns(mark.owner) : now - Date.parse(mark.time) < waitMs
 	)) ?? null;
 }
@@ -119,12 +119,14 @@ export function peerBusyReason(lines: readonly Line[], sessionId: string, hcomNa
 }
 
 /** Serialize terminal writes by boards sharing the existing pause directory and activity logs. */
-export function reserveTerminalInput(config: BoardConfig, sessionId: string): { release(): void } | { reason: string } {
+export function reserveTerminalInput(config: BoardConfig, sessionId: string, expiresAfterMs?: number): { release(): void } | { reason: string } {
 	if (!config.peerStateDir) return { release() {} };
 	try {
 		return withLock(config.pausedDir, () => {
-			const reason = peerBusyReason(readPeerLines(config.peerStateDir!), sessionId, null, config.now(), config.launchWaitMs);
-			return reason ? { reason } : { release: markUnderWay(config, sessionId, 'terminal-input', true) };
+			const now = config.now();
+			const reason = peerBusyReason(readPeerLines(config.peerStateDir!), sessionId, null, now, config.launchWaitMs);
+			const expiresAt = expiresAfterMs ? new Date(now + expiresAfterMs).toISOString() : undefined;
+			return reason ? { reason } : { release: markUnderWay(config, sessionId, 'terminal-input', true, expiresAt) };
 		});
 	} catch {
 		return { reason: '無法確認另一個看板是否正在操作終端機，請稍後再試。' };

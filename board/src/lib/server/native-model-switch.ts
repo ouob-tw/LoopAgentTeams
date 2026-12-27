@@ -15,6 +15,7 @@ const INPUT_REASON = '它的輸入框裡有還沒送出的文字，或讀不出�
 const PENDING_REASON = '請到 Herdr 查看設定是否生效。看板不會重按或重新啟動。';
 const CHANGED_REASON = '無法確認原本的程序與終端機都還在，請到 Herdr 查看。';
 const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
+const SWITCH_DEADLINE_MS = 15_000;
 const sameRun = (a: ProcessRun, b: ProcessRun) => a.pid === b.pid && a.ticks === b.ticks;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -122,15 +123,17 @@ export async function switchNative(
 	if (observed.length !== 1 || observed[0].pane !== pane || herdr.agents.some((row) => row.pane === pane && row !== observed[0]))
 		return deny(CHANGED_REASON, true);
 	// The sole identified session must be idle before an unsupported version can take the restart path.
-	if (version && !supportsNativeModel(client, version) && ['idle', 'done'].includes(observed[0].status)) return { fallback: true };
+	if (version && !supportsNativeModel(client, version) && (runs.length || agent.processBound) &&
+		['idle', 'done'].includes(observed[0].status)) return { fallback: true };
 	if (!version || !runs.length) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
 	const choice = await actions.pair(entry.from);
 	const pair = choice?.pair;
 	if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
 		return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
-	const claim = reserveTerminalInput(board.config, entry.controllerId);
+	// A failed release append cannot leave the peer blocked beyond this bounded input sequence.
+	const claim = reserveTerminalInput(board.config, entry.controllerId, SWITCH_DEADLINE_MS + 2 * board.config.herdrTimeoutMs);
 	if ('reason' in claim) return deny(claim.reason);
-	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log, deadline: performance.now() + 15_000 };
+	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log, deadline: performance.now() + SWITCH_DEADLINE_MS };
 	try {
 		const before = await terminalNow(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
