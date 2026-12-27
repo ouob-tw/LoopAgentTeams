@@ -66,7 +66,8 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 	return lines
 		.filter((line) => line.kind === SWITCH)
 		.map((logged) => {
-			const view: SwitchView = { ...logged, open: false, wakeId: null, appliedAt: logged.route === 'inject' ? logged.time : null };
+			const proven = logged.route === 'inject' || (logged.route === 'in-place' && logged.state === 'done');
+			const view: SwitchView = { ...logged, open: false, wakeId: null, appliedAt: proven ? logged.time : null };
 			for (const step of steps.get(logged.id) ?? []) {
 				if (step.state === 'abandoned') view.abandonedAt = step.time;
 				if (step.state === 'resuming') view.resumingAt = step.time;

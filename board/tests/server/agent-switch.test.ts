@@ -1193,14 +1193,22 @@ for (const [width, before, paired, effort] of [
 	['narrow', 'codexNarrowBefore', 'codexNarrowPairAck', 'codexNarrowEffortAck']
 ] as const) {
 	test(`native model switch: captured Codex pair and effort-only confirmations, ${width}`, async () => {
+		const high = '• Model changed to gpt-6-luna high for this session only';
+		const medium = high.replace(' high ', ' medium ');
+		const returned = nativeCaptures[effort].replace(medium, medium + '\n\n' + high)
+			.replace('Luna medium fast', 'Luna high fast');
 		const child = nativePlan('s-codex', nativeCaptures[before], [
 			{ action: 'agent prompt /model gpt-6-luna --reasoning=high', screen: nativeCaptures[paired] },
-			{ action: 'agent prompt /model gpt-6-luna --reasoning=medium', screen: nativeCaptures[effort] }
+			{ action: 'agent prompt /model gpt-6-luna --reasoning=medium', screen: nativeCaptures[effort] },
+			{ action: 'agent prompt /model gpt-6-luna --reasoning=high', screen: returned }
 		]);
 		try {
 			setModels(fixture, '[uses]\nreview-codex = "gpt-6-luna"\n');
 			expect((await change('s-codex', 'gpt-6-luna', 'high')).body.entry).toMatchObject({ state: 'done' });
 			expect((await change('s-codex', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+			expect((await change('s-codex', null, 'high')).body.entry).toMatchObject({ state: 'done' });
+			expect((await change('s-codex', null, 'high')).body.entry).toMatchObject({ state: 'done' });
+			expect(herdrActs().filter((args) => args[0] === 'agent' && args[1] === 'prompt')).toHaveLength(3);
 		} finally {
 			setModels(fixture, null);
 			child.kill();
@@ -1210,6 +1218,8 @@ for (const [width, before, paired, effort] of [
 }
 
 test('native model switch: captured narrow Claude model and both effort actions', async () => {
+	const returned = nativeCaptures.claudeNarrowEffortAck.replace(/^\s{5,}◐ medium · \/effort$/m,
+		'❯ /effort\n  ⎿  Set effort level to high (this session only): Comprehensive approach\n\n          ● high · /effort');
 	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
 		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
 		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
@@ -1220,11 +1230,17 @@ test('native model switch: captured narrow Claude model and both effort actions'
 		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowPairAck },
 		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortAgain },
 		{ action: 'pane send-keys left', screen: nativeCaptures.claudeNarrowMediumAgain },
-		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck },
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowMediumAgain },
+		{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortAgain },
+		{ action: 'pane send-text s', screen: returned }
 	]);
 	try {
 		expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).body.entry).toMatchObject({ state: 'done' });
 		expect((await change('s-claude', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+		expect((await change('s-claude', null, 'high')).body.entry).toMatchObject({ state: 'done' });
+		expect((await change('s-claude', null, 'high')).body.entry).toMatchObject({ state: 'done' });
+		expect(herdrActs().filter((args) => args[0] === 'agent' && args[1] === 'prompt')).toHaveLength(4);
 	} finally {
 		child.kill();
 		await child.exited;

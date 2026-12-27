@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput } from './herdr.ts';
-import { acknowledgedAfter, claudePicker, claudePickerFrame, nativeComposerEmpty, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
@@ -23,10 +23,10 @@ interface Actions {
 	log: string | null;
 	pair(current: CurrentSettings | null): Promise<{ pair: NativeModelPair; modelProven: boolean } | null>;
 	/** Must write the request to the existing switch log before the first terminal write. */
-	start(pane: string, pair: NativeModelPair): void;
+	start(pane: string, pair: NativeModelPair, alreadyApplied?: true): void;
 }
 
-export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
+export type NativeSwitch = { fallback: true } | { unchanged: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
 
 type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number };
 type Screen = { text: string } | { reason: string };
@@ -134,6 +134,10 @@ export async function switchNative(
 	try {
 		const before = await terminalNow(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
+		if (nativePairShown(client, before.text, pair)) {
+			actions.start(pane, pair, true);
+			return { unchanged: true };
+		}
 		actions.start(pane, pair);
 		if (client === 'codex') {
 			const sent = await agentCommand(board.config, ['prompt', pane, `/model ${pair.model} --reasoning=${pair.effort}`]);

@@ -81,6 +81,42 @@ function history(client: NativeClient, screen: string): string[] {
 	return events;
 }
 
+function latestResult(client: NativeClient, rows: string[]): string | undefined {
+	const result = client === 'codex' ? /^(?:• Model changed to |■)/ : /^⎿/;
+	const index = rows.findLastIndex((row) => result.test(row));
+	if (index < 0) return undefined;
+	const line = rows[index];
+	// The Codex session-only wording can wrap separately from the result's first row.
+	const joined = line + ' ' + (rows[index + 1] ?? '');
+	return client === 'codex' && /^• Model changed to \S+ \S+ for this session only$/.test(joined) ? joined : line;
+}
+
+const modelAck = (model: string) => `⎿ Set model to ${modelShort(model)} for this session only`;
+const effortAck = (effort: string) => `⎿ Set effort level to ${effort} (this session only)`;
+const codexAck = (pair: NativePair) => `• Model changed to ${pair.model} ${pair.effort} for this session only`;
+const isEffortAck = (row: string | undefined, effort: string) => row === effortAck(effort) || row?.startsWith(effortAck(effort) + ': ') === true;
+
+/** The running client's explicit result agrees with its live settings indicator. */
+export function nativePairShown(client: NativeClient, screen: string, pair: NativePair): boolean {
+	const rows = plainRows(screen);
+	const events = history(client, screen);
+	const latest = latestResult(client, events);
+	if (client === 'codex') {
+		if (latest !== codexAck(pair)) return false;
+		const composer = rows.findLastIndex((row) => row.startsWith('›'));
+		const settings = `${modelShort(pair.model)} ${pair.effort}`;
+		return composer >= 0 && rows.slice(composer + 1).some((row) => {
+			const shown = row.trim().split(' · ')[0];
+			return shown === settings || shown === settings + ' fast';
+		});
+	}
+	const composer = rows.findLastIndex((row) => row.trim() === '❯');
+	const shown = /^\s*[○◐●◉]\s+(\w+)\s+·\s+\/effort\s*$/.exec(rows[composer - 2] ?? '')?.[1];
+	if (shown !== pair.effort) return false;
+	const model = events.findLast((row) => row.startsWith('⎿ Set model to '));
+	return model === modelAck(pair.model) && (latest === model || isEffortAck(latest, pair.effort));
+}
+
 /** The active picker frame starts at its own heading. The conversation above can repaint freely. */
 export function claudePickerFrame(screen: string, kind: PickerKind): string {
 	const rows = screen.trimEnd().split('\n');
@@ -90,16 +126,12 @@ export function claudePickerFrame(screen: string, kind: PickerKind): string {
 
 /** Native acknowledgements belong directly above the composer, independently of the status header. */
 export function acknowledgedAfter(client: NativeClient, before: string, after: string, pair: NativePair, kind: PickerKind): boolean {
-	const target = client === 'codex'
-		? `• Model changed to ${pair.model} ${pair.effort} for this session only`
-		: kind === 'model'
-			? `⎿ Set model to ${modelShort(pair.model)} for this session only`
-			: `⎿ Set effort level to ${pair.effort} (this session only)`;
 	const earlier = history(client, before);
 	const later = history(client, after);
 	const last = later.at(-1);
-	if (last !== target && !(client === 'claude' && kind === 'effort' && last?.startsWith(target + ': '))) return false;
-	if (client === 'claude' && later.at(-2) !== `❯ /${kind}`) return false;
-	// Joining the earlier rows also detects a same-pair confirmation that was wrapped.
-	return !earlier.slice(-2).join(' ').includes(target);
+	const previous = latestResult(client, earlier);
+	if (client === 'codex') return last === codexAck(pair) && previous !== codexAck(pair);
+	if (later.at(-2) !== `❯ /${kind}`) return false;
+	return kind === 'model' ? last === modelAck(pair.model) && previous !== modelAck(pair.model)
+		: isEffortAck(last, pair.effort) && !isEffortAck(previous, pair.effort);
 }
