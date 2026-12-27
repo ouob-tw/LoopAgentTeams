@@ -41,11 +41,18 @@ if (directory && index && basename(index) === 'index.js') {
 	};
 
 	fs.renameSync = function (from, to) {
-		const operation = typeof to === 'string' ? /-(exit|message|pause)-[\w-]+$/.exec(basename(to))?.[1] : null;
+		const operation = typeof to === 'string' ? /-(exit|message|pause|permission)-[\w-]+$/.exec(basename(to))?.[1] : null;
 		const claim = operation && typeof to === 'string' && to.includes('/agy-input/') ? JSON.parse(fs.readFileSync(from, 'utf8')) : null;
 		if (claim?.stage === 'sending' && operation === 'exit') barrier('before exit sending');
 		if (claim?.stage === 'sending' && operation === 'message') barrier('before first message sending');
+		const permissionConfirmation = operation === 'permission' && claim?.stage === 'reserved' && fs.existsSync(to);
 		const result = rename.call(this, from, to);
+		if (operation === 'permission') {
+			if (claim?.stage === 'sending') barrier('permission before press');
+			else if (permissionConfirmation) barrier('permission confirmed');
+			else if (claim?.stage === 'reserved') barrier('permission reserved');
+			return result;
+		}
 		if (claim?.stage === 'reserved' && operation === 'pause') barrier('pause reserved');
 		if (claim?.stage === 'sending') barrier(operation === 'exit' ? 'after exit sending' : 'before first message');
 		return result;

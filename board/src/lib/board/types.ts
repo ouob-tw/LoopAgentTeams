@@ -1,3 +1,4 @@
+import type { AgyTerminal } from './permissions.ts';
 // The board's data model, shared by the server and the UI.
 import type { HerdrPlace } from './format.ts';
 import type { LaunchCard } from './launch.ts';
@@ -353,6 +354,8 @@ export interface Agent {
 	/** hcom's status when linked, Herdr's otherwise. */
 	status: AgentStatus;
 	statusSource: 'hcom' | 'herdr';
+	/** agy's terminal confirmation, observed independently of HCOM and board asks. */
+	agyTerminal?: AgyTerminal;
 	/** A LAT controller: its session ID is in the binding registry, or on the controller roster as
 	 *  an ended one with a report not yet archived. */
 	controller: boolean;
