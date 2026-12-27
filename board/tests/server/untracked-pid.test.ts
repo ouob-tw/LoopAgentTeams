@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
@@ -49,7 +49,7 @@ beforeAll(async () => {
 		writeFileSync(join(fixture.dir, 'bin', client), 'setInterval(() => {}, 1e6);');
 		const dir = join(fixture.dir, client, 'versions');
 		mkdirSync(dir, { recursive: true });
-		linkSync(NODE, join(dir, version));
+		copyFileSync(NODE, join(dir, version), constants.COPYFILE_FICLONE);
 	}
 	writeFileSync(
 		join(fixture.dir, 'bin', 'hcom'),
