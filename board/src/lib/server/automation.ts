@@ -66,7 +66,8 @@ import {
 	type TaskUnattended,
 	type Weekday
 } from '../board/automation.ts';
-import type { ActingVia } from '../board/answers.ts';
+import { ACTING_VIA_TEXT, type ActingVia } from '../board/answers.ts';
+import { actingVia } from './acting.ts';
 import type { Approval } from '../board/task-proposals.ts';
 import { SCOPE_KEYS, type UnattendedScope } from '../board/unattended.ts';
 import {
@@ -112,14 +113,16 @@ export type FieldErrors = Record<string, string>;
 export type SavedBy =
 	| {
 			deviceId: string;
+			/** Set when it was asked for by voice (#1121). */
+			via?: ActingVia;
 			/** A task made from an approved 任務提案: the proposal, beside the device that approved it. */
 			proposalId?: string;
 	  }
-	| { via: ActingVia };
+	| { deviceId?: undefined; via: ActingVia };
 
-/** Who a request that saves a task is: its device, or the pass, which has none. */
+/** Who a request that saves a task is: its device, with what it came through, or the pass, which has none. */
 export const savedByRequest = (locals: App.Locals): SavedBy | undefined =>
-	locals.viaPass ? { via: 'morari' } : locals.device ? { deviceId: locals.device.id } : undefined;
+	locals.viaPass ? { via: 'morari' } : locals.device ? { deviceId: locals.device.id, ...(locals.via ? { via: locals.via } : {}) } : undefined;
 
 /** `folderUntrusted`: an agent task whose client has not trusted its folder (#703); saved all the same. */
 export type Saved = { ok: true; task: AutomationTask; folderUntrusted?: true } | { ok: false; status: number; errors: FieldErrors };
@@ -1065,7 +1068,8 @@ export function createAutomation(options: {
 				time: new Date(now()).toISOString(),
 				taskId: task.id,
 				taskName: task.name,
-				...('via' in by ? { via: by.via } : { deviceId: by.deviceId, ...(by.proposalId ? { proposalId: by.proposalId } : {}) }),
+				...(by.via ? { via: by.via } : {}),
+				...(by.deviceId === undefined ? {} : { deviceId: by.deviceId, ...(by.proposalId ? { proposalId: by.proposalId } : {}) }),
 				unattended: grantOf(task)
 			});
 			return null;
@@ -2203,6 +2207,7 @@ export function createAutomation(options: {
 			if (!run.sessionId || !options.agents) return { ok: false, status: 409, message: '還不知道這個 Agent 的對話，沒有送出；請打開 Agent 看即時畫面直接回覆' };
 			if (replying.has(run.id)) return { ok: false, status: 409, message: '上一個回覆還在送，請稍等' };
 			replying.add(run.id);
+			const voice = actingVia() === 'voice';
 			try {
 				const agy = task.agent?.client === 'agy';
 				if (agy) {
@@ -2218,7 +2223,7 @@ export function createAutomation(options: {
 					cycle: `${run.id}-reply-${openAsk(run)!.askedAt}`
 				} : undefined).catch((error: Error) => error.message);
 				if (failed) return { ok: false, status: 502, message: `回覆沒有送到 Agent：${failed}` };
-				const answered = answer(task, run, answerText, ASK_SOURCE.board);
+				const answered = answer(task, run, answerText, voice ? ACTING_VIA_TEXT.voice : ASK_SOURCE.board);
 				// The run ended (past its limit, 停止這次) while the answer was on its way: nobody reads it.
 				if (!answered) return { ok: false, status: 409, message: '送出時這次執行已經結束，回覆沒有記下' };
 				return { ok: true, run: answered };

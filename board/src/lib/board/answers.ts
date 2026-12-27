@@ -40,9 +40,10 @@ export const CONSENT_CLASSES = ['ordinary', 'consent', 'unclassified'] as const;
 export type ConsentClass = (typeof CONSENT_CLASSES)[number];
 export const isConsentClass = (value: unknown): value is ConsentClass => CONSENT_CLASSES.includes(value as ConsentClass);
 
-/** Who sent an answer on the user's behalf, when not the user on the board (ADR 0017, ADR 0018). */
-export type ActingVia = 'morari' | 'line';
-export const ACTING_VIA_TEXT: Record<ActingVia, string> = { morari: 'Morari 助理', line: 'LINE agent' };
+/** What an answer or action came through, when not the page itself: a pass acting for the user (ADR
+ *  0017, ADR 0018), or the user speaking to the board's voice assistant (ADR 0020). */
+export type ActingVia = 'morari' | 'line' | 'voice';
+export const ACTING_VIA_TEXT: Record<ActingVia, string> = { morari: 'Morari 助理', line: 'LINE agent', voice: '看板語音' };
 /** Who said a message the LINE agent sent for the user, in a conversation in place of 你. */
 export const LINE_RELAY_NAME = 'LINE 助理';
 

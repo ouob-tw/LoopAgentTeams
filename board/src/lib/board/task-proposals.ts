@@ -84,7 +84,7 @@ export interface ResultFile {
 	taskId?: string;
 	/** `rejected`: the logged-in device that rejected it. */
 	deviceId?: string;
-	/** `rejected` through the Morari pass, which has no device (ADR 0017). */
+	/** `rejected` through the Morari pass, which has no device (ADR 0017), or by voice (#1121). */
 	via?: ActingVia;
 	/** `approving`, and `approved` or `approve-failed` after it: what was approved, and the SHA-256
 	 *  of its JSON, which a damaged record no longer matches. */

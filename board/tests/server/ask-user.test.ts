@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { morariPass, until, type Fixture } from '../harness.ts';
 import { decrypt, deviceKeys } from '../push-keys.ts';
+import { begin, hangUp, setVoice, step, voiceLog } from '../voice-call-fixture.ts';
 import { commandTask, parsed, submit, withAgents, type AgentDouble } from '../task-proposal-fixture.ts';
 import { publishedFolder } from '../../src/lib/server/demo-share-requests.ts';
 import type { PdSnapshot } from '../../src/lib/board/pd.ts';
@@ -132,6 +133,20 @@ test('each kind pushes the second waiting item, naming no secret and carrying th
 		['請使用者處理', 200]
 	]);
 });
+
+test('asked for by voice, the push names the voice as who asks, and nothing is approved', async () => {
+	received.length = 0;
+	const text = '那筆提案推到我手機';
+	setVoice(board, { turns: { [text]: { tools: [{ name: 'board_operate', args: { operation: 'POST /api/ask-user', body: { kind: 'task-proposal', id: proposals[1] } } }], reply: '推播送出了。' } } });
+	const call = await begin(board, cookie);
+	step(board, { said: 'user', text });
+	await until(() => voiceLog(board).some((entry) => entry.tool), 10_000, 'the voice asking');
+	const told = JSON.parse(voiceLog(board).find((entry) => entry.tool).result.contentItems[0].text);
+	expect(told).toMatchObject({ state: 'done', tell_user: expect.stringContaining('不確定手機有沒有跳出來') });
+	expect(pushesTo('/push/phone')).toEqual([{ title: '任務提案待核准', body: '看板語音請你處理這筆任務提案\n已查證：grp-luna（Codex）', alert: `task-proposal-${proposals[1]}`, focus: { kind: 'task-proposal', id: proposals[1] } }]);
+	expect((await (await pass.fetch('/api/task-proposals')).json()).proposals.map((proposal: { id: string }) => proposal.id)).toEqual(proposals);
+	await hangUp(board, cookie, call);
+}, 30_000);
 
 test('an item not waiting, or a request that names none, is refused before anything is sent', async () => {
 	const before = received.length;

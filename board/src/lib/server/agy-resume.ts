@@ -11,6 +11,7 @@
 // The resume goes without the user's text: that is typed in only after the new process was seen to hold
 // the conversation, in one pane, with the same mode and the same skip as before. Until that was seen,
 // however late, nothing the board types reaches it (`agyHeld`), from this board or the other.
+import { spokenPaneRefusal } from './voice-terminal.ts';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
@@ -570,6 +571,8 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
 			const running = await findRunning(board, { id: sessionId, client: 'agy' });
 			if (!('pane' in running) || running.processes.length !== 1) return `找不到唯一一個開著這段對話的 agy，沒有確認${'unsure' in running ? `：${running.unsure}` : '；請先到 Herdr 查看'}。`;
 			if (agySkips(argsOf(running.processes[0].pid)) !== false && !agyGuarded(config.agyHooksFile)) return '它會跳過權限確認，但危險指令防護（host-guard）沒有啟用，不能確認；請關閉它，重新安裝 agy 的防護後再接回。';
+			const held = await spokenPaneRefusal(config, running.pane);
+			if (held) return held;
 			return finishAgyPermissions(config, sessionId, plan.id, running.processes[0], 'user')
 				? null : 'agy 的接回狀態已變更，請重新整理並確認後再試。';
 		} catch (error) {

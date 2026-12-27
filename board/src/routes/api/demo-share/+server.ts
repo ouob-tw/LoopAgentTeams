@@ -18,7 +18,7 @@ const answer = () => {
 /** Which published demos open without login, the same on every logged-in device. */
 export const GET: RequestHandler = answer;
 
-/** Why the Morari pass may not share a demo directly: an agent's request for it waits for the user's
+/** Why the Morari pass and the voice assistant may not share a demo directly: an agent's request for it waits for the user's
  *  passkey, or whether one does cannot be read. The demo stays as it was. */
 const PASS_HELD = {
 	waiting: { error: 'share_request_waiting', reason: '這個示意頁有 Agent 送來的分享請求在等使用者本人用 passkey 核准，不能直接公開。' },
@@ -27,8 +27,8 @@ const PASS_HELD = {
 
 /** With `keep`: keep one demo for good, or let it be cleaned up again (demo-share.ts). With `shared`:
  *  share one demo or stop sharing it; the next request to it follows. Sharing one
- *  also settles an agent's request to share it (demo-share-requests.ts), so the Morari pass may share
- *  only a demo sure to have none waiting: approving one takes the user's passkey (ADR 0017). */
+ *  also settles an agent's request to share it (demo-share-requests.ts), so the Morari pass
+ *  and the voice assistant may share only a demo sure to have none waiting: approving one takes the user's passkey (ADR 0017). */
 export const PUT: RequestHandler = async ({ request, locals }) => {
 	const body: { name?: unknown; shared?: unknown; keep?: unknown } | null = await request.json().catch(() => null);
 	const keep = body?.keep;
@@ -47,7 +47,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 		return answer();
 	}
 	const shared = body.shared as boolean;
-	if (locals.viaPass && shared) {
+	if (locals.via !== null && shared) {
 		const state = requestState(config, body.name);
 		if (state !== 'none') {
 			log('INFO', 'board.demo', 'demo_share_held', { name: body.name, request: state });

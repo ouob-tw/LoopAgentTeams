@@ -6,12 +6,13 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { VOICE_TOOLS } from '../../src/lib/server/voice-tools.ts';
+import { VOICE_TOOLS, type VoiceReadTool, type VoiceToolContext } from '../../src/lib/server/voice-tools.ts';
 import { eventNoticeText } from '../../src/lib/server/automation.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { eventually } from '../event-task-fixture.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
 import { jsonLines, NODE, question, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { begin, hangUp, setVoice, step, voiceLog } from '../voice-call-fixture.ts';
 
 const SKIP = '--dangerously-skip-permissions';
 const ASKS = ['--settings', '{"agentMode":""}'];
@@ -279,6 +280,32 @@ test('a client that comes up late skipping approvals without host-guard gets not
 	expect((await wake('第三次')).status).toBe(502);
 	expect(typed()).toEqual([]);
 }, 40_000);
+
+test('voice confirms how a resumed agy came back only while its terminal shows no dialog', async () => {
+	await closed([], { mode: 'plan' });
+	back({ silent: true });
+	expect((await wake('第一次')).status).toBe(502);
+	const screen = (text: string) => {
+		const file = join(fixture.dir, 'herdr.json');
+		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), screens: { [pane]: [text] } }));
+	};
+	const said = async (text: string) => {
+		const tools = () => voiceLog(fixture).filter((entry) => entry.tool);
+		const before = tools().length;
+		setVoice(fixture, { turns: { [text]: { tools: [{ name: 'board_operate', args: { operation: 'POST /api/agents/agy-confirm', body: { session } } }] } } });
+		step(fixture, { said: 'user', text });
+		await until(() => tools().length > before, 12_000, text);
+		return JSON.parse(tools().at(-1)!.result.contentItems[0].text);
+	};
+	const call = await begin(fixture, cookie);
+	screen('Requesting permission for:\n   rm -r build\n> 1. Yes, run command\n  4. No, cancel\n  ↑/↓ Navigate · tab Amend');
+	expect(await said('確認它')).toMatchObject({ state: 'failed', tell_user: expect.stringContaining('等你到終端機確認') });
+	expect((await wake('第二次')).status).toBe(502);
+	screen(agyScreen());
+	expect(await said('現在確認它')).toMatchObject({ state: 'done' });
+	expect((await wake('第三次')).status).toBe(200);
+	await hangUp(fixture, cookie, call);
+}, 60_000);
 
 test('one that never told its mode gets nothing after a first refusal either, until the user confirms it', async () => {
 	await closed([], { mode: 'plan' });
@@ -2507,15 +2534,16 @@ for (const controller of [false, true]) {
 		writeFileSync(join(fixture.dir, 'transcripts', session + '.jsonl'), JSON.stringify({
 			kind: 'user', text: '讀取狀態', time: new Date().toISOString()
 		}) + '\n');
-		const context: Parameters<(typeof VOICE_TOOLS)[number]['run']>[1] = {
+		const context: VoiceToolContext = {
+			listed: () => {},
 			signal: new AbortController().signal,
 			async board(method, path) {
 				const response = await fixture.fetch(path, { method, cookie });
 				return { status: response.status, body: await response.json() };
 			}
 		};
-		const statusTool = VOICE_TOOLS.find((tool) => tool.name === 'board_status')!;
-		const progressTool = VOICE_TOOLS.find((tool) => tool.name === 'read_progress')!;
+		const statusTool = VOICE_TOOLS.find((tool) => tool.name === 'board_status') as VoiceReadTool;
+		const progressTool = VOICE_TOOLS.find((tool) => tool.name === 'read_progress') as VoiceReadTool;
 		const states = [
 			[agyDialog, '等你到終端機確認'],
 			['partial repaint', '無法判斷終端機狀態'],

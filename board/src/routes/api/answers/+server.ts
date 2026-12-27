@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import { isConsentClass, REQUEST_ID, REQUEST_ID_REFUSAL, type AnswerRequest } from '#lib/board/answers.ts';
 import { submitAnswer } from '#lib/server/answer.ts';
@@ -8,7 +9,8 @@ const isText = (value: unknown): value is string => typeof value === 'string';
 
 /** Answer one question of a controller. The answer is written by the panel helper or not at all.
  *  Through a pass it must come with the sender's request ID, and is recorded as sent through that
- *  pass; a logged-in device's `requestId` is not looked at. Through the LINE agent pass it must
+ *  pass; a logged-in device's `requestId` is not looked at, and one spoken to the voice assistant is
+ *  given one here. Through the LINE agent pass it must
  *  also say the class the question was shown with (`consentClass`), and carry `ownerConsent` for
  *  any class but `ordinary` (answer.ts). */
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -45,7 +47,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			select,
 			text,
 			note,
-			...(locals.viaPass ? { requestId: requestId as string } : {}),
+			...(locals.viaPass ? { requestId: requestId as string } : locals.via === 'voice' ? { requestId: `voice-${randomUUID()}` } : {}),
 			...(viaLine && isConsentClass(consentClass) ? { consentClass, ownerConsent: ownerConsent === true } : {})
 		},
 		locals.via

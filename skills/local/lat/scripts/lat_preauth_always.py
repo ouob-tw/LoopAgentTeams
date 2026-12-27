@@ -18,8 +18,9 @@ KINDS = {'unset': '沒有預先授權設定', 'allow-false': '設定寫明要問
 NEVER = '這次有不能長期放過的項目（例如測試或驗收失敗、未處理的問題，或無法確認這次部署包含哪些提交）'
 ACTION_WORDS = {'merge': '合併到', 'push': '推送', 'deploy-test': '部署測試站', 'deploy-preview': '部署預覽站',
                 'deploy-prod': '部署正式站'}
-# The user's own channels. A service answers through an agent (ANSWER_SOURCES in the panel).
-OWN_CHANNELS = ('面板', '聊天')
+# The user's own channels, the board's voice assistant included: the user speaks each answer. The
+# other services answer through an agent (ANSWER_SOURCES in the panel).
+OWN_CHANNELS = ('面板', '聊天', '看板語音')
 PHRASE = r'不要再問(?:我)?(?:了)?\s*[。.！!]?'
 FIELDS = {'branch': str, 'target': str, 'kinds': list, 'source': str, 'at': str, 'over': list,
           'closed_at': str}

@@ -19,6 +19,7 @@ import { isPaused } from './model.ts';
 import { pausedInputRefusal, pausedLinkRefusal, readPauses } from './paused.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendSent } from './sent-log.ts';
+import { spokenInjectRefusal } from './voice-terminal.ts';
 
 /**
  * The text as it is typed: the command writes it to the terminal unchanged and then sends a
@@ -99,6 +100,8 @@ export async function promptPane(
 
 /** The same, telling a definite failure from one that is not known. */
 export async function tryInject(config: BoardConfig, hcomName: string, text: string, beforeRemainder?: (prefix: string) => Promise<string | null>): Promise<InputFailure | null> {
+	const held = await spokenInjectRefusal(config, hcomName);
+	if (held) return { reason: held, unsure: false };
 	const [first, remainder] = injectCalls(text);
 	const failure = await runInject(config, hcomName, first);
 	if (failure || !remainder) return failure;

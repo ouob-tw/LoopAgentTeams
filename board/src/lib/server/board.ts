@@ -1092,6 +1092,7 @@ function createBoard(): Board {
 		if (problem) next.errors.push(problem);
 		const changed = !snapshot || comparable(snapshot) !== comparable(next);
 		snapshot = next;
+		voiceCalls.published(next.inbox);
 		if (changed) {
 			sentRevision = next.revision;
 			for (const stream of streams) stream.send('board', JSON.stringify(next));

@@ -20,7 +20,7 @@ import { exceptionFields, log, withRequestId } from '#lib/server/log.ts';
 import { redact, secretsOf } from '#lib/server/redact.ts';
 import { LINE_PASS, PASS_HEADER } from '#lib/server/morari-pass.ts';
 import { passRequest } from '#lib/server/pass-gate.ts';
-import { innerPeer } from '#lib/server/inner-request.ts';
+import { innerPeer, innerVia } from '#lib/server/inner-request.ts';
 import { linePassRequest } from '#lib/server/line-gate.ts';
 import { LINE_PASS_REFUSALS } from '#lib/server/line-pass-rules.ts';
 
@@ -218,7 +218,7 @@ const handleAllowed: Handle = ({ event, resolve: resolveRoute }) => {
 	event.locals.requestId = requestIdOf(event);
 	event.locals.redact = redactorFor(event);
 	event.locals.viaPass = false;
-	event.locals.via = null;
+	event.locals.via = innerVia();
 	return withRequestId(event.locals.requestId, async () => {
 		let response: Response;
 		try {
@@ -277,7 +277,8 @@ const handleAllowed: Handle = ({ event, resolve: resolveRoute }) => {
 			response = await actingAs(device, () =>
 				resolve(event, {
 					transformPageChunk: ({ html }) => html.replace('%lat.user-style%', device ? USER_STYLE : '')
-				})
+				}),
+				event.locals.via
 			);
 		} catch (error) {
 			// Thrown here, before or around resolving: SvelteKit answers with a 500 (or the error's own

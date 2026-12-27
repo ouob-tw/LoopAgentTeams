@@ -256,6 +256,18 @@ class Always(WriteCase):
         self.assertIn('covers only this time', self.do(key))
         self.assertEqual(self.entries(), [])
 
+    def test_an_answer_spoken_to_the_board_is_the_users_own(self):
+        self.yes(3)
+        for path in self.decisions.glob('D*.md'):
+            path.write_text(path.read_text().replace('，聊天，', '，看板語音，'))
+        key, card = self.question()
+        self.assertIn(OPTION, card)
+        self.answer(key, 'A 不要再問')
+        path = self.decisions / f'{key}.md'
+        path.write_text(path.read_text().replace('，聊天，', '，看板語音，'))
+        self.do(key)
+        self.assertEqual(len(self.entries()), 1)
+
     def test_advisors_are_never_given_the_option_and_their_yes_does_not_count(self):
         self.global_file.unlink()
         for name in ('codex', 'claude'):
