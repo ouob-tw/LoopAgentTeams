@@ -384,16 +384,20 @@ for (const [limit, args] of [['sandbox', ['--sandbox']], ['settings', ['--settin
 
 async function closedOrdinaryAgy() {
 	await closed([], null);
-	// Listed as closed once the board has seen it in Herdr and it has gone.
 	fixture.list([]);
 	rmSync(fixture.reportsDir, { recursive: true, force: true });
 	mkdirSync(fixture.reportsDir);
+	return (await seeAgyThenGone()).map((agent) => agent.id);
+}
+
+/** Listed as closed once the board has seen it in Herdr and it has gone. */
+async function seeAgyThenGone() {
 	const old = { pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA', cwd: homeProject };
 	const herdr = { workspaces: [{ workspace_id: 'wA', number: 1, label: 'proj' }], tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: '分頁' }], panes: [old] };
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [{ ...old, agent: 'agy', agent_status: 'idle', agent_session: { kind: 'id', value: session } }] }));
 	await fixture.refresh(cookie);
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [], panes: [], tabs: [] }));
-	return (await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id);
+	return (await fixture.refresh(cookie)).closed.agents;
 }
 
 test('the same check holds for 接回 of a closed agent', async () => {
@@ -1779,3 +1783,94 @@ test.each(['holds', 'changed'])('1098 chosen Wake rechecks before Enter when the
 	expect(typed()).toEqual(same ? ['-', '-help'] : ['-']);
 	expect(calls('r')).toHaveLength(1);
 }, 35_000);
+
+const planHint = 'Plan mode: research & plan only (shift+tab to cycle)';
+
+/** Same prompt and text in both captures; Herdr's ANSI read marks only the untouched hint with colour 8. */
+function agyPlanInput(id: string, styled = true) {
+	const ansiInput = `\u001b[0m\u001b[38;5;12m>\u001b[0m ${styled ? `\u001b[0m\u001b[38;5;8m${planHint}\u001b[0m` : planHint}`;
+	return { screens: { [id]: [agyScreen(planHint)] }, recent: { [id]: agyScreen(planHint).replace(`> ${planHint}`, ansiInput) } };
+}
+
+function agyStartingWithUnknownStatus() {
+	const herdrAgent = { pane_id: pane, tab_id: `${pane}-tab`, workspace_id: 'wA', cwd: homeProject, agent: 'agy', agent_status: 'unknown' };
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	fixture.setHcom({ ...plan, resumedHerdr: herdrAgent });
+	herdrChanges(agyPlanInput(pane));
+	return herdrAgent;
+}
+
+const startupRoutes = ['Wake', 'closed ordinary agent', 'closed controller'] as const;
+test.each(startupRoutes)('1098 %s waits when Herdr is unknown after HCOM starts listening', async (route) => {
+	if (route === 'closed ordinary agent') expect((await closedOrdinaryAgy()).filter((id) => id === session)).toEqual([session]);
+	else {
+		await closed([], { mode: 'plan' }, undefined, homeProject);
+		if (route === 'closed controller') expect((await seeAgyThenGone()).find((row) => row.id === session)).toMatchObject({ controller: true });
+	}
+	agySaid(fixture.dir, session, { mode: 'plan' });
+	const herdrAgent = agyStartingWithUnknownStatus();
+	const text = '等輸入框準備好再送';
+	const sending = route === 'Wake'
+		? r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice })
+		: r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice });
+	const herdrFile = join(fixture.dir, 'herdr.json');
+	await until(() => existsSync(join(fixture.dir, 'hcom-added.json')) && listed().some((row) => (row as { status: string }).status === 'listening') &&
+		JSON.parse(readFileSync(herdrFile, 'utf8')).processes?.[pane], 6_000, 'resumed agy has registered while Herdr is unknown');
+	await Bun.sleep(1_500);
+	expect(typed()).toEqual([]);
+	herdrChanges({ agents: [{ ...herdrAgent, agent_status: 'idle' }], ...agyPlanInput(pane) });
+	expect(await sending).toMatchObject({ ok: true });
+	expect(typed()).toEqual([text]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);
+
+test('1098 an untouched plan hint allows pause and native restart', async () => {
+	const old = await switchableAgy();
+	herdrChanges(agyPlanInput(pane));
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	expect(old.exitCode).toBeNull();
+	expect(await linkAction('relink')).toMatchObject({ ok: true });
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+	expect(calls('r')).toHaveLength(1);
+}, 25_000);
+
+for (const route of ['Agent', 'controller']) {
+	test(`1098 ${route} switch distinguishes the plan hint from an identical draft`, async () => {
+		await switchableAgy();
+		const change = () => route === 'Agent' ? agentSwitch() : r8Request(fixture, cookie, '/api/model', { controllerId: session, ...agyChoice });
+		herdrChanges(agyPlanInput(pane, false));
+		expect(await change()).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+		expect(calls('stop')).toHaveLength(0);
+		expect(prompts()).toHaveLength(0);
+		herdrChanges(agyPlanInput(pane));
+		expect(await change()).toMatchObject({ ok: true, entry: { state: 'done' } });
+		expect(calls('stop')).toHaveLength(1);
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+		expect(calls('r')).toHaveLength(1);
+	}, 25_000);
+}
+
+test('1098 Wake gives up at the existing deadline when Herdr stays unknown', async () => {
+	await closed([], { mode: 'plan' }, undefined, homeProject);
+	agyStartingWithUnknownStatus();
+	const text = '仍然沒有送出的文字';
+	const start = Date.now();
+	const result = await r8Request(fixture, cookie, '/api/wake', { controllerId: session, text, ...agyChoice });
+	expect(Date.now() - start).toBeGreaterThanOrEqual(4_000);
+	expect(result).toMatchObject({ ok: false, entry: { text }, reason: expect.stringContaining('無法判斷它有沒有在工作') });
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);
+
+test('1098 a closed resume keeps the message when the plan hint words were typed as a draft', async () => {
+	expect((await closedOrdinaryAgy()).filter((id) => id === session)).toEqual([session]);
+	agySaid(fixture.dir, session, { mode: 'plan' });
+	herdrChanges(agyPlanInput(pane, false));
+	const text = '請保留這則訊息';
+	expect(await r8Request(fixture, cookie, '/api/agents/closed/resume', { session, text, ...agyChoice }))
+		.toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	expect(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')))
+		.toContainEqual(expect.objectContaining({ kind: 'wake', controllerId: session, text }));
+	expect(typed()).toEqual([]);
+	expect(calls('r')).toHaveLength(1);
+}, 20_000);

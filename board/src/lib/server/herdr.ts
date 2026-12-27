@@ -588,9 +588,9 @@ async function paneRead(config: BoardConfig, pane: string, params: { source: 'vi
  * moving it, over Herdr's socket: the `recent` source ends at the pane's bottom row that shows
  * anything. `rows` is how many were asked for.
  */
-export async function readPaneScreen(config: BoardConfig, pane: string): Promise<{ text: string; rows: number } | { reason: string }> {
-	const read = await paneRead(config, pane, { source: 'recent', format: 'ansi', lines: SCREEN_LINES });
-	return 'reason' in read ? { reason: `讀不到它的 Herdr 畫面：${read.reason}` } : { text: read.text, rows: SCREEN_LINES };
+export async function readPaneScreen(config: BoardConfig, pane: string, rows = SCREEN_LINES): Promise<{ text: string; rows: number } | { reason: string }> {
+	const read = await paneRead(config, pane, { source: 'recent', format: 'ansi', lines: rows });
+	return 'reason' in read ? { reason: `讀不到它的 Herdr 畫面：${read.reason}` } : { text: read.text, rows };
 }
 
 /** The pane's last `lines` lines as plain text with the lines it wrapped joined back (the

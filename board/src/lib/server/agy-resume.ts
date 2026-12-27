@@ -215,23 +215,26 @@ export async function blockingAgyResume(board: Board, sessionId: string, markId?
 	}
 }
 
-async function terminalInputRefusal(board: Board, sessionId: string, pane: string, prefix?: string): Promise<string | null> {
+type AgyInputRefusal = { refuse: string; starting?: true };
+
+async function terminalInputRefusal(board: Board, sessionId: string, pane: string, prefix?: string): Promise<AgyInputRefusal | null> {
 	const status = await agyStatusInPane(board.config, pane, sessionId);
-	if (status === 'blocked') return '它停在需要你到終端機確認的畫面';
-	if (status === 'working') return '它正在工作';
-	if (status !== 'idle' && status !== 'done') return '無法判斷它有沒有在工作';
-	return whyNotEmpty(board, 'agy', pane, prefix);
+	if (status === 'blocked') return { refuse: '它停在需要你到終端機確認的畫面' };
+	if (status === 'working') return { refuse: '它正在工作' };
+	if (status !== 'idle' && status !== 'done') return { refuse: '無法判斷它有沒有在工作', ...(status === 'unknown' && { starting: true }) };
+	const draft = await whyNotEmpty(board, 'agy', pane, { prefix, planMode: () => readAgyState(board.config, sessionId)?.mode === 'plan' });
+	return draft ? { refuse: draft } : null;
 }
 
 /** A control action must reach the idle, empty agy input in the pane identified by its process. */
-export async function agyAtInput(board: Board, sessionId: string, control?: ControlCheck): Promise<RunningAgy | { refuse: string }> {
+export async function agyAtInput(board: Board, sessionId: string, control?: ControlCheck): Promise<RunningAgy | AgyInputRefusal> {
 	const found = await findAgy(board, sessionId, true, control);
 	if (!('pane' in found)) return { refuse: 'unsure' in found ? found.unsure : '找不到開著這段對話的 agy' };
 	const { expected } = control ?? {};
 	if (expected && (found.pid !== expected.pid || found.ticks !== expected.ticks || found.pane !== expected.pane || found.name !== expected.name))
 		return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
 	const first = await terminalInputRefusal(board, sessionId, found.pane, control?.inputPrefix);
-	if (first) return { refuse: first };
+	if (first) return first;
 	if (control?.requireListening) {
 		const final = await findAgy(board, sessionId, true, control);
 		if ('unsure' in final) return { refuse: final.unsure };
@@ -239,7 +242,7 @@ export async function agyAtInput(board: Board, sessionId: string, control?: Cont
 			return { refuse: '它的程序、窗格或通訊狀態已變更，請查看後再試' };
 		// HCOM can still say listening while this terminal has a draft, work, or an approval.
 		const refusal = await terminalInputRefusal(board, sessionId, found.pane, control.inputPrefix);
-		if (refusal) return { refuse: refusal };
+		if (refusal) return refusal;
 	}
 	if (control?.requireGuard) {
 		try {
@@ -606,11 +609,19 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 				return failed('agy 已啟動，但工作資料夾和原本不同；請到 Herdr 查看。');
 			let abandoned = plansOf(config, plan.sessionId).abandoned.has(id);
 			const firstMessageRefusal = async (inputPrefix?: string) => {
-				const ready = await agyAtInput(board, plan.sessionId, { expected: seen.client, requireGuard: true, requireListening: true, inputPrefix });
-				if ('refuse' in ready) return ready.refuse;
-				if (eventRecordNow(board, plan.sessionId)) return EVENT_WAIT_REASON;
-				return agyRestartRefusal(config, plan, ready, folder ?? '') ??
-					(expectedModelArgs && !agyHasModelArgs(ready, expectedModelArgs) ? '無法確認模型與思考強度' : null);
+				for (;;) {
+					const ready = await agyAtInput(board, plan.sessionId, { expected: seen.client, requireGuard: true, requireListening: true, inputPrefix });
+					if (!('refuse' in ready)) {
+						if (eventRecordNow(board, plan.sessionId)) return EVENT_WAIT_REASON;
+						return agyRestartRefusal(config, plan, ready, folder ?? '') ??
+							(expectedModelArgs && !agyHasModelArgs(ready, expectedModelArgs) ? '無法確認模型與思考強度' : null);
+					}
+					// HCOM can report listening while a new pane's Herdr status is still unknown.
+					const remaining = deadline - Date.now();
+					if (!ready.starting || inputPrefix !== undefined || remaining <= 0) return ready.refuse;
+					await sleep(Math.min(POLL_MS, remaining));
+					if (Date.now() >= deadline) return ready.refuse;
+				}
 			};
 			if (expectedModelArgs) {
 				const expected = expectedModelArgs;
