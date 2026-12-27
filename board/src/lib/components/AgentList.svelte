@@ -22,6 +22,7 @@
 	import { Explainer } from '#lib/board/explain.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { AGENT_HCOM_LABEL, AGENT_STATUS_LABEL, type Agent, type Controller, type HerdrWorkspace } from '#lib/board/types.ts';
+	import { AGY_TERMINAL_WAIT, AGY_TERMINAL_UNKNOWN } from '#lib/board/permissions.ts';
 	import { ASKING_STATUS_TEXT } from '#lib/board/board-asks.ts';
 	import AgentCardName from './AgentCardName.svelte';
 	import DutyText from './DutyText.svelte';
@@ -763,7 +764,7 @@
 		{/if}
 	</span>
 	<span class="facts">
-		<span class="status" class:asking={agent.asking}>{agent.asking ? ASKING_STATUS_TEXT : AGENT_STATUS_LABEL[agent.status]}</span>
+		<span class="status" class:asking={agent.asking}>{agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status]}</span>
 		<span>{agent.client}</span>
 		<!-- Linked shows nothing: the badge appears only when hcom does not reach the agent. -->
 		{#if agent.hcom !== 'linked'}<HcomBadge hcom={agent.hcom} />{/if}

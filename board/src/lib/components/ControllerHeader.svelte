@@ -7,6 +7,7 @@
 	import { onMount } from 'svelte';
 	import { placeText } from '#lib/board/format.ts';
 	import { INFO_DETAILS_KEY, remember, remembered } from '#lib/board/prefs.ts';
+	import { agyTerminalLabel, type AgyTerminal } from '#lib/board/permissions.ts';
 	import { phaseText, STATUS_LABEL, type Controller } from '#lib/board/types.ts';
 	import type { Usage } from '#lib/board/usage.ts';
 	import HcomBadge from './HcomBadge.svelte';
@@ -20,11 +21,13 @@
 	let {
 		controller,
 		tabMoves = 0,
+		terminal,
 		usage
 	}: {
 		controller: Controller;
 		/** Changes when the server announces a Herdr tab move. */
 		tabMoves?: number;
+		terminal?: AgyTerminal;
 		/** As the conversation's live feed last told; null while not shown. */
 		usage: Usage | null;
 	} = $props();
@@ -43,7 +46,7 @@
 
 <article class="profile">
 	<header>
-		<span class="status"><StatusMark status={controller.status} />{STATUS_LABEL[controller.status]}</span>
+		<span class="status"><StatusMark status={terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} decorative={!!agyTerminalLabel(terminal)} />{agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]}</span>
 		<h2>{controller.project}</h2>
 		<span class="handle" title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
 		{#if controller.paused}<span class="chip"><HcomBadge hcom="paused" /></span>{/if}

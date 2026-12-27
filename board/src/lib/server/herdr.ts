@@ -8,6 +8,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, normalize, resolve } from 'node:path';
 import type { WorkspaceContents } from '../board/agent-actions.ts';
 import type { HerdrPlace } from '../board/format.ts';
+import { agyInputText, type AgyTerminal } from '../board/permissions.ts';
 import type { KeyInput } from '../board/screen.ts';
 import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
@@ -412,6 +413,7 @@ export interface HerdrAgent {
 	client: string;
 	/** Herdr's own view of what it does: `idle`, `working`, `blocked`, `done` or `unknown`. */
 	status: string;
+	agyTerminal?: AgyTerminal;
 	cwd: string;
 	pane: string;
 	tab: string;
@@ -449,6 +451,19 @@ export async function agyStatusInPane(config: BoardConfig, pane: string, session
 	const rows = agents.filter((agent) => agent.pane_id === pane && agent.agent === 'agy');
 	const reported = rows[0]?.agent_session?.value;
 	return rows.length === 1 && (!reported || reported === sessionId) ? rows[0].agent_status : null;
+}
+
+/** A command approval is a terminal panel, which can appear before Herdr updates the agent status. */
+export async function agyTerminalInPane(config: BoardConfig, pane: string): Promise<AgyTerminal> {
+	const screen = await readScreen(config, pane, 'detection');
+	if ('reason' in screen) return 'unknown';
+	// A complete prompt at the bottom is newer than any approval text in scrollback.
+	if (agyInputText(screen.text) !== null) return 'clear';
+	const heading = screen.text.lastIndexOf('\nRequesting permission for:');
+	if (heading < 0 && !screen.text.startsWith('Requesting permission for:')) return 'unknown';
+	const latest = screen.text.slice(heading + 1);
+	return /^\s*[> ]?\s*\d+\. No,\s+cancel\s*$/m.test(latest) &&
+		/^\s*↑\/↓ Navigate\s*·\s*tab\s+Amend/m.test(latest) ? 'waiting' : 'unknown';
 }
 
 /** How long the session IDs hcom gave for agy panes are used before hcom's list is read again,
@@ -498,7 +513,8 @@ async function fillAgySessions(config: BoardConfig, agents: HerdrAgent[], hcomRe
  *  agent without a Herdr session can be identified by HCOM or the board hook. */
 export async function listHerdrAgents(
 	config: BoardConfig,
-	hcomRead?: HcomListRead
+	hcomRead?: HcomListRead,
+	observeAgy = false
 ): Promise<{ ok: true; agents: HerdrAgent[]; workspaces: HerdrWorkspace[]; places: Record<string, HerdrPlace> } | { ok: false; reason: string }> {
 	const [agents, workspaces, tabs] = await Promise.all([
 		socketRequest(config, 'agent.list', {}),
@@ -550,7 +566,9 @@ export async function listHerdrAgents(
 				workspaceLabel: workspace?.label ?? null,
 				workspaceNumber: workspace?.number ?? null
 			};
-		}), hcomRead)
+		}), hcomRead).then((agents) => observeAgy ? Promise.all(agents.map(async (agent) =>
+			agent.client !== 'agy' ? agent : { ...agent, agyTerminal: await agyTerminalInPane(config, agent.pane) }
+		)) : agents)
 	};
 }
 

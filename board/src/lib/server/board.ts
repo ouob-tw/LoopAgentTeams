@@ -99,6 +99,7 @@ export interface Board {
 	readonly config: BoardConfig;
 	/** The latest snapshot, reading the sources first if nothing has been read yet. */
 	current(): Promise<BoardSnapshot>;
+	agyHcomBehind(sessionId: string, pane: string, name: string): boolean;
 	/** Re-read every source now; resolves with a snapshot read after the call. */
 	refresh(): Promise<BoardSnapshot>;
 	/** The board's own record of an agent it saw in Herdr (`seen-agents.json`, kept 7×24 hours after
@@ -797,7 +798,7 @@ function createBoard(): Board {
 				return [helper, reports, answered, settled, log, ledgers, unattended] as const;
 			}),
 			listAgents(config),
-			listHerdrAgents(config),
+			listHerdrAgents(config, undefined, true),
 			closedRoster.readStops()
 		]);
 		// The lists were asked for at the start but only arrive once the helper is done; a status poll
@@ -1025,7 +1026,10 @@ function createBoard(): Board {
 			...built,
 			controllers: built.controllers.map((controller) => withSeen(controller, lastSeen)),
 			offRoster: built.offRoster.map((controller) => withSeen(controller, lastSeen)),
-			agents: built.agents.map((agent) => ({ ...agent, asking: agent.id !== null && asking.has(agent.id) })),
+			agents: built.agents.map((agent) => ({
+				...agent, asking: agent.id !== null && asking.has(agent.id),
+				...(agent.client === 'agy' && agent.inHerdr && { agyTerminal: agyTerminalOf(agent) })
+			})),
 			// At every publish, not only at a read: a starting launch turns overdue on the clock.
 			launching: launchCards(
 				[...pendingLaunches.map((launch) => ({ ...launch, state: 'starting' as const, error: null })), ...readLaunches(launchLines, now, config.launchWaitMs)],
@@ -1108,7 +1112,14 @@ function createBoard(): Board {
 	 *  status poll overlap, and whichever applies last must not put an older list back. */
 	const newest: { agents: { at: number; list: Extract<AgentList, { ok: true }> } | null; herdr: { at: number; list: Extract<Awaited<ReturnType<typeof listHerdrAgents>>, { ok: true }> } | null } = { agents: null, herdr: null };
 	let pauseListsFailedAt = 0;
+	let latestTerminal: { at: number; list: Awaited<ReturnType<typeof listHerdrAgents>> } | undefined;
+	function agyTerminalOf(agent: { id: string | null; herdr: { pane: string } }) {
+		const list = latestTerminal?.list;
+		const rows = list?.ok ? list.agents.filter((row) => row.client === 'agy' && row.pane === agent.herdr.pane && row.sessionId === agent.id) : [];
+		return (rows.length === 1 ? rows[0].agyTerminal : undefined) ?? 'unknown';
+	}
 	function keepNewest(at: number, agents: AgentList, herdr: Awaited<ReturnType<typeof listHerdrAgents>>): void {
+		if (!latestTerminal || at >= latestTerminal.at) latestTerminal = { at, list: herdr };
 		if (!agents.ok || !herdr.ok) pauseListsFailedAt = Math.max(at, pauseListsFailedAt);
 		if (agents.ok && (!newest.agents || at >= newest.agents.at)) newest.agents = { at, list: agents };
 		if (herdr.ok && (!newest.herdr || at >= newest.herdr.at)) newest.herdr = { at, list: herdr };
@@ -1161,7 +1172,7 @@ function createBoard(): Board {
 		const began = Date.now();
 		const limited = { ...config, hcomListTimeoutMs: config.statusPollTimeoutMs, herdrTimeoutMs: config.statusPollTimeoutMs };
 		try {
-			const [agents, herdrAgents] = await Promise.all([listAgents(limited), listHerdrAgents(limited)]);
+			const [agents, herdrAgents] = await Promise.all([listAgents(limited), listHerdrAgents(limited, undefined, true)]);
 			if (closed || !sources) return;
 			// Whether a controller is back cannot be told now, so no stop says it has been gone since: until
 			// the next full read. The roster keeps its last result.
@@ -1175,8 +1186,8 @@ function createBoard(): Board {
 				if (endedClients?.size) {
 					const endedPauses = new Set([...sources.endedPauses ?? []].filter((id) => !endedClients.has(id)));
 					sources = { ...sources, endedPauses, endedClientPauses: new Set() };
-					publish(sources);
-				}
+					}
+				if (endedClients?.size || sources.agents.some((agent) => agent.client === 'agy')) publish(sources);
 				return;
 			}
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
@@ -1342,6 +1353,7 @@ function createBoard(): Board {
 	const board: Board = {
 		config,
 		current: async () => snapshot ?? (await (running ?? refresh())),
+		agyHcomBehind: agentRoster.agyHcomBehind,
 		refresh,
 		seenAgent: (sessionId) => closedRoster.seen(sessionId),
 		sentLogError: () => sentLogError,

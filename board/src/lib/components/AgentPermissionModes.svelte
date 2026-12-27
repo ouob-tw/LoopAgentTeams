@@ -1,13 +1,11 @@
 <script lang="ts">
-	// The open agent's permission mode, for a Claude or Codex agent: a section of the command line's
-	// options pop-up listing the three modes the board switches between, the current one marked; a
-	// click on another switches at once. Claude's mode is what its screen shows (read again whenever
-	// the agent's state changes), and a switch presses Shift+Tab there, or restarts it into bypass
-	// permissions when it cannot reach that (its note says so); Codex's is its latest turn's,
-	// and a switch resumes it, as a model switch does (its ⚠ beside the model handles one left unfinished).
+	// The command line's permission menu for an agent or controller.
+	// The server reads Claude's screen, Codex's transcript and agy's status-line record.
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_BUSY_REASON, AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
 	import {
+		AGY_MODE_LABEL,
+		permissionKey,
 		CLAUDE_MODE_LABEL,
 		CODEX_MODE_LABEL,
 		PERMISSION_HCOM_UNKNOWN_REASON,
@@ -23,21 +21,34 @@
 	let { agent }: { agent: KnownAgent } = $props();
 
 	const id = $derived(agent.id);
-	const client = $derived(agent.client === 'claude' || agent.client === 'codex' ? agent.client : null);
-	const status = $derived(agentControl.permission[id]);
+	const client = $derived(agent.client === 'claude' || agent.client === 'codex' || agent.client === 'agy' ? agent.client : null);
+	const key = $derived(client ? permissionKey(client, id) : '');
+	const status = $derived(agentControl.permission[key]);
+	const sending = $derived(agentControl.permissionSending[key]);
 
 	// Read again for another agent, and whenever its state or its switch moves on; not for each
 	// board read that leaves them as they were.
-	const watchedState = $derived(`${agent.inHerdr}|${agent.status}|${agent.switch?.state ?? ''}`);
+	const watchedState = $derived(`${agent.inHerdr}|${agent.status}|${agent.switch?.state ?? ''}|${agent.agyTerminal ?? ''}|${agent.herdr.pane}`);
 	$effect(() => {
-		if (!client || !watchedState.startsWith('true')) return;
+		const selected = client;
+		const session = id;
+		if (!selected || !watchedState.startsWith('true') || (selected === 'agy' && sending)) return;
 		const abort = new AbortController();
-		void agentControl.loadPermission(id, abort.signal);
-		return () => abort.abort();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		async function read() {
+			if (!selected || abort.signal.aborted) return;
+			await agentControl.loadPermission(selected, session, abort.signal);
+			if (selected === 'agy' && !abort.signal.aborted) timer = setTimeout(read, 2_000);
+		}
+		void read();
+		return () => {
+			abort.abort();
+			clearTimeout(timer);
+		};
 	});
 
 	const label = (mode: string | null | undefined) =>
-		!mode ? null : client === 'claude' ? (CLAUDE_MODE_LABEL[mode as ClaudeScreenMode] ?? mode) : (CODEX_MODE_LABEL[mode as CodexMode] ?? mode);
+		!mode ? null : client === 'agy' ? (AGY_MODE_LABEL[mode as keyof typeof AGY_MODE_LABEL] ?? mode) : client === 'claude' ? (CLAUDE_MODE_LABEL[mode as ClaudeScreenMode] ?? mode) : (CODEX_MODE_LABEL[mode as CodexMode] ?? mode);
 
 	/** Why nothing can be picked now; null when the modes can. */
 	const blocked = $derived.by((): string | null => {
@@ -49,17 +60,18 @@
 			if (agent.hcom === 'unknown') return PERMISSION_HCOM_UNKNOWN_REASON;
 			if (agent.status !== 'idle') return AGENT_BUSY_REASON;
 		}
+		if (client === 'agy' && sending) return '切換中…';
 		if (!status) return '讀取中…';
 		if (status.blocked) return status.blocked;
-		if (client === 'claude' && status.reason) return status.reason;
-		if (agentControl.permissionSending[id]) return '切換中…';
+		if (client !== 'codex' && status.reason) return status.reason;
+		if (sending) return '切換中…';
 		return null;
 	});
 
 	async function pick(mode: string) {
-		if (blocked || mode === status?.current) return;
+		if (!client || blocked || mode === status?.current) return;
 		const { id: target, name } = agent;
-		const result = await agentControl.switchPermission(target, mode);
+		const result = await agentControl.switchPermission(client, target, mode);
 		const done =
 			client === 'codex'
 				? `已切換 ${name} 的權限，等它接回並跑完確認的一回合。`
@@ -71,8 +83,9 @@
 </script>
 
 {#if client}
-	<section class="permission" aria-label="權限">
+	<section class="permission" class:agy={client === 'agy'} aria-label="權限">
 		<h3>權限{#if status?.reason && client === 'codex' && !blocked}<small>（{status.reason}）</small>{/if}</h3>
+		{#if client === 'agy'}<p class="note">{status?.skip === true ? '跳過確認' : status?.skip === false ? '未跳過確認' : '無法判斷是否跳過確認'}</p>{/if}
 		<div class="modes">
 			{#each status?.modes ?? [] as mode (mode.id)}
 				<button
@@ -87,7 +100,8 @@
 				</button>
 			{/each}
 		</div>
-		{#if blocked}<p class="note blocked">{blocked}</p>{/if}
+		{#if blocked}<p class="note blocked" role={client === 'agy' ? 'status' : undefined}>{blocked}</p>
+		{:else if status?.lastSwitch}<p class="note" role="status">{status.lastSwitch}</p>{/if}
 		{#each status?.modes.filter((mode) => mode.reason || mode.restart) ?? [] as mode (mode.id)}
 			<p class="note">{mode.reason ?? mode.restart}</p>
 		{/each}
@@ -119,6 +133,13 @@
 		padding: 0.4rem 0.6rem;
 		font-size: max(0.85rem, var(--min-font, 0px));
 		text-align: left;
+	}
+	.agy .modes button {
+		min-height: 44px;
+		font-size: max(1rem, var(--min-font, 0px));
+	}
+	.agy h3, .agy .note {
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.modes button[aria-current='true'] {
 		border: 2px solid var(--text);

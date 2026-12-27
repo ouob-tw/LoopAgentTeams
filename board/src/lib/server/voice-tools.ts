@@ -3,8 +3,9 @@
 // asked. A `write` (voice-actions.ts) changes something: the call runs it once per spoken sentence
 // (voice-utterances.ts) and gives it a line of its own in the conversation.
 import type { TranscriptUpdate } from '../board/transcript.ts';
-import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type BoardSnapshot, type Controller } from '../board/types.ts';
+import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type Agent, type BoardSnapshot, type Controller } from '../board/types.ts';
 import { lastSegment, shortName } from '../board/agents.ts';
+import { agyTerminalLabel } from '../board/permissions.ts';
 import type { BoardCaller } from './inner-request.ts';
 import { boardRead, named, questionKey, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
 import type { ActionResult } from './voice-results.ts';
@@ -70,6 +71,18 @@ export async function snapshotOf(context: Pick<VoiceToolContext, 'board' | 'sign
 /** How a controller is told apart by voice: its short name. */
 export const controllerName = (controller: Pick<Controller, 'hcomName'>) => lastSegment(controller.hcomName);
 
+function terminalStatus(agent?: Agent): string | null {
+	return agent?.client === 'agy' && agent.inHerdr ? agyTerminalLabel(agent.agyTerminal) : null;
+}
+
+function controllerStatus(board: BoardSnapshot, controller: Controller): string {
+	const agent = controller.client === 'agy' ? board.agents.find((row) =>
+		row.id === controller.id && row.client === controller.client && row.inHerdr) : undefined;
+	return terminalStatus(agent) ?? STATUS_LABEL[controller.status];
+}
+
+const agentStatus = (agent: Agent) => terminalStatus(agent) ?? AGENT_STATUS_LABEL[agent.status];
+
 const boardStatus: VoiceReadTool = {
 	name: 'board_status',
 	description: '讀看板現況：等使用者回答的題目（含選項）與題數、所有主控和一般 Agent 的名稱與狀態、Agent 等使用者回應的提問與權限請求、未讀回報。',
@@ -117,12 +130,12 @@ const boardStatus: VoiceReadTool = {
 					id: controller.id,
 					name: controllerName(controller),
 					project: controller.project,
-					status: STATUS_LABEL[controller.status],
+					status: controllerStatus(board, controller),
 					waiting_questions: controller.pendingCount,
 					latest: cut(phaseText(controller), 200),
 					...(controller.duty ? { duty: cut(controller.duty.text, 200) } : {})
 				})),
-				agents: board.agents.filter((agent) => !agent.controller && agent.id).map((agent) => ({ id: agent.id, name: shortName(agent), status: AGENT_STATUS_LABEL[agent.status], folder: agent.folder.split('/').at(-1) })),
+				agents: board.agents.filter((agent) => !agent.controller && agent.id).map((agent) => ({ id: agent.id, name: shortName(agent), status: agentStatus(agent), folder: agent.folder.split('/').at(-1) })),
 				closed_agents: board.closed.agents.filter((agent) => !agent.controller).slice(0, LISTED).map((agent) => ({ id: agent.id, name: agent.tab || lastSegment(agent.hcomName), folder: agent.folder.split('/').at(-1) })),
 				...(board.errors.length ? { could_not_read: board.errors.map((error) => cut(error, 200)) } : {})
 			}
@@ -154,13 +167,13 @@ const agentProgress: VoiceReadTool = {
 		]);
 		const page = talk.ok ? talk.value : { ok: false as const, reason: talk.reason };
 		if (!page.ok && !(reports?.ok && reports.value.reports.length)) return { ok: false, reason: page.reason };
-		const controller = everyController(board.value).find((entry) => entry.id === target.id);
-		const agent = board.value.agents.find((entry) => entry.id === target.id);
+		const controller = target.controller ?? undefined;
+		const agent = controller ? undefined : (target.agent ?? undefined);
 		return {
 			ok: true,
 			data: {
 				name: controller ? controllerName(controller) : agent ? shortName(agent) : args.target,
-				status: controller ? STATUS_LABEL[controller.status] : agent ? AGENT_STATUS_LABEL[agent.status] : null,
+				status: controller ? controllerStatus(board.value, controller) : agent ? agentStatus(agent) : null,
 				...(controller?.duty ? { duty: controller.duty.text } : {}),
 				...(reports ? (reports.ok ? { reports: reports.value.reports.slice(0, REPORTS).map(({ time, tag, summary }) => ({ time, tag, summary: cut(summary, 300) })) } : { reports_unread: reports.reason }) : {}),
 				...(page.ok

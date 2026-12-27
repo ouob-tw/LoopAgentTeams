@@ -6,7 +6,7 @@ import { request } from './api.ts';
 import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
 import { NO_CHOICE, type AgentModelStatus, type ModelChoice, type SwitchResponse, type SwitchView } from './models.ts';
-import type { PermissionStatus } from './permissions.ts';
+import { AGY_MODE_LABEL, AGY_MODES, permissionKey, type PermissionClient, type PermissionStatus } from './permissions.ts';
 
 /** No answer came back, so the action may or may not have been done. */
 const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒有執行；再試之前請先看操作紀錄。';
@@ -162,18 +162,30 @@ class AgentControl {
 		if (result.ok) this.model[agentId] = result.value;
 	}
 
-	/** Read the permission mode now (Claude's from its screen); a failed read keeps what is shown. */
-	async loadPermission(agentId: string, signal?: AbortSignal): Promise<void> {
-		const result = await request<PermissionStatus>(`/api/agents/permission?session=${encodeURIComponent(agentId)}`, { signal });
-		if (result.ok) this.permission[agentId] = result.value;
+	/** Read the mode of this client and session. */
+	async loadPermission(client: PermissionClient, agentId: string, signal?: AbortSignal): Promise<void> {
+		const key = permissionKey(client, agentId);
+		const query = new URLSearchParams({ session: agentId, client });
+		const timeout = client === 'agy' ? AbortSignal.timeout(20_000) : undefined;
+		const result = await request<PermissionStatus>(`/api/agents/permission?${query}`, {
+			signal: signal && timeout ? AbortSignal.any([signal, timeout]) : signal ?? timeout
+		});
+		if (signal?.aborted) return;
+		if (result.ok) this.permission[key] = result.value;
+		else if (client === 'agy') this.permission[key] = {
+			client, current: null, skip: null, terminal: 'unknown',
+			reason: '無法判斷權限模式，請到終端機查看。',
+			blocked: null, modes: AGY_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null }))
+		};
 	}
 
 	/** Switch the permission mode, at the user's pick; the mode is read again after. */
-	async switchPermission(agentId: string, mode: string): Promise<Outcome> {
-		this.permissionSending[agentId] = true;
-		const outcome = await this.#post('/api/agents/permission', agentId, { mode });
-		delete this.permissionSending[agentId];
-		void this.loadPermission(agentId);
+	async switchPermission(client: PermissionClient, agentId: string, mode: string): Promise<Outcome> {
+		const key = permissionKey(client, agentId);
+		this.permissionSending[key] = true;
+		const outcome = await this.#post('/api/agents/permission', agentId, { client, mode }, client === 'agy' ? AbortSignal.timeout(20_000) : undefined);
+		delete this.permissionSending[key];
+		if (client !== 'agy') void this.loadPermission(client, agentId);
 		return outcome;
 	}
 

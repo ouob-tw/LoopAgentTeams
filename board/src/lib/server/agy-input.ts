@@ -1,17 +1,21 @@
 // Shared claims for agy control operations. Keep an unverifiable attempt across requests and boards.
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { AGY_MODES, type AgyMode } from '../board/permissions.ts';
 import type { BoardConfig } from './config.ts';
-import { startTicks } from './client-exit.ts';
+import { startedAt, startTicks } from './client-exit.ts';
 import { withLock, writeJson } from './state-file.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
-type Operation = 'pause' | 'unpause' | 'exit' | 'message';
+type Operation = 'permission' | 'pause' | 'unpause' | 'exit' | 'message';
 type Config = Pick<BoardConfig, 'pausedDir'>;
-type Claim = { id: string; owner: ProcessRun; run?: ProcessRun; stage?: 'reserved' | 'sending'; unknownAt: number | null; settledAt?: number };
+type ModeRecord = { mode: AgyMode; skip: boolean; at: number };
+type Claim = { expected?: ModeRecord; id: string; owner: ProcessRun; run?: ProcessRun; stage?: 'reserved' | 'sending'; unknownAt: number | null; settledAt?: number };
 const unsent = (claim: Claim): boolean => claim.stage === 'reserved' && !stillRuns(claim.owner);
+const pending = (claim: Claim): boolean => claim.settledAt === undefined && !unsent(claim);
 const SAFE = /^[\w-]+$/;
+const PERMISSION_CLAIM = /^\d+-\d+-permission-once$/;
 const directory = (config: Config) => join(config.pausedDir, 'agy-input');
 
 function claimFile(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle = 'once'): string | null {
@@ -30,19 +34,115 @@ function readClaim(file: string): Claim | null {
 	}
 }
 
-export function reserveAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle?: string, beforeReserve?: () => void): { refuse: string } | { sending(): boolean; release(): void; unknown(): void } {
+/** An uncertain key is evidence about the conversation even after its terminal closes. */
+function unresolvedPermissions(config: Config, sessionId: string) {
+	const dir = directory(config);
+	try {
+		return readdirSync(dir).filter((name) => name.startsWith(`${sessionId}-`) && PERMISSION_CLAIM.test(name.slice(sessionId.length + 1))).flatMap((name) => {
+			const file = join(dir, name);
+			const claim = readClaim(file);
+			return claim?.stage === 'sending' && pending(claim) ? [{ file, claim }] : [];
+		});
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw error;
+	}
+}
+
+export function agyPermissionUnconfirmed(config: Config, sessionId: string): boolean {
+	try {
+		return unresolvedPermissions(config, sessionId).length > 0;
+	} catch {
+		return true;
+	}
+}
+
+/** Only an explicit action with a verified newer holder may retire a dead run's unresolved press. */
+export function settleAgyPermissions(config: Config, sessionId: string, holder: ProcessRun): boolean {
+	try {
+		return withLock(directory(config), () => {
+			const outstanding = unresolvedPermissions(config, sessionId);
+			if (!outstanding.length) return true;
+			if (!stillRuns(holder)) return false;
+			const started = startedAt(holder.pid);
+			// On Linux startTicks is in hundredths of a second since boot.
+			const boot = started - holder.ticks * 10;
+			if (outstanding.some(({ claim }) =>
+				!claim.run || stillRuns(claim.run) || !claim.expected || started <= claim.expected.at ||
+				(holder.ticks <= claim.run.ticks && boot <= claim.expected.at))) return false;
+			if (!stillRuns(holder)) return false;
+			for (const { file } of outstanding) unlinkSync(file);
+			return true;
+		});
+	} catch {
+		return false;
+	}
+}
+
+const MODE_POLL_MS = 150;
+type ModeResult = 'expected' | 'unexpected';
+
+export function agyPressResult(expected: ModeRecord, observed: ModeRecord, previous?: ModeRecord): ModeResult | undefined {
+	if (observed.skip !== expected.skip) return;
+	if (observed.mode === expected.mode)
+		return observed.at >= Math.floor(expected.at / 1_000) * 1_000 ? 'expected' : undefined;
+	const prior = AGY_MODES[(AGY_MODES.indexOf(expected.mode) + AGY_MODES.length - 1) % AGY_MODES.length];
+	if (observed.mode !== prior && observed.at > expected.at && previous?.mode === observed.mode &&
+		previous.skip === observed.skip && previous.at > expected.at && observed.at >= previous.at) return 'unexpected';
+}
+
+/** Explicit controls can observe a completed press left by the same agy. Never take it from a live sender. */
+export async function reconcileAgyPress(config: Config, sessionId: string, holder: ProcessRun, read: () => ModeRecord | null): Promise<ModeResult | 'pending' | 'none'> {
+	const file = claimFile(config, sessionId, holder, 'permission');
+	if (!file) return 'pending';
+	try {
+		const previous = readClaim(file);
+		if (!previous || !pending(previous)) return 'none';
+		if (previous.stage !== 'sending' || !previous.expected || (previous.unknownAt === null && stillRuns(previous.owner)))
+			return 'pending';
+		const first = read();
+		if (!first) return 'pending';
+		if (!agyPressResult(previous.expected, first)) await new Promise((resolve) => setTimeout(resolve, MODE_POLL_MS));
+		return withLock(directory(config), () => {
+			const current = readClaim(file);
+			if (!current || !pending(current)) return 'none';
+			if (current.id !== previous.id || current.stage !== 'sending' || !current.expected ||
+				(current.unknownAt === null && stillRuns(current.owner)) || !stillRuns(holder)) return 'pending';
+			const observed = read();
+			const result = observed && agyPressResult(current.expected, observed, first);
+			if (!result) return 'pending';
+			unlinkSync(file);
+			return result;
+		});
+	} catch {
+		return 'pending';
+	}
+}
+
+export function reserveAgyInput(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle?: string, beforeReserve?: () => void): { refuse: string } | { sending(expected?: ModeRecord): boolean; confirmed(): boolean; release(): void; unknown(): void } {
 	const file = claimFile(config, sessionId, run, operation, cycle);
 	if (!file) return { refuse: '無法辨識這段 agy 對話。' };
 	const id = randomUUID();
 	try {
-		const reserved = withLock(directory(config), () => {
+		const refused = withLock(directory(config), () => {
 			const old = readClaim(file);
-			if (old && old.settledAt === undefined && !unsent(old) && !(operation === 'pause' && !stillRuns(old.owner))) return false;
+			if (old && pending(old) && !(operation === 'pause' && !stillRuns(old.owner))) {
+				return operation === 'permission' ? '上次切換仍在進行或結果不明。請到終端機查看，無法確認時請手動關閉並接回原對話。'
+					: '上一次操作仍在進行或結果不明。請先到 Herdr 查看。';
+			}
+			const prefix = `${sessionId}-${run.pid}-${run.ticks}-`;
+			const others = operation === 'permission'
+				? readdirSync(directory(config)).filter((name) => name.startsWith(prefix) && name !== basename(file))
+				: [`${prefix}permission-once`];
+			if (others.some((name) => {
+				const other = readClaim(join(directory(config), name));
+				return other && pending(other);
+			})) return '這段對話有其他操作正在進行或結果不明，請先到終端機查看。';
 			beforeReserve?.();
 			writeJson(file, { id, owner: { pid: process.pid, ticks: startTicks(process.pid).ticks }, run: { pid: run.pid, ticks: run.ticks }, stage: 'reserved', unknownAt: null });
-			return true;
+			return null;
 		});
-		if (!reserved) return { refuse: '上一次操作仍在進行或結果不明。請先到 Herdr 查看。' };
+		if (refused) return { refuse: refused };
 	} catch {
 		return { refuse: '無法留下操作紀錄，請檢查看板的暫停紀錄目錄。' };
 	}
@@ -60,33 +160,50 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 			// Keep the claim if its outcome cannot be recorded.
 		}
 	};
-	const sending = () => {
+	const sending = (expected?: ModeRecord) => {
 		try {
 			return withLock(directory(config), () => {
 				const claim = readClaim(file);
 				if (claim?.id !== id || claim.stage !== 'reserved' || claim.settledAt !== undefined) return false;
-				writeJson(file, { ...claim, stage: 'sending' });
+				writeJson(file, { ...claim, stage: 'sending', expected });
 				return true;
 			});
 		} catch {
 			return false;
 		}
 	};
-	return { sending, release: () => finish(false), unknown: () => finish(true) };
+	const confirmed = () => {
+		try {
+			return withLock(directory(config), () => {
+				const claim = readClaim(file);
+				if (operation !== 'permission' || claim?.id !== id || claim.stage !== 'sending') return false;
+				writeJson(file, { ...claim, stage: 'reserved', expected: undefined });
+				return true;
+			});
+		} catch {
+			return false;
+		}
+	};
+	return { sending, confirmed, release: () => finish(false), unknown: () => finish(true) };
 }
 
 /** Once the old process has actually ended, its control inputs cannot arrive later. */
 export function settleExitedAgyInputs(config: Config): void {
+	const cleanup = (name: string, claim: Claim | null) =>
+		claim?.run && !stillRuns(claim.run) && !(name.endsWith('-permission-once') && claim.stage === 'sending' && pending(claim));
 	const dir = directory(config);
 	try {
 		const gone = readdirSync(dir).filter((name) => name !== 'lock' && SAFE.test(name)).flatMap((name) => {
 			const file = join(dir, name);
 			const claim = readClaim(file);
-			return claim?.run && !stillRuns(claim.run) ? [{ file, id: claim.id }] : [];
+			return claim && cleanup(name, claim) ? [{ file, name, id: claim.id }] : [];
 		});
 		if (!gone.length) return;
 		withLock(dir, () => {
-			for (const { file, id } of gone) if (readClaim(file)?.id === id) unlinkSync(file);
+			for (const { file, name, id } of gone) {
+				const claim = readClaim(file);
+				if (claim?.id === id && cleanup(name, claim)) unlinkSync(file);
+			}
 		});
 	} catch {
 		// A missing or unreadable claim can be checked at the next full read.
@@ -98,7 +215,7 @@ export function agyInputPending(config: Config, sessionId: string, run: ProcessR
 	if (!file) return true;
 	try {
 		const claim = readClaim(file);
-		return claim !== null && claim.settledAt === undefined && !unsent(claim);
+		return claim !== null && pending(claim);
 	} catch {
 		return true;
 	}
