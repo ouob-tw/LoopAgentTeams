@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput } from './herdr.ts';
-import { acknowledgedAfter, claudePicker, modelVersions, nativeComposerEmpty, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudePicker, claudePickerFrame, nativeComposerEmpty, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
@@ -69,36 +69,32 @@ async function terminalNow(board: Board, target: Terminal, menu = false): Promis
 	return shown;
 }
 
-async function runningVersion(client: NativeClient, runs: ProcessRun[], screen: string): Promise<string | null> {
-	const banners = modelVersions(client, screen);
-	if (banners.length > 1) return null;
-	const banner = banners[0] ?? null;
-	const consistent = (version: string) => !banner || banner === version ? version : null;
-	// Claude's native installer gives each running executable its own immutable versioned path.
-	if (client === 'claude') for (const run of runs) {
-		try {
-			const file = readlinkSync(`/proc/${run.pid}/exe`);
-			const version = basename(file).match(/^\d+\.\d+\.\d+$/)?.[0];
-			if (file.includes('/claude/versions/') && version) return consistent(version);
-		} catch { /* The lifetime will be rechecked before dispatch. */ }
-	}
-	if (client === 'codex') for (const run of runs) {
+function installedVersion(client: NativeClient, file: string): string | null {
+	return new RegExp(`/${client}/versions/(\\d+\\.\\d+\\.\\d+)(?:/bin/${client})?(?: \\(deleted\\))?$`).exec(file)?.[1] ?? null;
+}
+
+async function runningVersion(client: NativeClient, runs: ReturnType<typeof clientsIn>): Promise<string | null> {
+	const versions = new Set<string>();
+	for (const run of runs) {
 		try {
 			const binary = `/proc/${run.pid}/exe`;
-			if (basename(readlinkSync(binary)).replace(/ \(deleted\)$/, '') !== 'codex' || startTicks(run.pid).ticks !== run.ticks) continue;
-			const version = await runCommand([binary], ['--version'], { timeoutMs: 1_500 });
-			const reported = /^codex-cli (\d+\.\d+\.\d+)\s*$/.exec(version.stdout)?.[1];
-			if (reported && startTicks(run.pid).ticks === run.ticks) return consistent(reported);
+			const executable = readlinkSync(binary);
+			const name = basename(executable).replace(/ \(deleted\)$/, '');
+			let version = installedVersion(client, executable);
+			if (!version && client === 'codex' && name === 'codex' && startTicks(run.pid).ticks === run.ticks) {
+				const result = await runCommand([binary], ['--version'], { timeoutMs: 1_500 });
+				version = /^codex-cli (\d+\.\d+\.\d+)\s*$/.exec(result.stdout)?.[1] ?? null;
+			}
+			if (version && startTicks(run.pid).ticks === run.ticks) versions.add(version);
 		} catch { /* The lifetime will be rechecked before dispatch. */ }
 	}
-	return banner;
+	return versions.size === 1 ? [...versions][0] : null;
 }
 
 export async function nativeModelAvailable(board: Board, client: NativeClient, pane: string | null): Promise<boolean> {
 	if (!pane) return false;
-	const [screen, info] = await Promise.all([readInputScreen(board.config, client, pane), paneProcess(board.config, pane)]);
-	const runs = 'reason' in info ? [] : clientsIn(info, client);
-	const version = await runningVersion(client, runs, 'text' in screen ? screen.text : '');
+	const info = await paneProcess(board.config, pane);
+	const version = 'reason' in info ? null : await runningVersion(client, clientsIn(info, client));
 	return !!version && supportsNativeModel(client, version);
 }
 
@@ -116,9 +112,10 @@ export async function switchNative(
 	if ('reason' in screen) return deny(screen.reason, true);
 	const info = await paneProcess(board.config, pane);
 	const runs = 'reason' in info ? [] : clientsIn(info, client);
-	const version = await runningVersion(client, runs, screen.text);
+	const version = await runningVersion(client, runs);
 	if (observed[0]?.status === 'working') return deny('它正在工作，等它停下後再試。', true);
 	if (observed[0]?.status === 'blocked') return deny('它停在需要核准的確認畫面，請到 Herdr 查看。', true);
+	if (observed[0] && !['idle', 'done'].includes(observed[0].status)) return deny('無法確認它現在的工作狀態，請到 Herdr 查看。', true);
 	if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON, true);
 	if (observed.length !== 1 || observed[0].pane !== pane || herdr.agents.some((row) => row.pane === pane && row !== observed[0]))
 		return deny(CHANGED_REASON, true);
@@ -159,13 +156,14 @@ export async function switchNative(
 const observedResult = (applied: boolean) => ({ reason: applied ? null : PENDING_REASON, sent: true, applied });
 
 async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind, previous = before): Promise<boolean> {
-	for (let attempt = 0; attempt < 4; attempt++) {
+	for (let attempt = 0; attempt < 8; attempt++) {
 		if (attempt) await wait(150);
 		const screen = await terminalNow(board, target, true);
 		if ('reason' in screen) return false;
 		if (nativeComposerEmpty(target.client, screen.text) && acknowledgedAfter(target.client, before, screen.text, pair, kind))
 			return true;
-		if (screen.text !== previous) return false;
+		if (!nativeComposerEmpty(target.client, screen.text) && (target.client !== 'claude' ||
+			!claudePicker(screen.text, kind) || claudePickerFrame(screen.text, kind) !== previous)) return false;
 	}
 	return false;
 }
@@ -177,15 +175,16 @@ function samePicker(left: Picker, right: Picker): boolean {
 type PickerFrame = { picker: Picker; text: string };
 
 async function readPicker(board: Board, target: Terminal, kind: PickerKind, previous: string, expected?: Picker, moved = false): Promise<PickerFrame | null> {
-	for (let attempt = 0; attempt < 4; attempt++) {
+	for (let attempt = 0; attempt < (expected ? 4 : 10); attempt++) {
 		if (attempt) await wait(120);
 		const screen = await terminalNow(board, target, true);
 		if ('reason' in screen) return null;
 		const current = claudePicker(screen.text, kind);
-		if (current && (!expected || (samePicker(current, expected) && (moved || screen.text === previous))))
-			return { picker: current, text: screen.text };
+		const frame = current ? claudePickerFrame(screen.text, kind) : '';
+		if (current && (!expected || (samePicker(current, expected) && (moved || frame === previous))))
+			return { picker: current, text: frame };
 		// Only an unchanged previous frame can still be repainting. Ownership is lost on any other frame.
-		if (screen.text !== previous) return null;
+		if (expected ? frame !== previous : !nativeComposerEmpty('claude', screen.text)) return null;
 	}
 	return null;
 }

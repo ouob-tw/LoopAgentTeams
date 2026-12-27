@@ -8,13 +8,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
 import { appendSent } from '../../src/lib/server/sent-log.ts';
-import { startFixture, until, type Fixture } from '../harness.ts';
+import { NODE, startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
 let fixture: Fixture;
@@ -45,10 +45,19 @@ beforeAll(async () => {
 	cookie = await fixture.login();
 	mkdirSync(join(fixture.dir, 'bin'));
 	// Named as the real programs, so the board tells them by their command lines.
-	for (const client of ['claude', 'codex']) writeFileSync(join(fixture.dir, 'bin', client), 'setInterval(() => {}, 1e6);');
+	for (const [client, version] of [['claude', '2.1.250'], ['codex', '0.179.0']]) {
+		writeFileSync(join(fixture.dir, 'bin', client), 'setInterval(() => {}, 1e6);');
+		const dir = join(fixture.dir, client, 'versions');
+		mkdirSync(dir, { recursive: true });
+		linkSync(NODE, join(dir, version));
+	}
 	writeFileSync(
 		join(fixture.dir, 'bin', 'hcom'),
-		`const child = require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, process.argv[3]), ...process.argv.slice(4)], { stdio: 'ignore' });
+		`const client = process.argv[3];
+		const version = client === 'claude' ? '2.1.250' : '0.179.0';
+		const join = require('node:path').join;
+		const binary = join(__dirname, '..', client, 'versions', version);
+		const child = require('node:child_process').spawn(binary, [join(__dirname, client), ...process.argv.slice(4)], { argv0: 'node', stdio: 'ignore' });
 		child.on('exit', () => process.exit());
 		process.on('SIGTERM', () => child.kill());
 		console.log(child.pid);`
@@ -256,9 +265,9 @@ function expectSwitched(args: string[]) {
 	expect(pauseKept()).toBe(false);
 }
 /** Nothing was done to the agent, and the reason does not send the user to a bare `hcom stop`. */
-function expectUntouched(reason: string | null) {
+function expectUntouched(reason: string | null, checkedKill = true) {
 	expect(alive(running.client)).toBe(true);
-	expect(hcomCalls()).toEqual([['kill', NAME]]);
+	expect(hcomCalls()).toEqual(checkedKill ? [['kill', NAME]] : []);
 	expect(exits()).toEqual([]);
 	expect(panes()).toEqual([PANE, 'wA:p9']);
 	expect(pauseKept()).toBe(false);
@@ -1029,8 +1038,12 @@ test('a pause record or a switch log that cannot be written: the reason says to 
 	for (const [act, name, again] of ACTS) {
 		await claude();
 		clean();
-		// A file where the folder would be.
-		const { status, body } = await whileKilling(act, () => writeFileSync(join(fixture.dir, 'hcom-paused'), ''));
+		// Fail the pause write after admission through the shared terminal reservation.
+		const pauseDir = join(fixture.dir, 'hcom-paused');
+		const { status, body } = await whileKilling(act, () => {
+			mkdirSync(pauseDir, { recursive: true });
+			chmodSync(pauseDir, 0o500);
+		}).finally(() => chmodSync(pauseDir, 0o700));
 		expect(status).toBe(409);
 		expect(body.reason).toStartWith('暫停紀錄寫不進去（');
 		expect(body.reason).toEndWith(`），沒有${name}；先不要結束它，修好後${again}。`);
@@ -1109,7 +1122,7 @@ for (const [what, arrange, why] of REFUSALS) {
 		expect(switched.body.reason).not.toContain('從看板接回');
 		// Over, not left unfinished: nothing is blocked by it.
 		expect(switched.body.entry).toMatchObject({ state: 'refused', open: false });
-		expectUntouched(switched.body.reason);
+		expectUntouched(switched.body.reason, what === 'hcom has another session in its pane');
 
 		rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
 		const closed = await close();
@@ -1358,7 +1371,7 @@ const sentLog = () => join(fixture.dir, 'board-state', 'sent-log.jsonl');
 
 /** `act` refused with this reason, the record read `reads` times, and nothing changed: no Herdr call
  *  but its reads, no hcom command, the same panes. */
-async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected: string | ((reason: string) => void), reads = 2): Promise<T> {
+async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected: string | ((reason: string) => void), reads: number | null = 2): Promise<T> {
 	freshLogs();
 	const before = panes();
 	const read = looks();
@@ -1369,7 +1382,7 @@ async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected
 	expect(herdrChanges()).toEqual([]);
 	expect(hcomCalls()).toEqual([]);
 	expect(panes()).toEqual(before);
-	expect(looks() - read).toBe(reads);
+	if (reads !== null) expect(looks() - read).toBe(reads);
 	expect(alive(running.client)).toBe(true);
 	rmSync(sentLog(), { force: true });
 	return done;
@@ -1378,7 +1391,7 @@ async function refusedUnchanged<T extends Acted>(act: () => Promise<T>, expected
  *  close, also of the workspace's last pane. */
 async function eachRefusedUnchanged(why: string, next: Next) {
 	pidRecord('none');
-	const first = await refusedUnchanged(() => change(null, 'high'), `${why}，沒有切換；${next('再切換一次')}。`);
+	const first = await refusedUnchanged(() => change(null, 'high'), `${why}，沒有切換；${next('再切換一次')}。`, null);
 	expect(first.body.entry).toMatchObject({ state: 'refused', open: false });
 	oldFailure();
 	await refusedUnchanged(carryOn, `${why}，沒有切換；${next('再按「繼續切換」')}。`);

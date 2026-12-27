@@ -19,10 +19,11 @@ import {
 } from '../../src/lib/board/models.ts';
 import { appendSent } from '../../src/lib/server/sent-log.ts';
 import type { Agent } from '../../src/lib/board/types.ts';
-import { checkRunHere, NODE, setModels, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { checkRunHere, legacyModelProcesses, NODE, setModels, sleep, startFixture, until, versionedModelProcess, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
+let stopVersions: () => Promise<void>;
 /** The other board's state folder; its log is empty unless a test writes one. */
 const peerDir = mkdtempSync(join(tmpdir(), 'lat-switch-peer-'));
 
@@ -37,9 +38,11 @@ beforeAll(async () => {
 			LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2'
 		}
 	});
+	stopVersions = legacyModelProcesses(fixture.dir);
 	cookie = await fixture.login();
 });
 afterAll(async () => {
+	await stopVersions();
 	await fixture.cleanup();
 	rmSync(peerDir, { recursive: true, force: true });
 });
@@ -140,12 +143,9 @@ const codexIdle = ['>_ OpenAI Codex (v0.180.0)', divider, '› Ask Codex to do a
 const acknowledged = (screen: string, confirmation: string) => screen.replace(divider, confirmation + '\n' + divider);
 const effortAck = '❯ /effort\n  ⎿  Set effort level to medium (this session only): Balanced approach';
 
-function nativePlan(session: string, screen: string, steps: Array<{ action: string; screen: string }>) {
+function nativePlan(session: string, screen: string, steps: Array<{ action: string; screen: string }>, versionKnown = true) {
 	const client = session === 's-claude' ? 'claude' : 'codex';
-	const child = Bun.spawn(['bash', '-c', `exec -a ${client} sleep 120`], {
-		env: { ...process.env, HCOM_PROCESS_ID: 'native-switch-fixture' },
-		stdout: 'ignore', stderr: 'ignore'
-	});
+	const child = versionedModelProcess(fixture.dir, client, versionKnown ? (client === 'claude' ? '2.1.358' : '0.180.0') : null);
 	const file = join(fixture.dir, 'herdr.json');
 	const plan = JSON.parse(readFileSync(file, 'utf8'));
 	plan.screens = { [pane(session)]: [screen] };
@@ -1142,13 +1142,63 @@ test('native model switch: reopening a Claude picker after an observed draft nev
 	}
 }, 30_000);
 
-test('native model switch: conflicting Claude version banners refuse before input or restart', async () => {
-	const child = nativePlan('s-claude', 'Claude Code v2.1.250\n' + claudeIdle, []);
+test('native model switch: terminal version banners cannot establish an unknown process version', async () => {
+	const child = nativePlan('s-claude', 'Previous version:\nClaude Code v2.1.250\n' + claudeIdle.split('\n').slice(1).join('\n'), [], false);
 	try {
 		expect((await change('s-claude', null, 'high')).status).toBe(409);
 		expect(hcomCalls().filter((args) => ['kill', 'r'].includes(args[0]))).toEqual([]);
 		expect(herdrActs().filter((args) => args[1] === 'prompt')).toEqual([]);
 	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+const nativeCaptures = JSON.parse(captured('native-model-captures.json')) as Record<string, string>;
+
+test('native model switch: captured Claude model repaint reaches the effort picker', async () => {
+	const child = nativePlan('s-claude', nativeCaptures.claudeBefore, [
+		{ action: 'agent prompt /model', screen: nativeCaptures.claudeModelPicker },
+		{ action: 'pane send-keys up', screen: nativeCaptures.claudeSonnetSelected },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeSonnetApplied },
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeEffortPicker }
+	]);
+	try {
+		await change('s-claude', 'claude-sonnet-5-6', 'high');
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			.toEqual(['/model', 'up', 's', '/effort', 's']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test('native model switch: captured Claude effort confirmation survives its changing status header', async () => {
+	const child = nativePlan('s-claude', nativeCaptures.claudeEffortBefore, [
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeEffortPicker },
+		{ action: 'pane send-keys left', screen: nativeCaptures.claudeMediumSelected },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeMediumApplied }
+	]);
+	try {
+		lastTurn('s-claude', 'claude-sonnet-5-6');
+		expect((await change('s-claude', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test('native model switch: captured Codex pair and effort-only confirmations', async () => {
+	const child = nativePlan('s-codex', nativeCaptures.codexBefore, [
+		{ action: 'agent prompt /model gpt-6-luna --reasoning=high', screen: nativeCaptures.codexLunaHigh },
+		{ action: 'agent prompt /model gpt-6-luna --reasoning=medium', screen: nativeCaptures.codexLunaMedium }
+	]);
+	try {
+		setModels(fixture, '[uses]\nreview-codex = "gpt-6-luna"\n');
+		expect((await change('s-codex', 'gpt-6-luna', 'high')).body.entry).toMatchObject({ state: 'done' });
+		expect((await change('s-codex', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+	} finally {
+		setModels(fixture, null);
 		child.kill();
 		await child.exited;
 	}

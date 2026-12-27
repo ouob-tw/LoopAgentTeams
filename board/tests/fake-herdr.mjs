@@ -290,7 +290,16 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			stdout += JSON.stringify({ id: 'cli:pane:scroll', result: { type: 'pane_info' } });
 		}
 	} else if (command === 'pane process-info') {
-		const info = plan.processes?.[args.at(-1) ?? ''];
+		const pane = args.at(-1) ?? '';
+		let info = plan.processes?.[pane];
+		const versions = join(dir, 'legacy-model-processes.json');
+		const marker = join(dir, 'legacy-model-switch');
+		const row = plan.agents?.find((/** @type {any} */ agent) => agent.pane_id === pane);
+		const client = row?.agent ?? (existsSync(marker) ? JSON.parse(readFileSync(marker, 'utf8')) : null);
+		if (!info && client && existsSync(versions)) {
+			const pid = JSON.parse(readFileSync(versions, 'utf8'))[client];
+			if (pid) info = { foreground_process_group_id: pid, foreground_processes: [{ pid, name: client, argv: [client] }] };
+		}
 		if (info) stdout += JSON.stringify({ id: 'cli:pane:process_info', result: { type: 'pane_process_info', process_info: info } });
 		else {
 			stderr += JSON.stringify({ error: { code: 'pane_not_found', message: `pane ${args.at(-1)} not found` } });

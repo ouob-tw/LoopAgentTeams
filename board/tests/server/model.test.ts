@@ -24,7 +24,7 @@ import {
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import type { WakeResponse, WakeView } from '../../src/lib/board/wake.ts';
 import { appendSent } from '../../src/lib/server/sent-log.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, legacyModelProcesses, logged, NODE, setModels, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-model-'));
 const commandEnv = {
@@ -38,13 +38,16 @@ const commandEnv = {
 
 let fixture: Fixture;
 let cookie: string;
+let stopVersions: () => Promise<void>;
 
 beforeAll(async () => {
 	// Started as from inside an agent's shell in a Herdr pane, the way QA starts a test board.
 	fixture = await startFixture({ env: { ...AGENT_SHELL_ENV, ...commandEnv } });
+	stopVersions = legacyModelProcesses(commandDir);
 	cookie = await fixture.login();
 });
 afterAll(async () => {
+	await stopVersions();
 	await fixture.cleanup();
 	rmSync(commandDir, { recursive: true, force: true });
 });

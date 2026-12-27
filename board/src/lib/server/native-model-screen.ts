@@ -13,18 +13,13 @@ export function nativeComposerEmpty(client: NativeClient, screen: string): boole
 	if (client === 'codex') return true;
 	const rows = screen.trimEnd().split('\n');
 	const bottom = rows.findLastIndex((row, index) => /^\s*─{8,}\s*$/.test(row) && rows[index - 1]?.trim() === '❯');
-	return bottom >= 0 && rows.slice(bottom + 1).every((row) => !row.trim() ||
-		/^\s*(?:[⏵⏸]+\s+(?:auto mode|manual mode|bypass permissions|plan mode|accept edits) on\b.*|\? for shortcuts|⚠ Not loaded: a custom \/[\w-]+\. Rename it, then restart\..*)\s*$/.test(row));
+	const footer = rows.slice(bottom + 1).map((row) => row.trim()).filter(Boolean).join('\n')
+		.replace(/^⚠ Not loaded: a custom \/[\w-]+\. Rename it, then restart\.(?:\s+Claude\s+Code\s+has\s+a\s+built-in\s+command\s+of\s+that\s+name)?(?:\n|$)/gm, '');
+	return bottom >= 0 && footer.split('\n').every((row) => !row ||
+		/^(?:[⏵⏸]+\s+(?:auto mode|manual mode|bypass permissions|plan mode|accept edits) on\b.*|\? for shortcuts)$/.test(row));
 }
 
 const plainRows = (screen: string) => screenLines(screen).map((row) => row.map((part) => part.text).join(''));
-
-export function modelVersions(client: NativeClient, screen: string): string[] {
-	const banner = client === 'claude'
-		? /^[\s▐▛█▜▀▝▚▞▌▖▗▄▘]*Claude Code v(\d+\.\d+\.\d+)\s*$/
-		: /^\s*>_ OpenAI Codex \(v(\d+\.\d+\.\d+)\)\s*$/;
-	return [...new Set(plainRows(screen).flatMap((row) => banner.exec(row)?.[1] ?? []))];
-}
 
 export function supportsNativeModel(client: NativeClient, version: string): boolean {
 	const [major, minor, patch] = version.split('.').map(Number);
@@ -71,12 +66,27 @@ export function pickerGoal(picker: Picker, kind: PickerKind, chosen: string): nu
 }
 
 function history(client: NativeClient, screen: string): string[] {
-	const rows = plainRows(screen).map((row) => row.trim().replace(/\s+/g, ' '));
+	const rows = plainRows(screen);
 	const composer = rows.findLastIndex((row) => row.startsWith(client === 'claude' ? '❯' : '›'));
-	return rows.slice(0, composer).filter((row) => row && !/^─{8,}$/.test(row));
+	const events: string[] = [];
+	for (const line of rows.slice(0, composer)) {
+		const row = line.trim().replace(/\s+/g, ' ');
+		if (!row || /^─{8,}$/.test(row) || /^\s{5,}[○◐●◉]\s+\w+\s+·\s+\/effort\s*$/.test(line)) continue;
+		if (/^\s{3,}\S/.test(line) && /^(?:⎿ Set effort level to |• Model changed to )/.test(events.at(-1) ?? '') && !/^[❯›•■⎿]/.test(row)) {
+			events[events.length - 1] += ' ' + row;
+		} else events.push(row);
+	}
+	return events;
 }
 
-/** A native result must end the active history and extend the same pre-command boundary. */
+/** The active picker frame starts at its own heading. The conversation above can repaint freely. */
+export function claudePickerFrame(screen: string, kind: PickerKind): string {
+	const rows = screen.trimEnd().split('\n');
+	const title = kind === 'model' ? 'Select model' : 'Effort';
+	return rows.slice(rows.findLastIndex((row) => row.trim() === title)).join('\n');
+}
+
+/** Native acknowledgements belong directly above the composer, independently of the status header. */
 export function acknowledgedAfter(client: NativeClient, before: string, after: string, pair: NativePair, kind: PickerKind): boolean {
 	const target = client === 'codex'
 		? `• Model changed to ${pair.model} ${pair.effort} for this session only`
@@ -88,10 +98,6 @@ export function acknowledgedAfter(client: NativeClient, before: string, after: s
 	const last = later.at(-1);
 	if (last !== target && !(client === 'claude' && kind === 'effort' && last?.startsWith(target + ': '))) return false;
 	if (client === 'claude' && later.at(-2) !== `❯ /${kind}`) return false;
-	const added = client === 'claude' ? 2 : 1;
-	// The retained tail immediately before the new result must match the earlier screen.
-	// A reflow changing any shared row leaves the outcome pending.
-	const prefix = later.slice(0, -added);
-	const retained = Math.min(earlier.length, prefix.length);
-	return retained > 0 && earlier.slice(-retained).every((row, index) => row === prefix[prefix.length - retained + index]);
+	// Joining the earlier rows also detects a same-pair confirmation that was wrapped.
+	return !earlier.slice(-2).join(' ').includes(target);
 }
