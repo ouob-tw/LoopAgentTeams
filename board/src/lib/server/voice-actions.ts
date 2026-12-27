@@ -29,9 +29,9 @@ export interface ActionContext {
 	board(method: string, path: string, options?: { body?: unknown; signal?: AbortSignal }): Promise<{ status: number; body: unknown }>;
 	/** The questions as the backend was last given them, by `questionKey`: an answer goes to that version. */
 	seen: Map<string, SeenQuestion>;
-	/** The backend turn that asks, and a watch, from now on, for the user speaking after the voice did, heard of in another turn. */
-	turnId: string;
-	reply(): (turnId: string) => boolean;
+	/** Whether what the user says now can be meant for this version of the question; if not, it is put
+	 *  to them in these words. */
+	mayAnswer(question: SeenQuestion, words: string): boolean;
 	snapshot(): Promise<{ ok: true; value: BoardSnapshot } | { ok: false; reason: string }>;
 }
 export interface SeenQuestion {
@@ -40,10 +40,17 @@ export interface SeenQuestion {
 	title: string;
 	kind: 'single' | 'multi' | 'text';
 	options: { letter: string; label: string }[];
-	/** Its text changed between two times the backend was given it: until the user has spoken again
-	 *  after the voice did, what they say may be meant for the old one. */
-	rewritten?: { replied: (turnId: string) => boolean };
+	/** The same object for as long as the call goes on, however often the question is read. */
+	put: PutQuestion;
 }
+/** Which version of a question the user was last given, and by which of their sentences and starts to
+ *  speak they had been: only a later one can answer it. Infinity: not told of it yet. */
+export interface PutQuestion {
+	version: string;
+	sentence: number;
+	begun: number;
+}
+export const versionOf = ({ revision, sectionSha256 }: Pick<SeenQuestion, 'revision' | 'sectionSha256'>) => `${revision} ${sectionSha256}`;
 export const questionKey = (controllerId: string, questionId: string) => `${controllerId} ${questionId}`;
 
 export interface VoiceWriteTool {
@@ -212,10 +219,8 @@ const answerQuestion: VoiceWriteTool = {
 		const questionId = text(args.question_id);
 		const seen = context.seen.get(questionKey(controllerId, questionId));
 		if (!seen || seen.revision !== args.revision) return { ask: '還沒讀過這一題的這個版本，請先用 board_status 讀題目' };
-		if (seen.rewritten && !seen.rewritten.replied(context.turnId)) {
-			seen.rewritten.replied = context.reply();
-			return { ask: '這一題的內容剛才改過，還沒回答；請把現在的題目和選項告訴使用者，問他要怎麼回答' };
-		}
+		const now = `${seen.title}${seen.options.length ? `，選項：${seen.options.map((option) => `${option.letter} ${option.label}`).join('、')}` : ''}`;
+		if (!context.mayAnswer(seen, `這一題剛才改過，還沒有回答。現在的題目是：${now}。你要怎麼回答？`)) return { ask: `這一題剛才改過，還沒有回答；請把現在的題目和每個選項照原文說給使用者聽，問他要怎麼回答，等他說了再答。${now}` };
 		const letters = Array.isArray(args.options) ? args.options.map((option) => text(option).toUpperCase()) : [];
 		const select = letters.map((letter) => seen.options.findIndex((option) => option.letter.toUpperCase() === letter) + 1);
 		const own = text(args.text);

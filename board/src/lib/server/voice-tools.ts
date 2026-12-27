@@ -7,7 +7,7 @@ import { AGENT_STATUS_LABEL, everyController, phaseText, STATUS_LABEL, type Agen
 import { lastSegment, shortName } from '../board/agents.ts';
 import { agyTerminalLabel } from '../board/permissions.ts';
 import type { BoardCaller } from './inner-request.ts';
-import { boardRead, named, questionKey, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
+import { boardRead, named, questionKey, versionOf, VOICE_ACTIONS, type SeenQuestion, type VoiceWriteTool } from './voice-actions.ts';
 import type { ActionResult } from './voice-results.ts';
 
 export type ReadResult = { ok: true; data: unknown } | { ok: false; reason: string };
@@ -27,8 +27,6 @@ export interface VoiceToolContext {
 	signal: AbortSignal;
 	/** The waiting questions as this call was last given them. */
 	seen: Map<string, SeenQuestion>;
-	/** As in `ActionContext`. */
-	reply(): (turnId: string) => boolean;
 }
 
 export interface VoiceReadTool {
@@ -101,8 +99,7 @@ const boardStatus: VoiceReadTool = {
 			const { id, revision, section_sha256: sectionSha256, title, kind, options } = item.question;
 			const key = questionKey(item.controllerId, id);
 			const before = context.seen.get(key);
-			const rewritten = before && before.sectionSha256 !== sectionSha256 ? { replied: context.reply() } : before?.rewritten;
-			context.seen.set(key, { revision, sectionSha256, title, kind, options, ...(rewritten ? { rewritten } : {}) });
+			context.seen.set(key, { revision, sectionSha256, title, kind, options, put: before?.put ?? { version: versionOf({ revision, sectionSha256 }), sentence: -1, begun: -1 } });
 			return {
 				controller: lastSegment(item.hcomName),
 				controller_id: item.controllerId,

@@ -218,6 +218,35 @@ test('a result the voice tells by itself is not said again; one the backend leav
 	expect(said()).toEqual([]);
 	for (const [n, text] of [[2, '第二件'], [3, '第三件']] as const) {
 		step(fixture, { said: 'user', text }, { handoff: `item_${n}`, words: [text] });
-		await until(() => said().filter((entry) => entry.includes('沒做成')).length === n - 1, 12_000, `the result of ${text}`);
+		// Heard, not only asked for: spoken over, it would be said again.
+		await until(() => texts(heard.latest()).filter((line) => line.startsWith('assistant:') && line.includes('沒做成')).length === n - 1, 12_000, `the result of ${text}`);
+		await sleep(300);
 	}
+	expect(said().slice(0, 2).map((entry) => entry.includes('沒做成'))).toEqual([true, true]);
 }, 45_000);
+
+test('a turn given up after it did something tells that, and does not ask for it again; what the voice has said is not repeated', async () => {
+	const act = { name: 'board_operate', args: { operation: 'POST /api/automation/[id]/run', path: { id: 'none' } } };
+	const { fixture, cookie, heard } = await board({ LAT_BOARD_VOICE_CALL_TURN_SECONDS: '1' }, { turns: { 第一: { tools: [act], hang: true }, 第二: { hang: true }, 第三: { tools: [act], delayMs: 700 } } });
+	await begin(fixture, cookie);
+	const said = () => sent(fixture, 'thread/realtime/appendSpeech').map((entry) => entry.text as string);
+	step(fixture, { said: 'user', text: '第一件' });
+	await until(() => said().length === 2, 12_000, 'the result and why it broke off');
+	expect(said()[0]).toContain('沒做成');
+	expect(said()[1]).toContain('後來沒有回應');
+	expect(said().join()).not.toContain('請再說一次');
+	const spoken = async (text: string) => {
+		await until(() => texts(heard.latest()).some((line) => line.startsWith('assistant:') && line.includes(text)), 5_000, text);
+		await sleep(300);
+	};
+	await spoken('後來沒有回應');
+	step(fixture, { said: 'user', text: '第二件' });
+	await until(() => said().length === 3, 12_000, 'nothing done');
+	expect(said()[2]).toContain('請再說一次');
+	await spoken('請再說一次');
+	step(fixture, { said: 'user', text: '第三件' });
+	await until(() => heard.latest()?.lines.filter((line) => line.kind === 'action').length === 2, 8_000, 'its line');
+	step(fixture, { said: 'assistant', text: said()[0].replace('[要念出來] ', '') });
+	await sleep(4_000);
+	expect(said()).toHaveLength(3);
+}, 60_000);

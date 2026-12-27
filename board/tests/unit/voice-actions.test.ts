@@ -72,7 +72,7 @@ const ROUTES: Record<string, [SourceRecord, Case[]]> = {
 	'POST /api/automation/[id]/run': ['none', RUN],
 	'POST /api/automation/[id]/stop': ['none', [['partly', 202, { ok: true }], ['failed', 409, { message: '這個任務現在沒有在跑' }]]],
 	'POST /api/automation/[id]/reply': ['automation-reply', [['done', 200, { id: 'r', asks: [{ question: '?', answer: '好' }] }], ['failed', 502, { message: '回覆沒有送到 Agent：x' }]]],
-	'POST /api/automation/[id]/carried': ['none', [['done', 201, { marker: '/tmp/x' }, { marker: '/tmp/x' }], ['failed', 400, { message: '請寫出路徑' }]]],
+	'POST /api/automation/[id]/carried': ['none', [['done', 201, { marker: '/work/x' }, { marker: '/work/x' }], ['failed', 400, { message: '請寫出路徑' }]]],
 	'POST /api/automation/[id]/dismiss-missed': ['none', [['done', 200, { dismissed: 2 }], ['failed', 200, { dismissed: 0 }]]],
 	'POST /api/automation/[id]/trigger': ['none', RUN],
 	'POST /api/automation/[id]/retry': ['none', RUN],
@@ -144,8 +144,7 @@ test('a change to a Codex account names it as its card does, and one the list do
 	const operate = VOICE_ACTIONS.find((tool) => tool.name === 'board_operate')!;
 	const context = {
 		seen: new Map(),
-		turnId: 't',
-		reply: () => () => false,
+		mayAnswer: () => true,
 		snapshot: async () => ({ ok: false as const, reason: 'x' }),
 		board: async (_method: string, path: string) => ({ status: 200, body: path === '/api/quota' ? { codex: { ok: true, accounts: [{ email: 'one@example.test', resetKey: 'k1' }, { email: 'two@example.test', resetKey: 'k2' }] } } : null })
 	};

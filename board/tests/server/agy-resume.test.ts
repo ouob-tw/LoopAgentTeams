@@ -2385,7 +2385,6 @@ for (const controller of [false, true]) {
 		}) + '\n');
 		const context: VoiceToolContext = {
 			seen: new Map(),
-			reply: () => () => false,
 			signal: new AbortController().signal,
 			async board(method, path) {
 				const response = await fixture.fetch(path, { method, cookie });

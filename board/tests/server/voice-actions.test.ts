@@ -9,7 +9,7 @@ import type { VoiceLine } from '../../src/lib/board/voice-call.ts';
 import { validateTask } from '../../src/lib/server/automation.ts';
 import { createVoiceCalls } from '../../src/lib/server/voice-call.ts';
 import { jsonLines, NODE, question, sleep, until, type Fixture } from '../harness.ts';
-import { begin, listen, page, setVoice, step, voiceBoard, voiceLog } from '../voice-call-fixture.ts';
+import { begin, listen, page, sent, setVoice, step, voiceBoard, voiceLog } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
 const dirs: string[] = [];
@@ -137,31 +137,62 @@ test('a question changed or answered since it was read is told so, and the new o
 	expect(fixture.listed().find((entry) => entry.session_id === 's-poster')!.questions.map((entry) => entry.answer)).toEqual(['', '別人答的', 'A']);
 }, 30_000);
 
-test('a question rewritten since the user heard it is answered only once they have spoken again after it was put to them', async () => {
+const HELD = { ok: false, reason: expect.stringContaining('剛才改過') };
+const asked = (fixture: Fixture, label: string) => sent(fixture, 'thread/realtime/appendSpeech').filter((entry) => entry.text.includes(label)).length;
+/** Revise the poster's first question: what its A now stands for. */
+async function revise(fixture: Fixture, cookie: string, revision: number, label: string) {
+	const change = { revision, section_sha256: label.length.toString(16).repeat(64), options: [{ letter: 'A', label, impact: '', recommended: true }, { letter: 'B', label: '先不要', impact: '', recommended: false }] };
+	fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-1' ? { ...entry, ...change } : entry)) })));
+	await fixture.refresh(cookie);
+}
+
+for (const talk of [true, false]) {
+	test(`a revised question is not answered by what was said for the old one, ${talk ? 'whatever else was talked of meanwhile' : 'nor right after it was read again'}`, async () => {
+		const { fixture, cookie } = await board();
+		await begin(fixture, cookie);
+		await speak(fixture, '有哪些題', [READ]);
+		await revise(fixture, cookie, 2, '現在合併');
+		if (talk) {
+			await speak(fixture, '幾個主控', [READ]);
+			step(fixture, { said: 'assistant', text: '兩個主控' });
+			await sleep(300);
+		}
+		// Neither the first attempt nor one more in the same turn goes out, read again or not.
+		const attempts = await speak(fixture, '第一題選 A', [READ, answerOf('Q-1', ['A'], 2), READ, answerOf('Q-1', ['A'], 2)]);
+		expect([attempts[1], attempts[3]]).toEqual([HELD, HELD]);
+		expect(attempts[1].reason).toContain('A 現在合併、B 先不要');
+		// The backend said nothing of it, so the board puts it to the user, once.
+		await until(() => asked(fixture, '現在合併') === 1, 8_000, 'the question put');
+		await sleep(400);
+		// Revised once more after that: put again.
+		await revise(fixture, cookie, 3, '全部刪掉');
+		expect((await speak(fixture, '那就 A', [READ, answerOf('Q-1', ['A'], 3)]))[1]).toEqual(HELD);
+		expect(fixture.helperArgs('answer')).toEqual([]);
+		await until(() => asked(fixture, '全部刪掉') === 1, 8_000, 'the newest put');
+		await sleep(400);
+		const [, sure] = await speak(fixture, '好，選 A', [READ, answerOf('Q-1', ['A'], 3)]);
+		expect(sure).toMatchObject({ state: 'done', tell_user: expect.stringContaining('全部刪掉') });
+		expect(fixture.helperArgs('answer')).toHaveLength(1);
+		expect(asked(fixture, '現在合併')).toBe(1);
+	}, 60_000);
+}
+
+test('a revised question counts as put only once it was said: not when the user talks on first, nor by a reply that leaves it out', async () => {
 	const { fixture, cookie } = await board();
 	await begin(fixture, cookie);
 	await speak(fixture, '有哪些題', [READ]);
-	fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-1' ? { ...entry, title: '要不要刪除？', section_sha256: 'f'.repeat(64) } : entry)) })));
-	await fixture.refresh(cookie);
-	const held = { ok: false, reason: expect.stringContaining('剛才改過') };
-	const [, asked, , again] = await speak(fixture, '第一題選 A', [READ, answerOf('Q-1', ['A']), READ, answerOf('Q-1', ['A'])]);
-	expect([asked, again]).toEqual([held, held]);
-	// Another sentence, but the voice has not put the question to them yet.
-	expect(await speak(fixture, '順便一提', [answerOf('Q-1', ['A'])])).toEqual([held]);
+	await revise(fixture, cookie, 2, '現在合併');
+	const turns = { 第一題選: { tools: [READ, answerOf('Q-1', ['A'], 2)], delayMs: 1_500, reply: '好，等一下。' }, 還是選: { tools: [answerOf('Q-1', ['A'], 2)] } };
+	setVoice(fixture, { turns });
+	const results = () => voiceLog(fixture).filter((entry) => entry.tool && entry.tool !== 'board_status').map((entry) => JSON.parse(entry.result.contentItems[0].text));
+	step(fixture, { said: 'user', text: '第一題選 A' });
+	await until(() => results().length === 1, 8_000, 'the first attempt');
+	step(fixture, { said: 'user', text: '還是選 A' }, { said: 'assistant', text: '嗨' });
+	await until(() => results().length === 2, 10_000, 'the second');
+	expect(results()).toEqual([HELD, HELD]);
 	expect(fixture.helperArgs('answer')).toEqual([]);
-	step(fixture, { said: 'assistant', text: '題目改成要不要刪除，你要選哪個？' });
-	await sleep(300);
-	const [sure] = await speak(fixture, '還是選 A', [answerOf('Q-1', ['A'])]);
-	expect(sure.state).toBe('done');
-	// Changed again, but this time read out to them before they answer: not asked twice.
-	fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-2' ? { ...entry, title: '海報要哪個顏色？', revision: 2, section_sha256: 'e'.repeat(64) } : entry)) })));
-	await fixture.refresh(cookie);
-	await speak(fixture, '再唸一次題目', [READ]);
-	step(fixture, { said: 'assistant', text: '海報要哪個顏色？' });
-	await sleep(300);
-	const [heardIt] = await speak(fixture, '紅色', [answerOf('Q-2', [], 2, { text: '紅色' })]);
-	expect(heardIt.state).toBe('done');
-}, 30_000);
+	await until(() => asked(fixture, '現在合併') >= 1, 12_000, 'the question put');
+}, 40_000);
 
 test('interrupt, close, wake and a new controller or agent each go the board\'s own way', async () => {
 	const { fixture, cookie, heard } = await board();
