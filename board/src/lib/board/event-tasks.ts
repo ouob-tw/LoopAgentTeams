@@ -69,10 +69,12 @@ export interface RunHandoff {
 	attempt: number;
 	event: EventOccurrence;
 	status: HandoffStatus;
+	/** The agy input dispatch time, persisted before the terminal receives text. */
+	inputAt?: number;
 	/** What this attempt's delivery left: the session its new Agent got; for 接回原主控 (#764) the
 	 *  session hcom resumed with what it reported (`resumed`: its HCOM name, when it printed one), or
 	 *  the ID of the HCOM message sent to the controller that was running (`to`: its HCOM name). */
-	evidence?: { sessionId?: string; resumed?: { name: string | null }; messageId?: string; to?: string };
+	evidence?: { sessionId?: string; resumed?: { name: string | null }; messageId?: string; to?: string; transcriptAttempt?: string };
 	/** Why it failed or is not known. */
 	reason?: string;
 	/** When it became 已接手, 接手失敗 or 接手結果不明. */
@@ -140,6 +142,8 @@ export interface EventAway {
 	workspace: string | null;
 	/** UTC ISO 8601, as the pause record's `paused_at`. */
 	pausedAt: string;
+	agyProcess?: { pid: number; ticks: number };
+	closeDispatched?: true;
 }
 
 /** The roster's words for a controller waiting on its event task. */

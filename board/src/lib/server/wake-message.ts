@@ -47,12 +47,18 @@ async function arrived(board: Board, wake: WakeView): Promise<boolean | null> {
 	const from = second(wake.time);
 	const next = resumesOf(board, wake.controllerId).find((one) => Date.parse(one.time) > Date.parse(wake.time));
 	const until = next ? second(next.time) : Infinity;
-	const text = plain(wake.text);
-	// In plan mode agy puts `/plan` before what is typed in.
-	const texts = wake.messageClient === 'agy' ? [text, `/plan ${text}`] : [text];
+	return transcriptHasMessage(board, wake.messageClient!, wake.controllerId, wake.text, from, until);
+}
+
+/** A transcript receipt for the specified conversation and input time window. */
+export async function transcriptHasMessage(board: Board, client: string, sessionId: string, message: string, from: number, until = Infinity): Promise<boolean | null> {
+	const text = plain(message);
+	// Agy writes whole seconds and adds /plan in plan mode.
+	if (client === 'agy') from = Math.floor(from / 1_000) * 1_000;
+	const texts = client === 'agy' ? [text, `/plan ${text}`] : [text];
 	let before: number | null = null;
 	for (let page = 0; page < PAGES; page++) {
-		const read = await readTranscript(board.config, wake.messageClient!, wake.controllerId, before);
+		const read = await readTranscript(board.config, client, sessionId, before);
 		if (!read.ok) return read.missing ? false : null;
 		const timed = read.page.items.filter((item) => item.time !== null);
 		if (timed.some((item) => item.kind === 'user' && texts.includes(plain(item.text)) && Date.parse(item.time!) >= from && Date.parse(item.time!) < until)) return true;
@@ -76,7 +82,9 @@ async function look(board: Board, wake: WakeView): Promise<boolean | null> {
 
 /** Whether the resumed client is on neither list, or only in a pane back at its shell; null when a list
  *  cannot be read. */
-async function gone(board: Board, wake: WakeView): Promise<boolean | null> {
+type MessagePlace = Pick<WakeView, 'controllerId' | 'hcomName' | 'resumedName' | 'resumeClient' | 'messageClient' | 'earlierPanes'>;
+
+async function gone(board: Board, wake: MessagePlace): Promise<boolean | null> {
 	const [hcom, herdr] = await Promise.all([listAgents(board.config), listHerdrAgents(board.config)]);
 	if (!hcom.ok || !herdr.ok) return null;
 	// Under its name only while it has no session yet: another conversation may have taken the name.
@@ -86,6 +94,26 @@ async function gone(board: Board, wake: WakeView): Promise<boolean | null> {
 		(agent.sessionId === wake.controllerId || (agent.sessionId === null && (names.includes(agent.name) || (agent.baseName && names.includes(agent.baseName))))))) return false;
 	const shown = resumedIn(wake, herdr.agents.filter((agent) => agent.client === client));
 	return !shown || (await clientGone(board.config, shown.pane));
+}
+
+/** Follow an event's recorded input using the wake receipt and missing-client rules. */
+export async function eventMessageOutcome(
+	board: Board, sessionId: string, name: string | null, text: string, at: number, current: () => boolean
+): Promise<'delivered' | 'lost' | 'unknown'> {
+	const deadline = Date.now() + Math.min(SOON_MS, board.config.launchWaitMs);
+	const place: MessagePlace = { controllerId: sessionId, resumeClient: 'agy', messageClient: 'agy', hcomName: name ?? '', resumedName: name };
+	let missing = 0;
+	while (current()) {
+		const left = await gone(board, place);
+		missing = left ? missing + 1 : left === null ? missing : 0;
+		const has = await transcriptHasMessage(board, 'agy', sessionId, text, at);
+		if (has) return 'delivered';
+		if (missing >= GONE_AFTER && has === false) return 'lost';
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
+		await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, remaining)));
+	}
+	return 'unknown';
 }
 
 /** Why hcom ended the client, in the words of its log; null when it does not say. */

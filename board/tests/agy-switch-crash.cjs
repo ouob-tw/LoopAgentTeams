@@ -62,6 +62,7 @@ if (directory && index && basename(index) === 'index.js') {
 		apply(target, receiver, call) {
 			const args = Array.isArray(call[1]) ? call[1] : [];
 			const fake = basename(args[0] ?? '');
+			if (fake === 'fake-hcom.mjs' && args[2] === 'events' && new Error().stack?.includes('checkAgyReplay')) barrier('replay read');
 			const resume = fake === 'fake-hcom.mjs' && args[2] === 'r';
 			const exit = fake === 'fake-herdr.mjs' && args[2] === 'agent' && args[3] === 'prompt' && args[5] === '/exit';
 			const message = fake === 'fake-inject.mjs' && args.includes('--enter');

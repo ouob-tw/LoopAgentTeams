@@ -2,6 +2,7 @@
 // it (#699). The proposal and result files' shapes, shared by the server, the pages and the agent's
 // command (skills/local/task-proposal/scripts/task-proposal.py reads the same result files).
 import type { AutomationTaskInput, TaskSource } from './automation.ts';
+import { clientLabel } from './launch.ts';
 import type { ActingVia } from './answers.ts';
 
 /** How the board placed the proposer against LAT's session records. */
@@ -12,7 +13,7 @@ export const ROLE_LABELS: Record<ProposerRole, string> = { controller: 'LAT 主�
 export interface Proposer {
 	/** The HCOM name in hcom's list at the time. */
 	name: string;
-	client: 'claude' | 'codex';
+	client: 'claude' | 'codex' | 'agy';
 	role: ProposerRole;
 	/** The agent process's working folder. */
 	folder: string;
@@ -143,7 +144,7 @@ export interface ProposalsSnapshot {
 }
 
 /** The proposer's name and client: <名稱>（<client>）. */
-export const proposerName = (proposer: Pick<Proposer, 'name' | 'client'>) => `${proposer.name}（${proposer.client === 'codex' ? 'Codex' : 'Claude'}）`;
+export const proposerName = (proposer: Pick<Proposer, 'name' | 'client'>) => `${proposer.name}（${clientLabel(proposer.client)}）`;
 /** The verified proposer as a card and a push name them: 已查證：<名稱>（<client>）. */
 export const VERIFIED = '已查證：';
 export const proposerText = (proposer: Pick<Proposer, 'name' | 'client'>) => VERIFIED + proposerName(proposer);

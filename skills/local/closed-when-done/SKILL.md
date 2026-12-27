@@ -15,6 +15,6 @@ disable-model-invocation: true
    ```bash
    uv run --no-project python <本技能目錄絕對路徑>/scripts/close-self.py
    ```
-   它請 LAT 看板關閉你；看板沒在執行或不支援時，改關自己的 Herdr 窗格。它會印一行結果：
+   它請 LAT 看板關閉你。看板沒在執行或不支援時，Claude 與 Codex 可改關自己的 Herdr 窗格，Antigravity 會請使用者到 Herdr 處理。它會印一行結果：
    - 結束碼 0：立刻結束這一回合，看板幾秒後才關閉你。
    - 結束碼非 0：把印出的原因告訴使用者，請他自行關閉本對話；不要改用其他指令關閉。

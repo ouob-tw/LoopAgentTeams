@@ -5,7 +5,7 @@ Usage: close-self.py
 
 1. Asks the board on its local socket (`{"op": "close"}`). The board works out which agent sent it,
    answers, and closes that agent a few seconds later, so its card leaves the board as well.
-2. Closes the Herdr pane itself only when the board certainly will not: it is not running, it is
+2. Outside agy, closes the Herdr pane itself only when the board certainly will not: it is not running, it is
    older than this request (`bad-request`), or it does not serve this kind of agent
    (`"code": "unsupported"`). The board's card may stay then, and the line says so.
    HERDR_PANE_ID gives the pane; Herdr is asked which tab that pane is in now (HERDR_TAB_ID goes
@@ -145,6 +145,22 @@ def close_in_herdr(note):
     return 0
 
 
+def agy_caller():
+    """Only the board can safely verify and close an agy caller."""
+    if os.environ.get('HCOM_TOOL') == 'antigravity':
+        return True
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            head, tail = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)
+            if head.split(' (', 1)[1] == 'agy':
+                return True
+            pid = int(tail.split()[1])
+        except (OSError, ValueError, IndexError):
+            return True
+    return False
+
+
 def main(argv):
     if len(argv) != 1:
         print('用法：close-self.py', file=sys.stderr)
@@ -157,6 +173,9 @@ def main(argv):
     if fallback is None:
         print('看板已收下，幾秒後會關閉這個 Agent；請現在結束這一回合')
         return 0
+    if agy_caller():
+        print(f'沒有關閉：{fallback}。請在支援 agy 的看板關閉，或到 Herdr 結束自己的對話。')
+        return 1
     return close_in_herdr(f'；{fallback}，看板上的卡片可能還在')
 
 

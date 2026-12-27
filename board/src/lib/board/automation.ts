@@ -132,7 +132,7 @@ export interface TaskSource {
 	kind: 'proposal';
 	proposalId: string;
 	/** The proposer as the board verified it when the proposal came in. */
-	proposer: { name: string; client: AgentClient; role: 'controller' | 'agent' | 'unknown'; folder: string; sessionId: string | null };
+	proposer: { name: string; client: AgentClient | 'agy'; role: 'controller' | 'agent' | 'unknown'; folder: string; sessionId: string | null };
 	proposedAt: string;
 	approvedAt: string;
 	/** The logged-in device that approved, and the board passkey it signed with. */
