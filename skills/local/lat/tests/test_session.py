@@ -21,8 +21,13 @@ class Session(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix='lat895-')
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        # Never the host's hcom; this one is from before `hcom scope`.
+        tools = self.home / 'tools'
+        tools.mkdir()
+        (tools / 'hcom').write_text('#!/bin/sh\nexit 1\n')
+        (tools / 'hcom').chmod(0o755)
         self.env = dict(HOME=tmp.name, XDG_CONFIG_HOME=str(self.home / '.config'),
-                        XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
+                        XDG_STATE_HOME=tmp.name, PATH=f"{tools}:{os.environ['PATH']}",
                         CODEX_THREAD_ID='session1', CLAUDE_CODE_SESSION_ID='session1',
                         ANTIGRAVITY_CONVERSATION_ID='session1',
                         HERDR_PLUGIN_CONFIG_DIR=str(self.home / 'panel-config'))
@@ -1099,7 +1104,12 @@ class BoardBinding(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix='lat932-')
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
+        # Never the host's hcom; this one is from before `hcom scope`.
+        tools = self.home / 'tools'
+        tools.mkdir()
+        (tools / 'hcom').write_text('#!/bin/sh\nexit 1\n')
+        (tools / 'hcom').chmod(0o755)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=f"{tools}:{os.environ['PATH']}",
                         CODEX_THREAD_ID='session1')
         self.config = self.home / 'panel-config'
         self.env.update(HERDR_PLUGIN_CONFIG_DIR=str(self.config), HCOM_INSTANCE_NAME='ctl')

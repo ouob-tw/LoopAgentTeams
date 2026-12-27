@@ -938,7 +938,7 @@ class DeployCase(WriteCase):
         super().setUp()
         self.scripts = self.root / 'skills/lat/scripts'
         for name in ('lat.py', '_lat_common.py', 'lat_session.py', 'lat_preauth.py', 'lat_spend.py', 'lat_preauth_always.py',
-                     'lat_watch.py', 'lat_ledger.py', '_journal.py'):
+                     'lat_watch.py', 'lat_ledger.py', 'lat_scope.py', 'lat_duty.py', '_journal.py'):
             if (SCRIPTS / name).exists():
                 self.write(self.scripts / name, (SCRIPTS / name).read_text())
         self.write(self.root / 'skills/three-tier-testing/scripts/suite-gate.py',
