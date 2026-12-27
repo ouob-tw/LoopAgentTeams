@@ -259,7 +259,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		if (reconnecting()) return refuse(reconnectUnknown);
 		const { pane, workspace } = ready;
 		let sendingExit = false;
-		const exit = await promptPane(board, sessionId, pane, '/exit', async () => {
+		const exit = await promptPane(board, sessionId, 'agy', pane, '/exit', async () => {
 			const preflight = await agyBeforeRestartExit(board, sessionId, ready, extraArgs, switching?.choice);
 			if (preflight) return preflight;
 			const current = await agyAtInput(board, sessionId, { expected: ready, beforeExit: true });

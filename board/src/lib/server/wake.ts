@@ -122,9 +122,9 @@ interface Delivery {
 }
 
 /** Type the entry's text into a client hcom does not list, filling in how it went. */
-async function typeThroughHerdr(board: Board, pane: string, entry: SentWake): Promise<Delivery> {
+async function typeThroughHerdr(board: Board, client: string, pane: string, entry: SentWake): Promise<Delivery> {
 	const typedAt = Date.now();
-	const typed = await promptPane(board, entry.controllerId, pane, entry.text);
+	const typed = await promptPane(board, entry.controllerId, client, pane, entry.text);
 	entry.route = 'inject';
 	entry.outcome = typed.ok ? 'sent' : 'failed';
 	entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
@@ -166,7 +166,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) {
 			return refuse(hookless ? AGENT_NO_HOOKS_WAKE_REASON : AGENT_RUNNING_WAKE_REASON);
 		}
-		return typeThroughHerdr(board, listed.herdr.pane, entry);
+		return typeThroughHerdr(board, client, listed.herdr.pane, entry);
 	}
 	if (hookless) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
 	if (!plan.agent) {
@@ -188,7 +188,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if ('pane' in running) {
 			if (chose(choice)) return refuse(WAKE_RUNNING_CHOICE_REASON);
 			if (!typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
-			return typeThroughHerdr(board, running.pane, entry);
+			return typeThroughHerdr(board, client, running.pane, entry);
 		}
 		if (chose(choice) && isLaunchClient(client)) {
 			if (client === 'codex' && choice.model !== null && !recordedModelChoice(board.config, client, controller.id) &&
@@ -213,7 +213,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	if (!typedText(request.text).trim()) return refuse('主控已經在執行，沒有接回。');
 	entry.route = 'inject';
 	const typedAt = Date.now();
-	entry.error = await inject(board, entry.controllerId, plan.agent.name, entry.text);
+	entry.error = await inject(board, entry.controllerId, client, plan.agent.name, entry.text);
 	entry.outcome = entry.error ? 'failed' : 'sent';
 	return { abandon: null, logged: false, logError: null, typedAt };
 }

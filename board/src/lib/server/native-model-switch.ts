@@ -129,7 +129,7 @@ export async function switchNative(
 	if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
 		return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
 	// A failed release append cannot leave the peer blocked beyond this bounded input sequence.
-	const claim = reserveTerminalInput(board.config, entry.controllerId, SWITCH_DEADLINE_MS + 2 * board.config.herdrTimeoutMs);
+	const claim = reserveTerminalInput(board.config, entry.controllerId, client, SWITCH_DEADLINE_MS + 2 * board.config.herdrTimeoutMs);
 	if ('reason' in claim) return deny(claim.reason);
 	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log, deadline: performance.now() + SWITCH_DEADLINE_MS };
 	try {

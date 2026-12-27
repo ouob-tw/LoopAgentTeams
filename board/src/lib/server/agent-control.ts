@@ -194,9 +194,9 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 			if (agent.hcom === 'unknown' && !paused) return { route: null, reason: AGENT_HCOM_UNKNOWN_REASON };
 			typedAt = Date.now();
 			typing(id, { sessionId: agentId, text, at: typedAt });
-			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board, agentId, agent.hcomName!, text), typedAt };
+			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board, agentId, agent.client, agent.hcomName!, text), typedAt };
 			// Herdr takes the argument after the pane as the text, whatever it looks like.
-			const act = await promptPane(board, agentId, agent.herdr.pane, text, undefined, { pausedClient: paused ? agent.client : undefined });
+			const act = await promptPane(board, agentId, agent.client, agent.herdr.pane, text, undefined, { pausedClient: paused ? agent.client : undefined });
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send'), typedAt };
 		}).finally(() => typingOver(id));
 		const outcome: RelayOutcome = done.body.ok ? 'sent' : done.gone ? 'gone' : 'failed';
@@ -219,7 +219,7 @@ export function interruptAgent(board: Board, agentId: string) {
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			const refusal = await pausedInputRefusal(board.config, agentId, agent.herdr.pane, agent.hcom === 'paused' ? agent.client : undefined);
 			if (refusal) return { route: null, reason: refusal };
-			const claim = reserveTerminalInput(board.config, agentId);
+			const claim = reserveTerminalInput(board.config, agentId, agent.client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			try {
 				const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc']);
@@ -249,7 +249,7 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			const refusal = await pausedInputRefusal(board.config, agentId, pane, agent.hcom === 'paused' ? agent.client : undefined);
 			if (refusal) return { route: null, reason: refusal };
-			const claim = reserveTerminalInput(board.config, agentId);
+			const claim = reserveTerminalInput(board.config, agentId, agent.client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			try {
 				const begun = performance.now();
@@ -612,7 +612,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 				return { route, ...controller };
 			});
 			if (agent.client !== 'claude' && agent.client !== 'codex') return close();
-			const claim = reserveTerminalInput(board.config, agentId);
+			const claim = reserveTerminalInput(board.config, agentId, agent.client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			return close().finally(claim.release);
 		}, userClose && !agy ? async () => {
@@ -931,7 +931,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 				return { route: null, reason: '重新啟動仍在進行或結果不明。請先到 Herdr 查看。' };
 			}
 			const pane = agy?.pane ?? agent.herdr.pane;
-			const act = await promptPane(board, agentId, pane, text, agy ? async () => {
+			const act = await promptPane(board, agentId, agent.client, pane, text, agy ? async () => {
 				const ready = await agyAtInput(board, agentId, { expected: agy, reclaimName: name, requireGuard: true });
 				if ('refuse' in ready) return ready.refuse;
 				if (eventRecordNow(board, agentId)) return EVENT_WAIT_REASON;

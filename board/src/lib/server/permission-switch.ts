@@ -188,7 +188,7 @@ export function switchClaudePermission(board: Board, agentId: string, target: Cl
 			if (isOwnPane(board.config, pane)) return refuse(OWN_PANE_REASON);
 			if (agent.status === 'blocked') return refuse(BLOCKED_REASON);
 			if (target === 'bypassPermissions' && agent.hcom === 'linked' && (await bypassOff(board, agentId))) return refuse(BYPASS_TURNED_OFF_REASON);
-			const claim = reserveTerminalInput(board.config, agentId);
+			const claim = reserveTerminalInput(board.config, agentId, agent.client);
 			if ('reason' in claim) return refuse(claim.reason);
 			try {
 				// Not scrolled, the screen may be scrollback, and an old input box there would read as the mode now.

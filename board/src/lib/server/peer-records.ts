@@ -95,9 +95,9 @@ export function peerBusyReason(lines: readonly Line[], sessionId: string, hcomNa
 	return starting ? busy('啟動它') : null;
 }
 
-/** Serialize terminal writes by boards sharing the existing pause directory and activity logs. */
-export function reserveTerminalInput(config: BoardConfig, sessionId: string, expiresAfterMs?: number): { release(): void } | { reason: string } {
-	if (!config.peerStateDir) return { release() {} };
+/** Serialize Claude and Codex terminal writes by boards sharing the pause directory and activity logs. */
+export function reserveTerminalInput(config: BoardConfig, sessionId: string, client: string, expiresAfterMs?: number): { release(): void } | { reason: string } {
+	if (!config.peerStateDir || (client !== 'claude' && client !== 'codex')) return { release() {} };
 	try {
 		return withLock(config.pausedDir, () => {
 			const now = config.now();
