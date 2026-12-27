@@ -531,7 +531,7 @@ test('a board answer taken after Claude ended the hook for a No: 已在終端機
 	await run;
 	takePermission(dir, ask.id, 'allow');
 	appendFileSync(transcript, rejectedEntry('toolu_race') + interruptedEntry);
-	const ended = await until(() => stateOf(ask.id)!, (entry) => entry.state !== 'answered' && entry.state !== 'waiting');
+	const ended = await until(() => stateOf(ask.id)!, (entry) => entry.state !== 'answered' && entry.state !== 'waiting' && entry.state !== 'sent');
 	expect(ended).toMatchObject({ state: 'terminal_denied', decision: 'allow', actual: 'deny', notAdopted: true });
 });
 
