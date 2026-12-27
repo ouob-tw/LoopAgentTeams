@@ -133,7 +133,7 @@ interface Talk {
 export interface VoiceCalls {
 	view(): VoiceView;
 	/** 開始說話, or 重新連線 with the `resume` key of the call that broke off. Ends any other call. */
-	start(request: { offer: string; key: string; resume: string | null; deviceId: string; board: BoardCaller; snapshot: BoardSnapshot }): Promise<{ ok: true; value: VoiceStarted } | { ok: false; reason: string }>;
+	start(request: { offer: string; model: string; key: string; resume: string | null; deviceId: string; board: BoardCaller; snapshot: BoardSnapshot }): Promise<{ ok: true; value: VoiceStarted } | { ok: false; reason: string }>;
 	/** Word from the page that has the call; false when it no longer has it. */
 	news(news: VoicePageNews, deviceId: string): boolean;
 	/** 結束, by the page that has it; `reason` when its connection broke. False when it is not its call. */
@@ -395,7 +395,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 
 	return {
 		view,
-		async start({ offer, key, resume, deviceId, board, snapshot }) {
+		async start({ offer, model, key, resume, deviceId, board, snapshot }) {
 			if (closed) return { ok: false, reason: VOICE_FAILED_TEXT };
 			const again = resume !== null && !call && !!last?.keys.includes(resume) && last.deviceId === deviceId;
 			if (call) finish(call, { kind: 'over', reason: VOICE_TAKEN_TEXT }, 'taken_over');
@@ -410,7 +410,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], tell: (view: 
 			};
 			const codex = startVoiceCodex({
 				command: config.command,
-				model: config.model,
+				model,
 				offer,
 				tools,
 				prompt: voicePrompt(names),

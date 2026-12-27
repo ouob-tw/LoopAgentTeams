@@ -52,7 +52,7 @@
 			<!-- Another device has the call now. -->
 			<p class="failed taken" role="alert"><CircleAlert size="1.1em" aria-hidden="true" /><span>{trouble.reason}</span></p>
 		{/if}
-		<div class="controls" class:bare={!lines.length && !trouble} data-phase={voiceCall.view.phase}>
+		<div class="call" class:bare={!lines.length && !trouble} data-phase={voiceCall.view.phase}>
 			<VoiceWave />
 			<span class="status" role="status">{voiceCall.status}</span>
 			{#if voiceCall.mine}
@@ -63,7 +63,7 @@
 			{/if}
 		</div>
 	{:else}
-		<div class="controls idle" class:first={!lines.length}>
+		<div class="call idle" class:first={!lines.length}>
 			{#if trouble}
 				<p class="failed" role="alert"><CircleAlert size="1.1em" aria-hidden="true" /><span>{#if trouble.lost}<b>已斷線</b>　{/if}{trouble.reason}</span></p>
 			{:else if !lines.length}
@@ -132,7 +132,7 @@
 		}
 	}
 	/* The call's row stays in view under a long conversation, above the command line. */
-	.controls {
+	.call {
 		position: sticky;
 		bottom: 0;
 		display: flex;
@@ -142,14 +142,14 @@
 		border-top: 1px solid var(--line);
 		background: var(--bg);
 	}
-	.controls.bare {
+	.call.bare {
 		border-top: 0;
 	}
-	.controls.idle {
+	.call.idle {
 		flex-wrap: wrap;
 		justify-content: space-between;
 	}
-	.controls.first {
+	.call.first {
 		position: static;
 		flex-direction: column;
 		justify-content: center;
@@ -158,7 +158,7 @@
 		border-top: 0;
 		text-align: center;
 	}
-	.controls.first .failed {
+	.call.first .failed {
 		text-align: left;
 	}
 	.status {
@@ -184,7 +184,7 @@
 	}
 	@media (max-width: 760px) {
 		/* The page scrolls there, under the fixed command line. */
-		.controls {
+		.call {
 			bottom: var(--dock-h, 0px);
 		}
 		.end {

@@ -123,7 +123,7 @@ test('the settings page: each item with its default, and a model the environment
 	if (!answer.ok) throw new Error(answer.reason);
 	const { settings } = answer;
 	expect(settings.models.find(({ item }) => item === 'models.opus')).toEqual({ item: 'models.opus', label: 'opus', client: 'claude', model: 'claude-opus-9', default: 'claude-opus-5-6', overridden: true, fixedBy: null });
-	expect(settings.uses).toHaveLength(8);
+	expect(settings.uses).toHaveLength(9);
 	expect(settings.uses.filter(({ fixedBy }) => fixedBy).map(({ item, fixedBy }) => [item, fixedBy])).toEqual([['uses.claude-fallback', { name: 'LAT_BOARD_HAIKU_COMMAND', model: 'claude-haiku-7' }]]);
 	// Every item's own model and default are in its client's menu.
 	for (const { client, model, default: usual } of [...settings.models, ...settings.uses]) expect(settings.options[client]).toEqual(expect.arrayContaining([model, usual]));

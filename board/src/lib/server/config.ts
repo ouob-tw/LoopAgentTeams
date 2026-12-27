@@ -146,10 +146,9 @@ export interface BoardConfig {
 	/** Command that runs a Codex app server over standard input and output, to tidy long speech. */
 	tidyCommand: string[];
 	tidyTimeoutMs: number;
-	/** 語音助理 (voice-call.ts): the command that runs the Codex app server of one call, the backend's
-	 *  model, and how long: nobody may speak, the page may be silent, a connection may take, one tool
+	/** 語音助理 (voice-call.ts): the command that runs the Codex app server of one call, and how long: nobody may speak, the page may be silent, a connection may take, one tool
 	 *  may take, and the backend may go without an answer. */
-	voiceCall: { command: string[]; model: string; idleMs: number; awayMs: number; connectMs: number; toolMs: number; turnMs: number };
+	voiceCall: { command: string[]; idleMs: number; awayMs: number; connectMs: number; toolMs: number; turnMs: number };
 	/** The same for translating English replies of a conversation into Chinese. */
 	translateCommand: string[];
 	translateTimeoutMs: number;
@@ -529,7 +528,6 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		voiceCall: {
 			// Inside `bun test` a board built from the shell's own settings never starts a real call.
 			command: commandFrom(env, 'LAT_BOARD_VOICE_CALL_COMMAND') ?? (env.NODE_ENV === 'test' ? ['false'] : [...VOICE_CODEX]),
-			model: env.LAT_BOARD_VOICE_CALL_MODEL?.trim() || 'gpt-6.1-sol',
 			idleMs: seconds(env.LAT_BOARD_VOICE_CALL_IDLE_SECONDS, 5 * 60_000),
 			awayMs: seconds(env.LAT_BOARD_VOICE_CALL_AWAY_SECONDS, 15_000),
 			connectMs: seconds(env.LAT_BOARD_VOICE_CALL_CONNECT_SECONDS, 20_000),

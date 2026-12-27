@@ -34,7 +34,7 @@ test('a call begins, hears, reads the board as it is, answers in Traditional Chi
 
 	// Nothing but the board's tools is asked for, on the subscription, with every MCP server off.
 	const [thread] = sent(fixture, 'thread/start');
-	expect(thread).toMatchObject({ ephemeral: true, environments: [], sandbox: 'read-only', approvalPolicy: 'never', modelProvider: 'openai', config: { 'mcp_servers.mail.enabled': false, 'mcp_servers.web.enabled': false } });
+	expect(thread).toMatchObject({ ephemeral: true, environments: [], sandbox: 'read-only', approvalPolicy: 'never', modelProvider: 'openai', model: 'gpt-6.1-sol', config: { 'mcp_servers.mail.enabled': false, 'mcp_servers.web.enabled': false } });
 	expect(thread.dynamicTools.map((tool: any) => tool.name)).toEqual(['board_status', 'read_progress']);
 	expect(sent(fixture, 'thread/realtime/start')[0]).toMatchObject({ version: 'v3', outputModality: 'audio', clientManagedHandoffs: false, includeStartupContext: false, transport: { type: 'webrtc', sdp: OFFER } });
 	expect(sent(fixture, 'thread/realtime/start')[0].prompt).toContain('bure（專案 poster）');

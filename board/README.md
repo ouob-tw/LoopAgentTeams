@@ -71,7 +71,6 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_TIDY_TIMEOUT_SECONDS` | Codex（luna 額度用完時是 Haiku）整理多久沒完成就改放原始辨識文字並提示 | `30` |
 | `LAT_BOARD_TRANSLATE_COMMAND` | 翻譯對話紀錄英文回覆用的 Codex app server 指令（JSON 字串陣列），每段翻譯啟動一個、用完即結束；模型用設定的「翻譯」、思考強度 `low`（見「對話翻譯」）；預設指令與自訂時的做法同上 | 同上 |
 | `LAT_BOARD_VOICE_CALL_COMMAND` | 語音助理每通電話啟動的 Codex app server 指令（JSON 字串陣列）；改掉時要自己保留預設關閉的工具，見「語音助理」 | 內建，使用訂閱登入並關閉所有主機工具 |
-| `LAT_BOARD_VOICE_CALL_MODEL` | 語音助理後端（查看板、決定怎麼回答）的模型 | `gpt-6.1-sol` |
 | `LAT_BOARD_VOICE_CALL_IDLE_SECONDS`、`…_AWAY_SECONDS`、`…_CONNECT_SECONDS`、`…_TOOL_SECONDS`、`…_TURN_SECONDS` | 沒有人說話多久結束、頁面失聯多久結束、連線期限、讀一次看板的期限、後端多久沒回應算失敗 | `300`、`15`、`20`、`30`、`30` |
 | `LAT_BOARD_HAIKU_COMMAND` | luna 額度用完時代替 Codex 翻譯與整理語音的 Claude CLI 指令（JSON 字串陣列），每次啟動一個、跑一回合就結束；看板在後面加上 `--model <設定的 Claude 備援模型>`（指令自己寫了 `--model` 時以它為準）與 `--system-prompt <提示>`，文字從標準輸入送進去，讀它最後印出的 JSON 的 `result`。預設是純文字回合：`--safe-mode`（不載入 CLAUDE.md、skills、plugins、hooks 與 MCP）、`--tools ""`（不開工具）、`--strict-mcp-config`、`--disable-slash-commands`、`--no-session-persistence`、`--output-format json`（`config.ts` 的 `TEXT_ONLY_CLAUDE`）；自訂時照用所設的值、不會自動補上。逾時沿用 `LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS` 與 `LAT_BOARD_TIDY_TIMEOUT_SECONDS`（見「對話翻譯」的 Haiku 備援） | `["claude","-p","--safe-mode",…]` |
 | `LAT_BOARD_SKILLS_COMMAND` | 列出 Codex 在某資料夾能用的 skill 時啟動的 Codex app server 指令（JSON 字串陣列），以 `skills/list` 詢問，用完即結束（見「傳話給主控」的 skill 名稱提示）；未設定時先用 PATH 上的 Codex，找不到才用可執行的 `~/.bun/bin/codex`，背景服務也能讀取同一份技能 | `["codex","app-server"]` |
@@ -564,6 +563,7 @@ Agent 用 `skills/local/task-proposal/scripts/task-proposal.py` 提出新的自�
 - 工具經 `inner-request.ts` 呼叫看板自己的接口，帶開始通話那台裝置的登入，所以權限和在頁面上操作相同，裝置登出後即失效。
 - 後端沒有主機、網路或其他 Agent 的工具：執行緒不給執行環境（`environments: []`）、MCP 全部關閉，其餘功能由預設指令的 `-c` 關閉；工作目錄是每通電話專用的空資料夾。升級 Codex 後要重新確認工具清單。
 - `appendSpeech` 在有人說話時會被丟掉，語音模型也可能把已在背景看過的結果略過，所以看板等雙方安靜才送、加上標記，沒聽到聲音就重送，最後改用文字顯示。
+- 後端的模型是 hcom-spawn 模型設定的固定用途 `voice-call`（設定頁「模型」的「語音助理」），每次開始通話時讀取。
 - 頁面每 5 秒回報一次；靜音、結束與回報都要帶頁面開始時自己產生的 `key`，其他頁面拿不到。
 - 測試用 `tests/fake-voice-codex.mjs` 代替 Codex，訊息格式取自 2026-12-27 的真實通話。額度用完、通話途中斷線與登入過期沒有真實樣本，對應的訊息是推定的。
 
