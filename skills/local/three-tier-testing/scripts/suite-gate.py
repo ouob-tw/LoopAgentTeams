@@ -115,11 +115,14 @@ def state_dir():
     base = os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')
     return Path(base) / 'suite-gate'
 
-def state_elsewhere():
-    """(here, usual) when this run's records would land in a temporary folder because HOME or
-    XDG_STATE_HOME was changed for the tests; merge, install and deploy checks started from a
-    normal shell would not find them (retro B26). An explicit SUITE_GATE_STATE_DIR is a choice."""
-    if os.environ.get('SUITE_GATE_STATE_DIR'):
+def state_elsewhere(evidence=False):
+    """(here, usual, temporary_home) when checks in the normal shell miss these records.
+
+    An implicit temporary state directory keeps the original HOME/XDG guard (retro B26).
+    Evidence runs also report other differences, including explicit state directories.
+    """
+    explicit = os.environ.get('SUITE_GATE_STATE_DIR')
+    if explicit and not evidence:
         return None
     import pwd
     try:
@@ -127,9 +130,10 @@ def state_elsewhere():
     except KeyError:
         return None
     here, usual = state_dir().resolve(), (home / '.local/state/suite-gate').resolve()
-    moved = (not os.environ.get('XDG_STATE_HOME') and Path.home().resolve() != home.resolve()
-             or here.is_relative_to(Path(tempfile.gettempdir()).resolve()))
-    return (here, usual) if moved and here != usual else None
+    temporary_home = not explicit and (
+        not os.environ.get('XDG_STATE_HOME') and Path.home().resolve() != home.resolve()
+        or here.is_relative_to(Path(tempfile.gettempdir()).resolve()))
+    return (here, usual, temporary_home) if here != usual and (evidence or temporary_home) else None
 
 def reaper_log():
     state = os.environ.get('XDG_STATE_HOME', '')
@@ -8595,8 +8599,47 @@ def cmd_clean_remote(days):
             code = 1
     return code
 
+def run_or_affected(args, command, parser, argv):
+    warning = None
+    # A registered run reports its location once, regardless of how many suites it launches.
+    if not getattr(args, 'new_tests_checked', False):
+        moved = state_elsewhere(evidence=args.purpose is not None)
+        if moved:
+            here, usual, temporary_home = moved
+            if temporary_home:
+                warn(f'the records of this run go to {here}, but merge, install and deploy checks read '
+                     f'{usual}: HOME or XDG_STATE_HOME points at a temporary folder. Run the gate in the '
+                     'normal environment and set the temporary home inside the test command, or keep the '
+                     f'records in the usual place:\n  SUITE_GATE_STATE_DIR={shlex.quote(str(usual))} '
+                     + shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), *argv]))
+                if args.purpose:
+                    warn(f'not started: a --purpose {args.purpose} run is evidence, and nothing would find it there')
+                    return 2
+            else:
+                warning = (f'合併與推送檢查讀不到這份紀錄（寫入 {here}）。'
+                           '請還原 HOME 並取消設定 XDG_STATE_HOME 與 SUITE_GATE_STATE_DIR，'
+                           f'使用預設狀態資料夾 {usual} 重跑。')
+                warn(warning)
+    try:
+        if args.action == 'affected':
+            if command:
+                parser.error('affected takes no command')
+            return cmd_affected(args.base, args.purpose)
+        if args.registered is not None:
+            if command:
+                parser.error('run --registered takes no command after --')
+            return cmd_run_registered(args.registered, args.rerun, args.purpose, args.reason)
+        if not command:
+            parser.error('run needs the suite command after --')
+        return cmd_run(args.rerun, args.purpose, args.reason, command, args.new_tests_checked)
+    finally:
+        if warning:
+            warn(f'總結：{warning}')
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    original_argv = argv
     # A hook that exits 2 would block every command, so the hook does not check this.
     if not sys.platform.startswith('linux') and argv[:1] in (
             ['run'], ['status'], ['affected'], ['cleanup-done'], ['pre-commit'],
@@ -8649,29 +8692,12 @@ def main(argv=None):
         config.add_argument('--codex-home', metavar='DIR')
         config.add_argument('--preview', action='store_true')
     args = parser.parse_args(argv)
-    if args.action in ('run', 'affected') and (moved := state_elsewhere()):
-        warn(f'the records of this run go to {moved[0]}, but merge, install and deploy checks read '
-             f'{moved[1]}: HOME or XDG_STATE_HOME points at a temporary folder. Run the gate in the '
-             'normal environment and set the temporary home inside the test command, or keep the '
-             f'records in the usual place:\n  SUITE_GATE_STATE_DIR={shlex.quote(str(moved[1]))} '
-             + shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), *sys.argv[1:]]))
-        if args.purpose:
-            warn(f'not started: a --purpose {args.purpose} run is evidence, and nothing would find it there')
-            return 2
-    if args.action == 'run' and args.registered is not None:
-        if command:
-            parser.error('run --registered takes no command after --')
-        return cmd_run_registered(args.registered, args.rerun, args.purpose, args.reason)
-    if args.action == 'run':
-        if not command:
-            parser.error('run needs the suite command after --')
-        return cmd_run(args.rerun, args.purpose, args.reason, command, args.new_tests_checked)
+    if args.action in ('run', 'affected'):
+        return run_or_affected(args, command, parser, original_argv)
     if command:
         parser.error(f'{args.action} takes no command')
     if args.action == 'hook':
         return cmd_hook()
-    if args.action == 'affected':
-        return cmd_affected(args.base, args.purpose)
     if args.action == 'cleanup-done':
         return cmd_cleanup_done(args.command, args.baseline)
     if args.action == 'pre-push':
