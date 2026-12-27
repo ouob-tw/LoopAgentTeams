@@ -77,7 +77,7 @@
 		quiet = false;
 		// 229: the input method still has the key, as Safari reports the Enter confirming a candidate.
 		if (hinting && !event.isComposing && event.keyCode !== 229 && hintKey(event)) return;
-		if (note && event.key === 'Escape') {
+		if ((note || pluginsNote) && event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
 			dismissed = typing!.start;
@@ -124,6 +124,9 @@
 	});
 	const open = $derived(typing !== null && typing.start !== dismissed && !disabled);
 	const hinting = $derived(open && hints.length > 0);
+	const pluginsNote = $derived(
+		open && skillsFor?.client === 'agy' && (hinting || typing?.before.length === 0) ? '不列出外掛附帶的技能' : null
+	);
 	/** Said in the list's place while there is no list to show (agy's). */
 	const note = $derived.by(() => {
 		const state = open && skillsFor ? skillHints.state(skillsFor.client, skillsFor.folder) : null;
@@ -157,7 +160,7 @@
 	// Fitted when it opens, and again while it is open as the window, the visible part of it (an
 	// on-screen keyboard coming or going), a scrolled ancestor or the box changes.
 	$effect(() => {
-		if (!hinting && !note) return;
+		if (!hinting && !note && !pluginsNote) return;
 		fitList();
 		const observer = new ResizeObserver(fitList);
 		observer.observe(box);
@@ -278,7 +281,8 @@
 	></textarea>
 	{#if hinting}
 		<!-- Pressing a skill keeps the focus in the box, so the list is not closed before the tap. -->
-		<ul id={`${id}-skills`} class="skills" class:below={place.below} style:max-height="min(18rem, {place.room}px)" role="listbox" aria-label="Skill" onmousedown={(event) => event.preventDefault()}>
+		<ul id={`${id}-skills`} class="skills" class:below={place.below} style:max-height="min(18rem, {place.room}px)" role="listbox" aria-label="Skill" aria-describedby={pluginsNote ? `${id}-skills-note` : undefined} onmousedown={(event) => event.preventDefault()}>
+			{#if pluginsNote}<li id={`${id}-skills-note`} class="note" role="presentation">{pluginsNote}</li>{/if}
 			{#each hints as skill, index (skill.name)}
 				<li id={`${id}-skill-${index}`} role="option" aria-selected={index === active} class:active={index === active}>
 					<button type="button" tabindex="-1" onclick={() => pickSkill(skill)}>
@@ -288,8 +292,8 @@
 				</li>
 			{/each}
 		</ul>
-	{:else if note}
-		<p class="skills note" class:below={place.below} role="status">{note}</p>
+	{:else if note || pluginsNote}
+		<p class="skills note" class:below={place.below} role="status">{note ?? pluginsNote}</p>
 	{/if}
 	</div>
 	{#if tools && ((attachTo) || voice.unlocked)}
@@ -367,7 +371,8 @@
 		border-radius: var(--radius);
 		box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
 	}
-	.skills.note {
+	.skills.note,
+	.skills > .note {
 		padding: 0.6rem 0.8rem;
 		font-size: max(1rem, var(--min-font, 0px));
 		color: var(--muted);
