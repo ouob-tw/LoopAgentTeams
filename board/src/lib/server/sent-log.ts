@@ -22,6 +22,8 @@ import type { AgyExit, AgyLaunchMark, AgyPlanEnd, AgyPlanLine } from './agy-plan
 import { actingTestDevice, actingVia, actingWithConsent } from './acting.ts';
 import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
+import type { BoardConfig } from './config.ts';
+import { exceptionFields, log } from './log.ts';
 
 export const SENT_LOG_FILE = 'sent-log.jsonl';
 
@@ -378,6 +380,39 @@ function readRows(stateDir: string, now: number): Cached | null {
  */
 export function readPeerLines(peerStateDir: string): readonly Line[] {
 	return readCached(peerStateDir)?.lines ?? [];
+}
+
+const peerReaders = new WeakMap<BoardConfig, ReturnType<typeof createPeerRecords>>();
+
+/** Share the last readable peer log between board activity and native model choice lookup. */
+export function peerRecords(config: BoardConfig) {
+	let reader = peerReaders.get(config);
+	if (!reader) {
+		reader = createPeerRecords(config.peerStateDir);
+		peerReaders.set(config, reader);
+	}
+	return reader;
+}
+
+function createPeerRecords(peerStateDir: string | null) {
+	let last: readonly Line[] = [];
+	let failed = false;
+	return {
+		/** The file to watch for the other board's activity. */
+		file: peerStateDir && join(peerStateDir, SENT_LOG_FILE),
+		/** Its lines as of now, or the last readable lines while the file is inaccessible. */
+		lines(): readonly Line[] {
+			if (!peerStateDir) return last;
+			try {
+				last = readPeerLines(peerStateDir);
+				failed = false;
+			} catch (error) {
+				if (!failed) log('WARNING', 'board.peer', 'peer_log_unreadable', exceptionFields(error));
+				failed = true;
+			}
+			return last;
+		}
+	};
 }
 
 /** The lines one read of the board works from (`openLog`), and how it adds one; `append` throws

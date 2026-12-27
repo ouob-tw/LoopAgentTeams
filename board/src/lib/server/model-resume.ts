@@ -3,13 +3,13 @@ import { fixedModel, modelArgs, type CurrentSettings, type ModelChoice, type Nat
 import type { BoardConfig } from './config.ts';
 import { readCurrent, readLaunchArgs } from './helper.ts';
 import type { NativeClient } from './native-model-screen.ts';
-import { appendTo, readLines, readPeerLines } from './sent-log.ts';
+import { appendTo, peerRecords, readLines } from './sent-log.ts';
 import { appendStep, switchesOf } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
 
 export function recordedModelChoice(config: BoardConfig, client: NativeClient, sessionId: string) {
 	const now = config.now();
-	const lines = [...readLines(config.stateDir, now), ...(config.peerStateDir ? readPeerLines(config.peerStateDir) : [])]
+	const lines = [...readLines(config.stateDir, now), ...peerRecords(config).lines()]
 		.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
 	const wakes = wakesOf(lines, now, config.launchWaitMs);
 	const latest = switchesOf(lines, wakes).filter((entry) => entry.controllerId === sessionId &&

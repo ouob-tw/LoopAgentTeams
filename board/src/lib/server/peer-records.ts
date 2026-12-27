@@ -3,40 +3,17 @@
 // settles, continues or repeats an action works from this board's own log alone, so that each action
 // is finished by the board that started it.
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import type { SwitchView } from '../board/models.ts';
 import type { BoardConfig } from './config.ts';
 import { startTicks } from './client-exit.ts';
 import { readLaunches } from './launch-record.ts';
 import { exceptionFields, log } from './log.ts';
 import { openResumes } from './resume-record.ts';
-import { appendSent, readPeerLines, SENT_LOG_FILE, type Line, type RestartMark } from './sent-log.ts';
+import { appendSent, readPeerLines, type Line, type RestartMark } from './sent-log.ts';
 import { openSwitches } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
 import { stillRuns } from './untracked-stop.ts';
 import { withLock } from './state-file.ts';
-
-export function createPeerRecords(peerStateDir: string | null) {
-	let last: readonly Line[] = [];
-	let failed = false;
-	return {
-		/** The file to watch, so that what the other board just did is read in; null without one. */
-		file: peerStateDir && join(peerStateDir, SENT_LOG_FILE),
-		/** Its lines as of now; the last ones read while it cannot be read. */
-		lines(): readonly Line[] {
-			if (!peerStateDir) return last;
-			try {
-				last = readPeerLines(peerStateDir);
-				failed = false;
-			} catch (error) {
-				// Once, not at every read of the board.
-				if (!failed) log('WARNING', 'board.peer', 'peer_log_unreadable', exceptionFields(error));
-				failed = true;
-			}
-			return last;
-		}
-	};
-}
 
 /** What the other board sent a controller's client, or is resuming it with: each is waited on to be
  *  at work here too (`sent-wait.ts`). `wakeId` and `arrived` are a resume's: null while its message

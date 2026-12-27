@@ -16,7 +16,7 @@ import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, e
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
 import { inactiveAgy, listAgents, type AgentList, type HcomAgent, statusesSince, turnEnded } from './hcom.ts';
-import { openLog, readLines, type Line, type SentLog } from './sent-log.ts';
+import { openLog, peerRecords, readLines, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
 import { launchLinesOf, readLaunches, settleLaunches, withLaunch } from './launch-record.ts';
@@ -32,7 +32,7 @@ import { createAgentRoster, createDepartures, LAG_CONFIRM_MS, type HerdrAgentLis
 import { awaitsRecord } from './launched-by.ts';
 import { createReadPace } from './read-pace.ts';
 import { createSentWait, SENT_WAIT_MS } from './sent-wait.ts';
-import { createPeerRecords, peerBusyReason, peerSends, peerSwitches } from './peer-records.ts';
+import { peerBusyReason, peerSends, peerSwitches } from './peer-records.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { ordinaryPauses, pausedAgyRecovery, pausedClientEnded, pausedSessions, settlePauses, supportsPauseExit, type PauseLists, type PauseRecord } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
@@ -315,7 +315,7 @@ function createBoard(): Board {
 	let translateMode: TranslateModeState | null = null;
 	/** The open model switches as last read from the sent log. */
 	let lastSwitches: SwitchView[] = [];
-	const peer = createPeerRecords(config.peerStateDir);
+	const peer = peerRecords(config);
 	/** The other board's sends waited on here, by their line's ID; true once its resume's message is told. */
 	const peerWaited = new Map<string, boolean>();
 	/** The board asks as last read from the shared folder. */
