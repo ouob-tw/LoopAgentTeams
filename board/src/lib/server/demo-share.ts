@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { demoFolderId, demoName, isDemoName, listDemos } from './demo.ts';
 
 const FILE = 'demo-share.json';
+const KEEP_FILE = 'demo-keep.json';
 
 /** Shared demo name → the folder it was shared as. */
 type Shares = Map<string, string>;
@@ -46,19 +47,50 @@ export function isSharedDemo(stateDir: string, siteDir: string, rest: string): b
 	return inForce(siteDir, name, loadShares(stateDir).get(name));
 }
 
+/** The demos kept for good (永久保存), by name, so publishing a new version keeps it kept. `demo.py`
+ *  reads the same file and never cleans these up. None when there is no file; throws when it cannot
+ *  be read, and then `demo.py` cleans nothing. */
+function loadKept(stateDir: string): Set<string> {
+	let text: string;
+	try {
+		text = readFileSync(join(stateDir, KEEP_FILE), 'utf8');
+	} catch (cause) {
+		if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+		throw cause;
+	}
+	const kept = (JSON.parse(text) as { kept?: unknown } | null)?.kept;
+	if (!Array.isArray(kept)) throw new Error(`${KEEP_FILE} 的內容不對`);
+	return new Set(kept.filter(isDemoName));
+}
+
+/** Keep the demo `name` for good, or let it be cleaned up as usual again. Throws, with nothing
+ *  written, when the file cannot be read or written. */
+export function setDemoKept(stateDir: string, name: string, keep: boolean): void {
+	const kept = loadKept(stateDir);
+	if (keep) kept.add(name);
+	else kept.delete(name);
+	writeJson(join(stateDir, KEEP_FILE), { kept: [...kept].sort() });
+}
+
 /** Retention uses the directory mtime and the same 14/90-day periods as demo.py. */
 const DAY_MS = 86_400_000;
 
 /** Each published demo and its share details: shared ones first, then the newest. */
 export function sharedDemoList(stateDir: string, siteDir: string, origins: { board?: string; demo?: string } = {}) {
 	const shares = loadShares(stateDir);
+	let kept = new Set<string>();
+	try {
+		kept = loadKept(stateDir);
+	} catch {
+		// The list still shows; a change to 永久保存 says the file cannot be read.
+	}
 	const base = origins.demo ? `${origins.demo}/` : `${origins.board ?? ''}/demo/`;
 	return listDemos(siteDir).map(({ name, id, modified, title }) => {
 		const shared = shares.get(name) === id;
 		return {
 			name, shared, title,
 			publishedAt: new Date(modified).toISOString(),
-			expiresAt: new Date(modified + (shared ? 90 : 14) * DAY_MS).toISOString(),
+			expiresAt: kept.has(name) ? null : new Date(modified + (shared ? 90 : 14) * DAY_MS).toISOString(),
 			shareUrl: `${base}${name}/`
 		};
 	}).sort((a, b) => Number(b.shared) - Number(a.shared));
