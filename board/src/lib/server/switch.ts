@@ -58,11 +58,12 @@ import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import { copyResumeCommand, pairForSwitch, pairForResume, nativePairArgs } from './model-resume.ts';
 import { nativeModelAvailable, switchNative } from './native-model-switch.ts';
+import { nativeComposerEmpty } from './native-model-screen.ts';
 import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
 import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
 import { bypassArgs } from './permission.ts';
-import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
+import { closePane, listHerdrAgents, paneExists, paneTab, readScreen, splitPane } from './herdr.ts';
 import { switchPlace } from './agents.ts';
 import { queued } from './send.ts';
 import { appendTo, readLines } from './sent-log.ts';
@@ -283,7 +284,13 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				}
 			});
 			if (!('fallback' in native)) {
-				if (!native.sent) return refused(native.reason ?? '沒有切換。');
+				if (!native.sent) {
+					if ((await pidLook(board, controller.id, agent)) === 'none') {
+						const checked = await findUntracked(board, controller, agent, FIRST_ACT);
+						if ('refuse' in checked) return refused(checked.refuse);
+					}
+					return refused(native.reason ?? '沒有切換。');
+				}
 				const error = step(board, entry.id, { state: native.applied ? 'done' : native.definite ? 'failed' : 'sent', error: native.reason });
 				return respondLogged(board, entry.id, {
 					reason: native.definite ? '終端機選單沒有提供這項設定，請到 Herdr 查看。' : null
@@ -445,6 +452,13 @@ async function restartTracked(board: Board, controller: SwitchTarget, entry: Sen
 	if ('refuse' in ready) {
 		await dropHold(board, hold);
 		return finish(board, entry, { reason: ready.refuse });
+	}
+	if (!entry.to.permission && (controller.client === 'claude' || controller.client === 'codex')) {
+		const screen = ready.agent.pane ? await readScreen(board.config, ready.agent.pane, 'detection') : null;
+		if (!screen || 'reason' in screen || !nativeComposerEmpty(controller.client, screen.text)) {
+			await dropHold(board, hold);
+			return finish(board, entry, { reason: '無法確認輸入框是空的，請到 Herdr 查看。' });
+		}
 	}
 	entry.route = 'restart';
 	entry.state = 'stopping';

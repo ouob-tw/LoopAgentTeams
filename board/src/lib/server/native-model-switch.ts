@@ -27,7 +27,7 @@ interface Actions {
 
 export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean };
 
-type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; deadline: number };
+type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number };
 type Screen = { text: string } | { reason: string };
 
 async function terminalNow(board: Board, target: Terminal, menu = false): Promise<Screen> {
@@ -39,7 +39,10 @@ async function terminalNow(board: Board, target: Terminal, menu = false): Promis
 	const entries = links.agents.filter((candidate) => candidate.sessionId === target.session);
 	const agents = herdr.agents.filter((agent) => agent.sessionId === target.session && agent.client === target.client);
 	if (entries.length !== 1 || entries[0].name !== target.name || (entries[0].pane && entries[0].pane !== target.pane) ||
-		agents.length !== 1 || agents[0].pane !== target.pane) return { reason: CHANGED_REASON };
+		agents.length !== 1 || agents[0].pane !== target.pane ||
+		herdr.agents.some((agent) => agent.pane === target.pane && agent !== agents[0]) ||
+		links.agents.some((agent) => agent.pane === target.pane && agent !== entries[0] && agent.status !== 'inactive'))
+		return { reason: CHANGED_REASON };
 	const status = agents[0].status;
 	if (entries[0].status !== 'listening' || status === 'working') return { reason: '它正在工作，等它停下後再試。' };
 	if (!menu && status === 'blocked') return { reason: '它停在需要核准的確認畫面，請到 Herdr 查看。' };
@@ -47,6 +50,12 @@ async function terminalNow(board: Board, target: Terminal, menu = false): Promis
 	const running = clientsIn(pane, target.client);
 	if (running.length !== target.runs.length || !target.runs.every((run) => running.some((client) => sameRun(run, client))))
 		return { reason: CHANGED_REASON };
+	if (target.client === 'claude' && target.log) {
+		try {
+			if (await pendingBackgroundAgents(target.log, startedAt(running[0].pid)) > 0)
+				return { reason: '它還有背景 Agent 正在工作，請等它們結束再切換。' };
+		} catch { return { reason: '讀不到它的對話紀錄，無法確認背景 Agent 的狀態。' }; }
+	}
 	// The screen read is last, before the caller writes. Revalidate birth ticks synchronously.
 	const shown = await readScreen(board.config, target.pane, 'detection');
 	if (performance.now() >= target.deadline) return { reason: PENDING_REASON };
@@ -110,14 +119,12 @@ export async function switchNative(
 	if (version && !supportsNativeModel(client, version)) return { fallback: true };
 	if (observed.length !== 1 || observed[0].pane !== pane) return deny(CHANGED_REASON);
 	if (!version || !runs.length) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
-	if (client === 'claude' && actions.log && await pendingBackgroundAgents(actions.log, startedAt(runs[0].pid)) > 0)
-		return deny('它還有背景 Agent 正在工作，請等它們結束再切換。');
 	const pair = await actions.pair(entry.from);
 	if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
 		return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
 	const claim = reserveTerminalInput(board.config, entry.controllerId);
 	if ('reason' in claim) return deny(claim.reason);
-	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, deadline: performance.now() + 15_000 };
+	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log, deadline: performance.now() + 15_000 };
 	try {
 		const before = await terminalNow(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);

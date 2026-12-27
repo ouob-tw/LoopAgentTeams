@@ -139,7 +139,10 @@ const codexIdle = ['>_ OpenAI Codex (v0.180.0)', divider, '› Ask Codex to do a
 
 function nativePlan(session: string, screen: string, steps: Array<{ action: string; screen: string }>) {
 	const client = session === 's-claude' ? 'claude' : 'codex';
-	const child = Bun.spawn(['bash', '-c', `exec -a ${client} sleep 120`], { stdout: 'ignore', stderr: 'ignore' });
+	const child = Bun.spawn(['bash', '-c', `exec -a ${client} sleep 120`], {
+		env: { ...process.env, HCOM_PROCESS_ID: 'native-switch-fixture' },
+		stdout: 'ignore', stderr: 'ignore'
+	});
 	const file = join(fixture.dir, 'herdr.json');
 	const plan = JSON.parse(readFileSync(file, 'utf8'));
 	plan.screens = { [pane(session)]: [screen] };

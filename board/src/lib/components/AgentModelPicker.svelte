@@ -112,6 +112,7 @@
 	function toggle(kind: Kind) {
 		if (menu === kind) return close();
 		if (reason(kind)) return;
+		if (kind === 'model') void agentControl.loadModel(id);
 		menu = kind;
 	}
 
