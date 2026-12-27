@@ -56,17 +56,27 @@ const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
 
 /** Rows in a complete agy input frame at the bottom of the terminal. A frame still drawing
  *  does not tell whether the box is empty. Input can wrap across several terminal rows. */
-export function agyInputFrame(screen: string): { text: string; first: number; end: number } | null {
+export function agyInputFrame(screen: string, includePartial = false): { text: string; first: number; end: number } | null {
 	const lines = screen.trimEnd().split('\n').map((line) => line.trimEnd());
 	const end = lines.length - 2;
 	const bottom = lines[end];
-	if (end < 2 || !/^─{8,}$/.test(bottom) || !/ · .+ · (?:5h|7d) /.test(lines[end + 1])) return null;
-	const first = lines.lastIndexOf(bottom, end - 1) + 1;
-	const input = lines[first];
-	if (!first || first >= end || (input !== '>' && !input.startsWith('> '))) return null;
-	const continuation = lines.slice(first + 1, end);
-	if (continuation.some((line) => line && !line.startsWith('  '))) return null;
-	return { text: [input.slice(2), ...continuation].join('\n'), first, end };
+	if (end >= 2 && /^─{8,}$/.test(bottom) && / · .+ · (?:5h|7d) /.test(lines[end + 1])) {
+		const first = lines.lastIndexOf(bottom, end - 1) + 1;
+		const input = lines[first];
+		const continuation = lines.slice(first + 1, end);
+		if (first > 0 && first < end && (input === '>' || input.startsWith('> ')) &&
+			continuation.every((line) => !line || line.startsWith('  ')))
+			return { text: [input.slice(2), ...continuation].join('\n'), first, end };
+	}
+	if (!includePartial) return null;
+	// A repaint can leave the prompt and its wrapped text with neither border nor the footer.
+	// This result is only evidence of possible input, never evidence that the composer is empty.
+	const first = lines.findLastIndex((line) => /^>(?:\s|$)/.test(line));
+	if (first < 0) return null;
+	let partialEnd = first + 1;
+	while (partialEnd < lines.length && (!lines[partialEnd] || lines[partialEnd].startsWith('  '))) partialEnd++;
+	const text = [lines[first].slice(2), ...lines.slice(first + 1, partialEnd)].join('\n');
+	return text.trim() ? { text, first, end: partialEnd } : null;
 }
 
 export const agyInputText = (screen: string): string | null => agyInputFrame(screen)?.text ?? null;
@@ -237,6 +247,39 @@ export const AGY_MODES = Object.keys(AGY_MODE_LABEL) as AgyMode[];
 export const isAgyMode = (value: unknown): value is AgyMode => typeof value === 'string' && Object.hasOwn(AGY_MODE_LABEL, value);
 export type PermissionClient = 'claude' | 'codex' | 'agy';
 export const permissionKey = (client: PermissionClient, id: string) => `${client}:${id}`;
+
+/** Output below agy's approval legend. Null when the screen does not show that approval UI. */
+export function agyApprovalTail(screen: string): string | null {
+	const heading = screen.lastIndexOf('\nRequesting permission for:');
+	if (heading < 0 && !screen.startsWith('Requesting permission for:')) return null;
+	const latest = screen.slice(heading + 1);
+	if (!/^\s*[> ]?\s*\d+\. No,\s+cancel\s*$/m.test(latest)) return null;
+	const lines = latest.split('\n');
+	const legend = lines.findIndex((line) => /^\s*↑\/↓ Navigate\s*·\s*tab\s+Amend/.test(line));
+	return legend < 0 ? null : lines.slice(legend + 1).join('\n');
+}
+
+/** The active native menu, as agy 1.6.4 renders it. The menu has no composer below it. */
+export function agyQuotaMenu(text: string): boolean {
+	if (agyInputText(text) !== null) return false;
+	const rows = text.trim().split('\n').map((row) => row.trim());
+	const title = rows.findLastIndex((row) => /^Quota limit reached\s*\([^)]+\)$/.test(row));
+	if (title < 0) return false;
+	const menu = rows.slice(title + 1).filter(Boolean);
+	const choices = menu.map((row) => row.replace(/^>\s*/, ''));
+	const order = choices.indexOf('Add AI credits') < choices.indexOf('Switch model') &&
+		choices.indexOf('Switch model') < choices.indexOf('Not now');
+	const legend = menu.findIndex((row) => row.startsWith('Keyboard:'));
+	if (legend < 0) return false;
+	// Joining physical rows allows the legend to wrap. Nothing newer can follow the model footer.
+	const before = menu.slice(0, legend).join(' ');
+	const tail = menu.slice(legend).join(' ');
+	return order && choices.includes('Add AI credits') && choices.includes('Switch model') && choices.includes('Not now') &&
+		menu.some((row) => /^>\s+(Upgrade to AI Ultra|Add AI credits|Switch model|Not now)$/.test(row)) &&
+		/Wait until quota resets\s+\d{1,2}:\d{2}(?:\s+[AP]M)?$/.test(before) &&
+		/^Keyboard:\s*↑\/↓\s+Navigate\s+enter\s+Select\s+esc\s+Close\s+(?:Gemini|Claude|GPT)\b[^·]+·\s+(?:~\/|\/)\S+(?:\s+·\s+(?:5h|7d)\s+(?:\d{1,3}%|—)){0,2}$/.test(tail);
+}
+
 export type AgyTerminal = 'clear' | 'waiting' | 'unknown';
 export const AGY_TERMINAL_WAIT = '等你到終端機確認';
 export const AGY_TERMINAL_UNKNOWN = '無法判斷終端機狀態';

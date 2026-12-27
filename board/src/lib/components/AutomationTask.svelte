@@ -10,7 +10,7 @@
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import {
 		clientName,
-		EFFORT_TEXT,
+		effortName,
 		exhausted,
 		grantHours,
 		isOpen,
@@ -188,7 +188,7 @@
 			<dt>種類</dt>
 			<dd>
 				{#if task.kind === 'agent' && task.agent}
-					Agent · {clientName(task.agent.client)} {task.agent.model} · 強度{EFFORT_TEXT[task.agent.effort]}
+					Agent · {clientName(task.agent.client)} {task.agent.model || '預設模型'} · 強度{effortName(task.agent.effort)}
 				{:else}
 					{kindText(task.kind)}
 				{/if}
@@ -238,7 +238,7 @@
 				{/if}
 			{/if}
 			<dt>跑完後請 Agent 檢查</dt>
-			<dd>{task.review.enabled ? `開，用 ${clientName(task.review.client)} ${task.review.model} · 強度${EFFORT_TEXT[task.review.effort]}` : '關'}</dd>
+			<dd>{task.review.enabled ? `開，用 ${clientName(task.review.client)} ${task.review.model || '預設模型'} · 強度${effortName(task.review.effort)}` : '關'}</dd>
 			<dt>最久跑多久</dt>
 			<dd>{task.limitMinutes} 分鐘</dd>
 			{#if !exhausted(task)}
@@ -309,6 +309,9 @@
 			{/each}
 			{#if run.closeError}
 				<p class="notice">{run.closeError}</p>
+			{/if}
+			{#if (live && run.agyWaitingForTerminal) || (run.fix?.status === 'fixing' && run.fix.agyWaitingForTerminal)}
+				<p class="notice">Antigravity 等你到終端機確認。</p>
 			{/if}
 			{#if task.kind === 'agent' && run.trigger !== 'carried' && run.status !== 'skipped' && run.status !== 'config-error'}
 				{#if run.sessionId}

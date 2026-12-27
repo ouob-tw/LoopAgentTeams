@@ -16,7 +16,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { startAuthentication } from '@simplewebauthn/browser';
 	import { request } from '#lib/board/api.ts';
-	import { clientName, EFFORT_TEXT, grantHours, HOURLY_AGENT_NOTICE, scheduleText, timeFormat, TIME_ZONE } from '#lib/board/automation.ts';
+	import { clientName, effortName, grantHours, HOURLY_AGENT_NOTICE, scheduleText, timeFormat, TIME_ZONE } from '#lib/board/automation.ts';
 	import { eventRows, repeatText } from '#lib/board/event-tasks.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { CLOSE_MS } from '#lib/board/countdown.ts';
@@ -328,7 +328,7 @@
 							{#if task.review.enabled}
 								<div class="flag" data-flag="review">
 									<b>⚠ 檢查官</b>
-									<p>{clientName(task.review.client)} · 強度{EFFORT_TEXT[task.review.effort]}</p>
+									<p>{clientName(task.review.client)} · 強度{effortName(task.review.effort)}</p>
 									<p class="mono">{task.review.model}</p>
 									{#if task.review.checklist.length}
 										<p>驗收：</p>
@@ -376,7 +376,7 @@
 								{#if task.agent}
 									{@render field('資料夾', task.agent.folder, true)}
 									<dt>Agent</dt>
-									<dd>{clientName(task.agent.client)} · 強度{EFFORT_TEXT[task.agent.effort]}<br /><span class="mono">{task.agent.model}</span></dd>
+									<dd>{clientName(task.agent.client)} · 強度{effortName(task.agent.effort)}<br /><span class="mono">{task.agent.model}</span></dd>
 									{@render field('說明檔', task.agent.brief, true)}
 									{@render field('回報方式', task.agent.report === 'demo' ? 'DEMO 網頁' : '口頭')}
 								{:else if task.command}

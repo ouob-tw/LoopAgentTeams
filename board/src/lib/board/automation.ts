@@ -5,6 +5,7 @@
 // what the server sent.
 import type { UnattendedScope } from './unattended.ts';
 import type { EventSettings, EventTaskView, RunHandoff } from './event-tasks.ts';
+import { CLIENT_LABEL, type LaunchClient } from './launch.ts';
 
 /** Monday is 1, Sunday 7: a week runs Monday to Sunday and a weekly window never wraps past Sunday. */
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -44,9 +45,10 @@ export interface CommandSpec {
 	checks: FixedCheck[];
 }
 
-export type AgentClient = 'claude' | 'codex';
+export type AgentClient = LaunchClient;
 export const AGENT_EFFORTS = ['low', 'medium', 'high'] as const;
-export type AgentEffort = (typeof AGENT_EFFORTS)[number];
+export const AGY_AUTOMATION_EFFORTS = [...AGENT_EFFORTS, 'xhigh', 'max'] as const;
+export type AgentEffort = (typeof AGY_AUTOMATION_EFFORTS)[number] | null;
 
 export interface AgentSpec {
 	client: AgentClient;
@@ -92,18 +94,32 @@ export const defaultReviewClient = (kind: 'command' | 'agent', agentClient?: Age
 
 /** Each client's model a checking agent starts with until one is chosen, from the host's model
  *  settings (`model-config.ts`); why they could not be read otherwise. */
-export type ReviewModels = Record<AgentClient, string> | { failure: string };
+export type ReviewModels = Record<Exclude<AgentClient, 'agy'>, string> | { failure: string };
 
 /** What `GET /api/models` answers: the models the 自動化 form offers. */
 export interface TaskModels {
 	models: Record<AgentClient, string[]>;
+	agyEfforts?: NonNullable<AgentEffort>[];
 	review: ReviewModels;
 	/** What is wrong with the host's model settings; null when nothing is. */
 	notice: string | null;
 }
 
-export const EFFORT_TEXT: Record<AgentEffort, string> = { low: '低', medium: '中', high: '高' };
-export const clientName = (client: AgentClient) => (client === 'codex' ? 'Codex' : 'Claude');
+export const EFFORT_TEXT: Record<NonNullable<AgentEffort>, string> = { low: '低', medium: '中', high: '高', xhigh: '極高', max: '最高' };
+export const effortName = (effort: AgentEffort) => effort === null ? '用預設' : EFFORT_TEXT[effort];
+export const clientName = (client: AgentClient) => CLIENT_LABEL[client];
+
+export interface AutomationAgyProcess {
+	pid: number;
+	ticks: number;
+	boot: string;
+}
+
+export interface AutomationAgyPrompt {
+	text: string;
+	sentAt: number;
+	confirmed?: true;
+}
 
 /** What the form edits. A task that succeeds in a period does not run again that period: fixed, not a field. */
 export interface AutomationTaskInput {
@@ -192,6 +208,9 @@ export interface AutomationRun {
 	launchedAt?: number;
 	/** An agent run's session, once hcom listed it: its page on the board. */
 	sessionId?: string;
+	agyProcess?: AutomationAgyProcess;
+	agyPrompt?: AutomationAgyPrompt;
+	agyWaitingForTerminal?: boolean;
 	/** The Herdr workspace its agent opened in, for a resume there. */
 	agentWorkspace?: string;
 	/** Replies of the conversation at or before this position came before the latest resume. */
@@ -270,6 +289,8 @@ export interface RunFix {
 	/** The agent as hcom lists it once resumed; the run's own session and workspace otherwise. */
 	agentName?: string;
 	sessionId?: string;
+	agyProcess?: AutomationAgyProcess;
+	agyWaitingForTerminal?: boolean;
 	judgeAfter?: number;
 	/** When the agent was resumed with the failed items: only replies after that count. */
 	resumedAt?: number;
@@ -320,6 +341,9 @@ export interface RunReview {
 	agentName?: string;
 	launchedAt?: number;
 	sessionId?: string;
+	agyProcess?: AutomationAgyProcess;
+	agyPrompt?: AutomationAgyPrompt;
+	agyWaitingForTerminal?: boolean;
 	agentWorkspace?: string;
 	judgeAfter?: number;
 	codexAccount?: number;

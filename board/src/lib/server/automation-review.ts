@@ -4,7 +4,7 @@
 // run's output or its agent's conversation is, and the questions the agent asked on the way. Its
 // reply's last line says PASS or FAIL; the lines before say each item's verdict and why.
 import type { AutomationRun, AutomationTask, ReviewItem, RunReview } from '../board/automation.ts';
-import { RUN_STATUS_TEXT, timeFormat, TIME_ZONE } from '../board/automation.ts';
+import { clientName, RUN_STATUS_TEXT, timeFormat, TIME_ZONE } from '../board/automation.ts';
 import type { AgentEnd } from './automation-agent.ts';
 
 /** The hcom tag of a run's checking agent, beside the run's own `auto-<task>-<run>`; the second
@@ -89,7 +89,7 @@ export function reviewBrief({ task, run, folder, taskBrief, output, transcript, 
 	if (task.kind === 'agent') {
 		if (taskBrief) lines.push(`- 任務說明檔：${taskBrief}`);
 		if (transcript) lines.push(`- 執行任務的 Agent 對話紀錄：${transcript}`);
-		else if (run.sessionId) lines.push(`- 執行任務的 Agent 對話：${task.agent?.client === 'codex' ? 'Codex' : 'Claude'} session ${run.sessionId}（找不到紀錄檔位置）`);
+		else if (run.sessionId && task.agent) lines.push(`- 執行任務的 Agent 對話：${clientName(task.agent.client)} session ${run.sessionId}（找不到紀錄檔位置）`);
 		if (run.agentName) lines.push(`- 執行任務的 Agent：@${run.agentName}${precheck ? '' : '（已關閉）'}`);
 	} else if (task.command) {
 		lines.push('- 指令：', '', fence(task.command.command), '');

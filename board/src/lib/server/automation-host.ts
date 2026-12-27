@@ -3,24 +3,30 @@
 // agent by the board's close flow, and reads which provider a Codex run's own session goes through
 // (CPA or not, #710), through the helper. It never touches a Codex account.
 import { readFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAssistantReply } from '../board/transcript.ts';
+import { agyInputText, agyQuotaMenu } from '../board/permissions.ts';
+import { offered } from '../board/models.ts';
 import { agyAtInput, agyHeld, agyWorkingFolder, currentAgyState, findAgy, prepareAgyResume, resumeAgy } from './agy-resume.ts';
 import { closeAgent, sendToAgent } from './agent-control.ts';
-import type { AgentHost, Cut, EventAttempt } from './automation-agent.ts';
+import type { AgentHost, AutomationAgentTarget, Cut, EventAttempt } from './automation-agent.ts';
 import type { Board } from './board.ts';
 import { backgroundGoesOn } from './claude-background.ts';
 import type { BoardConfig } from './config.ts';
 import { killAgent, launchBlocked, listAgents, resumeAgent, sendMessage, stopAgent } from './hcom.ts';
 import { readProvider, readTranscript } from './helper.ts';
-import { automationWorkspace, readScreen } from './herdr.ts';
+import { agyTerminalInPane, automationWorkspace, readScreen } from './herdr.ts';
 import { startLaunch } from './launch.ts';
 import { markUnderWay } from './peer-records.ts';
 import { launchWithRetry } from './launch-retry.ts';
 import { keepPermission } from './permission.ts';
+import { modelOptionsNow } from './model-config.ts';
 import { reserveAgyInput } from './agy-input.ts';
 import { EXIT_WAIT_MS, POLL_MS } from './client-exit.ts';
 import { stillRuns } from './untracked-stop.ts';
-import { readPauses, isEventWait } from './paused.ts';
+import { readPauses, isEventWait, linuxBootId } from './paused.ts';
+import { AGY_OUTSIDE_HOME_REASON, insideHome } from './trust-gate.ts';
 import { queued, tryInject } from './send.ts';
 import { eventMessageOutcome, transcriptHasMessage } from './wake-message.ts';
 
@@ -53,8 +59,35 @@ export async function closeHalfLaunched(config: BoardConfig, tag: string): Promi
 
 /** The host every agent task's run goes through; `board` is read when a run first needs it. */
 export function boardAgentHost(config: BoardConfig, board: () => Board, retry: { waitsMs?: readonly number[]; pause?: (ms: number, halted: () => Cut | null) => Promise<void> } = {}): AgentHost {
+	async function ownedAgy(target: AutomationAgentTarget) {
+		if (!target.sessionId) return { reason: '無法確認這次執行的 Antigravity 對話' };
+		const holder = await findAgy(board(), target.sessionId);
+		if (!('pane' in holder)) return 'unsure' in holder ? { reason: holder.unsure } :
+			{ reason: '找不到這次執行的 Antigravity 程序', gone: true as const };
+		const boot = linuxBootId();
+		if (!boot) return { reason: '無法確認 Antigravity 的程序啟動紀錄' };
+		const listed = await listAgents(config);
+		if (!listed.ok) return { reason: listed.reason };
+		const claims = listed.agents.filter((agent) => agent.name === target.name || (agent.client === 'agy' && agent.sessionId === target.sessionId));
+		const [claim] = claims;
+		if (claims.length !== 1 || claim.name !== target.name || claim.client !== 'agy' || claim.sessionId !== target.sessionId ||
+			claim.pane !== holder.pane || (target.tag && claim.tag !== target.tag) ||
+			!claim.processBound || claim.processIdentity !== `linux:${boot}:${holder.ticks}`)
+			return { reason: '無法核對 Antigravity 的啟動登記與目前的程序，請到 Herdr 查看' };
+		if (holder.name !== target.name || (target.workspace && holder.workspace !== target.workspace) ||
+			(target.agyProcess && (holder.pid !== target.agyProcess.pid || holder.ticks !== target.agyProcess.ticks || boot !== target.agyProcess.boot)))
+			return { reason: 'Antigravity 的程序、工作區或通訊登記已變更；請到 Herdr 查看原本的 Agent' };
+		const folder = agyWorkingFolder(holder);
+		try {
+			if (!folder || (target.folder && folder !== realpathSync(target.folder.replace(/^~(?=\/|$)/, homedir()))))
+				return { reason: 'Antigravity 的工作資料夾已變更，請到 Herdr 查看' };
+		} catch {
+			return { reason: '讀不到 Antigravity 原本的工作資料夾' };
+		}
+		return { holder, boot, folder };
+	}
 	/** `hcom r`, unless the other board is at this conversation, and announced to it meanwhile. */
-	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = [], event?: EventAttempt) {
+	async function resumeAnnounced(sessionId: string, client: string, herdrWorkspace: string, prompt: string, extraArgs: string[] = [], event?: EventAttempt, folder?: string) {
 		const agy = client === 'agy' ? await prepareAgyResume(board(), sessionId) : null;
 		if (agy && 'refuse' in agy) return { refused: agy.refuse };
 		const busy = board().peerBusy(sessionId, null, client === 'agy');
@@ -66,7 +99,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			return { refused: `寫不進送出紀錄，沒有接回：${(error as Error).message}` };
 		}
 		const resumed = agy
-			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs], markId: done.id, event, folder: event?.folder })
+			? await resumeAgy(board(), agy, { herdrWorkspace, prompt, extraArgs: [...agy.args, ...extraArgs], markId: done.id, event, folder: event?.folder ?? folder })
 			: await resumeAgent(config, { client, sessionId, herdrWorkspace, prompt, extraArgs });
 		// One that may still come up is left announced, for the launch wait.
 		if (agy || resumed.outcome === 'started' || resumed.outcome === 'failed') done();
@@ -74,12 +107,19 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 	}
 	return {
 		pollMs: config.automationAgentPollMs,
+		agyReadyMs: Math.min(20_000, config.launchWaitMs),
 		async launch(spec) {
+			const agy = spec.client === 'agy';
+			if (agy && !insideHome(spec.folder, config.trustFiles.home)) return { ok: false, reason: AGY_OUTSIDE_HOME_REASON };
+			if (agy && !offered((await modelOptionsNow(config)).options.agy, { model: spec.model || null, effort: spec.effort }, 'agy'))
+				return { ok: false, reason: '所選的 Antigravity 模型或思考強度目前無法使用' };
 			// Always the AUTOMATION workspace, made first when Herdr has none; the folder stays the task's.
 			const place = await automationWorkspace(config, spec.folder);
 			if (!place.ok) return { ok: false, reason: place.reason };
 			// The run retries by itself, minutes apart and stoppable: the launch does not on top of it.
-			const attempt = async (): Promise<({ ok: true } & Launched) | { ok: false; reason: string }> => {
+			const attempt = async (): Promise<({ ok: true } & Launched) | { ok: false; reason: string; cut?: Cut }> => {
+				const cut = agy ? spec.halted?.() : null;
+				if (cut) return { ok: false, reason: '這次執行已停止，沒有啟動 Antigravity', cut };
 				const { body } = await startLaunch(board(), {
 					client: spec.client,
 					folder: spec.folder,
@@ -87,7 +127,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 					gitInit: false,
 					workspace: { kind: 'existing', id: place.id },
 					agent: { tabName: '', tag: spec.tag },
-					model: spec.model,
+					model: spec.model || null,
 					effort: spec.effort
 				}, { taskId: spec.taskId, retryWaitsMs: [] });
 				if (!body.ok) return { ok: false, reason: body.reason ?? '原因不明' };
@@ -95,12 +135,13 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 				if (!name) return { ok: false, reason: 'hcom 沒有給 Agent 名稱，無法追蹤這次執行；請到 Herdr 分頁查看並自行關閉' };
 				return { ok: true, name, workspace: body.entry?.herdrWorkspace ?? null };
 			};
+			if (agy) return attempt();
 			return launchWithRetry<Launched>({ attempt, cleanup: () => closeHalfLaunched(config, spec.tag), halted: spec.halted, waitsMs: LAUNCH_LOCK_WAITS_MS, ...retry });
 		},
 		async list() {
 			const listed = await listAgents(config);
 			if (!listed.ok) return listed;
-			return { ok: true, agents: listed.agents.map(({ name, sessionId, pane, status, tag }) => ({ name, sessionId, pane, status, tag: tag ?? null })) };
+			return { ok: true, agents: listed.agents.map(({ name, sessionId, pane, status, tag, client }) => ({ name, sessionId, pane, status, tag: tag ?? null, client })) };
 		},
 		async lastReply(client, sessionId) {
 			const read = await readTranscript(config, client, sessionId);
@@ -142,16 +183,68 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			if (!input) return null;
 			return { text: input.kind === 'tool' ? input.detail || input.label : input.text, seq: input.seq };
 		},
-		async send(sessionId, text) {
+		async send(sessionId, text, agy) {
+			if (agy) return queued(sessionId, async () => {
+				const checked = await ownedAgy(agy.target);
+				if (!checked.holder) return checked.reason;
+				const holder = checked.holder;
+				const held = await agyHeld(board(), sessionId);
+				if (held) return held;
+				const ready = async (inputPrefix?: string) => {
+					const found = await agyAtInput(board(), sessionId, { expected: holder, requireGuard: true, requireListening: true, inputPrefix });
+					if ('refuse' in found) return found.refuse;
+					if (!currentAgyState(config, sessionId, found)) return '讀不到 Antigravity 的權限模式，請到終端機查看';
+					return board().peerBusy(sessionId, found.name, true);
+				};
+				const refused = await ready();
+				if (refused) return refused;
+				const input = reserveAgyInput(config, sessionId, holder, 'message', agy.cycle);
+				if ('refuse' in input) return input.refuse;
+				const late = await ready();
+				if (late || !input.sending()) {
+					input.release();
+					return late ?? '無法留下送出紀錄，沒有送出';
+				}
+				const sent = await tryInject(config, holder.name, text, ready);
+				if (sent?.unsure) input.unknown();
+				else input.release();
+				return sent?.reason ?? null;
+			});
 			const sent = await sendToAgent(board(), sessionId, text);
 			return sent.body.ok ? null : (sent.body.reason ?? '沒有送到');
 		},
+		async observeAgy(target) {
+			const first = await ownedAgy(target);
+			if (!first.holder) return { reason: first.reason, ...(first.gone && { gone: true as const }) };
+			const process = { pid: first.holder.pid, ticks: first.holder.ticks, boot: first.boot };
+			const shown = await readScreen(config, first.holder.pane, 'detection');
+			const quota = 'text' in shown && agyQuotaMenu(shown.text);
+			if (!quota) {
+				const waiting = 'text' in shown && agyInputText(shown.text) === null && await agyTerminalInPane(config, first.holder.pane) === 'waiting';
+				return { process, quota: false, waiting };
+			}
+			const current = await ownedAgy({ ...target, agyProcess: process });
+			if (!current.holder || current.holder.pane !== first.holder.pane)
+				return { reason: '讀取額度時 Antigravity 的窗格或程序已變更' };
+			return { process, quota: true, waiting: false };
+		},
+		agyReceipt: (sessionId, text, sentAt) => transcriptHasMessage(board(), 'agy', sessionId, text, sentAt),
 		async screen(pane) {
 			const read = await readScreen(config, pane, 'detection');
 			return 'text' in read ? read.text : null;
 		},
 		launchBlocked: (name, since) => launchBlocked(config, name, since),
-		async close({ sessionId, name }) {
+		async close(target) {
+			const { sessionId, name, client } = target;
+			if (client === 'agy') {
+				const checked = await ownedAgy(target);
+				if (!sessionId || !target.agyProcess || !checked.holder)
+					return `${checked.reason ?? '無法確認原本的 Antigravity 程序'}，沒有關閉；請到 Herdr 查看。`;
+				if (!target.terminate && !currentAgyState(config, sessionId, checked.holder))
+					return '讀不到 Antigravity 的權限模式，沒有關閉；請到 Herdr 查看。';
+				const closed = await closeAgent(board(), sessionId, { userClose: target.terminate, agy: { name, process: checked.holder, terminate: target.terminate } });
+				return closed.body.ok ? null : (closed.body.reason ?? '無法確認 Antigravity 已關閉；請到 Herdr 查看。');
+			}
 			let why = '';
 			if (sessionId) {
 				const closed = await closeAgent(board(), sessionId);
@@ -236,9 +329,9 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			const sent = await sendMessage(config, name, text, EVENT_SENDER);
 			return sent.ok ? sent : { ok: false, reason: sent.reason, unsure: sent.timedOut };
 		},
-		async resume(sessionId, client, workspace, prompt) {
+		async resume(sessionId, client, workspace, prompt, folder) {
 			if (!workspace) return '不知道它原本開在哪個 Herdr 工作區';
-			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt);
+			const resumed = await resumeAnnounced(sessionId, client, workspace, prompt, [], undefined, folder);
 			if ('refused' in resumed) return resumed.refused;
 			// Without its message the round has nothing to wait for, though its client may still come up.
 			return resumed.outcome === 'failed' || resumed.unsent ? (resumed.reason ?? '接回失敗') : null;

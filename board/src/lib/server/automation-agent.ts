@@ -17,7 +17,7 @@
 // says only that the run did not go through CPA. A Claude run is never switched: a turn that ends
 // on the usage limit is 額度用完. The limit counts the run's working time: from its start, less the
 // time it waited on the user (#675).
-import type { AgentSpec, AutomationRun, QuotaContinue, ReviewItem, RunStatus } from '../board/automation.ts';
+import type { AgentSpec, AutomationAgyProcess, AutomationRun, QuotaContinue, ReviewItem, RunStatus } from '../board/automation.ts';
 import { pastLimit } from '../board/automation.ts';
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -76,6 +76,8 @@ export const CONTINUED_NOTE = '額度用完，已原地續作';
 export const CPA_POOL_SPENT = 'CPA 池內帳號都用完';
 /** Why a run not through CPA (another provider, or none readable) ended on a second usage limit. */
 export const NOT_THROUGH_CPA = '額度用完；這次執行沒有走 CPA，未判定池內帳號用完';
+export const AGY_QUOTA = 'Antigravity 額度用完，請到原終端機查看或等額度恢復';
+export const quotaUnknown = (client: string, reason: string) => client === 'agy' ? `${reason}；無法確認是否額度用完` : reason;
 
 const QUESTION_REVISION = /^([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)$/;
 
@@ -210,6 +212,18 @@ export interface ListedAgent {
 	sessionId: string | null;
 	pane: string | null;
 	status: string | null;
+	client?: string | null;
+}
+
+export interface AutomationAgentTarget {
+	name: string;
+	sessionId: string | null;
+	client?: AgentSpec['client'];
+	agyProcess?: AutomationAgyProcess;
+	workspace?: string;
+	folder?: string;
+	tag?: string;
+	terminate?: boolean;
 }
 
 /** The in-progress attempt already written to the event task's run log. */
@@ -246,16 +260,19 @@ export interface AgentHost {
 	inputAfter(client: AgentSpec['client'], sessionId: string, seq: number): Promise<{ text: string; seq: number } | null>;
 	/** Pass text on to the agent as a message from the user, the way the board sends one; why it
 	 *  could not, or null. */
-	send(sessionId: string, text: string): Promise<string | null>;
+	send(sessionId: string, text: string, agy?: { target: AutomationAgentTarget; cycle: string }): Promise<string | null>;
+	observeAgy?(target: AutomationAgentTarget): Promise<{ process: AutomationAgyProcess; quota: boolean; waiting: boolean } | { reason: string; gone?: true }>;
+	agyReceipt?(sessionId: string, text: string, sentAt: number): Promise<boolean | null>;
+	agyReadyMs?: number;
 	/** The pane's bottom as text; null when it cannot be read. */
 	screen(pane: string): Promise<string | null>;
 	/** What hcom recorded when it gave up on this agent's launch since `since` (`launch_blocked`: the
 	 *  screen it settled on); null when nothing, or it cannot be read. */
 	launchBlocked(name: string, since: number): Promise<string | null>;
 	/** Close the agent the way the board closes one; why it could not, or null. */
-	close(agent: { sessionId: string | null; name: string }): Promise<string | null>;
+	close(agent: AutomationAgentTarget): Promise<string | null>;
 	/** Resume the conversation in its workspace with this message; why it could not, or null. */
-	resume(sessionId: string, client: string, workspace: string | null, prompt: string): Promise<string | null>;
+	resume(sessionId: string, client: string, workspace: string | null, prompt: string, folder?: string): Promise<string | null>;
 	/** 接回原主控 (#764): resume the closed controller's conversation in its Herdr workspace with this
 	 *  first message, as hcom reports it: `started` (its HCOM name when hcom printed one), `pending`
 	 *  (not known: hcom still starting it, or its command ran out of time), `failed`. */
@@ -287,6 +304,8 @@ export type Judge = (reply: string) => AgentEnd | null;
 
 /** What the watcher reads of the run and may ask of it, from the automation. */
 export interface Watched {
+	/** The tag of the runner or checker that this operation started. */
+	tag?: string;
 	run: AutomationRun;
 	spec: AgentSpec;
 	limitMinutes: number;
@@ -345,37 +364,69 @@ export async function watchAgent(host: AgentHost, watched: Watched): Promise<Age
 	let continued: QuotaContinue | null = run.quotaContinue ?? null;
 	/** After the continue was read, the screen was seen without the usage-limit text: what shows now is new. */
 	let cleaned = false;
+	const agy = spec.client === 'agy';
+	const readyUntil = Date.now() + (host.agyReadyMs ?? 20_000);
+	let readiness = '無法確認 Antigravity 已準備好';
+	const target = (): AutomationAgentTarget => ({
+		sessionId, name, client: spec.client, agyProcess: watched.run.agyProcess, workspace: watched.run.agentWorkspace, folder: spec.folder, tag: watched.tag
+	});
+	const fail = (reason: string): AgentEnd => ({ status: 'failed', reason: quotaUnknown(spec.client, reason) });
 
 	const end = async (result: AgentEnd): Promise<AgentEnd> => {
-		const closeError = await host.close({ sessionId, name });
-		return closeError ? { ...result, closeError } : result;
+		const terminate = agy && (result.status === 'stopped' || result.status === 'timeout');
+		const closeError = await host.close(agy ? { ...target(), terminate } : { sessionId, name });
+		const qualified = result.status === 'failed' && result.reason ? { ...result, reason: quotaUnknown(spec.client, result.reason) } : result;
+		return closeError ? { ...qualified, closeError } : qualified;
 	};
 	/** Gone from hcom's list: its last reply may still say how it ended. */
 	const gone = async (): Promise<AgentEnd> => {
-		if (sessionId) {
+		const first = watched.run.agyPrompt;
+		if (sessionId && (!agy || watched.run.agyProcess)) {
+			if (first && !first.confirmed) {
+				if (!(await host.agyReceipt?.(sessionId, first.text, first.sentAt)))
+					return fail('Antigravity 已結束，無法確認它已收到第一則訊息');
+				watched.note({ agyPrompt: { ...first, confirmed: true } });
+			}
 			const reply = await host.lastReply(spec.client, sessionId);
 			const verdict = reply.ok && reply.text !== null && reply.seq > judgeAfter ? judge(reply.text) : null;
-			if (verdict) return verdict;
+			if (verdict) return agy && verdict.status === 'failed' && verdict.reason ? { ...verdict, reason: quotaUnknown(spec.client, verdict.reason) } : verdict;
 		}
-		return { status: 'failed', reason: watched.adopted && !seen ? GONE_AT_RESTART : `Agent 已不在，沒有回覆 ${watched.ending ?? 'DONE 或 FAILED'}${watched.asking?.waiting() ? '（它在等你回覆時不見了）' : ''}` };
+		return fail(watched.adopted && !seen ? GONE_AT_RESTART : `Agent 已不在，沒有回覆 ${watched.ending ?? 'DONE 或 FAILED'}${watched.asking?.waiting() ? '（它在等你回覆時不見了）' : ''}`);
 	};
 
 	for (let first = true; ; first = false) {
 		if (!first) await sleep(host.pollMs);
 		if (watched.closing()) return null;
 		const cut = watched.cut() ?? (pastLimit(watched.run, watched.limitMinutes, watched.now()) ? 'timeout' : null);
-		if (cut) return end({ status: cut, reason: cutReason(cut, watched.limitMinutes) });
+		if (cut && !agy) return end({ status: cut, reason: cutReason(cut, watched.limitMinutes) });
+		const timeout = (): Promise<AgentEnd> => end({ status: 'timeout', reason: quotaUnknown(spec.client, `超過上限 ${watched.limitMinutes} 分鐘`) });
+		const finishCut = () => cut === 'stopped' ? end({ status: cut, reason: cutReason(cut, watched.limitMinutes) }) : timeout();
 
 		const listed = await host.list();
-		if (!listed.ok) continue;
-		const agent = listed.agents.find((each) => each.name === name);
-		if (!agent) return gone();
+		if (!listed.ok) {
+			if (cut) return finishCut();
+			if (agy && !watched.run.agyPrompt?.confirmed && Date.now() >= readyUntil) return end({ status: 'failed', reason: listed.reason });
+			continue;
+		}
+		const matches = listed.agents.filter((each) => each.name === name);
+		const [agent] = matches;
+		if (!agent) return cut ? finishCut() : gone();
 		seen = true;
+		if (agy && (matches.length !== 1 || agent.client !== 'agy' || agent.tag !== watched.tag || (sessionId && agent.sessionId && agent.sessionId !== sessionId)))
+			return cut ? finishCut() : fail('Antigravity 的通訊登記已換成其他對話，請到 Herdr 查看原本的 Agent');
 		if (agent.sessionId && agent.sessionId !== sessionId) {
 			sessionId = agent.sessionId;
-			watched.note({ sessionId });
+			if (!agy) watched.note({ sessionId });
 		}
 		if (!sessionId) {
+			if (cut) return finishCut();
+			if (agy) {
+				if (Date.now() >= readyUntil) {
+					const blocked = await host.launchBlocked(name, watched.run.startedAt);
+					return end({ status: 'failed', reason: blocked ? blockedReason(blocked) : '無法辨識 Antigravity 的對話，也無法確認已收到第一則訊息' });
+				}
+				continue;
+			}
 			// Not started yet: hcom giving up on the launch (a prompt on its screen), or no session long
 			// after it, ends the run; the agent stuck there is closed (#702).
 			const blocked = await host.launchBlocked(name, watched.run.startedAt);
@@ -383,6 +434,32 @@ export async function watchAgent(host: AgentHost, watched: Watched): Promise<Age
 			// Listed again right before closing: one that got its session meanwhile is watched on.
 			if (reason && (await stillNotStarted(host, name))) return end({ status: 'failed', reason });
 			continue;
+		}
+		if (agy) {
+			const observed = await host.observeAgy?.(target());
+			if (observed && 'process' in observed) {
+				if (!watched.run.agyProcess) watched.note({ sessionId, agyProcess: observed.process });
+				if (observed.quota && !cut) return end({ status: 'quota', reason: AGY_QUOTA });
+				if (observed.waiting !== !!watched.run.agyWaitingForTerminal) watched.note({ agyWaitingForTerminal: observed.waiting });
+			}
+			if (cut) return cut === 'timeout' && observed && 'quota' in observed && observed.quota
+				? end({ status: 'timeout', reason: `超過上限 ${watched.limitMinutes} 分鐘；${AGY_QUOTA}` }) : finishCut();
+			if (!observed || 'reason' in observed) {
+				if (observed) readiness = observed.reason;
+				if (observed?.gone && watched.run.agyProcess) return gone();
+				if (!watched.run.agyPrompt?.confirmed && Date.now() >= readyUntil)
+					return end({ status: 'failed', reason: readiness });
+				continue;
+			}
+			const first = watched.run.agyPrompt;
+			if (first && !first.confirmed) {
+				if (await host.agyReceipt?.(sessionId, first.text, first.sentAt))
+					watched.note({ agyPrompt: { ...first, confirmed: true } });
+				else if (Date.now() >= readyUntil)
+					return fail(observed.waiting ? 'Antigravity 等你到終端機確認，無法確認已收到第一則訊息' :
+						'無法確認 Antigravity 已收到第一則訊息；請到 Herdr 查看這段對話');
+				continue;
+			}
 		}
 		const asking = watched.asking;
 		if (asking?.waiting() && sessionId) {

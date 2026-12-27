@@ -7,7 +7,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, normalize, resolve } from 'node:path';
 import type { WorkspaceContents } from '../board/agent-actions.ts';
 import type { HerdrPlace } from '../board/format.ts';
-import { agyInputText, type AgyTerminal } from '../board/permissions.ts';
+import { agyApprovalTail, agyInputText, type AgyTerminal } from '../board/permissions.ts';
 import type { KeyInput } from '../board/screen.ts';
 import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
@@ -458,11 +458,7 @@ export async function agyTerminalInPane(config: BoardConfig, pane: string): Prom
 	if ('reason' in screen) return 'unknown';
 	// A complete prompt at the bottom is newer than any approval text in scrollback.
 	if (agyInputText(screen.text) !== null) return 'clear';
-	const heading = screen.text.lastIndexOf('\nRequesting permission for:');
-	if (heading < 0 && !screen.text.startsWith('Requesting permission for:')) return 'unknown';
-	const latest = screen.text.slice(heading + 1);
-	return /^\s*[> ]?\s*\d+\. No,\s+cancel\s*$/m.test(latest) &&
-		/^\s*↑\/↓ Navigate\s*·\s*tab\s+Amend/m.test(latest) ? 'waiting' : 'unknown';
+	return agyApprovalTail(screen.text) !== null ? 'waiting' : 'unknown';
 }
 
 /** How long the session IDs hcom gave for agy panes are used before hcom's list is read again,

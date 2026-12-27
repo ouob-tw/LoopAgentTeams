@@ -10,12 +10,13 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import {
 		AGENT_EFFORTS,
+		AGY_AUTOMATION_EFFORTS,
 		dateOf,
 		everyDaysOf,
 		grantHours,
 		HOURLY_AGENT_NOTICE,
 		defaultReviewClient,
-		EFFORT_TEXT,
+		effortName,
 		weekdayName,
 		type AgentClient,
 		type AgentEffort,
@@ -52,9 +53,9 @@
 	let command = $state(from?.command?.command ?? '');
 	let folder = $state(from?.command?.folder ?? from?.agent?.folder ?? '');
 	let checks = $state<FixedCheck[]>(from?.command?.checks.map((check) => ({ ...check })) ?? []);
-	let client = $state<'claude' | 'codex'>(from?.agent?.client ?? 'claude');
+	let client = $state<AgentClient>(from?.agent?.client ?? 'claude');
 	let model = $state(from?.agent?.model ?? '');
-	let effort = $state<AgentEffort>(from?.agent?.effort ?? 'medium');
+	let effort = $state<AgentEffort>(from?.agent ? from.agent.effort : 'medium');
 	let brief = $state(from?.agent?.brief ?? '');
 	// How the agent reports: in its final reply (口頭), or as a demo web page it links (#708).
 	let report = $state<'oral' | 'demo'>(from?.agent?.report ?? 'oral');
@@ -71,13 +72,15 @@
 	let checklist = $state(from?.review.checklist.join('\n') ?? '');
 	let reviewClient = $state<AgentClient>(from?.review.client ?? defaultReviewClient('command'));
 	let reviewModel = $state(from?.review.model ?? '');
-	let reviewEffort = $state<AgentEffort>(from?.review.effort ?? 'medium');
+	let reviewEffort = $state<AgentEffort>(from ? from.review.effort : 'medium');
 	/** Once the checker's client is chosen by hand, the task's own client no longer moves it. */
 	let reviewPicked = $state(from !== null);
 	/** The models to offer and the checker's own ones, as the host's settings give them now. */
 	let models = $state<TaskModels | null>(null);
 	let modelsFailed = $state(false);
-	const reviewDefault = (of: AgentClient) => (models && !('failure' in models.review) ? models.review[of] : '');
+	const reviewDefault = (of: AgentClient) => (of !== 'agy' && models && !('failure' in models.review) ? models.review[of] : '');
+	const levels = (of: AgentClient): readonly AgentEffort[] =>
+		of === 'agy' ? [null, ...(models?.agyEfforts ?? AGY_AUTOMATION_EFFORTS)] : AGENT_EFFORTS;
 	$effect(() => {
 		void readModels().then((read) => {
 			models = read;
@@ -90,12 +93,16 @@
 	/** The checker follows the task: the other client than its agent, until chosen by hand. */
 	function followTask() {
 		if (reviewPicked) return;
+		if (reviewClient === 'agy') reviewEffort = 'medium';
 		reviewClient = defaultReviewClient(kind, client);
 		reviewModel = reviewDefault(reviewClient);
 	}
 	function pickReviewClient(next: AgentClient) {
 		reviewPicked = true;
-		if (next !== reviewClient) reviewModel = reviewDefault(next);
+		if (next !== reviewClient) {
+			reviewModel = reviewDefault(next);
+			if (next === 'agy' || reviewClient === 'agy') reviewEffort = next === 'agy' ? null : 'medium';
+		}
 		reviewClient = next;
 	}
 
@@ -120,6 +127,10 @@
 		followTask();
 	}
 	function pickClient(next: AgentClient) {
+		if (next !== client && (next === 'agy' || client === 'agy')) {
+			model = '';
+			effort = next === 'agy' ? null : 'medium';
+		}
 		client = next;
 		followTask();
 	}
@@ -256,16 +267,17 @@
 		<div class="seg" role="group" aria-labelledby="automation-client">
 			<button type="button" data-client="claude" aria-pressed={client === 'claude'} onclick={() => pickClient('claude')}>Claude</button>
 			<button type="button" data-client="codex" aria-pressed={client === 'codex'} onclick={() => pickClient('codex')}>Codex</button>
+			<button type="button" data-client="agy" aria-pressed={client === 'agy'} onclick={() => pickClient('agy')}>Antigravity</button>
 		</div>
 		{@render error('client')}
 		<label for="automation-model">模型</label>
-		<input id="automation-model" name="model" type="text" list="automation-models" autocomplete="off" bind:value={model} aria-invalid={!!errors.model} />
+		<input id="automation-model" name="model" type="text" list="automation-models" autocomplete="off" placeholder={client === 'agy' ? '留空用預設模型' : undefined} bind:value={model} aria-invalid={!!errors.model} />
 		{@render choices('automation-models', client)}
 		{@render error('model')}
 		<span class="label" id="automation-effort">強度</span>
 		<div class="seg" role="group" aria-labelledby="automation-effort">
-			{#each AGENT_EFFORTS as level (level)}
-				<button type="button" data-effort={level} aria-pressed={effort === level} onclick={() => (effort = level)}>{EFFORT_TEXT[level]}</button>
+			{#each levels(client) as level (level)}
+				<button type="button" data-effort={level ?? 'default'} aria-pressed={effort === level} onclick={() => (effort = level)}>{effortName(level)}</button>
 			{/each}
 		</div>
 		{@render error('effort')}
@@ -340,16 +352,17 @@
 		<div class="seg" role="group" aria-labelledby="automation-review-client">
 			<button type="button" data-review-client="claude" aria-pressed={reviewClient === 'claude'} onclick={() => pickReviewClient('claude')}>Claude</button>
 			<button type="button" data-review-client="codex" aria-pressed={reviewClient === 'codex'} onclick={() => pickReviewClient('codex')}>Codex</button>
+			<button type="button" data-review-client="agy" aria-pressed={reviewClient === 'agy'} onclick={() => pickReviewClient('agy')}>Antigravity</button>
 		</div>
 		{@render error('reviewClient')}
 		<label for="automation-review-model">檢查用的模型</label>
-		<input id="automation-review-model" name="reviewModel" type="text" list="automation-review-models" autocomplete="off" bind:value={reviewModel} aria-invalid={!!errors.reviewModel} />
+		<input id="automation-review-model" name="reviewModel" type="text" list="automation-review-models" autocomplete="off" placeholder={reviewClient === 'agy' ? '留空用預設模型' : undefined} bind:value={reviewModel} aria-invalid={!!errors.reviewModel} />
 		{@render choices('automation-review-models', reviewClient)}
 		{@render error('reviewModel')}
 		<span class="label" id="automation-review-effort">檢查的強度</span>
 		<div class="seg" role="group" aria-labelledby="automation-review-effort">
-			{#each AGENT_EFFORTS as level (level)}
-				<button type="button" data-review-effort={level} aria-pressed={reviewEffort === level} onclick={() => (reviewEffort = level)}>{EFFORT_TEXT[level]}</button>
+			{#each levels(reviewClient) as level (level)}
+				<button type="button" data-review-effort={level ?? 'default'} aria-pressed={reviewEffort === level} onclick={() => (reviewEffort = level)}>{effortName(level)}</button>
 			{/each}
 		</div>
 		{@render error('reviewEffort')}

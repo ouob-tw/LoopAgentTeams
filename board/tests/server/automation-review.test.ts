@@ -171,6 +171,22 @@ async function doneThenChecking(task: AutomationTask, agent: string, checker: st
 	return checkerListed(task.id, started.id, checker);
 }
 
+test('the automation route preserves independent Antigravity selections and accepts native defaults', async () => {
+	const agent = { client: 'agy', model: 'Gemini Helium', effort: 'low', folder: work, brief: 'docs/brief.md' };
+	const review = { enabled: true, client: 'agy', model: 'Gemini Neon', effort: 'medium', checklist: CHECKLIST };
+	const chosen = await create({ agent, review });
+	expect((await viewOf(chosen.id)).task).toMatchObject({ agent, review });
+
+	const defaults = await create({
+		agent: { client: 'agy', folder: work, brief: 'docs/brief.md' },
+		review: { enabled: true, client: 'agy', checklist: CHECKLIST }
+	});
+	expect((await viewOf(defaults.id)).task).toMatchObject({
+		agent: { client: 'agy', model: '', effort: null },
+		review: { client: 'agy', model: '', effort: null }
+	});
+}, WAIT_MS);
+
 test('a run that succeeded opens a read-only checker of the other client; a FAIL sends it back to its agent once, a second check reads the reply and its FAIL is final, with a red card, and the period stays open', async () => {
 	// Daily at 12:30 and started by hand at 12:00: the try due at 12:30 comes while the checker checks.
 	const task = await create({ schedule: { type: 'daily' }, time: '12:30', limitMinutes: 60 });
