@@ -12,12 +12,14 @@
 import { ensureStateDir, withLock, writeAtomic, writeJson } from './state-file.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { isLaunchClient } from '../board/launch.ts';
 import {
 	AGENT_EFFORTS,
+	AGY_AUTOMATION_EFFORTS,
 	defaultReviewClient,
 	type ReviewModels,
 	FIX_LIMIT_MINUTES,
@@ -74,6 +76,7 @@ import {
 	cutReason,
 	decideQuestion,
 	firstMessage,
+	quotaUnknown,
 	reportNote,
 	GONE_AT_RESTART,
 	runTag,
@@ -383,11 +386,11 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 	} else if (body.kind === 'agent') {
 		const given = body.agent ?? {};
 		const client = given.client;
-		if (client !== 'claude' && client !== 'codex') errors.client = '請選 Claude 或 Codex';
+		if (!isLaunchClient(client)) errors.client = '請選 Claude、Codex 或 Antigravity';
 		const model = text(given.model);
-		if (!model) errors.model = '請填模型';
-		const effort = given.effort;
-		if (!AGENT_EFFORTS.includes(effort)) errors.effort = '請選強度';
+		if (client !== 'agy' && !model) errors.model = '請填模型';
+		const effort = client === 'agy' ? given.effort ?? null : given.effort;
+		if (!taskEffortAllowed(client, effort)) errors.effort = '請選強度';
 		const { folder, full } = folderOf(given.folder, 'folder');
 		const brief = text(given.brief);
 		if (!brief) errors.brief = '請填任務說明檔';
@@ -405,20 +408,20 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 	const enabled = reviewGiven.enabled === true;
 	const fallbackClient = defaultReviewClient(body.kind, agent?.client);
 	const givenClient = reviewGiven.client ?? fallbackClient;
-	const clientOk = givenClient === 'claude' || givenClient === 'codex';
-	if (enabled && !clientOk) errors.reviewClient = '請選檢查用 Claude 或 Codex';
+	const clientOk = isLaunchClient(givenClient);
+	if (enabled && !clientOk) errors.reviewClient = '請選檢查用 Claude、Codex 或 Antigravity';
 	const reviewClient: AgentSpec['client'] = clientOk ? givenClient : fallbackClient;
 	const defaults = mode.reviewModels;
-	const known = defaults && !('failure' in defaults) ? defaults[reviewClient] : '';
+	const known = reviewClient !== 'agy' && defaults && !('failure' in defaults) ? defaults[reviewClient] : '';
 	let reviewModel = reviewGiven.model === undefined ? known : text(reviewGiven.model);
-	if (!reviewModel) {
+	if (reviewClient !== 'agy' && !reviewModel) {
 		if (enabled) errors.reviewModel = reviewGiven.model === undefined && defaults && 'failure' in defaults ? `${defaults.failure}。請填檢查用的模型` : '請填檢查用的模型';
 		else reviewModel = known;
 	}
-	let reviewEffort = reviewGiven.effort ?? 'medium';
-	if (!AGENT_EFFORTS.includes(reviewEffort)) {
+	let reviewEffort = reviewGiven.effort ?? (reviewClient === 'agy' ? null : 'medium');
+	if (!taskEffortAllowed(reviewClient, reviewEffort)) {
 		if (enabled) errors.reviewEffort = '請選檢查的強度';
-		else reviewEffort = 'medium';
+		else reviewEffort = reviewClient === 'agy' ? null : 'medium';
 	}
 	const review = { enabled, checklist, client: reviewClient, model: reviewModel, effort: reviewEffort };
 	if (review.enabled && checklist.length === 0) errors.checklist = '請 Agent 檢查時，驗收清單至少寫一條';
@@ -427,6 +430,11 @@ export function validateTask(input: unknown, home = homedir(), mode: CheckMode =
 	return {
 		task: { name, schedule, ...(timeText === undefined ? {} : { time: timeText }), ...(maxRuns === undefined ? {} : { maxRuns }), limitMinutes, kind: body.kind, ...(command ? { command } : { agent }), review }
 	};
+}
+
+function taskEffortAllowed(client: unknown, effort: unknown): boolean {
+	return (client === 'agy' && effort === null) ||
+		(client === 'agy' ? AGY_AUTOMATION_EFFORTS : AGENT_EFFORTS).some((level) => level === effort);
 }
 
 /** An event task's fields (#763): an agent task's name, limit and agent, which its 開新 Agent
@@ -1276,9 +1284,11 @@ export function createAutomation(options: {
 		if (!run.agentName) {
 			// The board stopped between the launch and its name: hcom's list knows the run's tag.
 			const listed = await host.list();
-			const found = listed.ok ? listed.agents.find((agent) => agent.tag === runTag(task.id, run.id)) : undefined;
-			if (!found) return finish(task, run, { status: 'failed', reason: GONE_AT_RESTART });
-			run = record(run, { agentName: found.name });
+			const found = listed.ok ? listed.agents.filter((agent) => agent.tag === runTag(task.id, run.id)) : [];
+			const [first] = found;
+			if (!first || (task.agent!.client === 'agy' && (found.length !== 1 || first.client !== 'agy')))
+				return finish(task, run, { status: 'failed', reason: quotaUnknown(task.agent!.client, GONE_AT_RESTART) });
+			run = record(run, { agentName: first.name });
 			publish();
 		}
 		const ended = await watchAgent(host, {
@@ -1286,6 +1296,7 @@ export function createAutomation(options: {
 				return latest(run);
 			},
 			spec: task.agent!,
+			tag: runTag(task.id, run.id),
 			limitMinutes: task.limitMinutes,
 			now,
 			cut,
@@ -1312,8 +1323,8 @@ export function createAutomation(options: {
 		}).catch(async (error: Error): Promise<AgentEnd> => {
 			// Whatever broke, the agent is not left running.
 			const now = latest(run);
-			const closeError = await host.close({ sessionId: now.sessionId ?? null, name: now.agentName! }).catch((failed: Error) => failed.message);
-			return { status: 'failed', reason: `看板追蹤這個 Agent 時出錯：${error.message}`, ...(closeError ? { closeError } : {}) };
+			const closeError = await host.close({ sessionId: now.sessionId ?? null, name: now.agentName!, client: task.agent!.client, agyProcess: now.agyProcess, workspace: now.agentWorkspace }).catch((failed: Error) => failed.message);
+			return { status: 'failed', reason: quotaUnknown(task.agent!.client, `看板追蹤這個 Agent 時出錯：${error.message}`), ...(closeError ? { closeError } : {}) };
 		});
 		if (ended) finish(task, run, ended);
 	}
@@ -1353,11 +1364,12 @@ export function createAutomation(options: {
 				}
 				prompt = controllerMessage(spec.client, { taskName: task.name, runId: run.id, stateDir, latDir: options.latDir ?? join(home, '.agents/skills/lat'), brief, report });
 			}
+			if (spec.client === 'agy') record(run, { agyPrompt: { text: prompt, sentAt: Date.now() } });
 			const launched = await host
 				.launch({ ...spec, folder, prompt, tag, taskId: task.id, halted: () => cut ?? (pastLimit(latest(run), task.limitMinutes, now()) ? 'timeout' : null) })
 				.catch((error: Error) => ({ ok: false as const, reason: error.message, cut: undefined }));
 			if (!launched.ok && launched.cut) return finish(task, run, { status: launched.cut, reason: cutReason(launched.cut, task.limitMinutes) });
-			if (!launched.ok) return finish(task, run, { status: 'failed', reason: `開不了 Agent：${launched.reason}` });
+			if (!launched.ok) return finish(task, run, { status: 'failed', reason: quotaUnknown(spec.client, `開不了 Agent：${launched.reason}`) });
 			record(run, { agentName: launched.name, launchedAt: now(), ...(launched.workspace ? { agentWorkspace: launched.workspace } : {}) });
 			publish();
 			await watch(task, latest(run), false, () => cut);
@@ -1443,21 +1455,24 @@ export function createAutomation(options: {
 						...(round === 2 && current.firstReview ? { recheck: { first: current.firstReview, reply: current.fix?.reply ?? '（看板沒有讀到回應內容）' } } : {})
 					})
 				);
-				update({ brief: briefName });
+				const prompt = reviewMessage(briefPath);
+				update({ brief: briefName, ...(spec.client === 'agy' && { agyPrompt: { text: prompt, sentAt: Date.now() } }) });
 				if (cut) return settleEnd({ status: cut, reason: cutReason(cut, task.limitMinutes) });
 				const launched = await host
-					.launch({ ...spec, folder, brief: briefPath, prompt: reviewMessage(briefPath), tag: reviewTag(task.id, run.id, round), taskId: task.id, halted: () => cut ?? (now() - latest(run).review!.startedAt >= task.limitMinutes * 60_000 ? 'timeout' : null) })
+					.launch({ ...spec, folder, brief: briefPath, prompt, tag: reviewTag(task.id, run.id, round), taskId: task.id, halted: () => cut ?? (now() - latest(run).review!.startedAt >= task.limitMinutes * 60_000 ? 'timeout' : null) })
 					.catch((error: Error) => ({ ok: false as const, reason: error.message, cut: undefined }));
 				if (!launched.ok && launched.cut) return settleEnd({ status: launched.cut, reason: cutReason(launched.cut, task.limitMinutes) });
-				if (!launched.ok) return settle({ status: 'error', reason: `檢查沒有做完：開不了檢查 Agent：${launched.reason}` });
+				if (!launched.ok) return settle({ status: 'error', reason: quotaUnknown(spec.client, `檢查沒有做完：開不了檢查 Agent：${launched.reason}`) });
 				update({ agentName: launched.name, launchedAt: now(), ...(launched.workspace ? { agentWorkspace: launched.workspace } : {}) });
 				publish();
 			} else if (!checker.agentName) {
 				// The board stopped between the launch and its name: hcom's list knows the checker's tag.
 				const listed = await host.list();
-				const found = listed.ok ? listed.agents.find((agent) => agent.tag === reviewTag(task.id, run.id, round)) : undefined;
-				if (!found) return settle({ status: 'error', reason: `檢查沒有做完：${GONE_AT_RESTART}` });
-				update({ agentName: found.name });
+				const found = listed.ok ? listed.agents.filter((agent) => agent.tag === reviewTag(task.id, run.id, round)) : [];
+				const [first] = found;
+				if (!first || (spec.client === 'agy' && (found.length !== 1 || first.client !== 'agy')))
+					return settle({ status: 'error', reason: quotaUnknown(spec.client, `檢查沒有做完：${GONE_AT_RESTART}`) });
+				update({ agentName: first.name });
 				publish();
 			}
 			// The checker is watched as a run of its own: its start, agent and account are the review's.
@@ -1472,6 +1487,9 @@ export function createAutomation(options: {
 					agentName: own.agentName,
 					launchedAt: own.launchedAt,
 					sessionId: own.sessionId,
+					agyProcess: own.agyProcess,
+					agyPrompt: own.agyPrompt,
+					agyWaitingForTerminal: own.agyWaitingForTerminal,
 					agentWorkspace: own.agentWorkspace,
 					judgeAfter: own.judgeAfter,
 					quotaNotes: own.quotaNotes,
@@ -1483,6 +1501,7 @@ export function createAutomation(options: {
 					return view();
 				},
 				spec,
+				tag: reviewTag(task.id, run.id, round),
 				limitMinutes: task.limitMinutes,
 				now,
 				cut: () => cut,
@@ -1497,8 +1516,8 @@ export function createAutomation(options: {
 				continueMessage: REVIEW_CONTINUE_MESSAGE
 			}).catch(async (error: Error): Promise<AgentEnd> => {
 				const own = view();
-				const closeError = await host.close({ sessionId: own.sessionId ?? null, name: own.agentName! }).catch((failed: Error) => failed.message);
-				return { status: 'failed', reason: `看板追蹤檢查 Agent 時出錯：${error.message}`, ...(closeError ? { closeError } : {}) };
+				const closeError = await host.close({ sessionId: own.sessionId ?? null, name: own.agentName!, client: spec.client, agyProcess: own.agyProcess, workspace: own.agentWorkspace }).catch((failed: Error) => failed.message);
+				return { status: 'failed', reason: quotaUnknown(spec.client, `看板追蹤檢查 Agent 時出錯：${error.message}`), ...(closeError ? { closeError } : {}) };
 			});
 			if (ended) settleEnd(ended);
 		} finally {
@@ -1524,7 +1543,7 @@ export function createAutomation(options: {
 			const finished = update({
 				status: 'failed',
 				endedAt: now(),
-				reason,
+				reason: ended === undefined ? quotaUnknown(spec.client, reason) : reason,
 				...(ended === 'stopped' || ended === 'timeout' || ended === 'quota' ? { ended } : {}),
 				...(closeError ? { closeError } : {})
 			});
@@ -1546,12 +1565,13 @@ export function createAutomation(options: {
 				const before = await host.lastReply(spec.client, sessionId);
 				if (!before.ok) return fail(`接不回任務 Agent：讀不到它的對話（${before.reason}）`);
 				update({ judgeAfter: before.seq });
+				const folder = spec.client === 'agy' ? realpathSync(expandHome(spec.folder, home)) : undefined;
 				const failed = await host
-					.resume(sessionId, spec.client, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }))
+					.resume(sessionId, spec.client, latest(run).agentWorkspace ?? null, fixMessage(latest(run).review!, { unattended: spec.unattended !== undefined }), folder)
 					.catch((error: Error) => error.message);
 				if (failed) return fail(`接不回任務 Agent 原本的對話：${failed}`);
 				const listed = await host.list();
-				const found = listed.ok ? listed.agents.find((agent) => agent.sessionId === sessionId) : undefined;
+				const found = listed.ok ? listed.agents.find((agent) => agent.sessionId === sessionId && (spec.client !== 'agy' || agent.client === 'agy')) : undefined;
 				update({ agentName: found?.name ?? latest(run).agentName, resumedAt: now() });
 				publish();
 			} else if (latest(run).fix!.resumedAt === undefined || latest(run).fix!.judgeAfter === undefined) {
@@ -1559,7 +1579,7 @@ export function createAutomation(options: {
 				// and its old DONE must not pass for a reply. One that did come back is closed.
 				const listed = await host.list();
 				const found = listed.ok && sessionId ? listed.agents.find((agent) => agent.sessionId === sessionId) : undefined;
-				const closeError = found ? await host.close({ sessionId: sessionId ?? null, name: found.name }).catch((error: Error) => error.message) : null;
+				const closeError = found ? await host.close({ sessionId: sessionId ?? null, name: found.name, client: spec.client, agyProcess: latest(run).fix?.agyProcess, workspace: latest(run).agentWorkspace }).catch((error: Error) => error.message) : null;
 				return fail('看板重啟時還沒確定接回任務 Agent，交回修正中斷', undefined, closeError ?? undefined);
 			}
 			// Watched as a run of its own: its start, agent and account are the round's.
@@ -1573,6 +1593,9 @@ export function createAutomation(options: {
 					agentName: own.agentName ?? current.agentName,
 					launchedAt: own.resumedAt ?? own.startedAt,
 					sessionId: own.sessionId ?? current.sessionId,
+					agyProcess: own.agyProcess,
+					agyPrompt: undefined,
+					agyWaitingForTerminal: own.agyWaitingForTerminal,
 					judgeAfter: own.judgeAfter,
 					quotaNotes: own.quotaNotes,
 					quotaContinue: own.quotaContinue
@@ -1583,6 +1606,7 @@ export function createAutomation(options: {
 					return view();
 				},
 				spec,
+				tag: runTag(task.id, run.id),
 				limitMinutes,
 				now,
 				cut: () => cut,
@@ -1602,7 +1626,7 @@ export function createAutomation(options: {
 				...(spec.unattended ? { goesOn: controllerGoesOn } : {})
 			}).catch(async (error: Error): Promise<AgentEnd> => {
 				const own = view();
-				const failed = await host.close({ sessionId: own.sessionId ?? null, name: own.agentName! }).catch((problem: Error) => problem.message);
+				const failed = await host.close({ sessionId: own.sessionId ?? null, name: own.agentName!, client: spec.client, agyProcess: own.agyProcess, workspace: own.agentWorkspace }).catch((problem: Error) => problem.message);
 				return { status: 'failed', reason: `看板追蹤任務 Agent 時出錯：${error.message}`, ...(failed ? { closeError: failed } : {}) };
 			});
 			// The board is closing: the round is watched on when it starts again.
@@ -2168,7 +2192,19 @@ export function createAutomation(options: {
 			if (replying.has(run.id)) return { ok: false, status: 409, message: '上一個回覆還在送，請稍等' };
 			replying.add(run.id);
 			try {
-				const failed = await options.agents.send(run.sessionId, answerText).catch((error: Error) => error.message);
+				const agy = task.agent?.client === 'agy';
+				if (agy) {
+					const input = await options.agents.inputAfter('agy', run.sessionId, run.judgeAfter ?? -1);
+					if (input) {
+						const recorded = answer(task, run, input.text, ASK_SOURCE.terminal);
+						return recorded ? { ok: true, run: recorded } : { ok: false, status: 409, message: '這次執行已不再等待回覆' };
+					}
+					if (!run.agentName || !run.agyProcess) return { ok: false, status: 409, message: '無法確認原本的 Antigravity 程序，請到 Herdr 查看。' };
+				}
+				const failed = await options.agents.send(run.sessionId, answerText, agy ? {
+					target: { sessionId: run.sessionId, name: run.agentName!, tag: runTag(task.id, run.id), client: 'agy', agyProcess: run.agyProcess, workspace: run.agentWorkspace, folder: task.agent!.folder },
+					cycle: `${run.id}-reply-${openAsk(run)!.askedAt}`
+				} : undefined).catch((error: Error) => error.message);
 				if (failed) return { ok: false, status: 502, message: `回覆沒有送到 Agent：${failed}` };
 				const answered = answer(task, run, answerText, ASK_SOURCE.board);
 				// The run ended (past its limit, 停止這次) while the answer was on its way: nobody reads it.

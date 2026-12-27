@@ -230,6 +230,23 @@ export const AGY_MODES = Object.keys(AGY_MODE_LABEL) as AgyMode[];
 export const isAgyMode = (value: unknown): value is AgyMode => typeof value === 'string' && Object.hasOwn(AGY_MODE_LABEL, value);
 export type PermissionClient = 'claude' | 'codex' | 'agy';
 export const permissionKey = (client: PermissionClient, id: string) => `${client}:${id}`;
+/** The active native menu, as agy 1.6.4 renders it. The menu has no composer below it. */
+export function agyQuotaMenu(text: string): boolean {
+	if (agyInputText(text) !== null) return false;
+	const rows = text.trim().split('\n').map((row) => row.trim());
+	const title = rows.findLastIndex((row) => /^Quota limit reached\s*\([^)]+\)$/.test(row));
+	if (title < 0) return false;
+	const menu = rows.slice(title + 1).filter(Boolean);
+	const choices = menu.map((row) => row.replace(/^>\s*/, ''));
+	const order = choices.indexOf('Add AI credits') < choices.indexOf('Switch model') &&
+		choices.indexOf('Switch model') < choices.indexOf('Not now');
+	// In a narrow pane Herdr can wrap both the description and the keyboard legend.
+	const tail = menu.join(' ');
+	return order && choices.includes('Add AI credits') && choices.includes('Switch model') && choices.includes('Not now') &&
+		menu.some((row) => /^>\s+(Upgrade to AI Ultra|Add AI credits|Switch model|Not now)$/.test(row)) &&
+		/Wait until quota resets .+ Keyboard:\s*↑\/↓ Navigate\s+enter Select\s+esc Close\s+[^·]+·\s+\S/.test(tail);
+}
+
 export type AgyTerminal = 'clear' | 'waiting' | 'unknown';
 export const AGY_TERMINAL_WAIT = '等你到終端機確認';
 export const AGY_TERMINAL_UNKNOWN = '無法判斷終端機狀態';

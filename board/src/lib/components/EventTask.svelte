@@ -8,7 +8,7 @@
 	// record per handoff, newest first. There is no 編輯: a change is a new proposal.
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import { clock } from '#lib/board/clock.svelte.ts';
-	import { clientName, EFFORT_TEXT, isOpen, runLabel, runReason, timeFormat, workedText, type AutomationRun } from '#lib/board/automation.ts';
+	import { clientName, effortName, isOpen, runLabel, runReason, timeFormat, workedText, type AutomationRun } from '#lib/board/automation.ts';
 	import { deleteTask, pauseTask, retryHandoff, stopTask, triggerTask } from '#lib/board/automation-actions.ts';
 	import { attemptText, controllerOf, eventHistory, eventLines, type EventTaskViewOf } from '#lib/board/event-task-view.ts';
 	import { attemptMark, CAUSE_TEXT, eventRows, isEnded, repeatText, UNKNOWN_RETRY_WARNING, type RunHandoff } from '#lib/board/event-tasks.ts';
@@ -181,7 +181,7 @@
 				{#if settings.handoff === 'resume'}
 					接回原主控{#if controller}{' '}<span class="mono">{controller}</span>{/if}{' '}的對話
 				{:else if task.agent}
-					開新 Agent<br />{clientName(task.agent.client)} · 強度{EFFORT_TEXT[task.agent.effort]}<br /><span class="mono">{task.agent.model}</span>
+					開新 Agent<br />{clientName(task.agent.client)} · 強度{effortName(task.agent.effort)}<br /><span class="mono">{task.agent.model}</span>
 					<br /><span class="muted">資料夾</span> <span class="mono">{task.agent.folder}</span>
 					<br /><span class="muted">說明檔</span> <span class="mono">{task.agent.brief}</span>{#if task.source?.brief && task.source.brief.path === task.agent.brief}<span class="muted">（核准時的版本）</span>{/if}
 					<br /><span class="muted">最久跑多久</span> {task.limitMinutes} 分鐘
