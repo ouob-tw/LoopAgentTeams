@@ -29,9 +29,8 @@ export interface ActionContext {
 	board(method: string, path: string, options?: { body?: unknown; signal?: AbortSignal }): Promise<{ status: number; body: unknown }>;
 	/** The questions as the backend was last given them, by `questionKey`: an answer goes to that version. */
 	seen: Map<string, SeenQuestion>;
-	/** Whether what the user says now can be meant for this version of the question; if not, it is put
-	 *  to them in these words. */
-	mayAnswer(question: SeenQuestion, words: string): boolean;
+	/** Whether what the user said can be meant for this version of the question; if not, the board reads it to them. */
+	mayAnswer(question: SeenQuestion): boolean;
 	snapshot(): Promise<{ ok: true; value: BoardSnapshot } | { ok: false; reason: string }>;
 }
 export interface SeenQuestion {
@@ -43,12 +42,14 @@ export interface SeenQuestion {
 	/** The same object for as long as the call goes on, however often the question is read. */
 	put: PutQuestion;
 }
-/** Which version of a question the user was last given, and by which of their sentences and starts to
- *  speak they had been: only a later one can answer it. Infinity: not told of it yet. */
+/** Which version of a question the user was last given. Only a sentence after number `sentence` can
+ *  answer it: -1, any; Infinity, none, as they have not heard this version whole yet. */
 export interface PutQuestion {
 	version: string;
 	sentence: number;
-	begun: number;
+	/** What is to be read out of it, and that this is under way. */
+	question?: Pick<SeenQuestion, 'title' | 'options'>;
+	reading?: boolean;
 }
 export const versionOf = ({ revision, sectionSha256 }: Pick<SeenQuestion, 'revision' | 'sectionSha256'>) => `${revision} ${sectionSha256}`;
 export const questionKey = (controllerId: string, questionId: string) => `${controllerId} ${questionId}`;
@@ -219,8 +220,10 @@ const answerQuestion: VoiceWriteTool = {
 		const questionId = text(args.question_id);
 		const seen = context.seen.get(questionKey(controllerId, questionId));
 		if (!seen || seen.revision !== args.revision) return { ask: '還沒讀過這一題的這個版本，請先用 board_status 讀題目' };
-		const now = `${seen.title}${seen.options.length ? `，選項：${seen.options.map((option) => `${option.letter} ${option.label}`).join('、')}` : ''}`;
-		if (!context.mayAnswer(seen, `這一題剛才改過，還沒有回答。現在的題目是：${now}。你要怎麼回答？`)) return { ask: `這一題剛才改過，還沒有回答；請把現在的題目和每個選項照原文說給使用者聽，問他要怎麼回答，等他說了再答。${now}` };
+		if (!context.mayAnswer(seen)) {
+			const options = seen.options.map((option) => `${option.letter} ${option.label}`).join('、');
+			return { ask: `這一題剛才改過，使用者說這句話時還沒聽完新的內容，所以沒有送出。看板會自己把新的題目念給他聽，你不要念；沒有別的事要回報就只回覆 skip。現在的題目：${seen.title}${options && `，選項：${options}`}` };
+		}
 		const letters = Array.isArray(args.options) ? args.options.map((option) => text(option).toUpperCase()) : [];
 		const select = letters.map((letter) => seen.options.findIndex((option) => option.letter.toUpperCase() === letter) + 1);
 		const own = text(args.text);

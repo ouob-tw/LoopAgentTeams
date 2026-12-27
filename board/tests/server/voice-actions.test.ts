@@ -137,6 +137,8 @@ test('a question changed or answered since it was read is told so, and the new o
 	expect(fixture.listed().find((entry) => entry.session_id === 's-poster')!.questions.map((entry) => entry.answer)).toEqual(['', '別人答的', 'A']);
 }, 30_000);
 
+/** Longer than nobody may speak for something to count as heard. */
+const HEARD = 3_000;
 const HELD = { ok: false, reason: expect.stringContaining('剛才改過') };
 const asked = (fixture: Fixture, label: string) => sent(fixture, 'thread/realtime/appendSpeech').filter((entry) => entry.text.includes(label)).length;
 /** Revise the poster's first question: what its A now stands for. */
@@ -163,13 +165,13 @@ for (const talk of [true, false]) {
 		expect(attempts[1].reason).toContain('A 現在合併、B 先不要');
 		// The backend said nothing of it, so the board puts it to the user, once.
 		await until(() => asked(fixture, '現在合併') === 1, 8_000, 'the question put');
-		await sleep(400);
+		await sleep(HEARD);
 		// Revised once more after that: put again.
 		await revise(fixture, cookie, 3, '全部刪掉');
 		expect((await speak(fixture, '那就 A', [READ, answerOf('Q-1', ['A'], 3)]))[1]).toEqual(HELD);
 		expect(fixture.helperArgs('answer')).toEqual([]);
 		await until(() => asked(fixture, '全部刪掉') === 1, 8_000, 'the newest put');
-		await sleep(400);
+		await sleep(HEARD);
 		const [, sure] = await speak(fixture, '好，選 A', [READ, answerOf('Q-1', ['A'], 3)]);
 		expect(sure).toMatchObject({ state: 'done', tell_user: expect.stringContaining('全部刪掉') });
 		expect(fixture.helperArgs('answer')).toHaveLength(1);
@@ -177,22 +179,84 @@ for (const talk of [true, false]) {
 	}, 60_000);
 }
 
-test('a revised question counts as put only once it was said: not when the user talks on first, nor by a reply that leaves it out', async () => {
-	const { fixture, cookie } = await board();
-	await begin(fixture, cookie);
+/** The question revised to something else with the same choices, and the first answer after it held.
+ *  The voice says nothing by itself: the test says what it does of what it is given. */
+async function heldBackup() {
+	const made = await board();
+	const { fixture, cookie } = made;
+	setVoice(fixture, { silentSays: 99 });
+	const call = await begin(fixture, cookie);
+	const change = (revision: number, title: string) => {
+		fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-1' ? { ...entry, revision, title, section_sha256: String(revision).repeat(64), options: ['同意', '不同意'].map((label, n) => ({ letter: 'AB'[n], label, impact: '', recommended: !n })) } : entry)) })));
+		return fixture.refresh(cookie);
+	};
+	await change(2, '要整理備份嗎？');
 	await speak(fixture, '有哪些題', [READ]);
-	await revise(fixture, cookie, 2, '現在合併');
-	const turns = { 第一題選: { tools: [READ, answerOf('Q-1', ['A'], 2)], delayMs: 1_500, reply: '好，等一下。' }, 還是選: { tools: [answerOf('Q-1', ['A'], 2)] } };
-	setVoice(fixture, { turns });
-	const results = () => voiceLog(fixture).filter((entry) => entry.tool && entry.tool !== 'board_status').map((entry) => JSON.parse(entry.result.contentItems[0].text));
-	step(fixture, { said: 'user', text: '第一題選 A' });
-	await until(() => results().length === 1, 8_000, 'the first attempt');
-	step(fixture, { said: 'user', text: '還是選 A' }, { said: 'assistant', text: '嗨' });
-	await until(() => results().length === 2, 10_000, 'the second');
-	expect(results()).toEqual([HELD, HELD]);
+	await change(3, '要刪除備份嗎？');
+	expect((await speak(fixture, '第一題選 A', [READ, answerOf('Q-1', ['A'], 3)]))[1]).toEqual(HELD);
+	const hush = () => page(fixture, cookie, call, { hushed: true });
+	const readings = (count: number) => until(() => asked(fixture, '要刪除備份嗎') === count, 12_000, `reading ${count}`);
+	await readings(1);
+	const say = (text: string) => step(fixture, { said: 'assistant', text });
+	const answer = async (text: string) => (await speak(fixture, text, [answerOf('Q-1', ['A'], 3)], 20_000))[0];
+	return { ...made, readings, say, answer, hush };
+}
+const WHOLE = '這一題剛才改過，所以還沒有送出。現在的題目是：要刪除備份嗎？ A，同意。B，不同意。你要怎麼回答？';
+
+test('a changed question cut off by the user stays held, however often, and at its very end too; each time it is read again with why', async () => {
+	const { fixture, readings, say, answer } = await heldBackup();
+	for (const [n, part] of ['這一題剛才改過，現在', '這一題剛才改過。現在的題目是：要刪除備份嗎？A，同意'].entries()) {
+		step(fixture, { part: 'assistant', text: part });
+		await sleep(200);
+		expect(await answer(`還是選 A 第${n}次`)).toEqual(HELD);
+		step(fixture, { emit: { method: 'thread/realtime/transcript/done', params: { role: 'assistant', text: part } } });
+		await readings(n + 2);
+	}
+	// All of it, but they began to speak before its end could be heard.
+	say(WHOLE);
+	await sleep(1_200);
+	expect(await answer('就選 A 啦')).toEqual(HELD);
+	await readings(4);
+	expect(sent(fixture, 'thread/realtime/appendSpeech').filter((entry) => entry.text.includes('要刪除備份嗎')).every((entry) => entry.text.includes('還沒有送出'))).toBe(true);
 	expect(fixture.helperArgs('answer')).toEqual([]);
-	await until(() => asked(fixture, '現在合併') >= 1, 12_000, 'the question put');
-}, 40_000);
+	say(WHOLE);
+	await sleep(HEARD);
+	expect((await answer('好，選 A')).state).toBe('done');
+	expect(fixture.helperArgs('answer')).toHaveLength(1);
+}, 60_000);
+
+test('a changed question the voice words otherwise is read once more, then shown, and answered only after the voice said so', async () => {
+	const { fixture, heard, readings, say, answer } = await heldBackup();
+	// The choices are the same, so the title is what tells.
+	say('題目改了，選 A 同意還是 B 不同意？');
+	await readings(2);
+	// Spoken over, which is no wrong reading: once more.
+	expect(await answer('選 A')).toEqual(HELD);
+	await readings(3);
+	expect(heard.latest()!.lines.some((line) => line.kind === 'assistant' && line.text.includes('要刪除備份嗎'))).toBe(false);
+	say('要刪除備份嗎？同意嗎？');
+	await until(() => asked(fixture, '新的題目在畫面上') === 1, 12_000, 'told of the screen');
+	await until(() => heard.latest()!.lines.filter((line) => line.kind === 'assistant' && line.text === WHOLE).length === 1, 2_000, 'the question shown');
+	expect(fixture.helperArgs('answer')).toEqual([]);
+	say('還沒有送出，新的題目在畫面上。');
+	await sleep(HEARD);
+	expect(asked(fixture, '要刪除備份嗎')).toBe(3);
+	expect((await answer('看到了，選 A')).state).toBe('done');
+}, 60_000);
+
+test('a reading the page silenced for a noise was not heard, though its transcript is whole', async () => {
+	const { fixture, readings, say, answer, hush } = await heldBackup();
+	step(fixture, { part: 'assistant', text: WHOLE.slice(0, 20) });
+	await sleep(100);
+	expect((await hush()).status).toBe(200);
+	step(fixture, { part: 'assistant', text: WHOLE.slice(20) }, { emit: { method: 'thread/realtime/transcript/done', params: { role: 'assistant', text: WHOLE } } });
+	await readings(2);
+	expect(await answer('選 A')).toEqual(HELD);
+	await readings(3);
+	say(WHOLE);
+	await sleep(HEARD);
+	expect((await answer('好，選 A')).state).toBe('done');
+}, 60_000);
 
 test('interrupt, close, wake and a new controller or agent each go the board\'s own way', async () => {
 	const { fixture, cookie, heard } = await board();

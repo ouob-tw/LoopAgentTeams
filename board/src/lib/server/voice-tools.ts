@@ -99,7 +99,7 @@ const boardStatus: VoiceReadTool = {
 			const { id, revision, section_sha256: sectionSha256, title, kind, options } = item.question;
 			const key = questionKey(item.controllerId, id);
 			const before = context.seen.get(key);
-			context.seen.set(key, { revision, sectionSha256, title, kind, options, put: before?.put ?? { version: versionOf({ revision, sectionSha256 }), sentence: -1, begun: -1 } });
+			context.seen.set(key, { revision, sectionSha256, title, kind, options, put: before?.put ?? { version: versionOf({ revision, sectionSha256 }), sentence: -1 } });
 			return {
 				controller: lastSegment(item.hcomName),
 				controller_id: item.controllerId,

@@ -73,6 +73,8 @@ export interface VoicePageNews {
 	/** Its connection to the voice stands. */
 	connected?: boolean;
 	muted?: boolean;
+	/** It has just silenced the voice, as it heard someone or something over it (barge-in.ts). */
+	hushed?: boolean;
 	links?: ({ item: string; turn: string } | { turn: string; text: string })[];
 }
 
