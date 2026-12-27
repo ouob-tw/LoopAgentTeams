@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
 import { jsonLines, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
+import { begin, hangUp, setVoice, step, voiceLog } from '../voice-call-fixture.ts';
 
 const SKIP = '--dangerously-skip-permissions';
 const ASKS = ['--settings', '{"agentMode":""}'];
@@ -276,6 +277,32 @@ test('a client that comes up late skipping approvals without host-guard gets not
 	expect((await wake('第三次')).status).toBe(502);
 	expect(typed()).toEqual([]);
 }, 40_000);
+
+test('voice confirms how a resumed agy came back only while its terminal shows no dialog', async () => {
+	await closed([], { mode: 'plan' });
+	back({ silent: true });
+	expect((await wake('第一次')).status).toBe(502);
+	const screen = (text: string) => {
+		const file = join(fixture.dir, 'herdr.json');
+		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), screens: { [pane]: [text] } }));
+	};
+	const said = async (text: string) => {
+		const tools = () => voiceLog(fixture).filter((entry) => entry.tool);
+		const before = tools().length;
+		setVoice(fixture, { turns: { [text]: { tools: [{ name: 'board_operate', args: { operation: 'POST /api/agents/agy-confirm', body: { session } } }] } } });
+		step(fixture, { said: 'user', text });
+		await until(() => tools().length > before, 12_000, text);
+		return JSON.parse(tools().at(-1)!.result.contentItems[0].text);
+	};
+	const call = await begin(fixture, cookie);
+	screen('Requesting permission for:\n   rm -r build\n> 1. Yes, run command\n  4. No, cancel\n  ↑/↓ Navigate · tab Amend');
+	expect(await said('確認它')).toMatchObject({ state: 'failed', tell_user: expect.stringContaining('等你到終端機確認') });
+	expect((await wake('第二次')).status).toBe(502);
+	screen(agyScreen());
+	expect(await said('現在確認它')).toMatchObject({ state: 'done' });
+	expect((await wake('第三次')).status).toBe(200);
+	await hangUp(fixture, cookie, call);
+}, 60_000);
 
 test('one that never told its mode gets nothing after a first refusal either, until the user confirms it', async () => {
 	await closed([], { mode: 'plan' });

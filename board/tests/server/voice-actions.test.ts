@@ -125,29 +125,42 @@ test('a question changed or answered since it was read is told so, and the new o
 	await begin(fixture, cookie);
 	await speak(fixture, '有哪些題', [READ]);
 	const change = (id: string, to: object) => fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === id ? { ...entry, ...to } : entry)) })));
-	change('Q-1', { revision: 2, title: '改成要不要刪除？' });
+	change('Q-1', { revision: 2, title: '改成要不要刪除？', section_sha256: 'b'.repeat(64) });
 	change('Q-2', { status: 'submitted', answer: '別人答的' });
 	const results = await speak(fixture, '第一題選 A，第二題用第一張', [answerOf('Q-1', ['A']), READ, answerOf('Q-1', ['A'], 2), answerOf('Q-2', [], 1, { text: '第一張' })]);
 	expect(results[0].tell_user).toContain('沒做成，題目剛才改版了');
-	// Read again and tried on the new version within the same sentence: the first outcome stands.
-	expect(results[2]).toMatchObject({ ok: false, state: 'failed' });
+	// Read again and tried on the new version within the same sentence: the user has not heard that one.
+	expect(results[2]).toMatchObject({ ok: false, reason: expect.stringContaining('剛才改過') });
 	expect(results[3].tell_user).toContain('已經回答過了');
 	await settled(heard, 2);
 	expect(shown(heard).map(([state]) => state)).toEqual(['failed', 'failed']);
 	expect(fixture.listed().find((entry) => entry.session_id === 's-poster')!.questions.map((entry) => entry.answer)).toEqual(['', '別人答的', 'A']);
 }, 30_000);
 
-test('a question rewritten under the same version since the user heard it is put to them again first', async () => {
+test('a question rewritten since the user heard it is answered only once they have spoken again after it was put to them', async () => {
 	const { fixture, cookie } = await board();
 	await begin(fixture, cookie);
 	await speak(fixture, '有哪些題', [READ]);
 	fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-1' ? { ...entry, title: '要不要刪除？', section_sha256: 'f'.repeat(64) } : entry)) })));
 	await fixture.refresh(cookie);
-	const [, asked] = await speak(fixture, '第一題選 A', [READ, answerOf('Q-1', ['A'])]);
-	expect(asked).toMatchObject({ ok: false, reason: expect.stringContaining('剛才改過') });
+	const held = { ok: false, reason: expect.stringContaining('剛才改過') };
+	const [, asked, , again] = await speak(fixture, '第一題選 A', [READ, answerOf('Q-1', ['A']), READ, answerOf('Q-1', ['A'])]);
+	expect([asked, again]).toEqual([held, held]);
+	// Another sentence, but the voice has not put the question to them yet.
+	expect(await speak(fixture, '順便一提', [answerOf('Q-1', ['A'])])).toEqual([held]);
 	expect(fixture.helperArgs('answer')).toEqual([]);
+	step(fixture, { said: 'assistant', text: '題目改成要不要刪除，你要選哪個？' });
+	await sleep(300);
 	const [sure] = await speak(fixture, '還是選 A', [answerOf('Q-1', ['A'])]);
 	expect(sure.state).toBe('done');
+	// Changed again, but this time read out to them before they answer: not asked twice.
+	fixture.list(fixture.listed().map((controller) => ({ ...controller, questions: controller.questions.map((entry) => (controller.session_id === 's-poster' && entry.id === 'Q-2' ? { ...entry, title: '海報要哪個顏色？', revision: 2, section_sha256: 'e'.repeat(64) } : entry)) })));
+	await fixture.refresh(cookie);
+	await speak(fixture, '再唸一次題目', [READ]);
+	step(fixture, { said: 'assistant', text: '海報要哪個顏色？' });
+	await sleep(300);
+	const [heardIt] = await speak(fixture, '紅色', [answerOf('Q-2', [], 2, { text: '紅色' })]);
+	expect(heardIt.state).toBe('done');
 }, 30_000);
 
 test('interrupt, close, wake and a new controller or agent each go the board\'s own way', async () => {
@@ -160,7 +173,7 @@ test('interrupt, close, wake and a new controller or agent each go the board\'s 
 		{ name: 'wake', args: { target: 'an' } },
 		{ name: 'close', args: { target: 'le' } },
 		{ name: 'launch', args: { kind: 'controller', task: '整理水果清單', project: 'shop' } },
-		{ name: 'launch', args: { kind: 'agent', task: '整理蔬菜清單', beside: 'kilo' } },
+		{ name: 'launch', args: { kind: 'agent', task: '整理蔬菜清單', beside: 'kilo', name: '蔬菜' } },
 		{ name: 'launch', args: { kind: 'controller', task: '整理', project: '沒有的專案' } }
 	], 30_000);
 	expect(results.map((result) => (result.state === 'done' ? 'done' : (result.tell_user ?? result.reason)))).toEqual(['done', 'done', 'done', 'done', 'done', '找不到這個專案，請問使用者是哪一個']);
@@ -176,6 +189,9 @@ test('interrupt, close, wake and a new controller or agent each go the board\'s 
 	expect(launches[1].args.join(' ')).not.toContain('/lat ');
 	expect(launches[1].workspace).toBe('wA');
 	await settled(heard, 5);
+	// The backend hears what the line says: begun, not up, and not named yet.
+	expect(results[4].tell_user).toMatch(/：完成，已開始啟動，還沒確認它開好了；.*分頁名稱「蔬菜」稍後才套用/);
+	expect(results[0].tell_user).toContain('還沒確認它停下來');
 	expect(shown(heard).map(([state, title]) => [state, title])).toEqual([['done', '中斷 le'], ['done', '喚醒 an'], ['done', '關閉 le'], ['done', '開新主控（shop，Claude）'], ['done', '開新 Agent（shop，Claude）']]);
 	expect(sentLog(fixture).filter((line) => ['agent-action', 'launch'].includes(line.kind)).every((line) => line.via === 'voice')).toBe(true);
 }, 60_000);
@@ -270,6 +286,11 @@ test('nothing is typed or pressed into an agy by voice unless its terminal shows
 	for (const result of await speak(fixture, '幫它按確認', [...all('s-an'), ...all('s-le')], 30_000)) expect([result.state, result.tell_user]).toEqual(['failed', expect.stringContaining('等你到終端機確認')]);
 	expect(pressed()).toEqual([]);
 	await settled(heard, 8);
+	// At work without an input box it can be interrupted, and still gets no text.
+	screens(['正在整理檔案', '', 'Gemini Helium L · /tmp'].join('\n'));
+	const [stop, talk] = await speak(fixture, '中斷它', [{ name: 'interrupt', args: { target: 's-an' } }, send('s-an', '嗨')]);
+	expect([stop.state, talk.state]).toEqual(['done', 'failed']);
+	expect(pressed()).toEqual(['agent send-keys wA:p-s-an esc']);
 	// At its input box, and for another client, all goes as before.
 	screens(agyScreen());
 	const [text, esc, other] = await speak(fixture, '現在可以了', [send('s-an', '繼續'), { name: 'interrupt', args: { target: 's-an' } }, send('kilo', '嗨')]);
@@ -289,9 +310,10 @@ test('one sentence sends the same words to someone once, by whichever tool; two 
 	expect(both.map((result) => [result.state, /Claude|Codex/.exec(result.tell_user)?.[0]])).toEqual([['done', 'Claude'], ['done', 'Codex']]);
 	expect(jsonLines(join(fixture.dir, 'hcom-calls.jsonl')).map((call) => call.args[0]).filter((name) => name === 'claude' || name === 'codex')).toEqual(['claude', 'codex']);
 	await settled(heard, 3);
-	// A decimal point is no punctuation to look past.
-	await speak(fixture, '兩個數字', [send('kilo', '改成 1.5'), send('kilo', '改成 15')]);
-	expect(typed(fixture).slice(1)).toEqual(['改成 1.5', '改成 15']);
+	// Other punctuation is the same words within a sentence, and not in the next.
+	await speak(fixture, '請他先整理', [send('kilo', '先整理，再繼續'), send('kilo', '先整理 再繼續。')]);
+	await speak(fixture, '再說一次', [send('kilo', '先整理再繼續')]);
+	expect(typed(fixture).slice(1)).toEqual(['先整理，再繼續', '先整理再繼續']);
 }, 60_000);
 
 test('what is written down names 看板語音 beside the device, for automation tasks too', async () => {

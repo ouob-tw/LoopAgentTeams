@@ -41,10 +41,10 @@ const ROUTES: Record<string, [SourceRecord, Case[]]> = {
 	'POST /api/inbox/unread': ['none', MARK],
 	'POST /api/delegated/seen': ['none', MARK],
 	'POST /api/messages': ['sent-log', ACTED],
-	'POST /api/wake': ['sent-log', [['done', 200, { ok: true, entry: { outcome: 'sent' } }], ['done', 200, { ok: true, entry: { outcome: 'started', message: null } }], ['partly', 200, { ok: true, entry: { outcome: 'started', message: 'waiting' } }], ['partly', 200, { ok: true, entry: { outcome: 'pending' } }], ['failed', 409, { ok: false, reason: '主控已經在執行' }]]],
+	'POST /api/wake': ['sent-log', [['done', 200, { ok: true, entry: { outcome: 'sent' } }], ['partly', 200, { ok: true, entry: { outcome: 'started', message: null } }], ['partly', 200, { ok: true, entry: { outcome: 'started', message: 'waiting' } }], ['partly', 200, { ok: true, entry: { outcome: 'pending' } }], ['failed', 409, { ok: false, reason: '主控已經在執行' }]]],
 	'POST /api/wake/abandon': ['none', LOGLESS],
 	'POST /api/model': ['sent-log', SWITCH],
-	'POST /api/launches': ['sent-log', [['done', 200, { ok: true, entry: { outcome: 'started', hcomName: 'x-lat-kilo' } }], ['partly', 200, { ok: true, entry: { outcome: 'pending', hcomName: 'kilo' } }], ['unknown', 200, { ok: true, entry: { outcome: 'pending', hcomName: null } }], ['failed', 409, { ok: false, reason: '資料夾不存在，沒有啟動' }]]],
+	'POST /api/launches': ['sent-log', [['done', 200, { ok: true, entry: { outcome: 'started', state: 'starting', hcomName: 'x-lat-kilo' } }], ['unknown', 200, { ok: true, entry: { outcome: 'started', state: 'uncertain', hcomName: null } }], ['partly', 200, { ok: true, entry: { outcome: 'pending', hcomName: 'kilo' } }], ['unknown', 200, { ok: true, entry: { outcome: 'pending', hcomName: null } }], ['failed', 409, { ok: false, reason: '資料夾不存在，沒有啟動' }]]],
 	'POST /api/agents/send': ['sent-log', ACTED],
 	'POST /api/agents/keys': ['sent-log', [['done', 200, { ok: true, results: ['sent', 'sent'], logError: null }], ['partly', 502, { ok: false, reason: '第 2 個沒有送出', results: ['sent', 'failed'] }], ['unknown', 502, { ok: false, reason: '可能已經送進去', results: ['uncertain', 'skipped'] }], ['failed', 409, { ok: false, reason: '沒有送出', results: ['skipped'] }]]],
 	'POST /api/agents/interrupt': ['sent-log', ACTED],
@@ -82,6 +82,7 @@ const ROUTES: Record<string, [SourceRecord, Case[]]> = {
 	'POST /api/residents/[id]/send': ['resident', [['done', 200, { ok: true, status: 'accepted', held: null }], ['partly', 200, { ok: true, status: 'accepted', held: 'paused' }], ['failed', 200, { ok: false, unknown: false, reason: '沒有收下' }], ['unknown', 200, { ok: false, unknown: true, reason: 'x' }]]],
 	'POST /api/residents/[id]/permissions': ['resident', [['done', 200, { result: 'changed' }], ['done', 200, { result: 'unchanged' }], ['failed', 200, { result: 'conflict', reason: null }], ['failed', 200, { result: 'refused', reason: null }], ['unknown', 200, { result: 'unknown', reason: null }]]],
 	'POST /api/alerts/[id]/dismiss': ['none', [['done', 200, { id: 'x', dismissedAt: 1 }], ['failed', 404, { message: '這張紅卡已不存在' }]]],
+	'POST /api/ask-user': ['push', [['done', 200, { ok: true, devices: 1 }], ['failed', 409, { error: 'no_devices', reason: '沒有可推播的裝置。' }]]],
 	'POST /api/pd/deny': ['none', [['done', 200, { ok: true }], ['failed', 503, { error: '連不上 pd 服務，沒有拒絕' }], ['unknown', 502, { error: 'pd 沒有拒絕（逾時）' }]]],
 	'POST /api/task-proposals/[id]/reject': ['proposal', [['done', 200, { ok: true, status: 'rejected' }], ['failed', 409, { error: 'ended', reason: '這個提案已經結束' }]]],
 	'PUT /api/demo-share': ['none', [['done', 200, demos({ shared: true }), { name: 'fruit', shared: true }], ['unknown', 200, demos({}), { name: 'fruit', shared: true }], ['done', 200, demos({ expiresAt: null }), { name: 'fruit', keep: true }], ['failed', 409, { reason: '有分享請求在等' }]]],
@@ -112,6 +113,11 @@ test('every change open to voice has a rule for its source and its answers, and 
 		expect([operation, told(operation, 500, { message: 'Internal Error' }).state]).toEqual([operation, 'unknown']);
 		expect(told(operation, 401, { error: 'unpaired' })).toEqual({ state: 'failed', reason: '這台裝置已登出' });
 	}
+	// What only begins with the answer says so, in the words the backend is given too.
+	const started = { ok: true, entry: { outcome: 'started', state: 'starting', hcomName: 'x-lat-kilo' } };
+	expect(told('POST /api/launches', 200, started, { agent: { tabName: 'Review' } }).reason).toBe('已開始啟動，還沒確認它開好了；看板給它的代號是 kilo，分頁名稱「Review」稍後才套用');
+	expect(told('POST /api/launches', 200, { ...started, logError: 'x' }).reason).toContain('還沒確認它開好了');
+	expect(told('POST /api/agents/interrupt', 200, { ok: true, reason: null }).reason).toContain('還沒確認它停下來');
 	expect(told('POST /api/new-route', 200, { ok: true }).state).toBe('unknown');
 });
 
@@ -119,9 +125,10 @@ test('two requests are one change exactly when they do the same', () => {
 	const of = (operation: string, body: Record<string, unknown>, path = operation.split(' ')[1]) => effectOf({ operation, path, body });
 	const say = of('POST /api/agents/send', { session: 's', text: '先整理，再繼續' });
 	for (const other of [of('POST /api/agents/closed/resume', { session: 's', text: '先整理, 再繼續。' }), of('POST /api/wake', { controllerId: 's', text: '先整理，再繼續' }), of('POST /api/messages', { text: ' 先整理，再繼續 ', controllerId: 's' })]) expect(other).toBe(say);
-	for (const text of ['先整理，再繼續？', '先整理再繼續', '先整理，不繼續']) expect(of('POST /api/agents/send', { session: 's', text })).not.toBe(say);
+	for (const text of ['先整理再繼續', '先整理…再繼續？', '「先整理」 再 繼續']) expect(of('POST /api/agents/send', { session: 's', text })).toBe(say);
+	for (const text of ['先整理，不繼續', '先整理']) expect(of('POST /api/agents/send', { session: 's', text })).not.toBe(say);
 	expect(of('POST /api/agents/send', { session: 't', text: '先整理，再繼續' })).not.toBe(say);
-	for (const [a, b] of [['1.5', '15'], ['1,2', '12'], ['十、二', '十二'], ['a b', 'ab'], ['C++', 'C'], ['-1', '1']]) expect(of('POST /api/messages', { controllerId: 's', text: a })).not.toBe(of('POST /api/messages', { controllerId: 's', text: b }));
+	expect(of('POST /api/messages', { controllerId: 's', text: '？' })).not.toBe(of('POST /api/messages', { controllerId: 's', text: '！' }));
 
 	const launch = { client: 'claude', folder: '/p', text: '檢查', gitInit: false, agent: { tabName: '' }, workspace: { kind: 'auto' } };
 	const effects = [{}, { client: 'codex' }, { folder: '/q' }, { workspace: { kind: 'existing', id: 'w' } }, { agent: { tabName: 'x' } }].map((more) => of('POST /api/launches', { ...launch, ...more }));
@@ -137,6 +144,8 @@ test('a change to a Codex account names it as its card does, and one the list do
 	const operate = VOICE_ACTIONS.find((tool) => tool.name === 'board_operate')!;
 	const context = {
 		seen: new Map(),
+		turnId: 't',
+		reply: () => () => false,
 		snapshot: async () => ({ ok: false as const, reason: 'x' }),
 		board: async (_method: string, path: string) => ({ status: 200, body: path === '/api/quota' ? { codex: { ok: true, accounts: [{ email: 'one@example.test', resetKey: 'k1' }, { email: 'two@example.test', resetKey: 'k2' }] } } : null })
 	};

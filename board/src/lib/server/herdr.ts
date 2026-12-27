@@ -559,7 +559,7 @@ export type HerdrAct = { ok: true } | { ok: false; timedOut: boolean; code: stri
 
 /** Runs `herdr agent <args>` against one agent. */
 export async function agentCommand(config: BoardConfig, args: string[]): Promise<HerdrAct> {
-	const held = args[0] === 'prompt' || args[0] === 'send-keys' ? await spokenPaneRefusal(config, args[1]) : null;
+	const held = args[0] === 'prompt' || args[0] === 'send-keys' ? await spokenPaneRefusal(config, args[1], args[0] === 'send-keys' && args.length === 3 && args[2] === 'esc') : null;
 	return held ? { ok: false, timedOut: false, code: 'held', reason: held } : herdrAct(config, ['agent', ...args]);
 }
 

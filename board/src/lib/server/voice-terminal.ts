@@ -12,17 +12,25 @@ import { listHerdrAgents, readScreen } from './herdr.ts';
 
 export const TERMINAL_WAIT_TEXT = '等你到終端機確認，沒有送出';
 
-async function agyRefusal(config: BoardConfig, pane: string): Promise<string | null> {
+/** What a dialog of agy's shows: its heading, how to move in it, the choice it stands on, or its
+ *  count of what waits. The heading may still stand above in the conversation; that counts too. */
+const DIALOG = /^\s*Requesting permission for:|↑\/↓ Navigate|^\s*[>❯]\s*\d+\.\s|⚑ \d+ needs you/m;
+
+async function agyRefusal(config: BoardConfig, pane: string, interrupting = false): Promise<string | null> {
 	const screen = await readScreen(config, pane, 'detection');
-	return 'text' in screen && agyInputText(screen.text) !== null ? null : TERMINAL_WAIT_TEXT;
+	if ('reason' in screen) return TERMINAL_WAIT_TEXT;
+	if (agyInputText(screen.text) !== null) return null;
+	// At work it may show no input box: it can still be interrupted, unless a dialog is there.
+	return interrupting && screen.text.trim() && !DIALOG.test(screen.text) ? null : TERMINAL_WAIT_TEXT;
 }
 
-/** Why nothing may be typed into this pane by voice; null when it may, or voice did not ask. */
-export async function spokenPaneRefusal(config: BoardConfig, pane: string): Promise<string | null> {
+/** Why nothing may be typed into this pane by voice; null when it may, or voice did not ask.
+ *  `interrupting`: a lone Esc, for one Herdr says is at work. */
+export async function spokenPaneRefusal(config: BoardConfig, pane: string, interrupting = false): Promise<string | null> {
 	if (actingVia() !== 'voice') return null;
 	const list = await listHerdrAgents(config);
 	const there = list.ok ? list.agents.filter((agent) => agent.pane === pane) : [];
-	return there.length === 1 && there[0].client !== 'agy' ? null : agyRefusal(config, pane);
+	return there.length === 1 && there[0].client !== 'agy' ? null : agyRefusal(config, pane, interrupting && there[0]?.status === 'working');
 }
 
 /** The same for the client hcom has under this name. */

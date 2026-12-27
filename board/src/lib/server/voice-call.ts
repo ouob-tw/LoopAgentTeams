@@ -45,6 +45,8 @@ const SKIP = 'skip';
 export const VOICE_IDLE_TEXT = '太久沒有人說話，通話已結束';
 export const VOICE_LOST_TEXT = '頁面和看板失去連線';
 const AGAIN_TEXT = '剛才有一句沒聽清楚要做什麼，請再說一次。';
+/** No more than this is still the end of what the voice said on handing something on. */
+const FILLER_CHARS = 8;
 const ONCE_TEXT = '這件事只做了一次；要再做一次，請再說一次。';
 const LATE_TEXT = '看板太久沒有回應';
 const SILENT_TEXT = '助理後端沒有回應，請再說一次。';
@@ -94,6 +96,10 @@ interface Turn {
 	own: boolean;
 	/** It asked for a tool: only then is a turn of the board's own shown as looking something up. */
 	busy: boolean;
+	/** How often the user had begun to speak when it began. */
+	user: number;
+	/** What came of its actions, for when its reply does not tell. */
+	results: string[];
 	tools: number;
 	/** When it last had anything to wait for. */
 	since: number;
@@ -120,6 +126,8 @@ interface Call {
 	talking: { user: Talk | null; assistant: Talk | null };
 	/** How often each side has begun to speak. */
 	began: { user: number; assistant: number };
+	/** How often the assistant had when the user last began. */
+	answered: number;
 	turns: Map<string, Turn>;
 	/** A turn of the board's own being asked for; turns that start meanwhile wait to be told apart. */
 	asking: Promise<void> | null;
@@ -232,7 +240,10 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 	function delta(current: Call, role: 'user' | 'assistant', text: string): void {
 		current.spoke = now();
 		const talk = current.talking[role];
-		if (!talk || talk.stale) current.began[role]++;
+		if (!talk || talk.stale) {
+			current.began[role]++;
+			if (role === 'user') current.answered = current.began.assistant;
+		}
 		if (!talk) {
 			// Nothing to show yet: a line begins with the first word.
 			if (!text.trim()) return;
@@ -261,18 +272,20 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		return done();
 	};
 	/** Have the voice say it, one thing after another, once nobody is talking. Said again when the
-	 *  voice stays silent; shown as text when it never says it. */
+	 *  voice stays silent, shown as text when it never says it, and owed for as long as the user speaks first. */
 	function say(current: Call, text: string): void {
 		const words = text.length > SAY_CHARS ? `${text.slice(0, SAY_CHARS)}…` : text;
 		current.saying = current.saying.then(async () => {
-			for (let tries = 0; tries < SAY_TRIES && call === current; tries++) {
+			for (let tries = 0; tries < SAY_TRIES && call === current; ) {
 				await until(current, () => quiet(current), 60_000);
 				if (call !== current) return;
 				const { user, assistant } = current.began;
 				await current.codex.say(SAY_MARK + words).catch(() => undefined);
 				await until(current, () => current.began.assistant > assistant || current.began.user > user, SAY_WAIT_MS);
 				// The user spoke first: what the voice says next answers that, and this was dropped.
-				if (current.began.assistant > assistant && current.began.user === user) return;
+				if (current.began.user > user) continue;
+				if (current.began.assistant > assistant) return;
+				tries++;
 			}
 			if (call !== current) return;
 			log('WARNING', 'board.voice', 'voice_reply_unspoken', { call_id: current.id });
@@ -281,7 +294,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 	}
 
 	function startTurn(current: Call, id: string, own: boolean): Turn {
-		const turn: Turn = { own, busy: false, tools: 0, since: now() };
+		const turn: Turn = { own, busy: false, user: current.began.user, results: [], tools: 0, since: now() };
 		current.turns.set(id, turn);
 		changed();
 		return turn;
@@ -323,18 +336,27 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		if (!turn) return;
 		current.turns.delete(id);
 		changed();
-		if (reason) return trouble(current, reason);
-		if (!reply || reply.toLowerCase().replace(/[.。]$/, '') === SKIP) return;
+		if (reason) return givenUp(current, turn, reason);
+		// What was done is told even when the backend has nothing to say of it.
+		if (!reply || reply.toLowerCase().replace(/[.。]$/, '') === SKIP) return turn.results.forEach((result) => say(current, result));
 		if (turn.own) return say(current, reply);
 		// The voice says a hand-off's result by itself; said for it when it does not.
 		const { user, assistant } = current.began;
 		const talk = current.talking.assistant;
-		const at = now();
-		const spoken = () => current.began.assistant > assistant || (!!talk && talk.at > at);
-		// When the user spoke first, what the voice says next answers that.
-		void until(current, () => spoken() || current.began.user > user, SAY_WAIT_MS + 500).then(() => {
-			if (call === current && !(spoken() && current.began.user === user)) say(current, reply);
+		const length = talk?.raw.length ?? 0;
+		// The end of a 「我看看」 it is still at tells nothing.
+		const spoken = () => current.began.assistant > assistant || (!!talk && talk.raw.length - length > FILLER_CHARS);
+		// When the user has spoken since the sentence this is for, before the turn was over or after,
+		// what the voice says next answers that.
+		const followed = () => current.began.user > user || !!current.talking.user || (current.book.since(id) ?? user > turn.user);
+		void until(current, () => spoken() || followed(), SAY_WAIT_MS + 500).then(() => {
+			if (call === current && (followed() || !spoken())) say(current, reply);
 		});
+	}
+	/** A turn that broke off or was given up: why, and what it had done by then. */
+	function givenUp(current: Call, turn: Turn, reason: string): void {
+		trouble(current, reason);
+		for (const result of turn.results) say(current, result);
 	}
 
 	async function runTool(current: Call, turnId: string, name: string, args: Record<string, unknown>): Promise<VoiceToolResult> {
@@ -354,7 +376,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		current[running]++;
 		changed();
 		try {
-			return tool.kind === 'write' ? await runWrite(current, turnId, tool, args, deadline) : await runRead(current, tool, args, deadline);
+			return tool.kind === 'write' ? await runWrite(current, turnId, tool, args, deadline) : await runRead(current, turnId, tool, args, deadline);
 		} catch (error) {
 			log('ERROR', 'board.voice', 'voice_tool_failed', { tool: name, exc_type: (error as Error).name });
 			return { ok: false, reason: '看板出錯' };
@@ -374,7 +396,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			clearTimeout(timer);
 		}
 	}
-	async function runRead(current: Call, tool: VoiceReadTool, args: Record<string, unknown>, deadline: number): Promise<ReadResult> {
+	async function runRead(current: Call, turnId: string, tool: VoiceReadTool, args: Record<string, unknown>, deadline: number): Promise<ReadResult> {
 		const line = add('read', tool.label);
 		const abort = new AbortController();
 		const failed = (reason: string) => {
@@ -382,7 +404,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			return { ok: false as const, reason };
 		};
 		try {
-			const result = await inTime<ReadResult>(deadline, tool.run(args, { board: current.board, signal: abort.signal, seen: current.seen }), () => {
+			const result = await inTime<ReadResult>(deadline, tool.run(args, { board: current.board, signal: abort.signal, seen: current.seen, reply: () => replyWatch(current, turnId) }), () => {
 				abort.abort();
 				return { ok: false, reason: LATE_TEXT };
 			});
@@ -394,11 +416,16 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			return failed('看板出錯');
 		}
 	}
+	/** Whether the user has spoken since now, after the voice did, by the time another turn asks. */
+	function replyWatch(current: Call, askedIn: string): (turnId: string) => boolean {
+		const { assistant } = current.began;
+		return (turnId) => turnId !== askedIn && current.answered > assistant;
+	}
 	async function runWrite(current: Call, turnId: string, tool: VoiceWriteTool, args: Record<string, unknown>, deadline: number): Promise<VoiceToolResult> {
 		// Settling the target reads the board and changes nothing.
 		const prepared = await inTime(
 			deadline,
-			tool.prepare(args, { board: current.board, seen: current.seen, snapshot: () => snapshotOf({ board: current.board, signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - now()))) }) }),
+			tool.prepare(args, { board: current.board, seen: current.seen, turnId, reply: () => replyWatch(current, turnId), snapshot: () => snapshotOf({ board: current.board, signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - now()))) }) }),
 			() => ({ ask: `${LATE_TEXT}，什麼都沒做` })
 		);
 		// The call or the turn may have ended meanwhile.
@@ -407,6 +434,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		const { title, content } = prepared;
 		if ('refused' in prepared) {
 			const result: ActionResult = { state: 'failed', reason: prepared.refused };
+			current.turns.get(turnId)?.results.push(tellUser(title, content, result));
 			// Asked again for the same sentence, it has its line already.
 			await current.book.once(turnId, `refused ${title} ${content}`, async () => void addAction(title, content, result));
 			return { ok: false, reason: tellUser(title, content, result) };
@@ -420,6 +448,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		});
 		if (unsure && call === current) trouble(current, ONCE_TEXT);
 		const { state, data } = result;
+		if (!repeated) current.turns.get(turnId)?.results.push(tellUser(said.title, said.content, result));
 		return {
 			ok: state === 'done' || state === 'partly',
 			state,
@@ -460,7 +489,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			if (turn.tools || at - turn.since < config.turnMs) continue;
 			current.turns.delete(id);
 			current.codex.interrupt(id);
-			trouble(current, SILENT_TEXT);
+			givenUp(current, turn, SILENT_TEXT);
 		}
 		if (current.unbound.length && at - current.unbound[0].at >= config.turnMs) {
 			current.unbound.shift();
@@ -544,6 +573,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 				spoke: at,
 				talking: { user: null, assistant: null },
 				began: { user: 0, assistant: 0 },
+				answered: 0,
 				turns: new Map(),
 				asking: null,
 				held: [],

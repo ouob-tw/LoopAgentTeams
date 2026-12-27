@@ -29,6 +29,9 @@ export interface ActionContext {
 	board(method: string, path: string, options?: { body?: unknown; signal?: AbortSignal }): Promise<{ status: number; body: unknown }>;
 	/** The questions as the backend was last given them, by `questionKey`: an answer goes to that version. */
 	seen: Map<string, SeenQuestion>;
+	/** The backend turn that asks, and a watch, from now on, for the user speaking after the voice did, heard of in another turn. */
+	turnId: string;
+	reply(): (turnId: string) => boolean;
 	snapshot(): Promise<{ ok: true; value: BoardSnapshot } | { ok: false; reason: string }>;
 }
 export interface SeenQuestion {
@@ -37,8 +40,9 @@ export interface SeenQuestion {
 	title: string;
 	kind: 'single' | 'multi' | 'text';
 	options: { letter: string; label: string }[];
-	/** Its text changed under the same version since the backend was given it: the user heard the old one. */
-	rewritten?: true;
+	/** Its text changed between two times the backend was given it: until the user has spoken again
+	 *  after the voice did, what they say may be meant for the old one. */
+	rewritten?: { replied: (turnId: string) => boolean };
 }
 export const questionKey = (controllerId: string, questionId: string) => `${controllerId} ${questionId}`;
 
@@ -96,10 +100,10 @@ const post = (path: string, body: Record<string, unknown>): BoardRequest => ({ o
 const ownId = (operation: string): string | null =>
 	operation === 'POST /api/agents/keys' || operation === 'POST /api/agents/screen/recover' ? 'recovery' : operation.startsWith('POST /api/residents/[id]/') ? 'requestId' : null;
 
-/** The fields with words to someone: another turn may write the same ones with other pauses. Only
- *  that is looked past, never a sign inside a word or number. */
+/** The fields with words to someone. Within one sentence the same words are the same change whatever
+ *  their punctuation and spacing: another turn may write them otherwise. */
 const WORDS = new Set(['text', 'note', 'reason']);
-const sameWords = (value: string) => value.normalize('NFC').replace(/\s*[,，、;；]\s*/g, (sign) => sign.trim().replace(/[，、;；]/, ',')).replace(/\s+/g, ' ').trim().replace(/[\s,.。!！]+$/, '') || value;
+const sameWords = (value: string) => value.normalize('NFC').replace(/[\s\p{P}]+/gu, '') || value;
 
 /** The ways to say something to someone: which one it takes depends on whether they are at work then. */
 const SAYING = new Set(['POST /api/messages', 'POST /api/wake', 'POST /api/agents/send', 'POST /api/agents/closed/resume']);
@@ -208,8 +212,8 @@ const answerQuestion: VoiceWriteTool = {
 		const questionId = text(args.question_id);
 		const seen = context.seen.get(questionKey(controllerId, questionId));
 		if (!seen || seen.revision !== args.revision) return { ask: '還沒讀過這一題的這個版本，請先用 board_status 讀題目' };
-		if (seen.rewritten) {
-			delete seen.rewritten;
+		if (seen.rewritten && !seen.rewritten.replied(context.turnId)) {
+			seen.rewritten.replied = context.reply();
 			return { ask: '這一題的內容剛才改過，還沒回答；請把現在的題目和選項告訴使用者，問他要怎麼回答' };
 		}
 		const letters = Array.isArray(args.options) ? args.options.map((option) => text(option).toUpperCase()) : [];
@@ -334,15 +338,15 @@ export const OPERATION_FIELDS: Record<string, string> = {
 	'POST /api/automation/[id]/carried': 'marker', 'POST /api/automation/[id]/dismiss-missed': '', 'POST /api/automation/[id]/trigger': '', 'POST /api/automation/[id]/retry': '',
 	'POST /api/residents/[id]/pause': '', 'POST /api/residents/[id]/resume': '', 'POST /api/residents/[id]/restart': '', 'POST /api/residents/[id]/send': 'text',
 	'POST /api/residents/[id]/permissions': 'ref, ability, on: 布林, revision（先讀 GET 同一個）',
-	'POST /api/alerts/[id]/dismiss': '', 'POST /api/pd/deny': 'id', 'POST /api/task-proposals/[id]/reject': 'reason',
+	'POST /api/alerts/[id]/dismiss': '', 'POST /api/pd/deny': 'id', 'POST /api/ask-user': 'kind: task-proposal|pd|demo-share, id: 那一筆的 id（密碼庫請求是數字，demo-share 是名稱）；推播到使用者手機請他核准，不會替他核准', 'POST /api/task-proposals/[id]/reject': 'reason',
 	'PUT /api/demo-share': 'name，再加 shared: 布林（公開或收回）或 keep: 布林（永久保存）；名稱看 GET /api/demo-share',
 	'PUT /api/usage-style': 'style: detailed|compact', 'PUT /api/translate-mode': 'mode: auto|manual',
 	'POST /api/quota/redeem': 'resetKey, creditKey（看 GET /api/quota）', 'POST /api/quota/account': 'resetKey，再加 weight 或 enabled', 'POST /api/quota/reserve': 'resetKey, reserve',
 	'POST /api/quota/codex-use': '要改的開關: 布林（看 GET /api/quota/codex-use）', 'POST /api/model-settings': 'item, model, version（看 GET /api/model-settings）',
 	'POST /api/refresh': ''
 };
-/** They take a file, a recording or a page's own report, or stand in for another sender: not to be asked for by voice. */
-const NOT_SPOKEN = new Set(['POST /api/translate', 'POST /api/voice', 'POST /api/uploads', 'PUT /api/uploads/[id]', 'POST /api/client-error', 'POST /api/ask-user']);
+/** They take a file, a recording or a page's own report: not to be asked for by voice. */
+const NOT_SPOKEN = new Set(['POST /api/translate', 'POST /api/voice', 'POST /api/uploads', 'PUT /api/uploads/[id]', 'POST /api/client-error']);
 
 /** Whether an operation of the pass rules can be asked for by voice: `users`, only the user may do
  *  it; null for what is no operation here (the call itself, streams, pages). */

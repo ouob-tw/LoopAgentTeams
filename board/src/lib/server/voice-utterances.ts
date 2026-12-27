@@ -107,6 +107,13 @@ export class UtteranceBook {
 		this.#causes.set(turnId, [...(this.#causes.get(turnId) ?? []), cause]);
 	}
 
+	/** Whether the user has finished another sentence since the last one this turn is for; null when
+	 *  that one is not known. */
+	since(turnId: string): boolean | null {
+		const own = (this.#causes.get(turnId) ?? []).map((cause) => ('utterance' in cause ? cause.utterance : (this.#handoffs.get(cause.handoff)?.own ?? null)));
+		return !own.length || own.includes(null) ? null : this.#heard.length > Math.max(...(own as number[]));
+	}
+
 	/** The next sentence to hand on now, if any, and whether one may have been left out for good.
 	 *  Asked often while the backend is free: a sentence not given out can still get its hand-off. */
 	due(): { send: Utterance | null; lost: boolean } {

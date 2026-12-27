@@ -40,18 +40,19 @@ type Rule = (answer: Answer) => ActionResult | null;
 
 /** Where a route writes down who made the change: `sent-log`, by itself for each line that starts an
  *  action; the others in the record of their own. `none`: no record of it names anyone. */
-export type SourceRecord = 'sent-log' | 'answer' | 'automation' | 'automation-reply' | 'resident' | 'proposal' | 'none';
+export type SourceRecord = 'sent-log' | 'answer' | 'automation' | 'automation-reply' | 'resident' | 'proposal' | 'push' | 'none';
 
 const DONE: ActionResult = { state: 'done' };
 const done = (reason?: string | null): ActionResult => (reason ? { state: 'done', reason } : DONE);
 const partly = (reason: string): ActionResult => ({ state: 'partly', reason });
 const failed = (reason: string): ActionResult => ({ state: 'failed', reason });
 const unknown = (reason: string): ActionResult => ({ state: 'unknown', reason });
-const UNLOGGED = '已經做了，但送出紀錄沒寫成';
-const logged = (result: ActionResult, body: Body): ActionResult => (result.state === 'done' && body.logError ? partly(UNLOGGED) : result);
+const logged = (result: ActionResult, body: Body): ActionResult => (result.state === 'done' && body.logError ? { ...result, ...partly(`${result.reason ?? '已經做了'}，但送出紀錄沒寫成`) } : result);
 
 /** Answers with `ok`, `reason` and `logError`. */
 const acted: Rule = ({ ok, body }) => (ok && body.ok === true ? logged(done(body.reason), body) : null);
+/** The same, for what is over with the answer, but not what the user wants of it: said with it. */
+const doneSo = (truth: string): Rule => (answer) => (acted(answer) ? logged(done(truth), answer.body) : null);
 /** The same, for what goes on after the answer. */
 const asked = (still: string): Rule => (answer) => (acted(answer) ? partly(answer.body.reason ?? still) : null);
 /** Done when the answer shows what was asked for. */
@@ -65,22 +66,25 @@ const woken: Rule = ({ ok, body }) => {
 	if (entry.outcome === 'pending') return partly(PENDING);
 	if (entry.outcome !== 'started') return null;
 	// The conversation's own record tells later whether the text got there.
-	return entry.message ? partly(entry.messageReason ?? '已經叫它起來，還在等它收到這句話') : logged(DONE, body);
+	return partly(entry.messageReason ?? (entry.message ? '已經叫它起來，還在等它收到這句話' : '已經叫它起來，看不出它收到這句話了沒'));
 };
-const launched: Rule = ({ ok, body }) => {
+/** It answers once the client was started; whether it came up, and its tab's name, follow later. */
+const launched: Rule = ({ ok, body, asked }) => {
 	if (!ok || body.ok !== true) return null;
 	const entry = (body as LaunchResponse).entry;
 	const name = entry?.hcomName ? lastSegment(entry.hcomName) : null;
 	const data = name ? { name } : undefined;
-	if (entry?.outcome === 'started') return { ...logged(done(name && `名稱是 ${name}`), body), data };
-	if (entry?.outcome !== 'pending') return null;
-	return name ? { ...partly(`${name} 已經啟動，但還不確定它準備好了沒`), data } : unknown('啟動指令沒有說結果，請到 Herdr 分頁查看');
+	if (entry?.outcome !== 'started' && entry?.outcome !== 'pending') return null;
+	if (!name) return unknown('不確定有沒有開起來，請到 Herdr 分頁查看');
+	const tab = asked.agent?.tabName;
+	const truth = `已開始啟動，還沒確認它開好了；看板給它的代號是 ${name}${tab ? `，分頁名稱「${tab}」稍後才套用` : ''}`;
+	return { ...(entry.outcome === 'started' ? logged(done(truth), body) : partly(truth)), data };
 };
 
 /** A model switch goes through a stop and a resume, and says how far it came. */
 const switched: Rule = ({ ok, body }) => {
 	const state = body.entry?.state;
-	if (ok && body.ok === true) return state === 'done' || state === 'sent' ? logged(DONE, body) : partly('已經開始換，但還沒換好');
+	if (ok && body.ok === true) return state === 'done' ? logged(DONE, body) : partly('已經開始換，但還沒換好');
 	if (!state || ['refused', 'failed', 'stop-failed'].includes(state)) return null;
 	if (['stopped', 'resume-failed', 'agy-disconnected'].includes(state)) return partly(`${body.reason ?? '沒有換好'}；它已經停下來了`);
 	return unknown(body.reason ?? '換到一半，不確定現在的狀態');
@@ -203,7 +207,7 @@ export const ROUTE_RULES: Record<string, { source: SourceRecord; result: Rule }>
 	'POST /api/launches': { source: 'sent-log', result: launched },
 	'POST /api/agents/send': { source: 'sent-log', result: acted },
 	'POST /api/agents/keys': { source: 'sent-log', result: keys },
-	'POST /api/agents/interrupt': { source: 'sent-log', result: acted },
+	'POST /api/agents/interrupt': { source: 'sent-log', result: doneSo('已送出中斷，還沒確認它停下來') },
 	'POST /api/agents/close': { source: 'sent-log', result: acted },
 	// It is followed after the answer until it runs.
 	'POST /api/agents/closed/resume': { source: 'sent-log', result: asked(PENDING) },
@@ -244,6 +248,8 @@ export const ROUTE_RULES: Record<string, { source: SourceRecord; result: Rule }>
 	'POST /api/residents/[id]/permissions': { source: 'resident', result: residentAllowed },
 
 	'POST /api/alerts/[id]/dismiss': { source: 'none', result: shows(({ body }) => !!body.dismissedAt) },
+	// The push service took it; whether a phone showed it is beyond the board.
+	'POST /api/ask-user': { source: 'push', result: ({ ok, body }) => (ok && body.ok === true && body.devices > 0 ? done('推播已送出，不確定手機有沒有跳出來') : null) },
 	'POST /api/pd/deny': { source: 'none', result: acted },
 	'POST /api/task-proposals/[id]/reject': { source: 'proposal', result: shows(({ body }) => body.status === 'rejected') },
 	'PUT /api/demo-share': { source: 'none', result: demoSet },

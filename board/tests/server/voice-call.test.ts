@@ -178,3 +178,46 @@ test('a board that does not answer in time is a failed read', async () => {
 	await until(() => heard.latest()?.lines.some((line) => line.reason === '看板太久沒有回應'), 6_000, 'the late read');
 	expect(heard.views.some((view) => view.phase === 'checking' && view.lines.some((line) => line.kind === 'read' && line.text === '查看對話紀錄'))).toBe(true);
 });
+
+// The user goes on talking before the backend has told how an action went (#1121): what the voice
+// says next answers that, and the result is still owed.
+for (const [title, turnMs, hello, hi] of [['before the turn is over', 440, 160, 660], ['after it is over', 0, 160, 660], ['twice', 440, 160, 660]] as const) {
+	test(`a result is said although the user speaks ${title}`, async () => {
+		const failed = '沒有送出，找不到這個人。';
+		const { fixture, cookie, heard } = await board({}, { turns: { 傳話: { tools: [{ name: 'board_operate', args: { operation: 'POST /api/automation/[id]/run', path: { id: 'none' } } }], delayMs: turnMs, reply: failed } } });
+		await begin(fixture, cookie);
+		step(fixture, { said: 'user', text: '傳話給小明' }, { handoff: 'item_1', words: ['傳話給小明'] });
+		await until(() => heard.latest()?.lines.some((line) => line.kind === 'action' && line.state === 'failed'), 8_000, 'the failed line');
+		await sleep(hello);
+		step(fixture, { said: 'user', text: '你好' });
+		await sleep(hi - hello);
+		step(fixture, { said: 'assistant', text: '嗨' });
+		if (title === 'twice') {
+			await sleep(300);
+			step(fixture, { said: 'user', text: '今天好嗎' });
+			await sleep(300);
+			step(fixture, { said: 'assistant', text: '很好' });
+		}
+		await until(() => texts(heard.latest()).includes(`assistant:${failed}`), 10_000, 'the result said');
+		await sleep(1_500);
+		expect(sent(fixture, 'thread/realtime/appendSpeech').filter((entry) => entry.text.includes(failed))).toHaveLength(1);
+	}, 30_000);
+}
+
+test('a result the voice tells by itself is not said again; one the backend leaves out or breaks off after is', async () => {
+	const act = { name: 'board_operate', args: { operation: 'POST /api/automation/[id]/run', path: { id: 'none' } } };
+	const { fixture, cookie, heard } = await board({}, { turns: { 第一: { tools: [act], delayMs: 300, reply: '沒有送出。' }, 第二: { tools: [act] }, 第三: { tools: [act], fail: { message: 'x', codexErrorInfo: 'other', additionalDetails: null } } } });
+	await begin(fixture, cookie);
+	const said = () => sent(fixture, 'thread/realtime/appendSpeech').map((entry) => entry.text as string);
+	const failed = (count: number) => until(() => heard.latest()?.lines.filter((line) => line.kind === 'action').length === count, 8_000, `${count} lines`);
+	step(fixture, { said: 'user', text: '第一件' }, { handoff: 'item_1', words: ['第一件'] });
+	await failed(1);
+	await sleep(500);
+	step(fixture, { said: 'assistant', text: '沒有送出喔' });
+	await sleep(4_000);
+	expect(said()).toEqual([]);
+	for (const [n, text] of [[2, '第二件'], [3, '第三件']] as const) {
+		step(fixture, { said: 'user', text }, { handoff: `item_${n}`, words: [text] });
+		await until(() => said().filter((entry) => entry.includes('沒做成')).length === n - 1, 12_000, `the result of ${text}`);
+	}
+}, 45_000);

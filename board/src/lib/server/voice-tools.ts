@@ -26,6 +26,8 @@ export interface VoiceToolContext {
 	signal: AbortSignal;
 	/** The waiting questions as this call was last given them. */
 	seen: Map<string, SeenQuestion>;
+	/** As in `ActionContext`. */
+	reply(): (turnId: string) => boolean;
 }
 
 export interface VoiceReadTool {
@@ -86,7 +88,7 @@ const boardStatus: VoiceReadTool = {
 			const { id, revision, section_sha256: sectionSha256, title, kind, options } = item.question;
 			const key = questionKey(item.controllerId, id);
 			const before = context.seen.get(key);
-			const rewritten = before?.revision === revision && (before.rewritten || before.sectionSha256 !== sectionSha256);
+			const rewritten = before && before.sectionSha256 !== sectionSha256 ? { replied: context.reply() } : before?.rewritten;
 			context.seen.set(key, { revision, sectionSha256, title, kind, options, ...(rewritten ? { rewritten } : {}) });
 			return {
 				controller: lastSegment(item.hcomName),
