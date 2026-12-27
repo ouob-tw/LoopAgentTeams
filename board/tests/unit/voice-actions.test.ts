@@ -123,10 +123,11 @@ test('every change open to voice has a rule for its source and its answers, and 
 
 test('voice distinguishes a pending in-place switch from a confirmed one', () => {
 	for (const operation of ['POST /api/model', 'POST /api/agents/model']) {
+		const request = { operation, path: operation.split(' ')[1] };
 		const reply = (state: 'sent' | 'done') => ({ ...switchOf(true, state), entry: { route: 'in-place', state } });
-		expect(told(operation, 200, reply('sent'))).toEqual({ state: 'partly', reason: '待確認' });
-		expect(told(operation, 200, reply('done'))).toEqual({ state: 'done', reason: '已套用' });
-		expect(told(operation, 200, switchOf(true, 'done'))).toEqual({ state: 'done' });
+		expect(resultOf(request, 200, reply('sent'))).toEqual({ state: 'partly', reason: '待確認' });
+		expect(resultOf(request, 200, reply('done'))).toEqual({ state: 'done', reason: '已套用' });
+		expect(resultOf(request, 200, switchOf(true, 'done'))).toEqual({ state: 'done' });
 	}
 });
 
