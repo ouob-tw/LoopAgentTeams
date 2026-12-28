@@ -740,10 +740,9 @@ for (const width of [390, 1280]) {
 				if (lost) await tab.until('window.switchReads >= 2', 'the record was checked again');
 				if (mode === 'unknown') {
 					await tab.until(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`, 'uncertainty after checking the record', 18_000);
-					expect(await tab.eval(`!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
+					expect(await tab.eval(`!!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
 					await shot(tab, `agy-switch-unknown-${width}`);
 					await tab.until(pickable('effort'), 'the picker after the lost request');
-					await pickSetting('effort', 'medium');
 					await click(APPLY);
 					await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'explicit retry confirmation');
 					await click('.dock [data-action="confirm-switch"]');
@@ -2255,3 +2254,39 @@ test.skipIf(!CHROME)('a latest result settles only the matching local agy press,
 		await fixture.refresh(cookie);
 	}
 }, 35_000);
+
+
+test.skipIf(!CHROME)('abandoning a switch in another tab preserves a staged choice', async () => {
+	const agy = { ...LINKED, agent: 'agy' };
+	setHerdr([...AGENTS, agy]);
+	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const path = join(fixture.dir, 'board-state/sent-log.jsonl');
+	try {
+		await fixture.refresh(cookie);
+		await visit(390, '?agent=s-link');
+		await tab.until(pickable('effort'), 'the picker');
+		await pickSetting('effort', 'medium');
+		await tab.until(`!!document.querySelector(${JSON.stringify(APPLY)})`, 'the staged choice');
+		const id = crypto.randomUUID();
+		const operationId = crypto.randomUUID();
+		const time = new Date().toISOString();
+		const session = 's-link';
+		const choice = { model: null, effort: 'medium' };
+		const entry = { kind: 'switch', id: operationId, time, controllerId: session, hcomName: 'lino', client: 'agy',
+			from: null, to: choice, route: 'restart', state: 'agy-disconnected', error: 'draft', pane: agy.pane_id };
+		const lines = [
+			{ kind: 'switch-request', id, operationId, time, session, choice },
+			entry,
+			{ kind: 'switch-request-result', id: operationId, time, result: { status: 409, body: { ok: false, operationId, entry, reason: 'draft', abandon: null, logError: null } } },
+			{ kind: 'switch-step', switchId: operationId, state: 'abandoned', time }
+		];
+		writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
+		await notice('已放棄', 'the abandonment notice', 6500);
+		expect(await tab.eval(`!!document.querySelector(${JSON.stringify(APPLY)})`)).toBe(true);
+	} finally {
+		rmSync(path, { force: true });
+		setHerdr(AGENTS);
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		await fixture.refresh(cookie);
+	}
+}, 30_000);

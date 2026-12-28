@@ -3,7 +3,7 @@
 // time of sending text, interrupting, closing, pausing or resuming its HCOM link, or switching.
 import type { AgentAction, AgentActionResponse, WorkspaceContents } from './agent-actions.ts';
 import { request } from './api.ts';
-import { requestAgySwitch } from './agy-switch-request.ts';
+import { appliedAgyChoice, requestAgySwitch } from './agy-switch-request.ts';
 import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
 import { NO_CHOICE, type AgentModelStatus, type ModelChoice, type SwitchResponse, type SwitchView } from './models.ts';
@@ -87,7 +87,9 @@ class AgentControl {
 		const nativeSwitch = entry && 'to' in entry && entry.route === 'in-place' ? (entry.state === 'done' ? 'applied' : 'pending') : undefined;
 		const restarted = !!entry && (('to' in entry && !nativeSwitch) || ('action' in entry && entry.action === 'relink'));
 		const note = (path === '/api/agents/close' || agySwitch) ? answer.reason ?? '' : '';
-		return { ok: answer.ok, reason: answer.ok ? (note + logNote) || null : answer.reason + logNote, abandon, nativeSwitch, ...(restarted && { restarted }) };
+		const agyApplied = agySwitch ? appliedAgyChoice(answer as SwitchResponse) : undefined;
+		return { ok: answer.ok, reason: answer.ok ? (note + logNote) || null : answer.reason + logNote, abandon, nativeSwitch,
+			...(agyApplied && { agyApplied, alreadySet: !!(answer as SwitchResponse).alreadySet }), ...(restarted && { restarted }) };
 	}
 
 	/** The user's word that a resumed agy may be given messages as it is; `unknown` without an answer in time. */

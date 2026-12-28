@@ -51,7 +51,7 @@ import {
 import { addHcomDir, codexMode, withoutPermissionFlags } from '../board/permissions.ts';
 import type { Controller } from '../board/types.ts';
 import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
-import { agyAlreadySet, checkAgyChoice, reconcileAgyOperation } from './agy-resume.ts';
+import { checkAgyChoice, reconcileAgyOperation } from './agy-resume.ts';
 import { plansOf, retireUndispatchedSwitchResume } from './agy-plan.ts';
 import { relinkAgy, type AgySwitchRestart } from './relink.ts';
 import type { SwitchPress } from './agy-switch-request.ts';
@@ -244,18 +244,7 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		const duplicate = !explicitPress && completedAgySwitch(board, controller.id, entry.to, requestedAt);
 		if (duplicate) return duplicate;
 		entry.from = await readCurrent(board.config, 'agy', controller.id);
-		const { config } = board;
-		const at = config.now();
-		const last = readSwitches(readLines(config.stateDir, at), controller.id, at, config.launchWaitMs).find((view) => view.client === 'agy' && view.state === 'done');
-		const current = entry.from;
-		const afterSwitch = current && Date.parse(current.time ?? '') > Date.parse(last?.agyFinishedAt ?? last?.time ?? '');
-		const changed = afterSwitch && ((entry.to.model !== null && current.model !== entry.to.model) ||
-			(entry.to.effort !== null && current.effort !== entry.to.effort));
-		if (!changed && last?.state === 'done' && last.agyStarted && await agyAlreadySet(board, controller.id, last.agyStarted, entry.to)) {
-			const result = answer(null, { reason: null }, null);
-			result.body.reason = AGY_ALREADY_SET_TEXT;
-			return result;
-		}
+
 		return switchAgy(board, controller, entry);
 	}
 	const list = await listAgents(board.config);
@@ -394,12 +383,12 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 				appendSwitch(appendTo(config.stateDir), { ...entry, route: 'restart', state: 'stopping', pane: run.pane, agyRun: run });
 				logged = true;
 			},
-			verifiedSwitch({ pid, ticks }) {
-				const error = step(board, entry.id, { agyStarted: { pid, ticks } });
-				if (error) throw new Error(error);
-			},
 			stage
 		});
+		if (restart.alreadySet) return {
+			status: 200,
+			body: { ok: true, reason: AGY_ALREADY_SET_TEXT, alreadySet: entry.to, entry: null, abandon: null, logError: null }
+		};
 		if (logged && restart.reason) {
 			const logError = step(board, entry.id, { error: restart.reason });
 			return respondLogged(board, entry.id, { reason: restart.reason }, logError);

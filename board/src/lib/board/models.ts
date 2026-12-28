@@ -206,8 +206,6 @@ export interface SentSwitch {
 	requestId?: string;
 	kind: 'switch';
 	agyRun?: AgySwitchRun;
-	/** The new process verified when this switch finished. */
-	agyStarted?: { pid: number; ticks: number };
 	/** Complete pair requested from a running Claude or Codex. */
 	nativePair?: NativeModelPair;
 	/** When a later, successful resume supplied a different pair. */
@@ -309,6 +307,7 @@ export const AGY_ALREADY_SET_TEXT = '已是這個設定';
 
 export interface SwitchResponse {
 	operationId?: string;
+	alreadySet?: ModelChoice;
 	ok: boolean;
 	reason: string | null;
 	entry: SwitchView | null;

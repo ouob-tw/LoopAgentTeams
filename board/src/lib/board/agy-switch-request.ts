@@ -44,6 +44,10 @@ function note(answer: SwitchResponse | undefined) {
 	completions.dispatchEvent(new Event(answer.operationId));
 }
 
+export function appliedAgyChoice(answer: { ok: boolean; alreadySet?: ModelChoice; entry?: SwitchResponse['entry'] }): ModelChoice | undefined {
+	return answer.ok ? answer.alreadySet ?? (answer.entry?.state === 'done' ? answer.entry.to : undefined) : undefined;
+}
+
 export function clearAppliedAgyChoice(staged: Partial<Record<'model' | 'effort', string>>, applied: ModelChoice) {
 	const next = { ...staged };
 	if (next.model === applied.model) delete next.model;

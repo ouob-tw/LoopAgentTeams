@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VOICE_TOOLS, type VoiceReadTool, type VoiceToolContext } from '../../src/lib/server/voice-tools.ts';
 import { eventNoticeText } from '../../src/lib/server/automation.ts';
-import { startTicks } from '../../src/lib/server/client-exit.ts';
+import { agyPaneSettingsMatch } from '../../src/lib/server/agy-models.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { eventually } from '../event-task-fixture.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
@@ -2749,30 +2749,48 @@ test('agy switch aliases accepted from both pages survive a board restart', asyn
 }, 35_000);
 
 
-for (const condition of ['same', 'setting changed', 'process replaced']) {
-	const changed = condition !== 'same';
-	test(`a new agy press rechecks the live identity and setting (${condition})`, async () => {
-		const choice = { model: null, effort: 'high' };
-		const old = await switchableAgy({}, ['--model=gemini-4-hydrogen', `--effort=${condition === 'setting changed' ? 'low' : 'high'}`]);
-		const id = randomUUID();
-		const operationId = randomUUID();
-		const time = new Date(Date.now() - 35_000).toISOString();
-		const entry = { kind: 'switch', id: operationId, time, controllerId: session, hcomName: 'lead', client: 'agy',
-			from: null, to: choice, route: 'restart', state: 'done', error: null, pane, agyStarted: { pid: old.pid, ticks: startTicks(old.pid).ticks + (condition === 'process replaced' ? 1 : 0) } };
-		const log = join(fixture.dir, 'board-state/sent-log.jsonl');
-		for (const line of [
-			{ kind: 'switch-request', id, session, operationId, choice, time },
-			entry,
-			{ kind: 'switch-request-result', id: operationId, time, result: { status: 200, body: { ok: true, operationId, entry, reason: null, abandon: null, logError: null } } }
-		]) appendFileSync(log, JSON.stringify(line) + '\n');
-		expect(await (await fixture.fetch(`/api/agents/model?session=${session}&recovery=1`, { cookie })).json()).toEqual({ state: 'missing' });
+for (const [name, footer, carriedEffort, applied] of [
+	['same setting', 'Gemini Hydrogen M', null, true],
+	['terminal effort changed', 'Gemini Hydrogen L', null, false],
+	['terminal model changed', 'Gemini Neon M', null, false],
+	['model-only pick carries the high effort', 'Gemini Hydrogen M', 'high', false],
+	['truncated footer', 'Gemini Hydrogen M…', null, false],
+	['unknown model label', 'Gemini Mystery M', null, false]
+] as const) {
+	test(`agy same-setting check follows the pane (${name})`, async () => {
+		const model = 'gemini-4-hydrogen';
+		await switchableAgy({}, ['--model', model, '--effort', 'medium']);
+		herdrChanges({ screens: { [pane]: [agyScreen().replace('Gemini Helium L', footer)] } });
+		if (carriedEffort) writeFileSync(join(fixture.dir, 'transcripts', session + '.current.json'),
+			JSON.stringify({ model: 'gemini-4-neon', effort: carriedEffort, time: new Date(Date.now() - 60_000).toISOString() }));
+		const choice = { model, effort: carriedEffort === null ? 'medium' : null };
 		const answer = await r8Request(fixture, cookie, '/api/agents/model', { session, ...choice, requestId: randomUUID() });
-		expect(calls('r')).toHaveLength(changed ? 1 : 0);
-		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(changed ? 1 : 0);
-		expect(answer).toMatchObject(changed ? { ok: true, entry: { state: 'done', agyStarted: { pid: expect.any(Number), ticks: expect.any(Number) } } }
-			: { ok: true, reason: '已是這個設定' });
+		expect(calls('r')).toHaveLength(applied ? 0 : 1);
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(applied ? 0 : 1);
+		expect(answer).toMatchObject(applied ? { ok: true, reason: '已是這個設定', alreadySet: choice }
+			: { ok: true, entry: { state: 'done' } });
 	}, 35_000);
 }
+
+test('agy pane matching needs a complete footer and compares exact known labels', () => {
+	const names = [
+		['Gemini Hydrogen', 'gemini-4-hydrogen'], ['Gemini Neon', 'gemini-4-neon'],
+		['Gemini Carbon', 'gemini-4-carbon'], ['Gemini Helium', 'gemini-helium'],
+		['Claude Opus 5.5', 'claude-opus-5-5'], ['Claude Sonnet 5.5', 'claude-sonnet-5-5']
+	];
+	for (const [label, model] of names) {
+		const screen = agyScreen().replace('Gemini Helium L', label + ' M');
+		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'medium' })).toBe(true);
+		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'low' })).toBe(false);
+	}
+	const expected = { model: 'gemini-helium', effort: 'low' };
+	for (const screen of [
+		'agy said Gemini Helium L · /tmp · 5h 100% · 7d 26%',
+		agyScreen() + '\nSelect model',
+		agyScreen().replace('L · /tmp', 'L\n · /tmp'),
+		agyScreen().replace('/tmp', '/tmp…')
+	]) expect(agyPaneSettingsMatch({}, screen, expected)).toBe(false);
+});
 
 for (const action of ['abandon', 'continue']) {
 	test(`latest agy recovery follows ${action} and keeps the exact failed press`, async () => {
@@ -2795,3 +2813,25 @@ for (const action of ['abandon', 'continue']) {
 		expect(exact).toMatchObject({ state: 'finished', answer: { ok: false, reason: first.reason, entry: { state: first.entry.state } } });
 	}, 30_000);
 }
+
+test('agy late continuation recognizes a matching live footer on the next press', async () => {
+	await switchableAgy();
+	fixture.setHcom({ agents: [], exit: 2 });
+	const act = (choice: object) => r8Request(fixture, cookie, '/api/agents/model', { session, ...choice, requestId: randomUUID() });
+	expect(await act(agyChoice)).toMatchObject({ ok: false, entry: { state: 'resuming' } });
+	const latePane = 'wA:p-late-1098';
+	const late = await lateAgy(fixture, { session, says: { staysUnlinked: true }, pane: latePane, name: 'lead',
+		cwd: homeProject, args: ['--mode', 'plan', '--model', 'gemini-4-hydrogen', '--effort', 'low'] });
+	try {
+		expect(await act({ model: null, effort: null })).toMatchObject({ ok: true, entry: { state: 'done' } });
+		const newPane = 'wA:p-late-retry';
+		fixture.setHcom({ agents: [], mustBeGone: [late.pid], agyClient: {},
+			resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: newPane } } });
+		herdrChanges({ screens: { [latePane]: [agyScreen().replace('Gemini Helium L', 'Gemini Hydrogen L')], [newPane]: [agyScreen()] },
+			exitOnPrompt: { [latePane]: { ends: late.pid, foreground: [] } } });
+		expect(await act(agyChoice)).toMatchObject({ ok: true, reason: '已是這個設定', alreadySet: agyChoice });
+		expect(calls('r')).toHaveLength(1);
+	} finally {
+		late.kill();
+	}
+}, 40_000);

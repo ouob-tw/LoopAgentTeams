@@ -16,8 +16,9 @@ import { attempt, endedPauseReason, pauseLink } from './agent-control.ts';
 import { modelArgs as choiceArgs, type AgySwitchRun, type ModelChoice, type SwitchState } from '../board/models.ts';
 import { stillRuns } from './untracked-stop.ts';
 import { withLock } from './state-file.ts';
+import { agyPaneSettingsMatch } from './agy-models.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
+import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, checkAgyReplay, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
@@ -164,11 +165,10 @@ export type AgySwitchRestart = {
 	choice: ModelChoice;
 	run?: AgySwitchRun;
 	reserve(run: AgySwitchRun): void;
-	verifiedSwitch(run: { pid: number; ticks: number }): void;
 	stage(state: SwitchState): void;
 };
 
-export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomName'>, sessionId: string, switching?: AgySwitchRestart): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string }> {
+export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomName'>, sessionId: string, switching?: AgySwitchRestart): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string; alreadySet?: true }> {
 	const { config } = board;
 	const refuse = (reason: string) => ({ route: null, reason } as const);
 	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName, true);
@@ -211,6 +211,17 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		return refuse('這段對話的權限已變更，請到終端機確認後再繼續。');
 	const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
 	const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
+	if (switching && !recorded) {
+		const effective = await checkAgyReplay(config, before, [...before.args, ...extraArgs], switching.choice);
+		if (!('refuse' in effective) && effective.model && effective.effort) {
+			const ready = await agyAtInput(board, sessionId, { expected: old, requireListening: true });
+			if (!('refuse' in ready)) {
+				const shown = await readScreen(config, ready.pane, 'detection');
+				if ('text' in shown && agyPaneSettingsMatch(config, shown.text, effective) && stillRuns(ready))
+					return { route: null, reason: null, alreadySet: true };
+			}
+		}
+	}
 	let announced: ReturnType<typeof markUnderWay>;
 	try {
 		announced = withLock(config.pausedDir, () => {

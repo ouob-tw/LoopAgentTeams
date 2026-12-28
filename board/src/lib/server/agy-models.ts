@@ -3,6 +3,7 @@
 // the level, so the list is the families in the order agy gives them, without its orchestrators. Read in the background and
 // kept for an hour; until a read succeeds, or when `LAT_BOARD_MODEL_OPTIONS` sets agy's list, or
 // without an agy command (`agyCommand`), the built-in list stands.
+import { agyInputFrame } from '../board/permissions.ts';
 import type { ModelOptions } from '../board/models.ts';
 import { agyEnv } from './agy-quota.ts';
 import type { BoardConfig } from './config.ts';
@@ -33,12 +34,15 @@ export const agyFamilies = (output: string): string[] => [...new Set(agyIds(outp
 
 /** Each family's display name without its effort, as `agy models` shows it (`Gemini Neon` for `gemini-4-neon`). */
 export function agyDisplayNames(output: string): Record<string, string> {
-	const names: Record<string, string> = {};
+	const names: Record<string, string> = Object.create(null);
 	for (const line of output.split('\n')) {
 		const [id = '', label = ''] = line.split('\t').map((part) => part.trim());
 		if (!id || id.includes('orchestrator')) continue;
 		const name = /^(.*?)\s*\([^)]*\)$/.exec(label)?.[1];
-		if (name) names[name] ??= agyModelParts(id).model;
+		if (name) {
+			const family = agyModelParts(id).model;
+			names[name] = name in names && names[name] !== family ? '' : family;
+		}
 	}
 	return names;
 }
@@ -77,4 +81,31 @@ export function agyOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyCom
 			});
 	}
 	return state.models ? { ...config.modelOptions, agy: { ...config.modelOptions.agy, models: state.models } } : config.modelOptions;
+}
+
+
+// The fallback families offered when agy's catalog is unavailable or fixed by configuration.
+const paneFamilies: Readonly<Record<string, string>> = {
+	'Gemini Neon': 'gemini-4-neon',
+	'Gemini Carbon': 'gemini-4-carbon',
+	'Gemini Helium': 'gemini-helium',
+	'Gemini Hydrogen': 'gemini-4-hydrogen',
+	'Claude Opus 5.5': 'claude-opus-5-5',
+	'Claude Sonnet 5.5': 'claude-sonnet-5-5'
+};
+const paneEfforts: Readonly<Record<string, string>> = { L: 'low', M: 'medium', H: 'high', XH: 'xhigh', MAX: 'max' };
+
+/** Accept only the complete status row attached to the current input frame, never a row in history. */
+export function agyPaneSettingsMatch(config: object, screen: string, expected: { model: string | null; effort: string | null }): boolean {
+	if (!expected.model || !expected.effort) return false;
+	const frame = agyInputFrame(screen);
+	if (!frame) return false;
+	const footer = screen.trimEnd().split('\n')[frame.end + 1];
+	if (/[⋯…]|\.\.\./.test(footer)) return false;
+	const match = /^(.+?) ([A-Z]+) · [^·]+ · (?:5h|7d) \d+%(?: · (?:5h|7d) \d+%)?$/.exec(footer);
+	if (!match) return false;
+	const [ , label, effort] = match;
+	const names = agyFamilyNames(config);
+	const model = Object.hasOwn(names, label) ? names[label] : paneFamilies[label];
+	return model === expected.model && paneEfforts[effort] === expected.effort;
 }

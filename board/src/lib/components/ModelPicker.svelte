@@ -34,7 +34,7 @@
 		type SwitchView
 	} from '#lib/board/models.ts';
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
-	import { clearAppliedAgyChoice, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { appliedAgyChoice, clearAppliedAgyChoice, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import CopyButton from './CopyButton.svelte';
@@ -65,7 +65,8 @@
 		const target = id;
 		const abort = new AbortController();
 		void watchAgySwitch('/api/model', target, abort.signal, (active) => { recovering = active; }, (answer) => {
-			if (answer.ok && answer.entry && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], answer.entry.to);
+			const applied = appliedAgyChoice(answer);
+			if (applied && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], applied);
 			void messaging.load(target);
 			void switching.load(target);
 			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? (answer.reason ?? '已切換') : (answer.reason ?? '切換失敗'));
@@ -254,9 +255,11 @@
 			const choice = { model: staged[target]?.model ?? null, effort: staged[target]?.effort ?? null };
 			// Nothing staged would continue an open switch instead; that is the ⚠'s job.
 			if (choice.model === null && choice.effort === null) return;
-			const result = await switching.request(target, choice, controller?.client === 'agy');
-			if (result?.ok || (controller?.client === 'agy' && result?.unknown)) {
-				delete staged[target];
+			const agy = controller?.client === 'agy';
+			const result = await switching.request(target, choice, agy);
+			if (agy ? result?.agyApplied : result?.ok) {
+				if (agy && result?.agyApplied && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], result.agyApplied);
+				else delete staged[target];
 				void switching.load(target);
 			}
 		} finally {
