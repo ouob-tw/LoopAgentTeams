@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -144,14 +145,14 @@ def create(root, env):
     return {'label': root.name, **made}
 
 
-def target(folder, env=None, make=True):
+def target(folder, env=None, make=True, *, connected=False):
     """(workspace or None, project folder, notes). None keeps the caller's workspace. With
     make=False a workspace still to be created comes back with workspace_id None."""
     env = os.environ if env is None else env
     notes = []
     if env.get('HCOM_WORKSPACE') == 'current':
         return None, None, ['staying in the current workspace (HCOM_WORKSPACE=current)']
-    if not inside_herdr(env):
+    if not connected and not inside_herdr(env):
         return None, None, ['not inside Herdr; launching as before']
     cache = {}
     try:
@@ -179,7 +180,8 @@ def placed_env(env, workspace_id):
     """env for hcom: the Herdr tab opens in this workspace, with no identity of the caller's pane."""
     kept = {name: value for name, value in env.items()
             if (not name.startswith('HERDR_') or name in KEPT) and name != 'HCOM_REUSE_PANE'}
-    kept['HERDR_WORKSPACE_ID'] = workspace_id
+    if workspace_id:
+        kept['HERDR_WORKSPACE_ID'] = workspace_id
     return kept
 
 
@@ -204,6 +206,139 @@ def place(command, folder=None):
     say(f"opening in Herdr workspace {space['label']} ({space['workspace_id']})")
     return ([*command[:3], *TERMINAL, *command[3:]], placed_env(os.environ, space['workspace_id']),
             space)
+
+
+def former_place(session, client, name, tag=None):
+    """Snapshot the old workspace and custom tab name before HCOM opens another tab."""
+    if not session:
+        return None, None, None
+    old = {}
+    board_client = 'agy' if client == 'antigravity' else client
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    board = Path(os.environ.get('LAT_BOARD_STATE_DIR') or state / 'lat/board')
+    try:
+        entries = json.loads((board / 'seen-agents.json').read_text(encoding='utf-8'))
+        old = next((entry for entry in entries['agents']
+                    if isinstance(entry, dict) and entry.get('sessionId') == session
+                    and entry.get('client') in (None, client, board_client)), {})
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    where, workspace_label, label = old.get('workspace'), old.get('workspaceLabel'), old.get('tab')
+    agent_name = old.get('hcomName')
+    try:
+        env = os.environ
+        agents = herdr(env, 'agent', 'list')['agents']
+        matches = [agent for agent in agents if agent.get('agent') in (client, board_client)
+                   and (agent.get('agent_session') or {}).get('value') == session]
+        if len(matches) == 1:
+            live = matches[0]
+            where = live['workspace_id']
+            workspace_label = None  # A live pane supplies a current workspace ID.
+            tabs = herdr(env, 'tab', 'list', '--workspace', where)['tabs']
+            label = next((tab['label'] for tab in tabs if tab.get('tab_id') == live['tab_id']), label)
+    except (Unreadable, AttributeError, KeyError, TypeError, ValueError):
+        pass
+    where = where if isinstance(where, str) and where.strip() else None
+    workspace_label = workspace_label if isinstance(workspace_label, str) and workspace_label.strip() else None
+    label = label if isinstance(label, str) and label.strip() and '\x00' not in label else None
+    if label and label in (name, f'{tag}-{name}' if tag else None, agent_name):
+        label = ''  # Known default label, so the new tab should keep its own default.
+    return where, workspace_label, label
+
+
+def fallback_terminal(env, caller):
+    """Read the effective terminal hint HCOM prints for the current environment."""
+    terminal = env.get('HCOM_TERMINAL')
+    if terminal and terminal not in ('default', 'custom', 'print') and re.fullmatch(r'[\w.-]+', terminal):
+        return terminal
+    args = ('--name', caller) if caller else ()
+    try:
+        output = subprocess.check_output(['hcom', 'status', *args], text=True, timeout=5,
+                                         stderr=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    match = re.search(r'^terminal:\s+(?:default \((?:auto|fallback): ([\w.-]+)\)|([\w.-]+) ✓)$',
+                      output, re.M)
+    if match:
+        terminal = match[1] or match[2]
+        if terminal not in ('none', 'unknown', 'default'):
+            return terminal
+    return None
+
+
+def resume_place(command, folder, former, former_label, *, bound=None, name=None):
+    """Prefer the caller's workspace, then the former one, then the project."""
+    env = os.environ
+    try:
+        spaces = listing(env, 'workspace')
+    except (Unreadable, TypeError) as error:
+        terminal = fallback_terminal(env, option(command, '--name'))
+        name = name or command[2]
+        where = (f'opening in {terminal}' if terminal else
+                 f'resume destination is unknown; check `hcom list {name} -v` or `hcom term {name}`')
+        say(f'Herdr could not be reached ({error}); {where}')
+        return command, None, None, None
+    explicit = env.get('HCOM_WORKSPACE') == 'current'
+    wanted = env.get('HERDR_WORKSPACE_ID') if explicit else former
+    space = next((space for space in spaces if space['workspace_id'] == wanted), None)
+    if not explicit and former_label and (space is None or space['label'] != former_label):
+        matches = [item for item in spaces if item['label'] == former_label]
+        if matches:
+            space = matches[0] if len(matches) == 1 else None
+    # A legacy LAT binding only overrides project placement while its workspace is open.
+    move_to = (bound if not explicit and not (former or former_label)
+               and any(item['workspace_id'] == bound for item in spaces) else None)
+    if explicit and wanted and space is None:
+        say(f'the requested Herdr workspace {wanted} was not found; using the current workspace')
+    if not explicit and space is None and not move_to:
+        if former:
+            say(f'the former Herdr workspace {former} was not found; choosing by project')
+        space, _, notes = target(folder or os.getcwd(), connected=True)
+        for note in notes:
+            say(note)
+    if space:
+        say(f"opening in Herdr workspace {space['label']} ({space['workspace_id']})")
+    else:
+        say('opening in the current Herdr workspace')
+    return ([*command[:3], *TERMINAL, *command[3:]],
+            placed_env(env, space['workspace_id'] if space else None), space, move_to)
+
+
+def restore_tab(label, pane, env, *, tab=None):
+    if label is None:
+        say('previous tab name is unknown; keeping the new tab name')
+    elif label:
+        try:
+            if tab is None and pane:
+                tab = herdr(env, 'pane', 'get', pane)['pane']['tab_id']
+            if not tab:
+                raise Unreadable('the new Herdr tab could not be identified')
+            herdr(env, 'tab', 'rename', tab, label)
+        except (Unreadable, KeyError, TypeError, ValueError) as error:
+            say(f'could not restore tab name {label!r} ({error})')
+
+
+def move_pane(pane, wanted, env):
+    return herdr(env, 'pane', 'move', pane, '--new-tab', '--workspace', wanted,
+                 '--no-focus')['move_result']
+
+
+def restore_workspace(pane, wanted, env):
+    """Move the verified resume pane if HCOM opened it in the focused workspace."""
+    try:
+        if not pane:
+            raise Unreadable('the new pane could not be verified')
+        current = herdr(env, 'pane', 'get', pane)['pane']
+        if current['workspace_id'] == wanted:
+            return pane
+        result = move_pane(pane, wanted, env)
+        moved = result['pane']
+        if result['previous_pane_id'] != pane or moved['workspace_id'] != wanted:
+            raise Unreadable('Herdr did not confirm the move of the new pane')
+        return moved['pane_id']
+    except (Unreadable, KeyError, TypeError, ValueError) as error:
+        say(f'could not restore workspace {wanted} ({error})')
+        return pane
 
 
 def pane_workspace(pane):
