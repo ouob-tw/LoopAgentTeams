@@ -1,6 +1,7 @@
 <script lang="ts">
 	// What stays above the tabs while the 語音 tab has a call on (#1136): whose page it is, and the
-	// way to a question that waits. A phone's top bar already says whose page it is.
+	// way to a question that waits. A phone's top bar already says whose page it is, and takes the
+	// way to the question into its own row.
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { voiceStage } from '#lib/board/voice-stage.svelte.ts';
 
@@ -16,10 +17,16 @@
 		waiting?: string | null;
 		onopen?: () => void;
 	} = $props();
+
+	$effect(() => {
+		if (!voiceStage.on || !waiting) return;
+		voiceStage.waiting = { text: waiting, open: () => onopen?.() };
+		return () => (voiceStage.waiting = null);
+	});
 </script>
 
 {#if voiceStage.on}
-	<div class="voice-head" class:quiet={!waiting}>
+	<div class="voice-head">
 		<h2>{title}</h2>
 		{#if handle}<span class="handle">{handle}</span>{/if}
 		{#if waiting}
@@ -61,9 +68,7 @@
 		color: var(--warn);
 	}
 	@media (max-width: 760px) {
-		.quiet,
-		h2,
-		.handle {
+		.voice-head {
 			display: none;
 		}
 	}

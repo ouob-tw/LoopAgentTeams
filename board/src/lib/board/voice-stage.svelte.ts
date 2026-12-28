@@ -3,7 +3,15 @@
 import { untrack } from 'svelte';
 import { voiceCall } from './voice-call.svelte.ts';
 
+/** What waits for the user on the page whose conversation is shown, and the way to it. */
+export interface Waiting {
+	text: string;
+	open: () => void;
+}
+
 class VoiceStage {
+	/** Told by VoiceHead.svelte, for a phone's header row. */
+	waiting = $state.raw<Waiting | null>(null);
 	#shown = $state(0);
 	get on(): boolean {
 		return this.#shown > 0 && voiceCall.live;

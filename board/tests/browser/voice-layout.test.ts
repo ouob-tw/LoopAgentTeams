@@ -154,6 +154,23 @@ test('the title keeps an entry to a waiting question', async () => {
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
+test('on a phone the waiting question sits in the header row, the tabs right under it with their mark in sight', async () => {
+	setVoice(fixture, {});
+	const tab = await open(390);
+	await openVoice(tab);
+	await talk(tab);
+	const entry = `document.querySelector('.detail .topbar .voice-waiting')`;
+	await tab.until(`!!${entry}`, 'the entry in the header');
+	expect(await tab.eval(`${entry}.innerText.trim()`)).toBe('2 題待決');
+	expect(await tab.eval<number>(`document.querySelector('.detail .tabbar').getBoundingClientRect().top - document.querySelector('.detail .topbar').getBoundingClientRect().bottom`)).toBeLessThan(10);
+	// No scrollbar lies over the open tab's mark.
+	expect(await tab.eval(`(() => { const strip = document.querySelector('.detail [role=tablist]'); return strip.offsetHeight - strip.clientHeight; })()`)).toBe(0);
+	await sound(tab, 390);
+	await tab.eval(`${entry}.click()`);
+	await tab.until(`new URLSearchParams(location.search).has('item')`, 'the question opened');
+	expect(tab.errors).toEqual([]);
+}, 60_000);
+
 test('loading from the press until it can talk; a failed try says why and can be retried', async () => {
 	setVoice(fixture, {});
 	const tab = await open();
@@ -216,7 +233,8 @@ test('a call on another device is seen here and can be taken over', async () => 
 	const tab = await open();
 	await openVoice(tab);
 	await begin(fixture, cookie);
-	await tab.until(`${status('在聽你說')} && ${PANEL}.querySelector('.bar').innerText.includes('在其他裝置通話中') && !!${button('start')}`, 'the other call');
+	await tab.until(`${status('另一台裝置通話中')} && !!${button('start')}`, 'the other call');
+	expect(await tab.eval(`!!${PANEL}.querySelector('.bar .wave')`)).toBe(false);
 	expect(await tab.eval(shown('.dock .cmd'))).toBe(false);
 	await tab.eval(`${button('start')}.click()`);
 	await tab.until(`${status('在聽你說')} && !!${button('end')}`, 'taken over');
@@ -262,7 +280,7 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1440, 'light'], [1
 		await tab.eval(`${button('start')}.click()`);
 		await tab.until(status('在聽你說'), 'back');
 		await begin(fixture, cookie);
-		await tab.until(`${PANEL}.querySelector('.bar').innerText.includes('已在其他裝置開始通話')`, 'taken');
+		await tab.until(status('另一台裝置通話中'), 'taken');
 		await look(tab, 'other-device');
 		await tab.eval(`${button('start')}.click()`);
 		await tab.until(status('在聽你說'), 'taken back');

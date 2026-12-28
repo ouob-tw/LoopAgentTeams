@@ -13,6 +13,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -1222,6 +1223,9 @@
 							</span>
 						{/if}
 					{/if}
+					{#if voiceStage.on && voiceStage.waiting}
+						<button type="button" class="voice-waiting" onclick={voiceStage.waiting.open}><TriangleAlert size="1.1em" aria-hidden="true" />{voiceStage.waiting.text}</button>
+					{/if}
 					<span class="tools">
 						{@render refresh()}
 						{@render openSettings()}
@@ -1995,6 +1999,22 @@
 		padding: 0.6rem 1rem;
 		background: var(--bg);
 		border-bottom: 1px solid var(--line);
+	}
+	/* What waits, while the 語音 tab has a call on; the bar shows on a phone only. */
+	.voice-waiting {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 0.3rem;
+		min-height: 44px;
+		padding: 0 0.5rem;
+		border-color: var(--warn);
+		font-size: max(1rem, var(--min-font, 0px));
+		font-weight: 700;
+		white-space: nowrap;
+	}
+	.voice-waiting :global(svg) {
+		color: var(--warn);
 	}
 	/* The strip under a phone's bar while pd requests wait folded: it hangs from the sticky bar so it
 	   stays with it, and the bar keeps room for it below so it covers nothing. Shown on a phone only. */

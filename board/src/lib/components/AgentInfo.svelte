@@ -356,4 +356,11 @@
 	:global(:root[data-theme='light']) .note {
 		font-weight: 700;
 	}
+	/* A call's wave may push a phone's strip past its width: it still scrolls, with no scrollbar to
+	   lie over the open tab's mark. */
+	@media (max-width: 760px) {
+		.tabs:has(:global(.wave)) {
+			scrollbar-width: none;
+		}
+	}
 </style>

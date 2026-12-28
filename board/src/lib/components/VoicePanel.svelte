@@ -46,8 +46,9 @@
 
 	/** How the call stands: its row's word, what there is to know of it, colour and icon. */
 	const row = $derived.by(() => {
+		// What that call is doing is not heard here.
+		if (!voiceCall.mine) return { state: 'elsewhere', title: '另一台裝置通話中', hint: '', Icon: MonitorSmartphone };
 		const title = voiceCall.status;
-		if (!voiceCall.mine) return { state: voiceCall.view.muted ? 'muted' : voiceCall.view.phase, title, hint: trouble?.reason ?? '在其他裝置通話中', Icon: MonitorSmartphone };
 		if (loading) return { state: 'connecting', title, hint: '', Icon: LoaderCircle };
 		if (voiceCall.muted) return { state: 'muted', title, hint: '助理聽不到你', Icon: MicOff };
 		const { phase } = voiceCall.view;
@@ -130,7 +131,7 @@
 	{#if voiceCall.live}
 		{@const Icon = row.Icon}
 		<div class="bar" data-state={row.state} data-phase={voiceCall.view.phase}>
-			<VoiceWave plain />
+			{#if voiceCall.mine}<VoiceWave plain />{/if}
 			<div class="st">
 				<Icon size="1.4rem" class={row.state === 'connecting' ? 'spin' : ''} aria-hidden="true" />
 				<div class="words">
@@ -302,7 +303,8 @@
 		--wave-gap: 4px;
 	}
 	.bar[data-state='connecting'],
-	.bar[data-state='muted'] {
+	.bar[data-state='muted'],
+	.bar[data-state='elsewhere'] {
 		--state: var(--muted);
 	}
 	.bar[data-state='checking'] {
