@@ -133,7 +133,9 @@ def resume(target, name):
     event = subprocess.check_output(['hcom', 'events', '--sql', lookup, '--type', 'life', '--action',
                                      'stopped', '--full', '--last', '1', '--name', name],
                                     text=True, timeout=30)
-    snapshot = json.loads(event)['data']['snapshot']
+    event = json.loads(event)
+    snapshot = event['data']['snapshot']
+    snapshot.setdefault('name', event.get('instance'))
     tool, flags = snapshot['tool'], snapshot['launch_args']
     if isinstance(flags, str):
         flags = json.loads(flags)

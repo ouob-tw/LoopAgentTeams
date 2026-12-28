@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+import workspace
+
 CLIENTS = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'agy'}
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 AGY_TRANSCRIPT = re.compile(r'/brain/([A-Za-z0-9_-]+)/\.system_generated/logs/transcript_full\.jsonl$')
@@ -37,8 +39,9 @@ class Stop:
     command: str = '-'
 
 
-def cli(*args, timeout=30):
-    result = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=True)
+def cli(*args, timeout=30, env=None):
+    result = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=True,
+                            env=env)
     return result.stdout
 
 
@@ -319,34 +322,61 @@ def recover(stop, operator):
         return True, f'skipped (resumed later as {stop.later_name})'
 
     # A controller can start while the event lookup is in flight.
-    conflict = stop_conflict(stop, latest_stop(operator, stop.name)) or live_conflict(stop, instances(operator))
+    event = latest_stop(operator, stop.name)
+    conflict = stop_conflict(stop, event) or live_conflict(stop, instances(operator))
     if conflict:
         success, note = conflict
         return success, f'skipped ({note})' if success else f'not resumed ({note})'
+    snapshot = event['data']['snapshot']
+    former, label = workspace.former_place(stop.session_id, snapshot['tool'], stop.name,
+                                          snapshot.get('tag'))
+    # Older LAT controllers can have a pane binding without a board record.
+    move_to = (stop.workspace if not former and os.environ.get('HCOM_WORKSPACE') != 'current'
+               else None)
+    command, env, destination = workspace.resume_place(['hcom', 'r', stop.name, '--go'],
+                                                       snapshot.get('directory'), former,
+                                                       by_project=not move_to)
+    if operator:
+        command.extend(('--name', operator))
     try:
-        query_hcom(operator, 'r', stop.name, '--go')
+        cli(*command, env=env)
     except (OSError, subprocess.SubprocessError) as error:
         return False, f'resume failed ({error})'
-    if not stop.workspace:
-        return True, 'resumed (original workspace unknown)'
+
+    pane = None
+    if move_to or (env is not None and (label or destination)):
+        try:
+            pane = find_pane(stop, operator)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            workspace.say(f'could not locate {stop.name} in Herdr ({error})')
+    if not move_to:
+        workspace.restore_tab(label, pane, env)
+        if destination and (not pane or workspace.pane_workspace(pane) != destination['workspace_id']):
+            return True, f"resumed, but could not verify workspace {destination['workspace_id']}"
+        return True, 'resumed' if former or destination else 'resumed (original workspace unknown)'
 
     try:
-        pane = find_pane(stop, operator)
+        if not pane:
+            raise ValueError('new Herdr pane could not be verified')
         try:
             before = panel().resolve_session_binding(stop.session_id)
         except (ImportError, ValueError):
             before = None
-        output = cli('herdr', 'pane', 'move', pane, '--workspace', stop.workspace, '--new-tab')
+        output = cli('herdr', 'pane', 'move', pane, '--workspace', move_to, '--new-tab', env=env)
         result = json.loads(output)['result']['move_result']
         moved = result['pane']
         session = (moved.get('agent_session') or {}).get('value')
         if (result['previous_pane_id'] != pane or session not in (None, stop.session_id)
                 or moved.get('agent') not in (None, stop.client)):
             raise ValueError('Herdr answered for another pane or session')
-        if moved['workspace_id'] != stop.workspace:
+        if moved['workspace_id'] != move_to:
             raise ValueError(f"Herdr left the pane in {moved['workspace_id']}")
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError, KeyError, TypeError) as error:
-        return False, f'resumed, but could not move to {stop.workspace} ({error})'
+        workspace.restore_tab(label, pane, env)
+        reason = (getattr(error, 'stderr', None) or getattr(error, 'stdout', None)
+                  or str(error)).strip()
+        return True, f'resumed, but could not move to {move_to} ({reason})'
+    workspace.restore_tab(label, moved['pane_id'], env, tab=moved.get('tab_id'))
     try:
         # The pane has a new ID now. The next recovery reads it from the binding.
         outcome = panel().record_pane(stop.session_id, moved, expected=before, source=pane)

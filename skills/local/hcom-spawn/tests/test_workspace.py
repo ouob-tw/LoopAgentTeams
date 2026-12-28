@@ -33,7 +33,16 @@ if args[:2] == ['workspace', 'list']:
 if args[:2] == ['pane', 'list']:
     done({'type': 'pane_list', 'panes': state['panes']})
 if args[:2] == ['pane', 'get']:
-    done({'pane': {'pane_id': args[2], 'workspace_id': state.get('landed', args[2].split(':')[0])}})
+    where = state.get('landed', args[2].split(':')[0])
+    done({'pane': {'pane_id': args[2], 'workspace_id': where, 'tab_id': where + ':t9'}})
+if args[:2] == ['agent', 'list']:
+    done({'agents': state.get('agents', [])})
+if args[:2] == ['tab', 'list']:
+    done({'tabs': state.get('tabs', [])})
+if args[:2] == ['tab', 'rename']:
+    if state.get('rename_error'):
+        sys.exit(state['rename_error'])
+    done({'tab': {'tab_id': args[2], 'label': args[3]}})
 if args[:2] == ['workspace', 'create']:
     time.sleep(0.2)  # long enough for a second launch to be choosing too
     with open(here / 'lock', 'w') as lock:
@@ -79,6 +88,11 @@ with open(here / 'hcom.txt', 'a') as calls:
     calls.write(json.dumps({'args': args, 'herdr': {k: v for k, v in os.environ.items()
                                                     if k.startswith('HERDR_')}}) + '\n')
 workspace = os.environ.get('HERDR_WORKSPACE_ID', 'w1')
+board = Path(os.environ['XDG_STATE_HOME']) / 'lat/board/seen-agents.json'
+if args[0] == 'r' and board.is_file():
+    board.write_text(json.dumps({'agents': [
+        {'sessionId': 's1', 'tab': 'kiwi', 'workspace': workspace},
+    ]}))
 (here / 'rows.json').write_text(json.dumps([{'name': 'lead-kiwi', 'status': 'listening',
     'session_id': 's1', 'launch_context': {'pane_id': workspace + ':p9',
                                            'terminal_preset_effective': 'herdr'}},
@@ -263,18 +277,84 @@ class Lead(Case):
 
 
 class Resume(Case):
-    def test_resumed_agent_opens_in_its_project_workspace(self):
+    def resume(self, **env):
         (self.bin / 'event.json').write_text(json.dumps({'data': {'snapshot': {
-            'tool': 'claude', 'name': 'kiwi', 'directory': str(self.project),
+            'tool': 'claude', 'name': 'kiwi', 'session_id': 's1', 'directory': str(self.project),
             'launch_args': ['--model', 'claude-opus-5-6']}}}))
         done = subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'resume', 'kiwi',
-                               '--name', 'me'], env=self.env, capture_output=True, text=True,
+                              '--name', 'me'], env={**self.env, **env}, capture_output=True, text=True,
                               timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
-        call = json.loads(self.calls('hcom.txt')[0])
+        return done, json.loads(self.calls('hcom.txt')[0])
+
+    def remember(self, tab, where='w1'):
+        path = Path(self.env['XDG_STATE_HOME']) / 'lat/board/seen-agents.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'agents': [
+            {'sessionId': 's1', 'client': 'claude', 'hcomName': 'kiwi', 'tab': tab,
+             'workspace': where, 'workspaceLabel': 'STUDY', 'seenAt': 1},
+        ]}))
+        return path
+
+    def test_resumed_agent_opens_in_its_project_workspace(self):
+        done, call = self.resume()
         self.assertEqual(call['args'], ['r', 'kiwi', '--terminal', 'herdr', '--no-run-here',
                                         '--go', '--name', 'me'])
         self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w2')
+        self.assertIn('previous tab name is unknown', done.stderr)
+
+    def test_board_snapshot_restores_tab_and_workspace_from_a_service(self):
+        self.remember('剪髮')
+        self.env = {k: v for k, v in self.env.items() if not k.startswith('HERDR_')}
+        _, call = self.resume()
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w1')
+        self.assertIn('--terminal', call['args'])
+        self.assertIn('tab rename w1:t9 剪髮', self.calls('herdr.txt'))
+
+    def test_live_tab_wins_over_the_board_snapshot_even_with_an_explicit_destination(self):
+        self.remember('Old label', 'w2')
+        self.herdr([space(1, 'STUDY'), space(2, 'kiosk')], agents=[
+            {'agent': 'claude', 'agent_session': {'value': 's1'},
+             'workspace_id': 'w1', 'tab_id': 'w1:t2'}],
+            tabs=[{'tab_id': 'w1:t2', 'label': 'Live label'}])
+        _, call = self.resume(HCOM_WORKSPACE='current', HERDR_WORKSPACE_ID='w2')
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w2')
+        self.assertIn('tab rename w2:t9 Live label', self.calls('herdr.txt'))
+
+    def test_a_deleted_workspace_falls_back_to_the_project_with_the_saved_label(self):
+        self.remember('My tab', 'w9')
+        done, call = self.resume()
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w2')
+        self.assertIn('former Herdr workspace w9 was not found', done.stderr)
+        self.assertIn('tab rename w2:t9 My tab', self.calls('herdr.txt'))
+
+    def test_the_agent_name_needs_no_rename(self):
+        self.remember('kiwi')
+        done, _ = self.resume()
+        self.assertNotIn('previous tab name is unknown', done.stderr)
+        self.assertFalse(any(line.startswith('tab rename') for line in self.calls('herdr.txt')))
+
+    def test_a_bad_board_file_is_treated_as_unknown(self):
+        self.remember('My tab').write_bytes(b'\xff')
+        done, call = self.resume()
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w2')
+        self.assertIn('previous tab name is unknown', done.stderr)
+
+    def test_rename_and_placement_problems_are_reported_after_success(self):
+        self.remember('My tab')
+        self.herdr([space(1, 'STUDY'), space(2, 'kiosk')],
+                   landed='w2', rename_error='tab vanished')
+        done, _ = self.resume()
+        self.assertIn('could not restore workspace w1 (opened in w2)', done.stderr)
+        self.assertIn("could not restore tab name 'My tab' (tab vanished)", done.stderr)
+
+    def test_unreachable_default_socket_leaves_terminal_selection_to_hcom(self):
+        self.herdr([], broken='socket unavailable', code=1)
+        self.env = {k: v for k, v in self.env.items() if not k.startswith('HERDR_')}
+        done, call = self.resume(HCOM_TERMINAL='gnome-terminal')
+        self.assertNotIn('--terminal', call['args'])
+        self.assertIn('Herdr could not be reached (socket unavailable); opening in gnome-terminal',
+                      done.stderr)
 
 
 class Hook(Case):

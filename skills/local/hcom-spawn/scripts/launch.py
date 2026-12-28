@@ -129,18 +129,24 @@ def clean(name, tag, tool, batch):
     return left
 
 
-def landed(name, tag, tool, batch, space):
-    """False, with a line saying why, when the started agent's pane is not in the workspace."""
-    wanted, pane, row = space['workspace_id'], None, None
+def started_pane(name, tag, tool, batch, *, session=None):
     end = time.monotonic() + CHECK
     while True:
         rows = watch.listing()
         row = row_of(rows, name, tag)
+        if row and session and row.get('session_id') not in (None, '', session):
+            return None, None
         pane = ((row or {}).get('launch_context') or {}).get('pane_id') or (
             batch and watch.launch_pane(name, tool, {'data': {'batch_id': batch}}))
         if pane or time.monotonic() >= end:
-            break
+            return pane, row
         time.sleep(POLL)
+
+
+def landed(name, tag, tool, batch, space):
+    """False, with a line saying why, when the started agent's pane is not in the workspace."""
+    wanted = space['workspace_id']
+    pane, row = started_pane(name, tag, tool, batch)
     found = pane and workspace.pane_workspace(pane)
     if found == wanted:
         return True
@@ -155,16 +161,30 @@ def landed(name, tag, tool, batch, space):
 
 
 def resume(command, snapshot):
-    """Run `hcom r <target> ...` in the workspace of the stopped session's project; the exit code."""
-    command, env, space = workspace.place(command, snapshot.get('directory'))
-    if not space:
-        return subprocess.call(command)
-    code, state, _, name, batch = attempt(command, snapshot.get('tag'), lambda: None, env)
-    name = name or snapshot.get('name') or command[2]
+    """Run `hcom r <target> ...` and restore the former Herdr place when known."""
     tag, tool = snapshot.get('tag'), snapshot.get('tool')
-    if state != 'failed' and not code and not landed(name, tag, tool, batch, space):
-        return 1
-    return code or (1 if state == 'failed' else 0)
+    former, label = workspace.former_place(snapshot.get('session_id'), tool,
+                                          snapshot.get('name') or command[2], tag)
+    command, env, space = workspace.resume_place(command, snapshot.get('directory'), former)
+    if env is None:
+        code = subprocess.call(command)
+        if not code:
+            workspace.restore_tab(label, None, None)
+        return code
+    code, state, _, name, batch = attempt(command, tag, lambda: None, env)
+    if code or state == 'failed':
+        return code or 1
+    pane = None
+    if name and (space or label):
+        pane, _ = started_pane(name, tag, tool, batch, session=snapshot.get('session_id'))
+    if space:
+        wanted = space['workspace_id']
+        actual = pane and workspace.pane_workspace(pane)
+        if actual != wanted:
+            outcome = f'opened in {actual}' if actual else 'the new pane could not be verified'
+            say(f'could not restore workspace {wanted} ({outcome})')
+    workspace.restore_tab(label, pane, env)
+    return 0
 
 
 def launch(command, *, tool, tag, event_id, start_watch):
