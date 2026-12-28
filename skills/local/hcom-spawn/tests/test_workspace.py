@@ -316,11 +316,33 @@ class Resume(Case):
         path.write_text('\n'.join(map(json.dumps, [
             {'type': 'assistant', 'message': {'model': 'claude-sonnet-5-6'}},
             {'type': 'assistant', 'message': {'model': 'claude-opus-5-6'}},
+            {'type': 'assistant', 'isSidechain': True, 'message': {'model': 'claude-haiku-5-5'}},
             {'type': 'assistant', 'message': {'model': '<synthetic>'}},
             {'type': 'user', 'message': {'model': 'claude-haiku-5-5'}},
         ])) + '\n{"partial"')
         _, call = self.resume({'launch_args': '[]', 'transcript_path': str(path)})
         self.assertEqual(call['args'][-2:], ['--model', 'claude-opus-5-6'])
+
+    def test_sidechain_model_alone_cannot_select_the_main_conversations_model(self):
+        path = self.root / 'claude.jsonl'
+        path.write_text(json.dumps({
+            'type': 'assistant', 'isSidechain': True, 'message': {'model': 'claude-haiku-5-5'},
+        }))
+        done, _ = self.resume({'launch_args': [], 'transcript_path': str(path)}, code=2)
+        self.assertIn('Cannot verify the original model', done.stderr)
+        self.assertFalse(self.calls('hcom.txt'))
+
+    def test_resume_replays_attached_codex_model_once(self):
+        path = self.root / 'codex.jsonl'
+        path.write_text(json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-6.1-terra'}}))
+        for option in ('-mgpt-6.2-sol', '-m=gpt-6.2-sol'):
+            for transcript in (None, str(path)):
+                with self.subTest(option=option, transcript=transcript):
+                    _, call = self.resume({'tool': 'codex', 'launch_args': [option],
+                                           'transcript_path': transcript})
+                    (self.bin / 'hcom.txt').unlink()
+                    self.assertEqual(call['args'], ['r', 'kiwi', '--terminal', 'herdr',
+                                                    '--no-run-here', '--go', '--name', 'me', '--tag='])
 
     def test_caller_tag_cannot_leak_into_an_untagged_resume_with_or_without_herdr(self):
         for has_herdr in (True, False):

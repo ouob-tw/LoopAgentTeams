@@ -22,7 +22,7 @@ def option_value(words, index, names):
     return None
 
 
-def read_launch(client, args):
+def read_launch(client, args, *, saved=False):
     """What the launch arguments set: permission flag, model, effort, plus hcom's --name,
     --tag and --go.
 
@@ -44,6 +44,8 @@ def read_launch(client, args):
             index += 1 if '=' in word else 2
             continue
         model = option_value(args, index, ['--model', '-m'] if client == 'codex' else ['--model'])
+        if model is None and saved and client == 'codex' and word.startswith('-m'):
+            model = word[2:].removeprefix('=')
         if model is not None:
             found['model'] = model
         if client != 'codex':
@@ -77,6 +79,8 @@ def transcript_model(tool, path):
                 if not isinstance(entry, dict):
                     continue
                 if tool == 'claude' and entry.get('type') == 'assistant':
+                    if entry.get('isSidechain'):
+                        continue
                     metadata = entry.get('message')
                 elif tool == 'codex' and entry.get('type') in ('turn_context', 'token_usage_record'):
                     metadata = entry.get('payload')
@@ -100,7 +104,7 @@ def saved_launch(snapshot):
         flags = []
     if not isinstance(flags, list) or not all(isinstance(flag, str) for flag in flags):
         raise ValueError('No usable launch arguments in the stopped snapshot')
-    return read_launch(tool, flags)
+    return read_launch(tool, flags, saved=True)
 
 
 def resume_args(snapshot, saved):
