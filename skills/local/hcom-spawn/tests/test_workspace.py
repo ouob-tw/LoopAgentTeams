@@ -62,6 +62,12 @@ import json, os, sys
 from pathlib import Path
 here = Path(sys.argv[0]).parent
 args = sys.argv[1:]
+if args[:1] == ['status']:
+    file = here / 'terminal-status.txt'
+    if not file.exists():
+        sys.exit('terminal status unavailable')
+    print(file.read_text())
+    sys.exit(0)
 if args[:1] == ['list']:
     rows = here / 'rows.json'
     print(rows.read_text() if rows.exists() else '[]')
@@ -323,10 +329,29 @@ class Resume(Case):
 
     def test_a_deleted_workspace_falls_back_to_the_project_with_the_saved_label(self):
         self.remember('My tab', 'w9')
+        self.herdr([space(1, 'OTHER'), space(2, 'kiosk')])
         done, call = self.resume()
         self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w2')
         self.assertIn('former Herdr workspace w9 was not found', done.stderr)
         self.assertIn('tab rename w2:t9 My tab', self.calls('herdr.txt'))
+
+    def test_a_recycled_workspace_id_is_replaced_by_the_unique_saved_workspace_label(self):
+        self.remember('My tab')
+        self.herdr([space(1, 'OTHER'), space(2, 'kiosk'), space(3, 'STUDY')])
+        _, call = self.resume()
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w3')
+        self.assertIn('tab rename w3:t9 My tab', self.calls('herdr.txt'))
+
+    def test_a_workspace_renamed_in_place_keeps_its_id(self):
+        self.remember('My tab')
+        self.herdr([space(1, 'READING'), space(2, 'kiosk')])
+        _, call = self.resume()
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w1')
+
+    def test_a_missing_workspace_id_uses_the_unique_saved_workspace_label(self):
+        self.remember('My tab', 'w9')
+        _, call = self.resume()
+        self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w1')
 
     def test_the_agent_name_needs_no_rename(self):
         self.remember('kiwi')
@@ -355,6 +380,21 @@ class Resume(Case):
         self.assertNotIn('--terminal', call['args'])
         self.assertIn('Herdr could not be reached (socket unavailable); opening in gnome-terminal',
                       done.stderr)
+
+    def test_unreachable_socket_reports_the_effective_terminal_from_hcom(self):
+        self.herdr([], broken='socket unavailable', code=1)
+        self.env = {k: v for k, v in self.env.items() if not k.startswith('HERDR_')}
+        (self.bin / 'terminal-status.txt').write_text('terminal:  default (fallback: gnome-terminal)\n')
+        done, call = self.resume()
+        self.assertNotIn('--terminal', call['args'])
+        self.assertIn('opening in gnome-terminal', done.stderr)
+
+    def test_unreachable_socket_and_unreadable_terminal_print_location_commands(self):
+        self.herdr([], broken='socket unavailable', code=1)
+        done, _ = self.resume()
+        self.assertIn('resume destination is unknown', done.stderr)
+        self.assertIn('hcom list kiwi -v', done.stderr)
+        self.assertIn('hcom term kiwi', done.stderr)
 
 
 class Hook(Case):

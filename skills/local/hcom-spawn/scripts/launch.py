@@ -163,9 +163,11 @@ def landed(name, tag, tool, batch, space):
 def resume(command, snapshot):
     """Run `hcom r <target> ...` and restore the former Herdr place when known."""
     tag, tool = snapshot.get('tag'), snapshot.get('tool')
-    former, label = workspace.former_place(snapshot.get('session_id'), tool,
-                                          snapshot.get('name') or command[2], tag)
-    command, env, space = workspace.resume_place(command, snapshot.get('directory'), former)
+    old_name = snapshot.get('name') or command[2]
+    former, former_label, label = workspace.former_place(snapshot.get('session_id'), tool,
+                                                        old_name, tag)
+    command, env, space, _ = workspace.resume_place(command, snapshot.get('directory'),
+                                                    former, former_label, name=old_name)
     if env is None:
         code = subprocess.call(command)
         if not code:

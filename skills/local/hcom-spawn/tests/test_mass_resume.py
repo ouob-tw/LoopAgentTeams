@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -213,12 +214,18 @@ else:
         if not binding_path.is_dir():
             binding_path.write_text(self.bindings_text if self.bindings_text is not None else
                                     json.dumps({'version': 2, 'bindings': self.bindings}))
+        workspaces = self.workspaces
+        if workspaces is None:
+            bound = {b['herdr_workspace'] for b in self.bindings.values()
+                     if isinstance(b, dict) and isinstance(b.get('herdr_workspace'), str)}
+            workspaces = [{'workspace_id': where, 'label': where, 'number': number}
+                          for number, where in enumerate(sorted(bound), 1)]
         (self.root / 'fixture.json').write_text(json.dumps({
             'events': self.events, 'running': self.running, 'missing_stops': self.missing_stops,
             'stop_errors': self.stop_errors,
             'starts_during_stop_check': self.starts_during_stop_check,
             'config_dir': str(self.config_dir),
-            'panes': self.panes, 'workspaces': self.workspaces,
+            'panes': self.panes, 'workspaces': workspaces,
             'unmoved': self.unmoved, 'moved': self.moved, 'new_names': self.new_names,
             'move_result': self.move_result, 'during_move': self.during_move,
             'resume_failures': self.resume_failures, 'move_failures': self.move_failures}))
@@ -275,9 +282,11 @@ else:
 
         commands = [call for call in self.calls() if call[1] in ('r', 'pane')]
         self.assertEqual(commands, [
-            ['hcom', 'r', 'takolu', '--go', '--name', 'operator'],
+            ['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go',
+             '--name', 'operator'],
             ['herdr', 'pane', 'move', 'new:takolu', '--workspace', 'work-a', '--new-tab'],
-            ['hcom', 'r', 'unbound', '--go', '--name', 'operator'],
+            ['hcom', 'r', 'unbound', '--terminal', 'herdr', '--no-run-here', '--go',
+             '--name', 'operator'],
         ])
         self.assertIn('takolu: resumed and moved to work-a', result.stdout)
         self.assertIn('already: skipped (already running)', result.stdout)
@@ -316,6 +325,22 @@ else:
         self.assertIn(['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go',
                        '--name', 'operator'], self.calls())
         self.assertIn(['herdr', 'tab', 'rename', 'work-b:t9', 'My tab'], self.calls())
+        self.assertFalse(any(call[:3] == ['herdr', 'pane', 'move'] for call in self.calls()))
+
+    def test_a_deleted_binding_falls_back_to_the_project_workspace(self):
+        project = self.root / 'Project'
+        project.mkdir()
+        git = shutil.which('git')
+        (self.root / 'git').symlink_to(git)
+        subprocess.run([git, 'init', '-q', str(project)], check=True)
+        self.controller('takolu', SID, 'work-deleted')
+        self.events = [stop(1, 'takolu', SID, directory=str(project))]
+        self.workspaces = [{'workspace_id': 'work-project', 'number': 2, 'label': 'Project'}]
+        self.move_failures = ['work-deleted']
+
+        result = self.cli('--resume')
+
+        self.assertIn('opening in Herdr workspace Project (work-project)', result.stderr)
         self.assertFalse(any(call[:3] == ['herdr', 'pane', 'move'] for call in self.calls()))
 
     def test_moving_a_resumed_controller_updates_its_binding_for_the_next_stop(self):
@@ -492,7 +517,8 @@ else:
                 result = self.cli('--resume', **window)
                 self.assertIn(f'{new}: resumed and moved to work-own', result.stdout)
                 self.assertEqual([call for call in self.calls()[before:] if call[1] in ('r', 'pane')], [
-                    ['hcom', 'r', new, '--go', '--name', 'operator'],
+                    ['hcom', 'r', new, '--terminal', 'herdr', '--no-run-here', '--go',
+                     '--name', 'operator'],
                     ['herdr', 'pane', 'move', f'new:{new}', '--workspace', 'work-own', '--new-tab']])
                 self.bindings = self.saved_bindings()
                 self.assertEqual(self.bindings[sid]['herdr_pane'], 'work-own:p99')

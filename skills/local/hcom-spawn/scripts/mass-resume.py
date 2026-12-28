@@ -328,16 +328,13 @@ def recover(stop, operator):
         success, note = conflict
         return success, f'skipped ({note})' if success else f'not resumed ({note})'
     snapshot = event['data']['snapshot']
-    former, label = workspace.former_place(stop.session_id, snapshot['tool'], stop.name,
-                                          snapshot.get('tag'))
-    # Older LAT controllers can have a pane binding without a board record.
-    move_to = (stop.workspace if not former and os.environ.get('HCOM_WORKSPACE') != 'current'
-               else None)
-    command, env, destination = workspace.resume_place(['hcom', 'r', stop.name, '--go'],
-                                                       snapshot.get('directory'), former,
-                                                       by_project=not move_to)
+    former, former_label, label = workspace.former_place(stop.session_id, snapshot['tool'],
+                                                        stop.name, snapshot.get('tag'))
+    command = ['hcom', 'r', stop.name, '--go']
     if operator:
         command.extend(('--name', operator))
+    command, env, destination, move_to = workspace.resume_place(
+        command, snapshot.get('directory'), former, former_label, bound=stop.workspace)
     try:
         cli(*command, env=env)
     except (OSError, subprocess.SubprocessError) as error:
@@ -371,12 +368,12 @@ def recover(stop, operator):
             raise ValueError('Herdr answered for another pane or session')
         if moved['workspace_id'] != move_to:
             raise ValueError(f"Herdr left the pane in {moved['workspace_id']}")
+        workspace.restore_tab(label, moved['pane_id'], env, tab=moved.get('tab_id'))
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError, KeyError, TypeError) as error:
         workspace.restore_tab(label, pane, env)
         reason = (getattr(error, 'stderr', None) or getattr(error, 'stdout', None)
                   or str(error)).strip()
         return True, f'resumed, but could not move to {move_to} ({reason})'
-    workspace.restore_tab(label, moved['pane_id'], env, tab=moved.get('tab_id'))
     try:
         # The pane has a new ID now. The next recovery reads it from the binding.
         outcome = panel().record_pane(stop.session_id, moved, expected=before, source=pane)
