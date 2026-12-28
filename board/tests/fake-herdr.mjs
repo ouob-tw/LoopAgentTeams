@@ -4,7 +4,7 @@
 // the panes, workspaces, agents and tabs `pane list`, `workspace list`, `agent list` and `tab list`
 // print, the ID `workspace create` answers with (`created`; null leaves it out), and per command
 // ("pane list", "workspace list", "agent list", "tab list", "workspace create", "agent prompt",
-// "agent send-keys", "pane send-keys", "pane send-text", "pane get", "pane read", "pane close", "pane split", "tab rename", "tab create", "workspace close") a failure to act out, `fail: { exit, stderr }`, or output to
+// "agent send-keys", "pane send-keys", "pane send-text", "pane get", "pane read", "pane close", "pane split", "pane move", "pane run", "tab rename", "tab create", "workspace close") a failure to act out, `fail: { exit, stderr }`, or output to
 // print instead, `raw: <text>`. `createListed: true` has `workspace create` add the workspace to the list `workspace list` prints. `agent prompt` and `agent send-keys` succeed otherwise, without
 // checking the pane; `pane close` takes the pane and its agent out of the panes and agents listed,
 // and, as Herdr does, its tab and workspace once no pane is left in them (`closePanes`);
@@ -13,7 +13,9 @@
 // workspace, and fails, as Herdr does, for a workspace it does not list; `workspace close <w>` takes the workspace and its tabs, panes and agents out, and fails
 // for one it does not list; `pane split <pane>` adds a pane
 // `<pane>-split` in that pane's tab and workspace, with a waiting `bash -l` as its process when the plan
-// has `processes` (unless `splitBusy` gives other foreground processes), and fails for a pane it does not list. `reconnect: { <pane>: <agent> }` has an
+// has `processes` (unless `splitBusy` gives other foreground processes), and fails for a pane it does not list. `pane move <pane> --tab <tab> --target-pane <other>` moves the pane there as
+// `<other>-split` (its own ID with `moveKeepsId`), drops its old tab, and marks it `size: 'full'`; a split marks both panes `half`.
+// `pane run` answers ok. `reconnect: { <pane>: <agent> }` has an
 // `agent prompt` to that pane add the agent to the fake hcom's list (<dir>/hcom-added.json), the way
 // typing `hcom start --as` brings one back.
 // `screens: { <pane>: [<text>, ...] }` is what `pane read <pane>` prints, the entry `screenAt[<pane>]`
@@ -184,7 +186,9 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'pane split') {
 		const from = (plan.panes ?? []).find((/** @type {any} */ pane) => pane.pane_id === args[2]);
 		if (from) {
-			const pane = { ...from, pane_id: `${from.pane_id}-split` };
+			// A split keeps half the size for both in a tab nobody looks at.
+			const pane = { ...from, pane_id: `${from.pane_id}-split`, size: 'half' };
+			from.size = 'half';
 			plan.panes = [...plan.panes, pane];
 			if (plan.processes) {
 				const foreground = plan.splitBusy ?? [{ pid: 1, name: 'bash', argv: ['bash', '-l'] }];
@@ -196,6 +200,28 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			stderr += `pane ${args[2]} not found\n`;
 			code = 1;
 		}
+	} else if (command === 'pane move') {
+		const option = (/** @type {string} */ name) => args[args.indexOf(name) + 1];
+		const moving = (plan.panes ?? []).find((/** @type {any} */ pane) => pane.pane_id === args[2]);
+		const target = (plan.panes ?? []).find((/** @type {any} */ pane) => pane.pane_id === option('--target-pane'));
+		if (moving && target) {
+			// The new ID is the brief's case; `moveKeepsId` answers as a move within one workspace did on 0.9.5.
+			const id = plan.moveKeepsId ? moving.pane_id : `${target.pane_id}-split`;
+			const pane = { ...moving, pane_id: id, tab_id: option('--tab'), workspace_id: target.workspace_id, size: 'full' };
+			plan.panes = plan.panes.map((/** @type {any} */ listed) => (listed === moving ? pane : listed));
+			plan.tabs = (plan.tabs ?? []).filter((/** @type {any} */ tab) => tab.tab_id !== moving.tab_id);
+			if (plan.processes) {
+				const foreground = plan.splitBusy ?? [{ pid: 1, name: 'bash', argv: ['bash', '-l'] }];
+				plan.processes[id] = { pane_id: id, shell_pid: 1, foreground_process_group_id: foreground[0].pid, foreground_processes: foreground };
+			}
+			write(planFile, JSON.stringify(plan));
+			stdout += JSON.stringify({ id: 'cli:pane:move', result: { type: 'pane_move', move_result: { changed: true, previous_pane_id: args[2], pane } } });
+		} else {
+			stderr += `pane ${args[2]} not found\n`;
+			code = 1;
+		}
+	} else if (command === 'pane run') {
+		stdout += JSON.stringify({ id: 'cli:pane:run', result: { type: 'ok' } });
 	} else if (command === 'tab move') {
 		const tab = (plan.tabs ?? []).find((/** @type {any} */ candidate) => candidate.tab_id === args[2]);
 		if (tab) {

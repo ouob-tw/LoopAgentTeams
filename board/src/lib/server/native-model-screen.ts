@@ -270,9 +270,13 @@ export function claudeCachedModelConfirmation(screen: string, model: string): bo
 
 /** The screen after closing a model picker shows no model change since `before`. */
 export function modelUnchanged(before: string, after: string): boolean {
-	const changes = (screen: string) => history('claude', screen).filter((row) => row.startsWith('⎿ Set model to '));
-	const earlier = changes(before);
-	const later = changes(after);
+	const rows = history('claude', after);
+	// Claude says so under the command it just ran, whatever a redraw repeated above it.
+	const command = rows.findLastIndex((row) => row.startsWith('❯ /model'));
+	if (command >= 0 && rows[command + 1]?.startsWith('⎿ Kept model as ')) return true;
+	const changes = (lines: string[]) => lines.filter((row) => row.startsWith('⎿ Set model to '));
+	const earlier = changes(history('claude', before));
+	const later = changes(rows);
 	// Older rows may have scrolled away; a new one would be the last.
 	return later.length <= earlier.length && (!later.length || later.at(-1) === earlier.at(-1));
 }

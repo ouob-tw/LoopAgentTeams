@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, liveNativeSettings, nativePaneEvidence } from '../../src/lib/server/native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, modelUnchanged, nativeComposerEmpty, liveNativeSettings, nativePaneEvidence } from '../../src/lib/server/native-model-screen.ts';
 import { resolveModelChoice } from '../../src/lib/server/model-resume.ts';
 
 import { inputBoxEmpty, readClaudeScreen } from '../../src/lib/board/permissions.ts';
@@ -170,3 +170,14 @@ for (const width of [46, 47, 62, 119]) {
 		expect(liveNativeSettings('claude', quote)).toEqual({ model: 'claude-haiku-5-5', effort: 'medium' });
 	});
 }
+
+// A narrow pane that redraws leaves a second copy of earlier result rows in the scrollback (2.1.358 at 46 columns).
+test('a closed model picker changed nothing although a redraw repeated an earlier model change', () => {
+	const rule = '─'.repeat(46);
+	const set = ['❯ /model', '  ⎿  Set model to Opus 5.5 for this session', '     only', ''];
+	const composer = [rule, '❯', rule, '  Opus 5.5 M · ~/target'];
+	const before = [...set, ...composer].join('\n');
+	const after = [...set, ...set, '❯ /model', '  ⎿  Kept model as Opus 5.5', '', ...composer].join('\n');
+	expect(modelUnchanged(before, after)).toBe(true);
+	expect(modelUnchanged(before, [...set, ...set, ...composer].join('\n'))).toBe(false);
+});

@@ -423,6 +423,13 @@ test('native model switch: a failed final log append leaves the acknowledged com
 	}
 }, 30_000);
 
+/** The calls that hold a shell beside s-claude: made in a tab of its own, moved over, told its new ID. */
+const HELD = [
+	['tab', 'create', '--workspace', 'wA', '--cwd', '/projects/s-claude', '--label', '看板暫用', '--no-focus'],
+	['pane', 'move', expect.any(String), '--tab', 'wA:t-s-claude', '--split', 'right', '--target-pane', 'wA:p-s-claude', '--no-focus'],
+	['pane', 'run', 'wA:p-s-claude-split', 'export HERDR_PANE_ID=wA:p-s-claude-split']
+];
+
 test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before the stop, and it is resumed there without moving the tab', async () => {
 	// Planned in a pane and tab of its own: only HCOM_REUSE_PANE puts it in the held one.
 	hcomPlan({ holdTerminal: true, resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: { ...herdrAgent('s-claude', 'wA:p-new'), tab_id: 'wA:t-new' } });
@@ -430,7 +437,7 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 
 	const switched = await change('s-claude', 'claude-sonnet-5-6', 'high');
 	expect(switched.status).toBe(200);
-	expect(herdrActs()).toEqual([['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus']]);
+	expect(herdrActs()).toEqual(HELD);
 	const [kill, resume] = hcomCalls();
 	expect(kill).toEqual(['kill', 'clio']);
 	expect(resume).toEqual(['r', 's-claude', '--terminal', 'herdr-reuse', '--no-run-here', '--go', '--model', 'claude-sonnet-5-6', '--effort', 'high']);
@@ -445,14 +452,41 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 	expect(JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8')).tabs).toEqual(tabsBefore);
 });
 
-/** Hold the fake Herdr's `pane split` at a barrier, or make it fail. */
+/** Hold the fake Herdr's move of the held shell at a barrier, or make it and the split fail. */
 function splitPlan(plan: { barrier?: { ready: string; release: string }; fail?: boolean }) {
 	const file = join(fixture.dir, 'herdr.json');
 	const herdr = JSON.parse(readFileSync(file, 'utf8'));
-	if (plan.barrier) herdr.barriers = { 'pane split': plan.barrier };
-	if (plan.fail) herdr.fail = { 'pane split': { exit: 1, stderr: 'split refused' } };
+	if (plan.barrier) herdr.barriers = { 'pane move': plan.barrier };
+	if (plan.fail) herdr.fail = { 'pane move': { exit: 1, stderr: 'move refused' }, 'pane split': { exit: 1, stderr: 'split refused' } };
 	writeFileSync(file, JSON.stringify(herdr));
 }
+
+test.each([false, true])('the held shell is made full size in its own tab and moved beside the client (ID kept %s)', async (keeps) => {
+	const planPath = join(fixture.dir, 'herdr.json');
+	writeFileSync(planPath, JSON.stringify({ ...JSON.parse(readFileSync(planPath, 'utf8')), ...(keeps && { moveKeepsId: true }) }));
+	hcomPlan({ holdTerminal: true });
+	expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).status).toBe(200);
+	const acts = herdrActs();
+	const made = acts.find((args) => args[1] === 'create')!;
+	expect(made).toEqual(['tab', 'create', '--workspace', 'wA', '--cwd', '/projects/s-claude', '--label', '看板暫用', '--no-focus']);
+	const move = acts.find((args) => args[1] === 'move')!;
+	expect(move.slice(3)).toEqual(['--tab', 'wA:t-s-claude', '--split', 'right', '--target-pane', 'wA:p-s-claude', '--no-focus']);
+	const held = keeps ? move[2] : 'wA:p-s-claude-split';
+	expect(acts.filter((args) => args[1] === 'run')).toEqual(keeps ? [] : [['pane', 'run', held, `export HERDR_PANE_ID=${held}`]]);
+	expect(acts.filter((args) => args[1] === 'split')).toEqual([]);
+	const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+	expect(plan.panes.find((listed: { pane_id: string }) => listed.pane_id === held)).toMatchObject({ tab_id: 'wA:t-s-claude', size: 'full' });
+});
+
+test('a move that fails closes the tab made for the held shell and splits the pane as before', async () => {
+	hcomPlan({ holdTerminal: true });
+	const planPath = join(fixture.dir, 'herdr.json');
+	writeFileSync(planPath, JSON.stringify({ ...JSON.parse(readFileSync(planPath, 'utf8')), fail: { 'pane move': { exit: 1, stderr: 'move refused' } } }));
+	expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).status).toBe(200);
+	const acts = herdrActs();
+	const made = acts.find((args) => args[1] === 'move')![2];
+	expect(acts.filter((args) => ['close', 'split'].includes(args[1])).map((args) => args.slice(1, 3))).toEqual([['close', made], ['split', 'wA:p-s-claude']]);
+});
 
 test('an agent that starts working while its shell is split off is not stopped, and the shell is closed again', async () => {
 	hcomPlan({ holdTerminal: true });
@@ -474,7 +508,7 @@ test('an agent that starts working while its shell is split off is not stopped, 
 	expect(refused.status).toBe(409);
 	expect(hcomCalls()).toEqual([]);
 	expect(herdrActs()).toEqual([
-		['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus'],
+		...HELD,
 		['pane', 'close', 'wA:p-s-claude-split']
 	]);
 });
@@ -911,11 +945,11 @@ test('with hcom\'s herdr-reuse preset an agent with no saved conversation starts
 
 	const switched = await change('s-claude', null, 'medium');
 	expect(switched.status).toBe(200);
-	expect(herdrActs()).toContainEqual(['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus']);
+	expect(herdrActs()).toEqual(expect.arrayContaining(HELD));
 	expect(hcomCalls().at(-1)).toEqual(['claude', '--dir', '/projects/s-claude', '--terminal', 'herdr-reuse', '--no-run-here', '--go', '--dangerously-skip-permissions', '--effort', 'medium']);
 	await switchReaches(switched.body.entry!.id, ['done']);
 	// Already where it was, under its old label: neither renamed nor moved.
-	expect(herdrActs().filter((call) => call[0] === 'tab')).toEqual([]);
+	expect(herdrActs().filter((call) => call[0] === 'tab' && call[1] !== 'create')).toEqual([]);
 	expect(lines(join(fixture.dir, 'herdr-socket-calls.jsonl')).filter((call: string[]) => call[0] === 'tab' && call[1] === 'move')).toEqual([]);
 	await fixture.refresh(cookie);
 	expect(await find('s-mira')).toMatchObject({ inHerdr: true, herdr: { pane: 'wA:p-s-claude-split', tabPlace: { label: 'tab-s-claude' } } });
