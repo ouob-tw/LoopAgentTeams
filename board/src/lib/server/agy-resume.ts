@@ -457,6 +457,19 @@ function agyHasModelArgs(run: ProcessRun, expected: AgyDispatchPair): boolean {
 	}
 }
 
+/** Read only the same living process that the completed switch verified. */
+export async function agyAlreadySet(board: Board, sessionId: string, prior: ProcessRun, choice: ModelChoice): Promise<boolean> {
+	const run = await findAgy(board, sessionId, true);
+	if (!('pid' in run) || run.pid !== prior.pid || run.ticks !== prior.ticks) return false;
+	try {
+		const actual = dispatchPair(flagsOf(argsOf(run.pid)));
+		return (choice.model === null || choice.model === actual.model) &&
+			(choice.effort === null || choice.effort === actual.effort) && stillRuns(run);
+	} catch {
+		return false;
+	}
+}
+
 function matchesModelArgs(actual: Map<string, string>, expected: Map<string, string>): boolean {
 	return ['model', 'effort'].every((flag) => !expected.has(flag) || expected.get(flag) === actual.get(flag));
 }
@@ -587,7 +600,7 @@ export function confirmAgy(board: Board, sessionId: string): Promise<string | nu
  * no second one is started beside it. Input that ran out of time counts as started: only the
  * conversation tells whether it arrived (`wake-message.ts`), and it is never typed again.
  */
-type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string; switchId?: string; modelChoice?: ModelChoice; event?: EventAttempt };
+type AgyResumeRequest = { herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; folder?: string; wakeId?: string; markId?: string; switchId?: string; modelChoice?: ModelChoice; verifiedSwitch?: (run: ProcessRun) => void; event?: EventAttempt };
 
 export async function resumeAgy(board: Board, plan: AgyPlan, resume: AgyResumeRequest): Promise<LaunchResult> {
 	if (resume.markId) return dispatchAgyResume(board, plan, resume);
@@ -766,6 +779,7 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 			if (typed?.unsure && resume.event)
 				return { outcome: 'pending', hcomName: seen.client.name, reason: typed.reason };
 			if (typed && !typed.unsure) return { ...failed(`已接回，但訊息沒有送出：${typed.reason}`), unsent: true };
+			resume.verifiedSwitch?.(seen.client);
 			return { outcome: 'started', hcomName: seen.client.name, reason: null };
 		}
 		// Seen twice in a row: its first words may be from before it was ready.

@@ -68,7 +68,7 @@
 			if (answer.ok && answer.entry && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], answer.entry.to);
 			void messaging.load(target);
 			void switching.load(target);
-			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? '已切換' : (answer.reason ?? '切換失敗'));
+			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? (answer.reason ?? '已切換') : (answer.reason ?? '切換失敗'));
 		});
 		return () => abort.abort();
 	});

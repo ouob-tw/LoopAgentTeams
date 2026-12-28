@@ -164,6 +164,7 @@ export type AgySwitchRestart = {
 	choice: ModelChoice;
 	run?: AgySwitchRun;
 	reserve(run: AgySwitchRun): void;
+	verifiedSwitch(run: { pid: number; ticks: number }): void;
 	stage(state: SwitchState): void;
 };
 

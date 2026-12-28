@@ -413,7 +413,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
  */
 async function runResume(
 	board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean },
-	restart?: { plan?: AgyPlan; folder: string; markId?: string },
+	restart?: { plan?: AgyPlan; folder: string; markId?: string; verifiedSwitch?: (run: { pid: number; ticks: number }) => void },
 	native?: Awaited<ReturnType<typeof prepareNativeResume>>
 ): Promise<Delivery> {
 	const { stateDir } = board.config;
@@ -455,7 +455,7 @@ async function runResume(
 	fronting.add(entry.id);
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
-		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
+		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, verifiedSwitch: restart?.verifiedSwitch, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
 		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId, native });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
@@ -490,7 +490,7 @@ async function runResume(
 
 /** A restart has already verified exit and holds the session queue. Use the same resume record as
  *  wake and closed resume, so either entry point can see a late launch or abandon an unknown one. */
-export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, args: string[], markId?: string, switching?: { id: string; choice: NonNullable<SentWake['choice']> }): Promise<SentWake> {
+export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: string, workspaceId: string, hcomName: string, args: string[], markId?: string, switching?: { id: string; choice: NonNullable<SentWake['choice']>; verifiedSwitch?: (run: { pid: number; ticks: number }) => void }): Promise<SentWake> {
 	const entry = { ...untried(undefined, board.config.now(), plan.sessionId, hcomName, ''), extraArgs: args, ...(switching && { switchId: switching.id, choice: switching.choice }) };
 	const checked = await check(board, plan.sessionId, 'agy', hcomName, false, markId, switching?.id).catch((error: Error) => ({ refuse: `讀不到前一次接回紀錄：${error.message}` }));
 	if ('refuse' in checked || checked.agent) {
@@ -503,7 +503,7 @@ export async function resumeStoppedAgy(board: Board, plan: AgyPlan, folder: stri
 	}
 	entry.route = 'resume';
 	try {
-		await runResume(board, entry, 'agy', { id: workspaceId, label: null, created: false }, { plan, folder, markId });
+		await runResume(board, entry, 'agy', { id: workspaceId, label: null, created: false }, { plan, folder, markId, verifiedSwitch: switching?.verifiedSwitch });
 		return entry;
 	} finally {
 		fronting.delete(entry.id);

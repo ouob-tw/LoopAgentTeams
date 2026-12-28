@@ -206,6 +206,8 @@ export interface SentSwitch {
 	requestId?: string;
 	kind: 'switch';
 	agyRun?: AgySwitchRun;
+	/** The new process verified when this switch finished. */
+	agyStarted?: { pid: number; ticks: number };
 	/** Complete pair requested from a running Claude or Codex. */
 	nativePair?: NativeModelPair;
 	/** When a later, successful resume supplied a different pair. */
@@ -301,7 +303,9 @@ export interface SwitchRequest extends ModelChoice {
 export type SwitchRecovery =
 	| { state: 'missing' }
 	| { state: 'pending'; operationId: string }
-	| { state: 'finished'; answer: SwitchResponse; time: string };
+	| { state: 'finished'; answer: SwitchResponse; time: string; requestIds?: string[] };
+
+export const AGY_ALREADY_SET_TEXT = '已是這個設定';
 
 export interface SwitchResponse {
 	operationId?: string;

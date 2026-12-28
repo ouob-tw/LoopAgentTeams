@@ -86,7 +86,7 @@ class AgentControl {
 		const entry = answer && 'entry' in answer ? answer.entry : null;
 		const nativeSwitch = entry && 'to' in entry && entry.route === 'in-place' ? (entry.state === 'done' ? 'applied' : 'pending') : undefined;
 		const restarted = !!entry && (('to' in entry && !nativeSwitch) || ('action' in entry && entry.action === 'relink'));
-		const note = path === '/api/agents/close' ? answer.reason ?? '' : '';
+		const note = (path === '/api/agents/close' || agySwitch) ? answer.reason ?? '' : '';
 		return { ok: answer.ok, reason: answer.ok ? (note + logNote) || null : answer.reason + logNote, abandon, nativeSwitch, ...(restarted && { restarted }) };
 	}
 

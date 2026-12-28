@@ -35,6 +35,7 @@
 		settingsText,
 		shownSettings,
 		switchStateText,
+		AGY_ALREADY_SET_TEXT,
 		SWITCH_WAITING_TEXT,
 		type ModelChoice
 	} from '#lib/board/models.ts';
@@ -62,7 +63,7 @@
 			if (answer.ok && answer.entry && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], answer.entry.to);
 			void agentControl.load(target);
 			void agentControl.loadModel(target);
-			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? `已切換 ${agent.name}。` : (answer.reason ?? '切換失敗'));
+			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? (answer.reason ?? `已切換 ${agent.name}。`) : (answer.reason ?? '切換失敗'));
 		});
 		return () => abort.abort();
 	});
@@ -173,7 +174,7 @@
 			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
 			: agy ? `已切換 ${name}。` : `已切換 ${name}，等它在新分頁出現。`;
 		const done = { switch: applied, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
-		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
+		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${result.reason === AGY_ALREADY_SET_TEXT ? result.reason : done + (result.reason ?? '')}` : (result.reason ?? '切換失敗'));
 	}
 
 	const applyText = $derived(`切換為 ${choiceText(choice)}`);

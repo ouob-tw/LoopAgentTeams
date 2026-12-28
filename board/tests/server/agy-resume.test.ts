@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VOICE_TOOLS, type VoiceReadTool, type VoiceToolContext } from '../../src/lib/server/voice-tools.ts';
 import { eventNoticeText } from '../../src/lib/server/automation.ts';
+import { startTicks } from '../../src/lib/server/client-exit.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { eventually } from '../event-task-fixture.ts';
 import { agySaid, guardAgy, lateAgy } from '../agy-fixture.ts';
@@ -488,8 +489,8 @@ test('pausing agy with an unsent terminal draft leaves its link and input alone'
 const prompts = () => jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).filter((args) => args[0] === 'agent' && args[1] === 'prompt');
 const pauseFile = () => join(fixture.dir, 'hcom-paused', `${session}.json`);
 
-async function pausable(status = 'idle', says: object = {}, cwd = homeProject) {
-	held = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan'], status, cwd, says: { staysUnlinked: true, ...says } });
+async function pausable(status = 'idle', says: object = {}, cwd = homeProject, args: string[] = []) {
+	held = await lateAgy(fixture, { session, pane, name: 'lead', args: ['--mode', 'plan', ...args], status, cwd, says: { staysUnlinked: true, ...says } });
 	herdrChanges({ screens: { [pane]: [agyScreen()] } });
 	return held;
 }
@@ -1445,9 +1446,9 @@ test('1098 Wake carries the chosen agy model and effort before sending the origi
 
 const agyChoice = { model: 'gemini-4-hydrogen', effort: 'low' };
 
-async function switchableAgy(says: object = {}) {
+async function switchableAgy(says: object = {}, args: string[] = []) {
 	await closed(['--mode', 'plan', '--model', 'gemini-4-neon', '--effort', 'high'], { mode: 'plan' }, undefined, homeProject);
-	const old = await pausable('idle', says);
+	const old = await pausable('idle', says, homeProject, args);
 	const newPane = `wA:p-switch-${panes}`;
 	fixture.setHcom({ agents: [], mustBeGone: [old.pid], agyClient: {}, resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: newPane } } });
 	herdrChanges({ screens: { [pane]: [agyScreen()], [newPane]: [agyScreen()] }, exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
@@ -2746,3 +2747,51 @@ test('agy switch aliases accepted from both pages survive a board restart', asyn
 	expect(await r8Request(fixture, cookie, '/api/agents/model', { session, ...agyChoice, effort: 'high', requestId: second })).toMatchObject({ ok: false });
 	expect(calls('r')).toHaveLength(1);
 }, 35_000);
+
+
+for (const condition of ['same', 'setting changed', 'process replaced']) {
+	const changed = condition !== 'same';
+	test(`a new agy press rechecks the live identity and setting (${condition})`, async () => {
+		const choice = { model: null, effort: 'high' };
+		const old = await switchableAgy({}, ['--model=gemini-4-hydrogen', `--effort=${condition === 'setting changed' ? 'low' : 'high'}`]);
+		const id = randomUUID();
+		const operationId = randomUUID();
+		const time = new Date(Date.now() - 35_000).toISOString();
+		const entry = { kind: 'switch', id: operationId, time, controllerId: session, hcomName: 'lead', client: 'agy',
+			from: null, to: choice, route: 'restart', state: 'done', error: null, pane, agyStarted: { pid: old.pid, ticks: startTicks(old.pid).ticks + (condition === 'process replaced' ? 1 : 0) } };
+		const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+		for (const line of [
+			{ kind: 'switch-request', id, session, operationId, choice, time },
+			entry,
+			{ kind: 'switch-request-result', id: operationId, time, result: { status: 200, body: { ok: true, operationId, entry, reason: null, abandon: null, logError: null } } }
+		]) appendFileSync(log, JSON.stringify(line) + '\n');
+		expect(await (await fixture.fetch(`/api/agents/model?session=${session}&recovery=1`, { cookie })).json()).toEqual({ state: 'missing' });
+		const answer = await r8Request(fixture, cookie, '/api/agents/model', { session, ...choice, requestId: randomUUID() });
+		expect(calls('r')).toHaveLength(changed ? 1 : 0);
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(changed ? 1 : 0);
+		expect(answer).toMatchObject(changed ? { ok: true, entry: { state: 'done', agyStarted: { pid: expect.any(Number), ticks: expect.any(Number) } } }
+			: { ok: true, reason: '已是這個設定' });
+	}, 35_000);
+}
+
+for (const action of ['abandon', 'continue']) {
+	test(`latest agy recovery follows ${action} and keeps the exact failed press`, async () => {
+		await switchableAgy();
+		const file = join(fixture.dir, 'hcom.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		writeFileSync(file, JSON.stringify({ ...plan, stop: { herdrScreen: { [pane]: [agyScreen('draft')] } } }));
+		const requestId = randomUUID();
+		const endpoint = '/api/agents/model';
+		const first = await r8Request(fixture, cookie, endpoint, { session, ...agyChoice, requestId });
+		expect(first.ok).toBe(false);
+		herdrChanges({ screens: { [pane]: [agyScreen()] } });
+		const second = action === 'abandon'
+			? await r8Request(fixture, cookie, endpoint + '/abandon', { session })
+			: await r8Request(fixture, cookie, endpoint, { session, model: null, effort: null });
+		expect(second.ok).toBe(true);
+		const latest = await (await fixture.fetch(`${endpoint}?session=${session}&recovery=1`, { cookie })).json();
+		const exact = await (await fixture.fetch(`${endpoint}?session=${session}&requestId=${requestId}`, { cookie })).json();
+		expect(latest).toMatchObject({ state: 'finished', answer: { entry: { state: second.entry.state } } });
+		expect(exact).toMatchObject({ state: 'finished', answer: { ok: false, reason: first.reason, entry: { state: first.entry.state } } });
+	}, 30_000);
+}

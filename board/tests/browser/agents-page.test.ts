@@ -2166,6 +2166,19 @@ for (const surface of ['agent', 'controller']) {
 			await second.tab.until(`document.querySelector('.dock .toast')?.innerText.includes('已切換')`, 'another browser sees completion', 8_000);
 			expect(await tab.eval(progress)).toBe(false);
 			expect(await second.tab.eval(progress)).toBe(false);
+			await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+				const original = window.fetch;
+				window.fetch = async (path, init) => {
+					const response = await original(path, init);
+					if (String(path).includes('recovery=1') && (await response.clone().json()).state === 'finished') window.reloadedSwitches = (window.reloadedSwitches ?? 0) + 1;
+					return response;
+				};
+			` });
+			await tab.eval('window.beforeReload = true');
+			await tab.send('Page.navigate', { url: fixture.url + '/' + search });
+			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}` });
+			await tab.until(`window.reloadedSwitches >= 2`, 'the same stored result after another reload');
+			expect(await tab.eval('window.noticesShown')).toEqual([]);
 		} finally {
 			await second?.close();
 			rmSync(log, { force: true });
@@ -2176,3 +2189,69 @@ for (const surface of ['agent', 'controller']) {
 		}
 	}, 35_000);
 }
+
+
+test.skipIf(!CHROME)('a latest result settles only the matching local agy press, even if other reads are lost', async () => {
+	const agy = { ...LINKED, agent: 'agy' };
+	setHerdr([...AGENTS, agy]);
+	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+	try {
+		await fixture.refresh(cookie);
+		await visit(390, '?agent=s-link');
+		await tab.eval(`(() => {
+			const send = window.fetch;
+			window.fetch = async (path, init) => {
+				if (path === '/api/agents/model' && init?.method === 'POST') {
+					const body = JSON.parse(init.body);
+					if (body.session !== 's-link' || body.model !== null || body.effort !== 'medium' ||
+						!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId)) throw Error('Unexpected switch payload');
+					window.requestId = body.requestId;
+					return new Promise((_, reject) => {
+						window.dropSwitch = () => reject(new TypeError('Connection lost'));
+						init.signal.addEventListener('abort', window.dropSwitch, { once: true });
+					});
+				}
+				if (String(path).includes('requestId=') || (window.offline && String(path).includes('recovery=1'))) throw new TypeError('Connection lost');
+				const response = await send(path, init);
+				if (String(path).includes('recovery=1')) window.latest = await response.clone().json();
+				return response;
+			};
+		})()`);
+		await tab.until(pickable('effort'), 'effort picker');
+		await pickSetting('effort', 'medium');
+		await click(APPLY);
+		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
+		await click('.dock [data-action="confirm-switch"]');
+		await tab.until('!!window.requestId', 'the held POST');
+		const requestId = await tab.eval<string>('window.requestId');
+		const completed = (press: string, effort: string) => {
+			const operationId = crypto.randomUUID();
+			const time = new Date().toISOString();
+			const choice = { model: null, effort };
+			const entry = { kind: 'switch', id: operationId, time, controllerId: 's-link', hcomName: 'lino', client: 'agy',
+				from: null, to: choice, route: 'restart', state: 'done', error: null, pane: agy.pane_id };
+			return { operationId, lines: [
+				{ kind: 'switch-request', id: press, session: 's-link', operationId, choice, time },
+				entry,
+				{ kind: 'switch-request-result', id: operationId, time, result: { status: 200, body: { ok: true, entry, operationId, reason: null, abandon: null, logError: null } } }
+			].map((line) => JSON.stringify(line)).join('\n') + '\n' };
+		};
+		const other = completed(crypto.randomUUID(), 'low');
+		writeFileSync(log, other.lines);
+		await tab.until(`window.latest?.answer?.operationId === ${JSON.stringify(other.operationId)}`, 'another press finished');
+		expect(await tab.eval(`document.querySelector('.dock')?.innerText.includes('切換中…') && !window.noticesShown.length`)).toBe(true);
+
+		const own = completed(requestId, 'medium');
+		appendFileSync(log, own.lines);
+		await tab.until(`window.latest?.answer?.operationId === ${JSON.stringify(own.operationId)}`, 'the actual local press finished');
+		await tab.eval('window.offline = true; window.dropSwitch()');
+		await tab.until(`window.noticesShown.some(text => text.includes('已切換'))`, 'the known success survives the connection loss', 15_000);
+		expect(await tab.eval(`window.noticesShown.length === 1 && !document.querySelector('.dock')?.innerText.includes('切換中…')`)).toBe(true);
+	} finally {
+		rmSync(log, { force: true });
+		setHerdr(AGENTS);
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		await fixture.refresh(cookie);
+	}
+}, 35_000);

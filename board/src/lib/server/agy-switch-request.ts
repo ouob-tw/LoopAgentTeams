@@ -32,21 +32,37 @@ function fromSwitch(entry: SwitchView, operationId: string): Result {
 	} };
 }
 
-function recovery(board: Board, session: string, lines: readonly Line[], accepted: Accepted): SwitchRecovery {
-	const { operationId } = accepted;
-	const settled = lines.findLast((line): line is Settled => line.kind === 'switch-request-result' && line.id === operationId);
-	if (settled) return { state: 'finished', answer: settled.result.body, time: settled.time };
-	if (active.get(board)?.get(session)?.some((operation) => operation.id === operationId)) return { state: 'pending', operationId };
+function bindingOf(lines: readonly Line[], operationId: string) {
+	const index = lines.findLastIndex((line) => line.kind === 'switch-request-binding' && line.id === operationId);
+	return { index, switchId: (lines[index] as Binding | undefined)?.switchId ?? operationId };
+}
 
-	// A process may exit between recording the switch outcome and recording the result of its press.
-	const bindingIndex = lines.findLastIndex((line) => line.kind === 'switch-request-binding' && line.id === operationId);
-	const binding = lines[bindingIndex] as Binding | undefined;
-	const switchId = binding?.switchId ?? operationId;
-	const view = readSwitches(lines, session, board.config.now(), board.config.launchWaitMs).find((entry) => entry.id === switchId);
+function recovery(board: Board, session: string, lines: readonly Line[], accepted: Accepted, latest = false): SwitchRecovery {
+	const { operationId } = accepted;
+	const settledIndex = lines.findLastIndex((line) => line.kind === 'switch-request-result' && line.id === operationId);
+	const settled = lines[settledIndex] as Settled | undefined;
+	const requestIds = lines.flatMap((line) =>
+		line.kind === 'switch-request' && line.session === session && line.operationId === operationId ? [line.id] : []);
+	if (settled && !latest) return { state: 'finished', answer: settled.result.body, time: settled.time, requestIds };
+	if (!settled && active.get(board)?.get(session)?.some((operation) => operation.id === operationId)) return { state: 'pending', operationId };
+
+	// A later Give Up or completion describes the switch now, while exact lookup keeps the press's original answer.
+	const { index, switchId } = bindingOf(lines, operationId);
+	if (latest && lines.slice(lines.indexOf(accepted) + 1).some((line) =>
+		line.kind === 'switch' && line.controllerId === session && line.id !== switchId)) return { state: 'missing' };
 	const step = lines.findLastIndex((line) => line.kind === 'switch-step' && line.switchId === switchId && line.state !== undefined);
-	if (view && (!binding || step > bindingIndex)) {
+	if (settled && step <= settledIndex) return { state: 'finished', answer: settled.result.body, time: settled.time, requestIds };
+	const view = readSwitches(lines, session, board.config.now(), board.config.launchWaitMs).find((entry) => entry.id === switchId);
+	if (view && (index === -1 || step > index)) {
 		const time = lines[step]?.time ?? view.time;
-		if (!PENDING_STATES.has(view.state)) return { state: 'finished', answer: fromSwitch(view, operationId).body, time };
+		if (!PENDING_STATES.has(view.state)) {
+			const body = fromSwitch(view, operationId).body;
+			if (view.state === 'abandoned') {
+				body.ok = true;
+				body.reason = '已放棄這次切換。';
+			}
+			return { state: 'finished', answer: body, time, ...(!settled && { requestIds }) };
+		}
 		if (board.config.now() - Date.parse(time) < 300_000) return { state: 'pending', operationId };
 	}
 	// The operation is no longer running in this board. The open switch can still be inspected or continued.
@@ -60,7 +76,7 @@ export function modelSwitchRecovery(board: Board, session: string, requestId?: s
 	const accepted = lines.findLast((line): line is Accepted =>
 		line.kind === 'switch-request' && line.session === session && (!requestId || line.id === requestId));
 	if (accepted) {
-		const result = recovery(board, session, lines, accepted);
+		const result = recovery(board, session, lines, accepted, !requestId);
 		return !requestId && result.state === 'finished' && at - Date.parse(result.time) > RECENT_MS ? { state: 'missing' } : result;
 	}
 
@@ -81,9 +97,7 @@ function legacySwitch(views: SwitchView[], lines: readonly Line[], requestId: st
 }
 
 function stillSwitching(lines: readonly Line[], operationId: string) {
-	const binding = lines.findLast((line): line is Binding => line.kind === 'switch-request-binding' && line.id === operationId);
-	const switchId = binding?.switchId ?? operationId;
-	const after = binding ? lines.indexOf(binding) : -1;
+	const { index: after, switchId } = bindingOf(lines, operationId);
 	return !lines.some((line, index) => index > after &&
 		((line.kind === 'switch-request-result' && line.id === operationId) ||
 		 (line.kind === 'switch' && line.id === switchId && !PENDING_STATES.has(line.state)) ||
