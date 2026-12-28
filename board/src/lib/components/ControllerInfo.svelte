@@ -128,12 +128,13 @@
 	let confirmInactive = $state<string | null>(null);
 	let closingInactive = $state(false);
 	async function closeInactiveController() {
+		const { id, hcomName } = controller;
 		closingInactive = true;
-		const result = await agentControl.close(controller.id);
+		const result = await agentControl.close(id);
 		closingInactive = false;
 		confirmInactive = null;
 		if (!result.ok) toasts.show('failed', result.reason ?? '關閉主控失敗');
-		else if (result.reason) toasts.show('ok', result.reason);
+		else toasts.show('ok', result.reason || `已關閉 ${hcomName}。`);
 	}
 	$effect(() => {
 		if (!folded) unfolded = false;
