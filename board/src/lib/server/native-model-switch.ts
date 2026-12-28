@@ -19,6 +19,7 @@ const BLOCKED_REASON = '它停在需要核准的確認畫面，請到 Herdr 查�
 const STATUS_REASON = '無法確認它現在的工作狀態，請到 Herdr 查看。';
 const CHANGED_REASON = '無法確認原本的程序與終端機都還在，請到 Herdr 查看。';
 const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
+const PAIR_REASON = '無法確認模型與思考強度的完整設定，請先明確選好兩項。';
 const SWITCH_DEADLINE_MS = 15_000;
 const BEFORE_COMMAND_WORKING_MS = 1_800;
 const AFTER_COMMAND_WORKING_MS = 8_000;
@@ -208,14 +209,19 @@ function readyForPrompt(board: Board, target: Terminal) {
 }
 
 /** Keep the actual pre-write screen for confirmation, after Herdr's voice guard. */
-async function promptNative(board: Board, target: Terminal, command: string, start?: () => void): Promise<{ result: HerdrAct; before: string }> {
+async function promptNative(
+	board: Board, target: Terminal, prepare: (screen: string) => string | null
+): Promise<{ result: HerdrAct; before: string }> {
 	let before = '';
-	const result = await agentCommand(board.config, ['prompt', target.pane, command], async () => {
+	const args = ['prompt', target.pane];
+	const result = await agentCommand(board.config, args, async () => {
 		const screen = await readyForPrompt(board, target);
 		if ('reason' in screen) return screen.reason;
 		if (!nativeComposerEmpty(target.client, screen.text)) return INPUT_REASON;
 		before = screen.text;
-		start?.();
+		const command = prepare(before);
+		if (!command) return PAIR_REASON;
+		args.push(command);
 		return null;
 	});
 	if (result.ok) target.dispatched = true;
@@ -294,23 +300,31 @@ export async function switchNative(
 		const before = await readyForPrompt(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
 		const identity = runs.map(({ pid, ticks }) => ({ pid, ticks }));
-		const pair = actions.pair(entry.from, nativePaneSettings(client, before.text), identity);
-		if (!pair || (pair.model !== null && !SAFE_TOKEN.test(pair.model)) || !SAFE_TOKEN.test(pair.effort))
-			return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
-		const start = () => actions.start(pane, pair, identity);
 		if (client === 'codex') {
-			const sent = await promptNative(board, target, `/model ${pair.model} --reasoning=${pair.effort}`, start);
+			let pair: NativePair | null = null;
+			const sent = await promptNative(board, target, (screen) => {
+				pair = actions.pair(entry.from, nativePaneSettings(client, screen), identity);
+				if (!pair?.model || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort)) return null;
+				actions.start(pane, pair, identity);
+				return `/model ${pair.model} --reasoning=${pair.effort}`;
+			});
 			if (!sent.result.ok) {
 				if (neverWrote(sent.result)) return deny(sent.result.reason);
 				stop(target, 'prompt', failed('command_' + sent.result.code));
 				return { reason: sent.result.reason, sent: true, applied: false,
 					definite: sent.result.code === 'pane_not_found' || sent.result.code === 'invalid_request' };
 			}
-			return observedResult(await confirmed(board, target, sent.before, pair, 'model'));
+			return observedResult(pair !== null && await confirmed(board, target, sent.before, pair, 'model'));
 		}
+		const pair = actions.pair(entry.from, nativePaneSettings(client, before.text), identity);
+		if (!pair || (pair.model !== null && !SAFE_TOKEN.test(pair.model)) || !SAFE_TOKEN.test(pair.effort))
+			return deny(PAIR_REASON);
 		const kinds: PickerKind[] = entry.to.model ? ['model', 'effort'] : ['effort'];
 		for (const [index, kind] of kinds.entries()) {
-			const opened = await promptNative(board, target, `/${kind}`, index === 0 ? start : undefined);
+			const opened = await promptNative(board, target, () => {
+				if (!index) actions.start(pane, pair, identity);
+				return `/${kind}`;
+			});
 			if (!opened.result.ok) {
 				if (!neverWrote(opened.result)) stop(target, 'prompt', failed('command_' + opened.result.code));
 				return index === 0 && neverWrote(opened.result) ? deny(opened.result.reason) : observedResult(false);

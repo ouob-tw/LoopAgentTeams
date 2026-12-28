@@ -439,7 +439,7 @@ async function permissionSwitch(
 }
 
 /** What a Codex permission switch launches with, from the arguments its client was started with. */
-function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controllerId' | 'from' | 'to'>, launched: string[], pair?: import('../board/models.ts').NativeModelPair): string[] {
+function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controllerId' | 'from' | 'to'>, launched: string[], pair?: import('../board/models.ts').ModelChoice): string[] {
 	const kept = withoutPermissionFlags(launched, entry.controllerId);
 	return [
 		'resume',

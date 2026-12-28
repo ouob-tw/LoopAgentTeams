@@ -13,6 +13,7 @@ import { noticeTime } from '../../src/lib/board/format.ts';
 import { AgentPages } from '../../src/lib/board/navigation.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
+import { appendSent } from '../../src/lib/server/sent-log.ts';
 import { answerHerdrList, DAY, morariPass, NODE, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 import { agySaid } from '../agy-fixture.ts';
 import { allowHangUp } from '../hang-up.ts';
@@ -823,6 +824,25 @@ test('接回 resumes the same conversation in a new tab of its old workspace, mo
 	const log = await (await fixture.fetch('/api/agents/log?session=s-a', { cookie })).json();
 	expect(log.entries[0]).toMatchObject({ action: 'resume', ok: true });
 });
+
+test('接回 preserves a confirmed effort with the model from the last turn', async () => {
+	const session = 's-a';
+	record(session);
+	const now = Date.now();
+	writeFileSync(join(fixture.dir, 'transcripts', session + '.current.json'), JSON.stringify({
+		model: 'claude-sonnet-5-6', effort: 'low', time: new Date(now - 3000).toISOString()
+	}));
+	await seeThenGone(session);
+	stopEvent(session, 'pty', { name: 'aaaa', reason: 'closed' });
+	const state = join(fixture.dir, 'board-state');
+	appendSent(state, { kind: 'switch', id: 'effort-change', time: new Date(now - 2000).toISOString(),
+		controllerId: session, hcomName: 'aaaa', client: 'claude', from: null,
+		to: { model: null, effort: 'medium' }, route: 'in-place', state: 'sent', error: null, pane: null });
+	appendSent(state, { kind: 'switch-step', switchId: 'effort-change', time: new Date(now - 1000).toISOString(), state: 'done' });
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+	expect((await resume(session)).status).toBe(200);
+	expect(resumeCalls().at(-1)?.args.slice(-4)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'medium']);
+}, 25_000);
 
 test("接回 moves its new tab to the front as soon as hcom lists its pane, while hcom's command still waits for the client, and only once", async () => {
 	record('s-a');

@@ -1671,6 +1671,50 @@ test('native model switch: Claude keeps the manually selected effort on a model-
 	}
 }, 25_000);
 
+test.each([true, false])('native model switch: a confirmed effort alone survives into the copied Claude resume command, known model %s', async (knownModel) => {
+	const picker = captured('claude-effort-picker.txt');
+	const child = nativePlan('s-claude', claudeIdle, [
+		{ action: 'agent prompt /effort', screen: picker },
+		{ action: 'pane send-keys right', screen: picker.replace('─▲────────────────────────────────────────', '──────────▲───────────────────────────────') },
+		{ action: 'pane send-text s', screen: acknowledged(claudeIdle, effortAck) }
+	]);
+	const current = join(fixture.dir, 'transcripts', 's-claude.current.json');
+	if (knownModel) writeFileSync(current,
+		JSON.stringify({ model: 'claude-sonnet-5-6', effort: 'low', time: '2026-10-19T09:00:00Z' }));
+	else rmSync(current, { force: true });
+	try {
+		expect((await change('s-claude', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		if (knownModel) expect(status.resumeCommand).toContain('--model claude-sonnet-5-6');
+		else expect(status.resumeCommand).not.toContain('--model');
+		expect(status.resumeCommand).toContain('--effort medium');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test('native model switch: Codex carries the model from the final input check', async () => {
+	const sol = '› Ask Codex to do anything\n\n  GPT 6.1 Sol M · /project\n  ? for shortcuts';
+	const terra = sol.replace('Sol M', 'Terra M');
+	const child = nativePlan('s-codex', sol, [{
+		action: 'agent prompt /model gpt-6.1-terra --reasoning=low',
+		screen: '• Model changed to gpt-6.1-terra low for this session only\n\n' + terra.replace('Terra M', 'Terra L')
+	}]);
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	plan.afterRead = { screen: sol, next: terra };
+	writeFileSync(file, JSON.stringify(plan));
+	try {
+		const result = await change('s-codex', null, 'low');
+		expect(nativeWrites()).toEqual(['/model gpt-6.1-terra --reasoning=low']);
+		expect(result.body.entry).toMatchObject({ state: 'done', nativePair: { model: 'gpt-6.1-terra', effort: 'low' } });
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
 test('native model switch: Claude waits for a client-like child of the pinned process', async () => {
 	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, nativePairReads);
 	const dir = mkdtempSync(join(fixture.dir, 'client-child-'));
@@ -1747,7 +1791,7 @@ test('native model switch: work before the first prompt gets the short refusal',
 	const file = join(fixture.dir, 'herdr.json');
 	const plan = JSON.parse(readFileSync(file, 'utf8'));
 	writeFileSync(join(fixture.dir, 'external-calls.jsonl'), '');
-	plan.workingAfterModelReads = { pane: pane('s-claude'), count: 2 };
+	plan.workingBeforeModelWrite = { pane: pane('s-claude'), moment: 'prompt' };
 	writeFileSync(file, JSON.stringify(plan));
 	try {
 		const started = performance.now();

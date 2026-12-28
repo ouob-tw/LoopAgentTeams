@@ -290,12 +290,25 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 	const ownedAgyPlans = new Set(cached.lines.flatMap((line) => line.kind === 'agy-plan' ? [line.id] : []));
 	const switchSteps = new Map(cached.lines.flatMap((line) => line.kind === 'switch-step' ? [[line.switchId, line] as const] : []));
 	const latestPair = new Map<string, string>();
+	const latestDonePair = new Map<string, string>();
+	const latestEffort = new Map<string, string>();
 	for (const line of cached.lines) {
-		if (line.kind !== 'switch' || !line.nativePair) continue;
-		const state = switchSteps.get(line.id)?.state ?? line.state;
-		if (state === 'sent' || state === 'done') latestPair.set(`${line.client}:${line.controllerId}`, root(line.id));
+		if (line.kind !== 'switch') continue;
+		const key = `${line.client}:${line.controllerId}`;
+		const step = switchSteps.get(line.id);
+		const state = step?.state ?? line.state;
+		if (line.nativePair || step?.nativePair) {
+			if (state === 'sent' || state === 'done') latestPair.set(key, root(line.id));
+			if (state === 'done') latestDonePair.set(key, root(line.id));
+		} else if (state === 'done' && line.route === 'in-place' && !line.to.model && line.to.effort) {
+			latestEffort.set(key, root(line.id));
+		}
 	}
-	const currentPairs = new Set(latestPair.values());
+	const currentPairs = new Set([...latestPair.values(), ...latestEffort.values()]);
+	for (const key of latestEffort.keys()) {
+		const model = latestDonePair.get(key);
+		if (model) currentPairs.add(model);
+	}
 	const ownSwitches = new Set(cached.lines.flatMap((line) => line.kind === 'switch' ? [line.id] : []));
 	for (const line of cached.lines) {
 		const group = root(keysOf(line)[0]);

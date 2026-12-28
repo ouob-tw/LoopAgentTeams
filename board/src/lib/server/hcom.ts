@@ -182,12 +182,13 @@ export async function resumeAgent(
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
 	const result = launchResult(run, '接回');
-	if (!resolved?.recorded || dispatched === null || result.outcome !== 'started') return result;
+	if (!resolved?.recorded || !resolved.pair.model || !resolved.pair.effort || dispatched === null || result.outcome !== 'started') return result;
 	try {
 		const fresh = recordedModelChoice(config, resolved.client, resume.sessionId);
 		if (fresh?.switchId === resolved.recorded.switchId && fresh.time === resolved.recorded.time)
 			appendStep(appendTo(config.stateDir), fresh.switchId, {
-				state: 'done', error: null, nativePair: resolved.pair, nativeAt: new Date(dispatched).toISOString()
+				state: 'done', error: null, nativePair: { model: resolved.pair.model, effort: resolved.pair.effort },
+				nativeAt: new Date(dispatched).toISOString()
 			}, config.now());
 	} catch { /* The client still started, but the old switch record could not be updated. */ }
 	return result;

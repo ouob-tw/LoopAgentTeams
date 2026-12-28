@@ -1110,3 +1110,29 @@ test('native pair on wake: explicit effort keeps a native-only model and copy us
 	expect((await wake(target.id, null, 'high')).status).toBe(200);
 	expect(resumes().at(-1)?.slice(-4)).toEqual(['-c', 'model="gpt-6.2-sol"', '-c', 'model_reasoning_effort="high"']);
 });
+
+for (const client of ['claude', 'codex'] as const) {
+	test(`an effort-only receipt on ${client} carries its effort and the newer observed model to wake and copy`, async () => {
+		const target = await ended(client);
+		const model = client === 'claude' ? 'claude-sonnet-5-6' : 'gpt-6.1-terra';
+		const oldModel = client === 'claude' ? 'claude-haiku-5-5' : 'gpt-6.1-sol';
+		const now = Date.now();
+		lastTurn(target.id, { model, effort: 'low', time: new Date(now - 3000).toISOString() });
+		const state = join(fixture.dir, 'board-state');
+		const common = { kind: 'switch', controllerId: target.id, hcomName: target.name, client,
+			from: null, route: 'in-place', error: null, pane: null } as const;
+		appendSent(state, { ...common, id: target.id + '-model', time: new Date(now - 12_000).toISOString(), state: 'done',
+			to: { model: oldModel, effort: 'high' }, nativePair: { model: oldModel, effort: 'high' } });
+		appendSent(state, { ...common, id: target.id + '-effort', time: new Date(now - 2000).toISOString(), state: 'sent',
+			to: { model: null, effort: 'medium' } });
+		appendSent(state, { kind: 'switch-step', switchId: target.id + '-effort', time: new Date(now - 1000).toISOString(), state: 'done' });
+		hcomPlan({});
+		const status = await offer(target.id);
+		expect(status.resumeCommand).toContain(model);
+		expect(status.resumeCommand).toContain('medium');
+		expect((await wake(target.id, null, null)).status).toBe(200);
+		expect(resumes().at(-1)?.slice(-4)).toEqual(client === 'claude'
+			? ['--model', model, '--effort', 'medium']
+			: ['-c', `model="${model}"`, '-c', 'model_reasoning_effort="medium"']);
+	});
+}

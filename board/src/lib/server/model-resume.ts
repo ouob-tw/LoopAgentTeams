@@ -7,32 +7,47 @@ import { appendTo, peerRecords, readLines } from './sent-log.ts';
 import { appendStep, switchesOf } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
 
+const receiptTime = (entry: { nativeAt?: string; nativeFinishedAt?: string; time: string }) =>
+	entry.nativeAt ?? entry.nativeFinishedAt ?? entry.time;
+
 export function recordedModelChoice(config: BoardConfig, client: NativeClient, sessionId: string) {
 	const now = config.now();
 	const lines = [...readLines(config.stateDir, now), ...peerRecords(config).lines()]
 		.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
 	const wakes = wakesOf(lines, now, config.launchWaitMs);
-	const latest = switchesOf(lines, wakes).filter((entry) => entry.controllerId === sessionId &&
-		entry.client === client && entry.nativePair && (entry.state === 'sent' || entry.state === 'done'))
-		.sort((left, right) => Date.parse(left.nativeAt ?? left.time) - Date.parse(right.nativeAt ?? right.time)).at(-1);
-	if (!latest?.nativePair) return null;
-	return { pair: latest.nativePair, time: latest.nativeAt ?? latest.time, switchId: latest.id, pending: latest.state === 'sent' };
+	const receipts = switchesOf(lines, wakes).filter((entry) => entry.controllerId === sessionId && entry.client === client &&
+		(entry.nativePair ? entry.state === 'sent' || entry.state === 'done' :
+			entry.route === 'in-place' && entry.state === 'done' && !entry.to.model && entry.to.effort))
+		.sort((left, right) => Date.parse(left.nativeAt ?? left.time) - Date.parse(right.nativeAt ?? right.time));
+	const latest = receipts.at(-1);
+	if (!latest) return null;
+	// A successful effort-only operation says nothing about the model when there was no
+	// model on screen. Keep the previous verified model and its own evidence time.
+	const modelReceipt = latest.nativePair ? latest : receipts.findLast((entry) => entry.state === 'done' && entry.nativePair);
+	return {
+		pair: { model: modelReceipt?.nativePair?.model ?? null, effort: latest.nativePair?.effort ?? latest.to.effort },
+		time: receiptTime(latest), modelTime: modelReceipt ? receiptTime(modelReceipt) : null,
+		switchId: latest.id, pending: latest.state === 'sent'
+	};
 }
 
 export function effectiveModelPair(
 	recorded: ReturnType<typeof recordedModelChoice>,
 	current: (Pick<CurrentSettings, 'model' | 'effort'> & { time?: CurrentSettings['time'] }) | null,
-	choice?: ModelChoice
+	choice?: ModelChoice,
+	fallback?: ModelChoice
 ): NativeModelPair | null {
-	const newer = current?.model && current.effort && (!recorded || Date.parse(current.time ?? '') > Date.parse(recorded.time));
-	const preferred = newer ? current : recorded?.pair ?? current;
-	const model = choice?.model ?? preferred?.model;
-	const effort = choice?.effort ?? preferred?.effort;
+	const newer = (time?: string | null) => Date.parse(current?.time ?? '') > Date.parse(time ?? '');
+	const model = choice?.model ?? (newer(recorded?.modelTime) ? current?.model : recorded?.pair.model) ??
+		current?.model ?? recorded?.pair.model ?? fallback?.model;
+	const effort = choice?.effort ?? (newer(recorded?.time) ? current?.effort : recorded?.pair.effort) ??
+		current?.effort ?? recorded?.pair.effort ?? fallback?.effort;
 	return model && effort ? { model, effort } : null;
 }
 
-export function nativePairArgs(client: NativeClient, pair: NativeModelPair, oldArgs: string[]): string[] {
-	if (client === 'codex' && fixedModel(oldArgs)) return ['--model', pair.model, ...modelArgs(client, { model: null, effort: pair.effort })];
+export function nativePairArgs(client: NativeClient, pair: ModelChoice, oldArgs: string[]): string[] {
+	if (client === 'codex' && pair.model && fixedModel(oldArgs))
+		return ['--model', pair.model, ...modelArgs(client, { model: null, effort: pair.effort })];
 	return modelArgs(client, pair);
 }
 
@@ -97,12 +112,14 @@ export async function pairForResume(
 	const recorded = recordedModelChoice(config, client, sessionId);
 	if (!recorded && !includeNativeOnly && !choice?.model && !choice?.effort) return null;
 	const current = await readCurrent(config, client, sessionId);
-	let pair = effectiveModelPair(recorded, current, choice);
+	let pair: ModelChoice | null = effectiveModelPair(recorded, current, choice);
 	if (!pair && stored) {
 		const remembered = settingsInArgs(client, await stored() ?? []);
-		const model = choice?.model ?? current?.model ?? remembered.model;
-		const effort = choice?.effort ?? current?.effort ?? remembered.effort;
-		if (model && effort) pair = { model, effort };
+		pair = effectiveModelPair(recorded, current, choice, remembered);
+	}
+	if (!pair && recorded && !recorded.pending && recorded.pair.effort) {
+		const newer = current?.effort && Date.parse(current.time ?? '') > Date.parse(recorded.time);
+		pair = { model: null, effort: choice?.effort ?? (newer ? current.effort : recorded.pair.effort) };
 	}
 	return pair && { client: client as NativeClient, pair, recorded };
 }
