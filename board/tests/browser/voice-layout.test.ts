@@ -334,6 +334,8 @@ test('taking another device’s call over that fails says why and can be retried
 	await tab.until(status('另一台裝置通話中'), 'the other call');
 	await tab.eval(`window.noMic = true; ${button('start')}.click()`);
 	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('沒有麥克風權限') && ${button('start')}?.innerText.trim() === '重試'`, 'the reason');
+	await shot(tab, 'takeover-failed-390-light', { phone: true });
+	await sound(tab, 390);
 	await tab.eval(`window.noMic = false; ${button('start')}.click()`);
 	await tab.until(`${status('在聽你說')} && !${PANEL}.querySelector('[role=alert]')`, 'taken over');
 	await tab.eval(`${button('end')}.click()`);
