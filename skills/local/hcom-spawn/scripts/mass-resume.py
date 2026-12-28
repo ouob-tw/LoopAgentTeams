@@ -10,12 +10,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
 
 import workspace
 from hcom_events import event_rows
+from launch_args import resume_args, saved_launch
 
 CLIENTS = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'agy'}
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
@@ -281,8 +283,15 @@ def manual_commands(stops, operator):
         elif conflict := live_conflict(stop, rows):
             note = conflict[1]
         else:
-            listed.append(replace(stop, command=f'HCOM_WORKSPACE=current hcom r {stop.name} --go'))
-            continue
+            snapshot = latest[stop.name]['data']['snapshot']
+            try:
+                extra = resume_args(snapshot, saved_launch(snapshot))
+            except ValueError as error:
+                note = str(error)
+            else:
+                command = shlex.join(['env', '-u', 'HCOM_TAG', 'hcom', 'r', stop.name, '--go', *extra])
+                listed.append(replace(stop, command=f'HCOM_WORKSPACE=current {command}'))
+                continue
         listed.append(replace(stop, skip='; '.join(filter(None, [stop.skip, note]))))
     return listed
 
@@ -331,13 +340,13 @@ def recover(stop, operator):
     snapshot = event['data']['snapshot']
     former, former_label, label = workspace.former_place(stop.session_id, snapshot['tool'],
                                                         stop.name, snapshot.get('tag'))
-    command = ['hcom', 'r', stop.name, '--go']
+    command = ['hcom', 'r', stop.name, '--go', *resume_args(snapshot, saved_launch(snapshot))]
     if operator:
         command.extend(('--name', operator))
     command, env, destination, move_to = workspace.resume_place(
         command, snapshot.get('directory'), former, former_label, bound=stop.workspace)
     try:
-        cli(*command, env=env)
+        cli(*command, env=workspace.resume_env(env))
     except (OSError, subprocess.SubprocessError) as error:
         return False, f'resume failed ({error})'
 

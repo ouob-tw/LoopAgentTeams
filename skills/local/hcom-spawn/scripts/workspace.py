@@ -185,6 +185,13 @@ def placed_env(env, workspace_id):
     return kept
 
 
+def resume_env(env):
+    """Keep the saved HCOM tag from being overridden by the caller's environment."""
+    child = dict(os.environ if env is None else env)
+    child.pop('HCOM_TAG', None)
+    return child
+
+
 def option(command, name):
     for index, word in enumerate(command):
         if word == name and index + 1 < len(command):
