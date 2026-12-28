@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudeModelPickerOpening, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
@@ -224,7 +224,9 @@ async function readPicker(board: Board, target: Terminal, kind: PickerKind, prev
 		const frame = current ? claudePickerFrame(screen.text, kind) : '';
 		if (current && (!expected || (samePicker(current, expected) && (moved || frame === previous))))
 			return { picker: current, text: frame };
-		// Only an unchanged previous frame can still be repainting. Ownership is lost on any other frame.
+		// The initial command can paint its exact autocomplete before the picker. Before any key
+		// moves or applies a choice, only the already identified picker may still be repainting.
+		if (!expected && kind === 'model' && claudeModelPickerOpening(screen.text)) continue;
 		if (expected ? frame !== previous : !nativeComposerEmpty('claude', screen.text)) return null;
 	}
 	return null;

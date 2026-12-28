@@ -1,0 +1,9 @@
+  ❯ /model                                  Switch model (currently Sonnet 5.6)
+    /domain-modeling                        Build and sharpen a project's domain model. Use when discussing codebase
+                                            terminology, writing or editing a GLOSSARY.md, or recording or editing a…
+    /auto-mode-setup                        Teach auto mode about your environment
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /model
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⚠ Not loaded: a custom /claude-api. Rename it, then restart. Claude Code has a built-in command of that name
+  ⏵⏵ auto mode on (shift+tab to cycle)

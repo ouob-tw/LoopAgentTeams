@@ -124,6 +124,15 @@ export function claudePickerFrame(screen: string, kind: PickerKind): string {
 	return rows.slice(rows.findLastIndex((row) => row.trim() === title)).join('\n');
 }
 
+/** Claude can still show its exact model command in the composer while the submitted picker opens. */
+export function claudeModelPickerOpening(screen: string): boolean {
+	const rows = screen.trimEnd().split('\n');
+	const rule = /^─{8,}$/;
+	const composer = rows.findLastIndex((row) => rule.test(row)) - 1;
+	return composer > 1 && /^❯\s+\/model$/.test(rows[composer].trimEnd()) && rule.test(rows[composer - 1]) &&
+		rows.slice(0, composer - 1).some((row) => /^\s+❯ \/model\s{2,}Switch model \(currently [^)]+\)$/.test(row.trimEnd()));
+}
+
 /** Claude can require a second confirmation when the current model has cached the conversation. */
 export function claudeCachedModelConfirmation(screen: string, model: string): boolean {
 	const rows = screen.trimEnd().split('\n').map((row) => row.trim()).filter(Boolean);

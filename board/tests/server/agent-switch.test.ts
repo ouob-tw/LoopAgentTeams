@@ -1311,11 +1311,36 @@ test('native model switch: Claude does not confirm a dialog after seeing the emp
 	try {
 		const file = join(fixture.dir, 'herdr.json');
 		const plan = JSON.parse(readFileSync(file, 'utf8'));
-		plan.afterClosed = { idle, dialog: captured('claude-switch-cached-model.txt') };
+		plan.afterRead = { screen: idle, next: captured('claude-switch-cached-model.txt') };
 		writeFileSync(file, JSON.stringify(plan));
 		expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'sent' });
 		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
 			.toEqual(['/model', 'up', 's']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+
+test('native model switch: Claude waits for the submitted model command to paint its picker', async () => {
+	const repaint = captured('claude-model-command-repaint.txt');
+	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
+		{ action: 'agent prompt /model', screen: repaint },
+		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowModelAck },
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow },
+		{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortMedium },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
+	]);
+	try {
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.afterRead = { screen: repaint, next: nativeCaptures.claudeNarrowModel };
+		writeFileSync(file, JSON.stringify(plan));
+		expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'done' });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			.toEqual(['/model', 'up', 's', '/effort', 'right', 's']);
 	} finally {
 		child.kill();
 		await child.exited;
