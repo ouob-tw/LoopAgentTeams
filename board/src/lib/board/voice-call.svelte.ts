@@ -56,7 +56,7 @@ interface Line {
 	barge: BargeIn;
 	ears: AudioContext | null;
 	listening?: ReturnType<typeof setInterval>;
-	/** Gives up on a connection that does not come. */
+	/** Gives up on a microphone or a connection that does not come. */
 	late?: ReturnType<typeof setTimeout>;
 	heard: number;
 	links: NonNullable<VoicePageNews['links']>;
@@ -127,7 +127,7 @@ class VoiceCall {
 		sound.muted = false;
 		const line: Line = (this.#line = { barge: new BargeIn((silent) => (sound.muted = silent)), ears: ears(), stream: null, peer: null, key: newId(), asked: false, started: null, heard: performance.now(), links: [] });
 		// From the click on: a question for the microphone nobody answers ends too.
-		line.late = setTimeout(() => this.#lose(line, line.stream ? '語音一直沒有接通' : '沒有等到麥克風權限：請允許這個網址使用麥克風。', resume), VOICE_CONNECT_MS);
+		this.#limit(line, '沒有等到麥克風權限：請允許這個網址使用麥克風。', resume);
 		try {
 			await this.#open(line, sound, resume);
 		} catch (error) {
@@ -139,6 +139,8 @@ class VoiceCall {
 		line.stream = await this.#microphone();
 		// Ended or given up while the browser asked for the microphone; another call may be on by now.
 		if (this.#line !== line) return line.stream.getTracks().forEach((track) => track.stop());
+		// The time the user took to allow it is not the connection's.
+		this.#limit(line, '語音一直沒有接通', resume);
 		this.#listen(line);
 		const peer = (line.peer = new RTCPeerConnection());
 		for (const track of line.stream.getTracks()) peer.addTrack(track, line.stream);
@@ -172,6 +174,12 @@ class VoiceCall {
 		line.beat = setInterval(() => void this.#news(line), VOICE_BEAT_MS);
 		await peer.setRemoteDescription({ type: 'answer', sdp: result.value.sdp });
 		this.#connection(line);
+	}
+
+	/** Give up on this step of the call after VOICE_CONNECT_MS; the step before no longer counts. */
+	#limit(line: Line, reason: string, resume: string | null): void {
+		clearTimeout(line.late);
+		line.late = setTimeout(() => this.#lose(line, reason, resume), VOICE_CONNECT_MS);
 	}
 
 	async #microphone(): Promise<MediaStream> {
