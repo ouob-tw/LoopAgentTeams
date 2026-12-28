@@ -75,7 +75,8 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
 		await tab.until(`${PANEL}.innerText.includes('這要請你自己')`, 'the reply', 12_000);
 		step(fixture, { said: 'user', text: '跟商店說先整理測試結果' });
 		await states(['done', 'done', 'partly', 'failed', 'doing']);
-		await tab.until(`${PANEL}.querySelector('.status').innerText === '處理中'`, 'acting');
+		// Another device's call here, so the row does not word what it does.
+		await tab.until(`${PANEL}.querySelector('.bar').dataset.phase === 'acting'`, 'acting');
 		await look('doing');
 		await states(['done', 'done', 'partly', 'failed', 'unknown']);
 		await tab.until(`${PANEL}.innerText.includes('還不知道有沒有')`, 'the reply', 12_000);

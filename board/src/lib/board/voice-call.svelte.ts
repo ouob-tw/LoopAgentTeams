@@ -6,6 +6,7 @@ import { request } from './api.ts';
 import { BargeIn, POLL_MS, voicedLevel } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
+import { voiceFeed } from './voice-feed.svelte.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
 import { micDevices } from './mic-devices.svelte.ts';
 import { EMPTY_VOICE, VOICE_BEAT_MS, VOICE_CONNECT_MS, VOICE_FAILED_TEXT, VOICE_PHASE_TEXT, VOICE_TAKEN_TEXT, type VoicePageNews, type VoiceStarted, type VoiceView } from './voice-call.ts';
@@ -16,6 +17,11 @@ const DROPPED_MS = 5_000;
 const BOARD_GONE_MS = 15_000;
 /** The longest to wait for the browser's own network addresses before the offer is sent. */
 const GATHER_MS = 2_000;
+/** A microphone not given by then is waiting for the user's answer; one already allowed comes sooner. */
+const ASKING_MS = 400;
+/** The sound that draws the wave at full height, and the least of the assistant's that draws it. */
+const WAVE_FULL = 0.2;
+const WAVE_LEAST = 0.005;
 
 /** Why the microphone could not be opened, in the user's terms. */
 export function micFailure(error: unknown, action = '錄音'): string {
@@ -136,7 +142,13 @@ class VoiceCall {
 	}
 
 	async #open(line: Line, sound: HTMLAudioElement, resume: string | null): Promise<void> {
-		line.stream = await this.#microphone();
+		const asking = setTimeout(() => this.#line === line && (voiceFeed.askingMic = true), ASKING_MS);
+		try {
+			line.stream = await this.#microphone();
+		} finally {
+			clearTimeout(asking);
+			if (this.#line === line) voiceFeed.askingMic = false;
+		}
 		// Ended or given up while the browser asked for the microphone; another call may be on by now.
 		if (this.#line !== line) return line.stream.getTracks().forEach((track) => track.stop());
 		// The time the user took to allow it is not the connection's.
@@ -224,10 +236,13 @@ class VoiceCall {
 			const other = samplesOf(ears, voice, 1024);
 			line.listening = setInterval(() => {
 				const input = mic();
-				line.barge.levels(performance.now(), {
-					rms: rms(input.subarray(-1024)),
-					voiced: voicedLevel(input.subarray(-pitchWindow), ears.sampleRate)
-				}, rms(other()));
+				const level = rms(input.subarray(-1024));
+				const voiced = voicedLevel(input.subarray(-pitchWindow), ears.sampleRate);
+				const played = rms(other());
+				line.barge.levels(performance.now(), { rms: level, voiced }, played);
+				// The assistant while it is heard, else the user: keys and knocks are not voiced.
+				const heard = !this.#sound?.muted && played > WAVE_LEAST ? played : voiced;
+				voiceFeed.level = Math.min(1, Math.sqrt(heard / WAVE_FULL));
 			}, POLL_MS);
 		} catch {
 			// As without them.
@@ -329,6 +344,8 @@ class VoiceCall {
 		clearTimeout(line.dropped);
 		clearTimeout(line.late);
 		clearInterval(line.listening);
+		voiceFeed.level = 0;
+		voiceFeed.askingMic = false;
 		void line.ears?.close().catch(() => undefined);
 		for (const track of line.stream?.getTracks() ?? []) track.stop();
 		line.peer?.close();

@@ -2,6 +2,8 @@
 // loading view, the conversation filling the column, the collapsed header, the call on another
 // device and a wave that does not move while nothing is heard. With LAT_BOARD_SHOTS each state is
 // photographed at a phone's and a computer's width, light and dark.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { startFixture, type Fixture } from '../harness.ts';
 import { launchChrome, shot, type Browser, type Tab } from '../browser.ts';
@@ -28,17 +30,32 @@ const FAKE_CALL = `(() => {
 		iceGatheringState = 'complete';
 		constructor() { window.peer = this; window.callState = (state) => { this.connectionState = state; this.onconnectionstatechange?.(); }; }
 		addTrack() {}
+		hearVoice() { this.ontrack({ streams: [{}] }); }
 		createDataChannel() { return {}; }
 		async createOffer() { return { type: 'offer', sdp: 'v=0\\r\\nfake-offer' }; }
 		async setLocalDescription(description) { this.localDescription = description; }
 		async setRemoteDescription() { if (!window.neverConnects) setTimeout(() => callState('connected'), 20); }
 		close() { this.connectionState = 'closed'; }
 	};
+	// A voiced sound as loud as \`micLevel\` and \`voiceLevel\` say, the microphone listened to first;
+	// \`clicking\` puts a key's click in the microphone instead.
+	let analysers = 0;
 	window.AudioContext = class {
+		sampleRate = 48000;
 		resume = async () => {};
 		close = async () => {};
 		createMediaStreamSource() { return { connect() {} }; }
-		createAnalyser() { return { fftSize: 0, getFloatTimeDomainData: (samples) => samples.fill(0) }; }
+		createAnalyser() {
+			const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel';
+			return { fftSize: 0, getFloatTimeDomainData: (samples) => {
+				for (let i = 0; i < samples.length; i++) {
+					const phase = 2 * Math.PI * 180 * i / 48000;
+					samples[i] = which === 'micLevel' && window.clicking
+						? (i >= samples.length - 144 ? 0.8 * Math.sin(i * i) : 0)
+						: (window[which] ?? 0) * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.35 * Math.sin(3 * phase));
+				}
+			} };
+		}
 	};
 	window.Audio = class { muted = false; play = async () => {}; pause() {} };
 })()`;
@@ -175,10 +192,13 @@ test('loading from the press until it can talk; a failed try says why and can be
 	setVoice(fixture, {});
 	const tab = await open();
 	await openVoice(tab);
-	await tab.eval(`window.neverConnects = true`);
+	await tab.eval(`window.neverConnects = true; window.slowMic = true`);
 	await start(tab);
 	await tab.until(`!!${PANEL}.querySelector('.loading') && ${status('連線中')}`, 'the loading view');
-	await tab.eval(`callState('connected')`);
+	await tab.until(`${PANEL}.querySelector('.loading').innerText.includes('允許')`, 'told to allow the microphone');
+	await tab.eval(`window.slowMic = false; answerMic()`);
+	await tab.until(`!${PANEL}.querySelector('.loading').innerText.includes('允許') && !!window.peer?.localDescription`, 'connecting');
+	await tab.eval(`window.neverConnects = false; callState('connected')`);
 	await tab.until(`!${PANEL}.querySelector('.loading') && ${status('在聽你說')}`, 'ready');
 	await tab.eval(`${button('end')}.click(); window.noMic = true`);
 	await start(tab);
@@ -228,6 +248,34 @@ test('a wave heard nothing does not move, the call’s own and the tab’s', asy
 	await tab.eval(`${button('end')}.click()`);
 }, 60_000);
 
+test('the wave rises with the user’s voice and the assistant’s, not with typing or while muted', async () => {
+	setVoice(fixture, {});
+	const tab = await open();
+	await openVoice(tab);
+	await talk(tab);
+	const tall = `Math.max(...[...${PANEL}.querySelectorAll('.bar .wave i')].map((bar) => bar.getBoundingClientRect().height))`;
+	const tabTall = `Math.max(...[...${tabButton('語音')}.querySelectorAll('.wave i')].map((bar) => bar.getBoundingClientRect().height))`;
+	await tab.eval(`peer.hearVoice()`);
+	await Bun.sleep(200);
+	const flat = await tab.eval<number>(tall);
+	const flatTab = await tab.eval<number>(tabTall);
+	await tab.eval(`window.micLevel = 0.05`);
+	await tab.until(`${tall} > ${flat} + 4 && ${tabTall} > ${flatTab}`, 'the wave up with the user');
+	const quiet = await tab.eval<number>(tall);
+	await tab.eval(`window.micLevel = 0.2`);
+	await tab.until(`${tall} > ${quiet} + 4`, 'higher when louder');
+	await tab.eval(`window.micLevel = 0; window.clicking = true`);
+	await Bun.sleep(400);
+	expect(await tab.eval<number>(tall)).toBe(flat);
+	await tab.eval(`window.clicking = false; window.voiceLevel = 0.1`);
+	await tab.until(`${tall} > ${flat} + 4`, 'the wave up with the assistant');
+	await tab.eval(`${button('mute')}.click(); window.micLevel = 0.2`);
+	await Bun.sleep(400);
+	expect(await tab.eval<number>(tall)).toBe(flat);
+	await tab.eval(`${button('end')}.click()`);
+	expect(tab.errors).toEqual([]);
+}, 60_000);
+
 test('a call on another device is seen here and can be taken over', async () => {
 	setVoice(fixture, {});
 	const tab = await open();
@@ -247,7 +295,8 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1440, 'light'], [1
 			await sound(tab, width);
 			await shot(tab, `${name}-${width}-${theme}`);
 		};
-		setVoice(fixture, { turns: { 有幾題: { hang: true } } });
+		writeFileSync(join(fixture.dir, 'inject.json'), JSON.stringify({ kilo: { sleepMs: 4_000 } }));
+		setVoice(fixture, { turns: { 哪幾個: { hang: true }, 先休息: { tools: [{ name: 'send_message', args: { target: 'kilo', text: '先休息' } }], reply: '已經傳給 kilo 了。' } } });
 		const tab = await open(width, theme);
 		await openVoice(tab);
 		await look(tab, 'not-started');
@@ -255,14 +304,24 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1440, 'light'], [1
 		await start(tab);
 		await tab.until(`!!${PANEL}.querySelector('.loading')`, 'loading');
 		await look(tab, 'loading');
+		await tab.until(`${PANEL}.querySelector('.loading').innerText.includes('允許')`, 'waiting for the microphone');
+		await look(tab, 'permission');
 		await tab.eval(`answerMic(); window.slowMic = false`);
 		await tab.until(`!!window.peer?.localDescription`, 'the offer');
 		await tab.eval(`window.neverConnects = false; callState('connected')`);
 		await tab.until(status('在聽你說'), 'listening');
 		await look(tab, 'listening');
+		await tab.eval(`peer.hearVoice(); window.micLevel = 0.12`);
+		await Bun.sleep(200);
+		await look(tab, 'user-speaking');
+		await tab.eval(`window.micLevel = 0`);
 		step(fixture, { said: 'user', text: '看板現在有幾題在等我？' }, { said: 'assistant', text: '目前有三題在等你回答。' });
 		await tab.until(`${PANEL}.innerText.includes('三題')`, 'a conversation');
-		step(fixture, { handoff: 'item_1', words: ['有幾題'] }, { said: 'user', text: '順便說一下有幾題，是哪幾個主控在等。' });
+		step(fixture, { said: 'user', text: '跟 kilo 說先休息' });
+		await tab.until(status('在操作'), 'acting', 12_000);
+		await look(tab, 'acting');
+		await tab.until(`${PANEL}.innerText.includes('已經傳給 kilo')`, 'done', 12_000);
+		step(fixture, { handoff: 'item_1', words: ['哪幾個'] }, { said: 'user', text: '順便說一下是哪幾個主控在等。' });
 		await tab.until(status('在查看板'), 'checking');
 		await look(tab, 'checking');
 		step(fixture, { part: 'assistant', text: '現在有三題在等你，兩題是 bure 的，一題是 kilo 的。' });
