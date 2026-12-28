@@ -36,7 +36,7 @@ function recovery(board: Board, session: string, lines: readonly Line[], accepte
 	const { operationId } = accepted;
 	const settled = lines.findLast((line): line is Settled => line.kind === 'switch-request-result' && line.id === operationId);
 	if (settled) return { state: 'finished', answer: settled.result.body, time: settled.time };
-	if (active.get(board)?.get(session)?.some((operation) => operation.id === operationId)) return { state: 'pending' };
+	if (active.get(board)?.get(session)?.some((operation) => operation.id === operationId)) return { state: 'pending', operationId };
 
 	// A process may exit between recording the switch outcome and recording the result of its press.
 	const bindingIndex = lines.findLastIndex((line) => line.kind === 'switch-request-binding' && line.id === operationId);
@@ -47,7 +47,7 @@ function recovery(board: Board, session: string, lines: readonly Line[], accepte
 	if (view && (!binding || step > bindingIndex)) {
 		const time = lines[step]?.time ?? view.time;
 		if (!PENDING_STATES.has(view.state)) return { state: 'finished', answer: fromSwitch(view, operationId).body, time };
-		if (board.config.now() - Date.parse(time) < 300_000) return { state: 'pending' };
+		if (board.config.now() - Date.parse(time) < 300_000) return { state: 'pending', operationId };
 	}
 	// The operation is no longer running in this board. The open switch can still be inspected or continued.
 	return { state: 'missing' };
@@ -68,7 +68,7 @@ export function modelSwitchRecovery(board: Board, session: string, requestId?: s
 	const views = readSwitches(lines, session, at, launchWaitMs);
 	const view = requestId ? legacySwitch(views, lines, requestId) : views.find((entry) => entry.client === 'agy' && Boolean(entry.requestId));
 	if (!view) return { state: 'missing' };
-	if (PENDING_STATES.has(view.state)) return at - Date.parse(view.resumingAt ?? view.time) < 300_000 ? { state: 'pending' } : { state: 'missing' };
+	if (PENDING_STATES.has(view.state)) return at - Date.parse(view.resumingAt ?? view.time) < 300_000 ? { state: 'pending', operationId: view.id } : { state: 'missing' };
 	const time = view.agyFinishedAt ?? view.time;
 	if (!requestId && at - Date.parse(time) > RECENT_MS) return { state: 'missing' };
 	return { state: 'finished', answer: fromSwitch(view, view.id).body, time };

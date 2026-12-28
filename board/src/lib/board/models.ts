@@ -298,7 +298,10 @@ export interface SwitchRequest extends ModelChoice {
 }
 
 /** What `POST /api/model` answers. */
-export type SwitchRecovery = { state: 'pending' | 'missing' } | { state: 'finished'; answer: SwitchResponse; time: string };
+export type SwitchRecovery =
+	| { state: 'missing' }
+	| { state: 'pending'; operationId: string }
+	| { state: 'finished'; answer: SwitchResponse; time: string };
 
 export interface SwitchResponse {
 	operationId?: string;

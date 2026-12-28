@@ -699,6 +699,15 @@ for (const width of [390, 1280]) {
 					window.switchReads = 0;
 					window.fetch = (input, init) => {
 						if (String(input).includes('/api/agents/model?') && String(input).includes('requestId=')) window.switchReads++;
+						if (String(input).includes('/api/agents/model?') && String(input).includes('recovery=1')) {
+							if (window.holdLatestSwitch) return new Promise((_, reject) => {
+								init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+							});
+							return fetch(input, init).then(async response => {
+								if ((await response.clone().json()).state === 'pending') window.latestSwitchPending = true;
+								return response;
+							});
+						}
 						if (String(input) !== '/api/agents/model' || init?.method !== 'POST') return fetch(input, init);
 						const body = JSON.parse(init.body);
 						if (body.session !== 's-link' || body.model !== null || body.effort !== 'medium' ||
@@ -748,9 +757,12 @@ for (const width of [390, 1280]) {
 				}
 				if (lost) {
 					expect(await tab.eval(progress)).toBe(true);
+					await tab.until('window.latestSwitchPending', 'the mounted picker has observed pending');
+					await tab.eval('window.holdLatestSwitch = true');
 					appendFileSync(path, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
 				}
 				await notice('已切換', 'the confirmed success', 5_000);
+				expect(await tab.eval(progress)).toBe(false);
 				expect(await tab.eval(`!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
 				expect(await tab.eval(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`)).toBe(false);
 				await shot(tab, `agy-switch-success-${width}-${mode}`);

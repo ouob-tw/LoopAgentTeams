@@ -5,6 +5,7 @@ import { newId } from './new-id.ts';
 type SwitchPath = '/api/model' | '/api/agents/model';
 const shown = new Map<string, number>();
 const localRequests = new Map<string, number>();
+const completions = new EventTarget();
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function read(path: SwitchPath, session: string, requestId?: string, signal?: AbortSignal) {
@@ -17,7 +18,9 @@ function read(path: SwitchPath, session: string, requestId?: string, signal?: Ab
 function note(answer: SwitchResponse | undefined) {
 	const now = Date.now();
 	for (const [id, time] of shown) if (time <= now - 60_000) shown.delete(id);
-	if (answer?.operationId) shown.set(answer.operationId, now);
+	if (!answer?.operationId) return;
+	shown.set(answer.operationId, now);
+	completions.dispatchEvent(new Event(answer.operationId));
 }
 
 export function clearAppliedAgyChoice(staged: Partial<Record<'model' | 'effort', string>>, applied: ModelChoice) {
@@ -70,24 +73,32 @@ export async function watchAgySwitch(
 	pending: (active: boolean) => void,
 	settled: (answer: SwitchResponse) => void
 ) {
-	let active = false;
+	let active: string | null = null;
+	let listening: AbortController | null = null;
 	let lastRead = Date.now();
+	function show(id: string | null) {
+		if (id === active) return;
+		listening?.abort();
+		active = id;
+		pending(id !== null);
+		if (!id) return;
+		listening = new AbortController();
+		completions.addEventListener(id, () => show(null), { once: true, signal: AbortSignal.any([signal, listening.signal]) });
+	}
 	while (!signal.aborted) {
 		const status = await read(path, session, undefined, signal);
 		if (signal.aborted || (!status.ok && status.unpaired)) return;
 		if (status.ok) {
 			lastRead = Date.now();
 			const result = status.value;
-			active = result.state === 'pending';
-			pending(active);
+			show(result.state === 'pending' && !shown.has(result.operationId) ? result.operationId : null);
 			if (result.state === 'finished' && result.answer.operationId && !shown.has(result.answer.operationId)) {
 				note(result.answer);
 				// An explicit press reports only its own answer. Do not announce the prior record after it.
 				if (!localRequests.has(session)) settled(result.answer);
 			}
 		} else if (active && Date.now() - lastRead >= 12_000) {
-			active = false;
-			pending(false);
+			show(null);
 		}
 		await pause(active ? 800 : 2_500);
 	}
