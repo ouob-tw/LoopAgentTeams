@@ -112,6 +112,7 @@ const lines = (file: string): any[] =>
 const hcomCalls = (): string[][] => lines(join(fixture.dir, 'hcom-calls.jsonl')).map((call: { args: string[] }) => call.args);
 const herdrActs = (): string[][] =>
 	lines(join(fixture.dir, 'herdr-calls.jsonl')).filter((call: string[]) => !['pane list', 'workspace list'].includes(call.slice(0, 2).join(' ')));
+const nativeWrites = () => herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1));
 const resumeWorkspaces = () => lines(join(fixture.dir, 'hcom-calls.jsonl')).filter((call: { args: string[] }) => call.args[0] === 'r').map((call: { workspace: string }) => call.workspace);
 
 async function post(path: string, body: object, as = cookie): Promise<{ status: number; body: SwitchResponse }> {
@@ -1507,7 +1508,7 @@ test.each(['listing', 'hcom listing', 'link', 'stale roster', 'missing roster'])
 		writeFileSync(file, JSON.stringify(plan));
 		try {
 			expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'done' });
-			expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			expect(nativeWrites())
 				.toEqual(['/model', 'up', 's', 'enter', '/effort', 'right', 's']);
 			const checks: { active: boolean; remaining: number }[] = lines(join(fixture.dir, 'native-read-checks.jsonl')).slice(0, 26);
 			expect(checks.filter((check) => check.active).map((check) => check.remaining))
@@ -1532,7 +1533,7 @@ test.each(['pane', 'session', 'name', 'process', 'draft', 'dialog'].flatMap((kin
 		writeFileSync(file, JSON.stringify(plan));
 		try {
 			expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'sent' });
-			expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			expect(nativeWrites())
 				.toEqual(['/model', 'up', 's', 'enter', '/effort', 'right', 's'].slice(0, count));
 			const checks: { active: boolean }[] = lines(join(fixture.dir, 'native-read-checks.jsonl'));
 			expect(checks.slice(0, after + 1).map((check) => check.active)).toEqual([...Array(after).fill(false), true]);
@@ -1552,7 +1553,7 @@ test('native model switch: Claude stops at the switch deadline with a persistent
 		const started = performance.now();
 		expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'sent' });
 		expect(performance.now() - started).toBeGreaterThanOrEqual(14_500);
-		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+		expect(nativeWrites())
 			.toEqual(['/model']);
 	} finally {
 		child.kill();
@@ -1631,30 +1632,62 @@ test.each(['shortcuts', 'wrapped title after applying', 'foreign footer'])(
 		}
 	}, 25_000);
 
-test.each(['working before the slash command', 'working after the slash command'])(
-	'native model switch: prompt work refusal is bounded, %s', async (scenario) => {
-		const opened = scenario === 'working after the slash command';
-		const child = nativePlan('s-claude', nativeCaptures.claudeEffortBefore, [
-			{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow }
-		]);
+test('native model switch: work before the first prompt gets the short refusal', async () => {
+	const child = nativePlan('s-claude', nativeCaptures.claudeEffortBefore, []);
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	writeFileSync(join(fixture.dir, 'external-calls.jsonl'), '');
+	plan.workingAfterModelReads = { pane: pane('s-claude'), count: 2 };
+	writeFileSync(file, JSON.stringify(plan));
+	try {
+		const started = performance.now();
+		const { body } = await change('s-claude', null, 'medium');
+		expect(performance.now() - started).toBeLessThan(5_000);
+		expect(body.entry).toMatchObject({ state: 'refused' });
+		expect(body.reason).toContain('它正在工作');
+		expect(nativeWrites()).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+const workAfterDispatch = [
+	{ stage: 'after /model', commands: 1, skipReads: 0 },
+	{ stage: 'after the cached dialog', commands: 4, skipReads: 0 },
+	{ stage: 'before /effort', commands: 4, skipReads: 1 }
+];
+const staleWorkCases = ['stale roster', 'link'].flatMap((kind) => [
+	...workAfterDispatch.flatMap((boundary) => [3_000, 6_000].map((durationMs) => ({ kind, ...boundary, durationMs }))),
+	{ kind, ...workAfterDispatch[0], durationMs: 20_000 }
+]);
+test.each(staleWorkCases)(
+	'native model switch: single working source after dispatch, %j', async ({ kind, commands, skipReads, durationMs }) => {
+		const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, nativePairReads);
 		const file = join(fixture.dir, 'herdr.json');
 		const plan = JSON.parse(readFileSync(file, 'utf8'));
-		if (opened) {
-			plan.nativeReadFault = { kind: 'stale roster', pane: pane('s-claude'), steps: 1, persistent: true };
-		} else {
-			writeFileSync(join(fixture.dir, 'external-calls.jsonl'), '');
-			plan.workingAfterModelReads = { pane: pane('s-claude'), count: 2 };
-		}
+		plan.nativeReadFault = {
+			kind, pane: pane('s-claude'), steps: nativePairReads.length,
+			remaining: nativePairReads.length - commands, skipReads, durationMs
+		};
 		writeFileSync(file, JSON.stringify(plan));
 		try {
-			const started = performance.now();
-			const { body } = await change('s-claude', null, 'medium');
-			// Budget for the initial fixture/API checks in addition to the short working-status grace.
-			expect(performance.now() - started).toBeLessThan(5_000);
-			expect(body.entry).toMatchObject({ state: opened ? 'sent' : 'refused' });
-			if (!opened) expect(body.reason).toContain('它正在工作');
-			expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
-				.toEqual(opened ? ['/effort'] : []);
+			const { body } = await change('s-claude', 'claude-sonnet-5-6', 'medium');
+			const elapsedAtReply = Date.now();
+			const samples: { active: boolean; time: number }[] = lines(join(fixture.dir, 'native-read-checks.jsonl'));
+			const firstBusy = samples.find((sample) => sample.active);
+			expect(firstBusy).toBeDefined();
+			const persistent = durationMs === 20_000;
+			const expected = ['/model', 'up', 's', 'enter', '/effort', 'right', 's'];
+			expect(body.entry).toMatchObject({ state: persistent ? 'sent' : 'done' });
+			expect(nativeWrites()).toEqual(persistent ? expected.slice(0, commands) : expected);
+			if (persistent) {
+				expect(elapsedAtReply - firstBusy!.time).toBeGreaterThanOrEqual(7_750);
+				expect(elapsedAtReply - firstBusy!.time).toBeLessThan(10_000);
+				expect(body.entry?.error).toContain('請到 Herdr 查看設定是否生效');
+			} else {
+				expect(samples.find((sample) => !sample.active && sample.time > firstBusy!.time)?.time).toBeGreaterThanOrEqual(firstBusy!.time + durationMs);
+			}
 		} finally {
 			child.kill();
 			await child.exited;

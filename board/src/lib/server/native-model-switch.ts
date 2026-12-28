@@ -21,7 +21,8 @@ const STATUS_REASON = '無法確認它現在的工作狀態，請到 Herdr 查�
 const CHANGED_REASON = '無法確認原本的程序與終端機都還在，請到 Herdr 查看。';
 const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
 const SWITCH_DEADLINE_MS = 15_000;
-const WORKING_GRACE_MS = 1_800;
+const BEFORE_COMMAND_WORKING_MS = 1_800;
+const AFTER_COMMAND_WORKING_MS = 8_000;
 const sameRun = (a: ProcessRun, b: ProcessRun) => a.pid === b.pid && a.ticks === b.ticks;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -34,7 +35,7 @@ interface Actions {
 
 export type NativeSwitch = { fallback: true } | { unchanged: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
 
-type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number };
+type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number; dispatched: boolean };
 type TerminalFailure = { reason: string; predicate: string; process?: { pid: number; parentPid: number } };
 type Screen = { text: string; notReady?: string; workingUntil?: number } | TerminalFailure;
 type Stage = 'prompt' | 'picker_key' | 'picker_open' | 'picker_move' | 'picker_owned' | 'confirmation' | 'cached_confirmation';
@@ -117,10 +118,12 @@ async function terminalNow(
 	if (unrelated) return { ...failed('independent_client_process'), process: { pid: unrelated.pid, parentPid: unrelated.parentPid } };
 	const status = row?.status;
 	if (status === 'working' && link?.status === 'active') return working('active_turn');
-	// A single source can lag after a picker closes. Give it a short chance to settle;
-	// other inconclusive reads still have the original switch deadline.
-	if (status === 'working' || link?.status === 'active') workingUntil ??= performance.now() + WORKING_GRACE_MS;
-	else if (link && row) workingUntil = undefined;
+	// After a board command, one source can lag while the owned picker or composer
+	// is repainting. Give it longer to agree before leaving a partial switch pending.
+	if (status === 'working' || link?.status === 'active') {
+		const grace = target.dispatched ? AFTER_COMMAND_WORKING_MS : BEFORE_COMMAND_WORKING_MS;
+		workingUntil ??= performance.now() + grace;
+	} else if (link && row) workingUntil = undefined;
 
 	if (target.client === 'claude' && target.log) {
 		try {
@@ -193,6 +196,7 @@ async function promptNative(board: Board, target: Terminal, command: string, sta
 		start?.();
 		return null;
 	});
+	if (result.ok) target.dispatched = true;
 	return { result, before };
 }
 
@@ -264,7 +268,10 @@ export async function switchNative(
 	// A failed release append cannot leave the peer blocked beyond this bounded input sequence.
 	const claim = reserveTerminalInput(board.config, entry.controllerId, client, SWITCH_DEADLINE_MS + 2 * board.config.herdrTimeoutMs);
 	if ('reason' in claim) return deny(claim.reason);
-	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log, deadline: performance.now() + SWITCH_DEADLINE_MS };
+	const target: Terminal = {
+		client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log,
+		deadline: performance.now() + SWITCH_DEADLINE_MS, dispatched: false
+	};
 	try {
 		const before = await readyForPrompt(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
