@@ -49,13 +49,16 @@ test('short tones and two-tone chimes leave the assistant audible at every poll 
 		const pitchSize = rate === 16_000 ? 512 : 2048;
 		const frame = new Float32Array(Math.max(1024, pitchSize));
 		for (const { ms, tones } of alerts) {
+			const clip = Float32Array.from({ length: Math.ceil(ms * rate / 1000) }, (_, i) => {
+				const t = i * 1000 / rate;
+				const envelope = Math.max(0, Math.min(t / 5, (ms - t) / 5, 1));
+				return envelope * 0.05 / tones.length * tones.reduce((sum, hz) => sum + tone(t / 1000, hz), 0);
+			});
 			for (let phase = 0; phase < POLL_MS; phase++) {
 				const off = play(650, { voice: () => 0.1, mic(at) {
+					const start = Math.round((at - 80 - phase) * rate / 1000) - frame.length;
 					for (let i = 0; i < frame.length; i++) {
-						const t = at - 80 - phase - (frame.length - i) * 1000 / rate;
-						const envelope = Math.max(0, Math.min(t / 5, (ms - t) / 5, 1));
-						frame[i] = envelope * 0.05 / tones.length *
-							tones.reduce((sum, hz) => sum + tone(t / 1000, hz), 0);
+						frame[i] = clip[start + i] ?? 0;
 					}
 					return read(frame, rate, pitchSize);
 				} });
@@ -125,17 +128,19 @@ test('an old echo estimate clears after sustained audible playback without echo'
 	expect(off[1][0]).toBeLessThan(7_600);
 });
 
-test('continued microphone noise during an unconfirmed mute rules out learning an echo', () => {
-	const off = play(5_000, {
+test('keyboard noise during a mute does not erase the echo measured before the mute', () => {
+	const off = play(7_000, {
 		voice: () => 0.1,
 		mic(at, silent) {
-			if ((at < 480 && !silent) || (at >= 3_800 && at < 4_700)) return 0.08;
-			return silent && at >= 450 && at < 2_500 ? { rms: 0.06, voiced: 0 } : 0;
+			if (at >= 5_000 && at < 6_000) return 0.2;
+			if (!silent) return 0.08;
+			return at >= 450 && at < 2_500 ? { rms: 0.06, voiced: 0 } : 0;
 		}
 	});
 	expect(off).toHaveLength(2);
-	expect(off[1][0]).toBeGreaterThanOrEqual(3_800);
-	expect(off[1][0]).toBeLessThan(4_700);
+	expect(off[0][0]).toBeLessThan(450);
+	expect(off[1][0]).toBeGreaterThanOrEqual(5_000);
+	expect(off[1][0]).toBeLessThan(6_000);
 });
 
 test('even a loud echo leaves room for a later interruption', () => {

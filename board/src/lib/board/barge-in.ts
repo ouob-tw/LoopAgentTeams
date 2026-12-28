@@ -139,14 +139,11 @@ export class BargeIn {
 		this.#last = [...this.#last.slice(1 - LAST_POLLS), mic];
 		const silent = this.#silent;
 		if (silent) {
-			if (silent.echo && silent.word === null) {
-				if (silent.echo.quiet >= 2) {
-					// Sound that returns while playback is still muted cannot be its echo.
-					if (mic.rms >= SPEECH) silent.echo = null;
-				} else if (now - silent.at <= ECHO_PROBE_MS) {
-					const quietWhilePlaying = mic.rms < SPEECH && (playing || silent.echo.quiet > 0);
-					silent.echo.quiet = quietWhilePlaying ? silent.echo.quiet + 1 : 0;
-				}
+			// Once the speaker's mute confirms the echo, room sounds while it is off tell us
+			// nothing about that echo. A user transcript is handled separately at release.
+			if (silent.echo && silent.word === null && silent.echo.quiet < 2 && now - silent.at <= ECHO_PROBE_MS) {
+				const quietWhilePlaying = mic.rms < SPEECH && (playing || silent.echo.quiet > 0);
+				silent.echo.quiet = quietWhilePlaying ? silent.echo.quiet + 1 : 0;
 			}
 			const paused = silent.word !== null && now - Math.max(this.#voiceAt, silent.word) >= PAUSE_MS;
 			if (!paused && now - silent.at < MOST_MS) return;
