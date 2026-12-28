@@ -20,10 +20,15 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
+
+# The board also loads this module directly from its file path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hcom_events import event_rows
 
 
 def run_cli(command, *, timeout, failure=None, env=None):
@@ -279,7 +284,7 @@ def stopped_owners(owners):
                    f"({listed({name for name, _ in owners})}))")
             text = run_cli(['hcom', 'events', '--type', 'life', '--last', str(EVENT_LIMIT),
                             '--sql', sql], timeout=30, failure='hcom events failed')
-        events = [json.loads(line) for line in text.splitlines() if line.strip()]
+        events = list(event_rows(text))
     except (OSError, ValueError) as error:
         raise Failure(f'HCOM stop records unreadable: {error}') from error
     launched, stopped = {}, {}
