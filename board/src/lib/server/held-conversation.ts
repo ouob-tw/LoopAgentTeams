@@ -13,7 +13,7 @@ import type { Board } from './board.ts';
 import { startedAt, startTicks } from './client-exit.ts';
 import { isOwnPane, type BoardConfig } from './config.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
-import { listHerdrAgents, paneProcess, type HerdrAgent } from './herdr.ts';
+import { listHerdrAgents, openPanes, paneProcess, type HerdrAgent } from './herdr.ts';
 import { isConnected } from './paused.ts';
 import { isClient } from './process-hooks.ts';
 import { argvOf, RETRY, stillRuns, tell, tree, type Act, type ProcessRun } from './untracked-stop.ts';
@@ -289,13 +289,20 @@ export function noClientHolds(config: BoardConfig, target: Target): boolean {
 }
 
 /** The pane the conversation runs in, and the runs that end with it. `linked`: hcom's entries of it. */
-export interface HeldClient {
-	pane: string;
+export interface HeldClient<Pane extends string | null = string> {
+	pane: Pane;
 	shellPid: number | null;
 	processes: ProcessRun[];
 	linked: string[];
 	/** Clients nothing told the conversation of while this one had it open: not it, then. */
 	unknown: ProcessRun[];
+}
+
+/** Walk parent links as well as foreground groups: an agent can be in a plain terminal pane. */
+function processAncestors(pid: number): number[] {
+	const pids: number[] = [];
+	for (let current = pid; current > 0; current = startTicks(current).parentPid) pids.push(current);
+	return pids;
 }
 
 const CLIENT_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Agy' };
@@ -321,8 +328,8 @@ const pidsOf = (clients: ProcessRun[]) => clients.map(({ pid }) => pid).join('�
 /** hcom's entries of the conversation on its link: name and pane. */
 const linksOf = (agents: HcomAgent[], target: Target) => agents.filter((agent) => agent.sessionId === target.id && (target.client !== 'agy' || agent.client === 'agy') && isConnected(agent)).map((agent) => `${agent.name} ${agent.pane ?? ''}`).sort();
 /** Two looks found the same runs in the same pane: PIDs alone may have been given to others since. */
-export const sameClient = (one: HeldClient, other: HeldClient) => {
-	const key = ({ pane, shellPid, processes }: HeldClient) => JSON.stringify([pane, shellPid, processes.map(({ pid, ticks }) => `${pid} ${ticks}`).sort()]);
+export const sameClient = (one: HeldClient<string | null>, other: HeldClient<string | null>) => {
+	const key = ({ pane, shellPid, processes }: HeldClient<string | null>) => JSON.stringify([pane, shellPid, processes.map(({ pid, ticks }) => `${pid} ${ticks}`).sort()]);
 	return key(one) === key(other);
 };
 
@@ -332,7 +339,7 @@ export const sameClient = (one: HeldClient, other: HeldClient) => {
  * The pane is one Herdr lists this client in, with one process that has this conversation open, and
  * no other, and no other client in it but its launcher and what it started. The host is looked at last.
  */
-export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldClient | { gone: true } | { refuse: string }> => find(board, target, act);
+export const findHeld = (board: Board, target: Target, act: Act, check?: { inventoryBeforeScan: true }): Promise<HeldClient<string | null> | { gone: true } | { refuse: string }> => find(board, target, act, check);
 
 /**
  * The same for a message (#1014): the pane to type it into, `gone` when the conversation may be resumed,
@@ -347,8 +354,17 @@ export async function findRunning(board: Board, target: Target, check?: RunningC
 
 const NOT_SEEN = '找不到它的程序';
 
+async function readAllPanes(config: BoardConfig) {
+	const all = await openPanes(config);
+	if ('reason' in all) return all;
+	return { panes: await Promise.all(all.panes.map(({ id }) => paneProcess(config, id))) };
+}
+
 /** `act` null: for a message. `why` is the reason alone, without what a close tells to do. */
-async function find(board: Board, target: Target, act: Act | null, check?: RunningCheck): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
+type FindResult<Pane extends string | null> = HeldClient<Pane> | { gone: true } | { refuse: string; why: string };
+function find(board: Board, target: Target, act: null, check?: RunningCheck): Promise<FindResult<string>>;
+function find(board: Board, target: Target, act: Act, check?: { inventoryBeforeScan: true }): Promise<FindResult<string | null>>;
+async function find(board: Board, target: Target, act: Act | null, check?: RunningCheck & { inventoryBeforeScan?: true }): Promise<FindResult<string | null>> {
 	const { config } = board;
 	const ending = check?.ending;
 	const refuse = (why: string, next = RETRY) => ({ refuse: act ? tell(why, act, next) : why, why });
@@ -357,6 +373,8 @@ async function find(board: Board, target: Target, act: Act | null, check?: Runni
 	if (!herdr.ok) return refuse(herdr.reason);
 	if (!hcom.ok) return refuse(hcom.reason);
 	const infos = await Promise.all(herdr.agents.filter((agent) => agent.client === target.client).map(async (agent) => ({ agent, info: await paneProcess(config, agent.pane) })));
+	// The final outside-Herdr check must see any holders or conversations created during pane reads.
+	const checkedPanes = check?.inventoryBeforeScan ? await readAllPanes(config) : undefined;
 	let onHost: Map<number, ClientProcess>;
 	const places: { agent: HerdrAgent; shellPid: number | null; pids: number[] }[] = [];
 	const unreadPanes: string[] = [];
@@ -412,9 +430,43 @@ async function find(board: Board, target: Target, act: Act | null, check?: Runni
 	if (mine.some(({ agent }) => isOwnPane(config, agent.pane))) return refuse('它在看板自己所在的窗格裡', (again) => `不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}`);
 	if (holders.length > 1 || mine.length > 1) return { why: `這段對話同時有 ${holders.length} 個程序在跑：${holders.map(about).join('；')}`, refuse: `這段對話同時有 ${holders.length} 個程序在跑，所以沒有關閉：${holders.map(about).join('；')}。請把多開的正常結束，只留一個或全部結束，再按一次關閉。` };
 	const [holder] = holders;
+	const linkState = {
+		linked: linksOf(hcom.agents, target),
+		unknown: clients.filter(({ state }) => state === 'unknown').map(({ pid, ticks }) => ({ pid, ticks }))
+	};
 	if (!mine.length) {
 		if (unreadPanes.length) return refuse(`它的程序還在執行（PID ${holder.pid}），但有窗格讀不到（${unreadPanes[0]}）`);
-		return { why: `它還在執行，但不在 Herdr 的分頁裡：${about(holder)}`, refuse: `它還在執行，但看板找不到能關的分頁，所以沒有關閉：${about(holder)}。請到執行它的地方讓它正常結束，再按一次關閉。` };
+		if (!act) return refuse(`它還在執行，但不在 Herdr 的分頁裡：${about(holder)}`);
+		if (holder.open.length > 1) return refuse(`程序 ${holder.pid} 還開著別的對話`);
+		const all = checkedPanes ?? await readAllPanes(config);
+		if ('reason' in all) return refuse(all.reason);
+		const { panes } = all;
+		const unread = panes.find((info) => 'reason' in info);
+		if (unread && 'reason' in unread) return refuse(`有窗格讀不到（${unread.reason}）`);
+		const { pid, ticks } = holder;
+		try {
+			const parents = processAncestors(pid);
+			if (panes.some((info) => !('reason' in info) && (
+				(info.shellPid !== null && parents.includes(info.shellPid)) ||
+				info.foreground.some((entry) => parents.includes(entry.pid))
+			))) return refuse('它還在 Herdr 的窗格裡，但看板無法確認能安全關閉');
+			if (target.client === 'codex' && isAppServer(holder.argv))
+				return refuse('這段對話由 Codex 的背景服務開著，看板無法確認要結束哪個程序');
+			if (processAncestors(process.pid).includes(pid)) return refuse('看板是在這個程序底下啟動的');
+			const processes = [{ pid, ticks }];
+			// The PTY wrapper exits when its client does. Track it for confirmation without signalling it.
+			const launch = clients.find(({ runs }) => runs === pid);
+			const parent = parents[launch?.pid === parents[1] ? 2 : 1];
+			if (parent) {
+				const { ticks: parentTicks } = startTicks(parent);
+				const [program, command, tool] = argvOf(parent);
+				if (basename(program ?? '') === 'hcom' && command === 'pty' && tool === target.client)
+					processes.push({ pid: parent, ticks: parentTicks });
+			}
+			return { pane: null, shellPid: null, processes, ...linkState };
+		} catch {
+			return refuse('無法確認程序的位置或身分');
+		}
 	}
 	const [{ agent, shellPid, pids }] = mine;
 	const { pane } = agent;
@@ -450,13 +502,13 @@ async function find(board: Board, target: Target, act: Act | null, check?: Runni
 		hcom.agents.some((other) => other.pane === pane && (other.sessionId !== target.id || (target.client === 'agy' && other.client !== 'agy')) && isConnected(other));
 	if (shared) return { why: `${tab}裡還有別的 Agent`, refuse: `${tab}裡還有別的 Agent，所以沒有關閉。等裡面都做完，${closeItself}` };
 	const processes = pids.flatMap((pid) => onHost.get(pid) ?? []).map(({ pid, ticks }) => ({ pid, ticks }));
-	return { pane, shellPid, processes, linked: linksOf(hcom.agents, target), unknown: clients.filter(({ state }) => state === 'unknown').map(({ pid, ticks }) => ({ pid, ticks })) };
+	return { pane, shellPid, processes, ...linkState };
 }
 
 /** Whether no client may have the conversation open now that `closed` has ended: null then, otherwise
  *  why that cannot be said. hcom and Herdr go on listing an ended client for seconds, so what they
  *  list as before does not count, nor does a client unknown before; anything new does. */
-export async function whyNotOver(board: Board, target: Target, closed: HeldClient): Promise<string | null> {
+export async function whyNotOver(board: Board, target: Target, closed: HeldClient<string | null>): Promise<string | null> {
 	const [herdr, hcom] = await Promise.all([listHerdrAgents(board.config), listAgents(board.config)]);
 	if (!herdr.ok) return herdr.reason;
 	if (!hcom.ok) return hcom.reason;
