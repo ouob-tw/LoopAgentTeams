@@ -20,11 +20,14 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+# The board also loads this module directly from its file path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hcom_events import event_rows
 
 
