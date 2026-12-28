@@ -48,7 +48,7 @@ case "$1" in
            'codex -c --yolo'|'claude --effort --dangerously-skip-permissions') ;;
            *) exit 2 ;;
        esac ;;
-    r) [ "$#" = 5 ] && [ -n "$2" ] && [ "$3 $4 $5" = "--go --name me" ] || exit 2 ;;
+    r) [ "$#" = 6 ] && [ -n "$2" ] && [ "$3 $4 $5 $6" = "--go --name me --tag=" ] || exit 2 ;;
     *) exit 2 ;;
 esac
 printf "%s\n" "$@"
@@ -281,7 +281,8 @@ printf "%s\n" "$@"
                        check=True, capture_output=True, env=self.env)
         self.assertEqual(self.cli(*launch)[:13],
                          [*head, '--dangerously-skip-permissions', '--hcom-prompt'])
-        self.assertEqual(self.cli('resume', 'old', '--name', 'me'), ['r', 'old', '--go', '--name', 'me'])
+        self.assertEqual(self.cli('resume', 'old', '--name', 'me'),
+                         ['r', 'old', '--go', '--name', 'me', '--tag='])
 
     def test_agy_is_never_picked_without_a_model(self):
         sys.path.insert(0, str(SCRIPTS))
@@ -324,7 +325,7 @@ printf "%s\n" "$@"
             snapshot = dict(tool=tool, launch_args=json.dumps(flags))
             self.env['EVENT'] = json.dumps({'data': {'snapshot': snapshot}})
             self.assertEqual(self.cli('resume', 'old', '--name', 'me'),
-                             ['r', 'old', '--go', '--name', 'me'])
+                             ['r', 'old', '--go', '--name', 'me', '--tag='])
         self.env['EVENT'] = '{}'
         self.cli('resume', 'old', '--name', 'me', code=2)
 
