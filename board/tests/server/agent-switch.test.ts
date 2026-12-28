@@ -1246,3 +1246,57 @@ test('native model switch: captured narrow Claude model and both effort actions'
 		await child.exited;
 	}
 }, 30_000);
+
+test('native model switch: Claude confirms the cached model change before changing effort', async () => {
+	const dialog = captured('claude-switch-cached-model.txt');
+	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
+		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
+		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
+		{ action: 'pane send-text s', screen: dialog },
+		{ action: 'pane send-keys enter', screen: nativeCaptures.claudeNarrowModelAck },
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow },
+		{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortMedium },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
+	]);
+	try {
+		expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'done' });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			.toEqual(['/model', 'up', 's', 'enter', '/effort', 'right', 's']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test('native model switch: Codex confirms the pair with its real wrapped status footer', async () => {
+	const child = nativePlan('s-codex', nativeCaptures.codexBefore, [
+		{ action: 'agent prompt /model gpt-6-luna --reasoning=medium', screen: JSON.parse(captured('codex-wrapped-status.json')) }
+	]);
+	try {
+		setModels(fixture, '[uses]\nreview-codex = "gpt-6-luna"\n');
+		expect((await change('s-codex', 'gpt-6-luna', 'medium')).body.entry).toMatchObject({ state: 'done' });
+	} finally {
+		setModels(fixture, null);
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test('native model switch: Claude never presses Enter when the cached model dialog selects No', async () => {
+	const dialog = captured('claude-switch-cached-model.txt')
+		.replace('❯ 1. Yes, switch to Sonnet 5.6', '  1. Yes, switch to Sonnet 5.6')
+		.replace('2. No, go back', '❯ 2. No, go back');
+	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
+		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
+		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
+		{ action: 'pane send-text s', screen: dialog }
+	]);
+	try {
+		expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'sent' });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			.toEqual(['/model', 'up', 's']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);

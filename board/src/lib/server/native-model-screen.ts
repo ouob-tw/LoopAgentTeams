@@ -124,6 +124,21 @@ export function claudePickerFrame(screen: string, kind: PickerKind): string {
 	return rows.slice(rows.findLastIndex((row) => row.trim() === title)).join('\n');
 }
 
+/** Claude can require a second confirmation when the current model has cached the conversation. */
+export function claudeCachedModelConfirmation(screen: string, model: string): boolean {
+	const rows = screen.trimEnd().split('\n').map((row) => row.trim()).filter(Boolean);
+	const heading = rows.lastIndexOf('Switch model?');
+	const label = modelShort(model);
+	return heading >= 1 && /^▔{8,}$/.test(rows[heading - 1]) &&
+		rows[heading + 1] === 'Your next response will be slower and use more tokens' &&
+		rows.length >= heading + 6 &&
+		rows.slice(heading + 2, -3).join(' ') ===
+			`This conversation is cached for the current model. Switching to ${label} means the full history gets re-read.` &&
+		rows.at(-3) === `❯ 1. Yes, switch to ${label}` &&
+		rows.at(-2) === '2. No, go back' &&
+		rows.at(-1) === 'enter to confirm · esc to cancel';
+}
+
 /** Native acknowledgements belong directly above the composer, independently of the status header. */
 export function acknowledgedAfter(client: NativeClient, before: string, after: string, pair: NativePair, kind: PickerKind): boolean {
 	const earlier = history(client, before);

@@ -112,8 +112,10 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	const footer = lines.slice(box + 1).filter((line) => line.trim());
 	if (RULE.test(lines[box - 1] ?? '') && RULE.test(footer[0] ?? '')) {
 		if (footer.length === 2 && CODEX_SHORTCUTS.test(footer[1])) return true;
-		return (footer.length === 2 || (footer.length === 3 && CODEX_SHORTCUTS.test(footer[2]))) &&
-			/^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/.test(footer[1]);
+		if (!/^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/.test(footer[1] ?? '')) return false;
+		// The status can include the conversation title. Its continuation is below the closed input box.
+		return footer.length === 2 || (CODEX_SHORTCUTS.test(footer.at(-1) ?? '') &&
+			footer.slice(2, -1).every((row) => /^ {2}\S/.test(row)));
 	}
 	if (lines[box + 1]?.trim()) return false;
 	// Under it only its footer (`model · folder`): a draft that starts with new lines shows its text there.

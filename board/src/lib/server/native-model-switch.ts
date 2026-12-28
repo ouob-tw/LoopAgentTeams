@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
-import { acknowledgedAfter, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
@@ -181,12 +181,24 @@ export async function switchNative(
 const observedResult = (applied: boolean) => ({ reason: applied ? null : PENDING_REASON, sent: true, applied });
 
 async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind, previous = before): Promise<boolean> {
+	let confirmedCachedModel = false;
 	for (let attempt = 0; attempt < 8; attempt++) {
 		if (attempt) await wait(150);
 		const screen = await terminalNow(board, target, true);
 		if ('reason' in screen) return false;
 		if (nativeComposerEmpty(target.client, screen.text) && acknowledgedAfter(target.client, before, screen.text, pair, kind))
 			return true;
+		if (target.client === 'claude' && kind === 'model' && claudeCachedModelConfirmation(screen.text, pair.model)) {
+			if (!confirmedCachedModel) {
+				const sent = await sendPaneInput(board.config, target.pane, { key: 'enter' }, async () => {
+					const current = await terminalNow(board, target, true);
+					return 'text' in current && claudeCachedModelConfirmation(current.text, pair.model) ? null : PENDING_REASON;
+				});
+				if (!sent.ok) return false;
+				confirmedCachedModel = true;
+			}
+			continue;
+		}
 		if (!nativeComposerEmpty(target.client, screen.text) && (target.client !== 'claude' ||
 			!claudePicker(screen.text, kind) || claudePickerFrame(screen.text, kind) !== previous)) return false;
 	}
