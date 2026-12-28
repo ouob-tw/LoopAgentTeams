@@ -8,6 +8,7 @@
 // client for seconds. The pane is then closed, as `hcom kill` does, so what follows is the same.
 // Everything that can refuse is asked before the first step and again just before `/exit`.
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { Board } from './board.ts';
 import { afterStop, busyNow, claudeNotAtInput, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startTicks } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
@@ -130,8 +131,11 @@ function clientLeft(target: { id: string; client: string }, pane: string, shellP
 /** The client's processes in the pane, its own first: `hcom pty` runs it on a terminal of its own, so
  *  the pane's foreground does not list it; Codex is one under Node and one under that. */
 export function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; parentPid: number; argv: string[] }[] {
-	const pids = [...new Set(info.foreground.flatMap(({ pid }) => {
+	const pids = [...new Set(info.foreground.flatMap(({ pid, argv }) => {
 		try {
+			// Verify the reported program before descending. A reused PID can put
+			// an unrelated client's process tree behind an old Herdr entry.
+			if (!argv[0] || !isClient(argvOf(pid), basename(argv[0]))) return [];
 			return tree(pid);
 		} catch {
 			return [];
