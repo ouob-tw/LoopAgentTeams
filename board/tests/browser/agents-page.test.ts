@@ -730,6 +730,16 @@ for (const width of [390, 1280]) {
 					await tab.until(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`, 'uncertainty after checking the record', 18_000);
 					expect(await tab.eval(`!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
 					await shot(tab, `agy-switch-unknown-${width}`);
+					await tab.until(pickable('effort'), 'the picker after the lost request');
+					await pickSetting('effort', 'medium');
+					await click(APPLY);
+					await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'explicit retry confirmation');
+					await click('.dock [data-action="confirm-switch"]');
+					await tab.until('window.switchRequests === 2', 'the explicit retry');
+					expect(await tab.eval('window.switchBody.requestId')).toBe(request.requestId);
+					writeFileSync(path, JSON.stringify(entry) + '\n');
+					await tab.eval('window.finishSwitch(null)');
+					await notice('已切換', 'the original result after retry', 5_000);
 					return;
 				}
 				if (lost) {
