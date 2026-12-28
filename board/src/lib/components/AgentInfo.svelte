@@ -23,6 +23,7 @@
 	import StatusMark from './StatusMark.svelte';
 	import TranslateToggle from './TranslateToggle.svelte';
 	import Transcript from './Transcript.svelte';
+	import VoiceHead from './VoiceHead.svelte';
 	import VoicePanel from './VoicePanel.svelte';
 	import VoiceWave from './VoiceWave.svelte';
 	import UsageLine from './UsageLine.svelte';
@@ -120,6 +121,7 @@
 	});
 </script>
 
+<VoiceHead title={shortName(agent)} waiting={asks.length ? '等你回答' : null} onopen={() => (tab = 'transcript')} />
 {#if folded}
 	<ScreenBar status={statusMark} text={statusText} name={shortName(agent)} warnings={agentWarnings(agent)} bind:unfolded />
 {/if}
@@ -353,5 +355,12 @@
 	}
 	:global(:root[data-theme='light']) .note {
 		font-weight: 700;
+	}
+	/* A call's wave may push a phone's strip past its width: it still scrolls, with no scrollbar to
+	   lie over the open tab's mark. */
+	@media (max-width: 760px) {
+		.tabs:has(:global(.wave)) {
+			scrollbar-width: none;
+		}
 	}
 </style>
