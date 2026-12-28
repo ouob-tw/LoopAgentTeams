@@ -2,7 +2,8 @@
 // loading view, the conversation filling the column, the collapsed header, the call on another
 // device and a wave that does not move while nothing is heard. With LAT_BOARD_SHOTS each state is
 // photographed at a phone's and a computer's width, light and dark.
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { startFixture, type Fixture } from '../harness.ts';
@@ -441,3 +442,92 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1440, 'light'], [1
 		expect(tab.errors).toEqual([]);
 	}, 90_000);
 }
+
+/** Where the banners, the header, the tabs and the call's row sit; `bad` names what is covered or out of place. */
+const AT_TOP = (call: boolean) => `(() => {
+	const box = (element) => element?.getClientRects().length ? element.getBoundingClientRect() : null;
+	const hit = (element) => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); };
+	const bad = [];
+	const bands = Math.max(0, ...[...document.querySelectorAll('.page > .test-band, .page > [data-preview-band]')].map((each) => each.getBoundingClientRect().bottom));
+	const bar = document.querySelector('.detail .topbar');
+	const head = box(bar);
+	const strips = [...document.querySelectorAll('.pd-banner')].map(box).filter(Boolean);
+	if (head && Math.abs(head.top - bands) > 1) bad.push('the header starts at ' + head.top + ', the banners end at ' + bands);
+	for (const strip of strips) if (Math.abs(strip.top - head.bottom) > 1) bad.push('the pd strip starts at ' + strip.top + ', the header ends at ' + head.bottom);
+	if (${call}) {
+		const tabs = document.querySelector('.detail .tabbar').getBoundingClientRect();
+		const covered = Math.max(bands, head?.bottom ?? 0, ...strips.map((each) => each.bottom));
+		if (tabs.top < covered - 0.5) bad.push('the tabs start at ' + tabs.top + ', covered down to ' + covered);
+		for (const tab of document.querySelectorAll('.detail [role=tab]')) if (tab.getAttribute('aria-selected') === 'true' && !hit(tab)) bad.push('the open tab cannot be pressed');
+		const waiting = [...document.querySelectorAll('.detail .voice-waiting, .detail .voice-head button')].find(box);
+		if (!waiting || !hit(waiting)) bad.push('the waiting question cannot be pressed');
+		const row = ${PANEL}.querySelector('.bar')?.getBoundingClientRect();
+		if (row && (row.bottom > innerHeight + 0.5 || row.bottom < innerHeight - 8)) bad.push('the call row ends at ' + row.bottom + ' of ' + innerHeight);
+		for (const button of ${PANEL}.querySelectorAll('.bar button')) if (!hit(button)) bad.push('cannot be pressed: ' + button.getAttribute('aria-label'));
+	}
+	return bad;
+})()`;
+
+test('on a phone under banners the header stays right below them, the tabs in sight, in a call and after', async () => {
+	const peer = mkdtempSync(join(tmpdir(), 'lat-board-voice-peer-'));
+	const preview = await voiceBoard(fixtures, { LAT_BOARD_PREVIEW: '1', LAT_BOARD_PEER_STATE_DIR: peer, LAT_BOARD_PD_SECONDS: '1' });
+	const issued = await preview.fixture.cli('test-login', '--label', 'qa', '--url', preview.fixture.url);
+	const redeemed = await preview.fixture.fetch('/api/login/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: issued.stdout.match(/login\/test#(\S+)/)![1] }) });
+	const testDevice = redeemed.headers.getSetCookie()[0]!.split(';')[0]!;
+	const password = await preview.fixture.login('banner-preview');
+
+	const cases = [
+		{ name: 'none', board: fixture, session: await fixture.login('banner-none'), bands: 0, pd: false },
+		{ name: 'preview', board: preview.fixture, session: password, bands: 1, pd: false },
+		{ name: 'preview-test', board: preview.fixture, session: testDevice, bands: 2, pd: false },
+		{ name: 'preview-test-pd', board: preview.fixture, session: testDevice, bands: 2, pd: true }
+	];
+	const problems: string[] = [];
+	for (const { name, board, session, bands, pd } of cases) {
+		for (const width of [390, 1440]) {
+			setVoice(board, {});
+			writeFileSync(join(board.dir, 'pd.json'), JSON.stringify({ pending: pd ? [{ id: 3, waiting: 5, caller: 'codex', item: 'npm token', item_id: 'i-3', fields: ['password'], argv: ['npm', 'publish'], cwd: '/srv' }] : [] }));
+			const browser = await launchChrome({ scripts: [FAKE_CALL] });
+			browsers.push(browser);
+			const { tab } = browser;
+			const [cookieName, value] = session.split('=');
+			await tab.send('Network.setCookie', { name: cookieName, value, url: board.url });
+			await tab.send('Emulation.setDeviceMetricsOverride', { width, height: width < 760 ? 844 : 900, deviceScaleFactor: 1, mobile: width < 760 });
+			await tab.send('Page.navigate', { url: `${board.url}/?controller=s-poster` });
+			await tab.boardStarted();
+			await tab.until(`document.querySelectorAll('.page > .test-band, .page > [data-preview-band]').length === ${bands}`, `${bands} banners`);
+			if (pd) {
+				await tab.until(`!!document.querySelector('.inbox .pd .later')`, 'the pd window');
+				await tab.eval(`document.querySelector('.inbox .pd .later').click()`);
+				await tab.until(`!document.querySelector('.inbox .pd')`, 'folded');
+				if (width < 760) await tab.until(shown('.pd-banner'), 'the pd strip');
+			}
+			await openVoice(tab);
+			const look = async (phase: string, call = true) => {
+				await shot(tab, `banner-${name}-${width}-${phase}`);
+				for (const found of await tab.eval<string[]>(AT_TOP(call))) problems.push(`${name} ${width} ${phase}: ${found}`);
+			};
+			await tab.eval(`window.neverConnects = true`);
+			await start(tab);
+			await tab.until(`!!${PANEL}.querySelector('.loading') && !!window.peer?.localDescription`, 'loading');
+			await look('loading');
+			await tab.eval(`window.neverConnects = false; callState('connected')`);
+			await tab.until(status('在聽你說'), 'listening');
+			await look('listening');
+			step(board, ...Array.from({ length: 8 }, (_, n) => ({ said: n % 2 ? 'assistant' : 'user', text: `${name}${width} 第 ${n + 1} 句。${'很長的一段話，'.repeat(12)}` })));
+			await tab.until(`${PANEL}.innerText.includes('${name}${width} 第 8 句')`, 'a long conversation');
+			await tab.until(AT_END, 'the newest line');
+			await look('long');
+			await tab.eval(`${button('end')}.click()`);
+			await tab.until(`!document.querySelector('.page.voice-open')`, 'ended');
+			await tab.eval(`window.scrollTo(0, 300)`);
+			if (width < 760) await tab.until(`scrollY > 100`, 'the page scrolled');
+			await look('ended', false);
+			expect(tab.errors).toEqual([]);
+			await browser.close();
+			browsers.pop();
+		}
+	}
+	rmSync(peer, { recursive: true, force: true });
+	expect(problems).toEqual([]);
+}, 180_000);
