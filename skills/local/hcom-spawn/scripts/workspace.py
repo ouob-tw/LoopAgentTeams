@@ -318,6 +318,29 @@ def restore_tab(label, pane, env, *, tab=None):
             say(f'could not restore tab name {label!r} ({error})')
 
 
+def move_pane(pane, wanted, env):
+    return herdr(env, 'pane', 'move', pane, '--new-tab', '--workspace', wanted,
+                 '--no-focus')['move_result']
+
+
+def restore_workspace(pane, wanted, env):
+    """Move the verified resume pane if HCOM opened it in the focused workspace."""
+    try:
+        if not pane:
+            raise Unreadable('the new pane could not be verified')
+        current = herdr(env, 'pane', 'get', pane)['pane']
+        if current['workspace_id'] == wanted:
+            return pane
+        result = move_pane(pane, wanted, env)
+        moved = result['pane']
+        if result['previous_pane_id'] != pane or moved['workspace_id'] != wanted:
+            raise Unreadable('Herdr did not confirm the move of the new pane')
+        return moved['pane_id']
+    except (Unreadable, KeyError, TypeError, ValueError) as error:
+        say(f'could not restore workspace {wanted} ({error})')
+        return pane
+
+
 def pane_workspace(pane):
     """The workspace Herdr has the pane in, or None when it cannot tell."""
     try:

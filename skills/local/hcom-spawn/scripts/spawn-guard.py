@@ -13,6 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from hcom_events import event_rows
 from routing import ROUTES, check_reason, client, route, settings
 _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-broadcast.py')
 shell = importlib.util.module_from_spec(_spec)
@@ -251,7 +252,7 @@ def session_folder(target):
                 return row['directory']
         out = subprocess.run(['hcom', 'events', '--sql', lookup, '--type', 'life', '--full',
                               '--last', '1'], capture_output=True, text=True, timeout=10).stdout
-        return json.loads(out.strip().splitlines()[-1])['data']['snapshot']['directory']
+        return next(event_rows(out), {})['data']['snapshot']['directory']
     except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
         return None
 
@@ -389,7 +390,7 @@ def latest_event_id():
     try:
         out = subprocess.run(['hcom', 'events', '--last', '1'], capture_output=True,
                              text=True, timeout=10).stdout
-        return int(json.loads(out.strip().splitlines()[-1])['id'])
+        return int(next(event_rows(out), {})['id'])
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
         return None
 

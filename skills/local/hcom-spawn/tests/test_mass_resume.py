@@ -55,6 +55,8 @@ class MassResumeTests(unittest.TestCase):
         self.during_move = None
         self.panes = []
         self.workspaces = None
+        self.notice = ''
+        self.focused_workspace = None
         self.starts_during_stop_check = {}
         self.missing_stops = []
         self.stop_errors = []
@@ -105,6 +107,7 @@ if tool == 'hcom':
             raise AssertionError(args)
         for row in sorted(events, key=lambda event: event['id'])[-limit:]:
             print(json.dumps(row))
+        print(fixture['notice'], end='')
     elif args[:4] == ['events', '--type', 'status', '--sql']:
         assert len(args) == 8 and args[5] == '--last' and args[7] == '--full' and int(args[6]) > 0, args
         one = (r"SELECT MIN\(id\) FROM events WHERE type = 'status' AND id > (\d+) "
@@ -120,6 +123,7 @@ if tool == 'hcom':
                     break
         for number in sorted(found)[-int(args[6]):]:
             print(json.dumps(found[number]))
+        print(fixture['notice'], end='')
     elif args == ['list', '--json']:
         if fixture['running'] is None:
             sys.exit(1)
@@ -141,7 +145,7 @@ if tool == 'hcom':
             sys.exit(1)
         base = fixture['new_names'].get(args[1], args[1])
         name = f"{snapshot['tag']}-{base}" if snapshot['tag'] else base
-        where = os.environ.get('HERDR_WORKSPACE_ID')
+        where = fixture['focused_workspace'] or os.environ.get('HERDR_WORKSPACE_ID')
         pane = f"{where or 'new'}:{args[1]}"
         if where:
             fixture['panes'].append({'pane_id': pane, 'tab_id': where + ':t9', 'workspace_id': where})
@@ -155,24 +159,26 @@ if tool == 'hcom':
 elif args == ['plugin', 'config-dir', 'lat.panel']:
     print(fixture['config_dir'])
 elif args[:2] == ['pane', 'move']:
-    assert len(args) == 6 and args[3] == '--workspace' and args[-1] == '--new-tab', args
+    assert args[3:5] == ['--new-tab', '--workspace'] and args[6:] == ['--no-focus'], args
     known = [row['launch_context']['pane_id'] for row in fixture['running'] if row.get('launch_context')]
     if args[2] not in known + [row['pane_id'] for row in fixture['panes']]:
         print(json.dumps({'error': {'code': 'pane_not_found', 'message': f'pane {args[2]} not found'},
                           'id': 'cli:pane:move'}))
         sys.exit(1)
-    if args[4] in fixture['move_failures']:
+    if args[5] in fixture['move_failures']:
         print('workspace not found', file=sys.stderr)
         sys.exit(1)
     # Response shape of herdr 0.9.5 (`herdr api schema --json`): the pane gets a new ID.
-    workspace = 'elsewhere' if args[4] in fixture['unmoved'] else args[4]
+    workspace = 'elsewhere' if args[5] in fixture['unmoved'] else args[5]
     moved = {'pane_id': f'{workspace}:p99', 'tab_id': f'{workspace}:t99', 'workspace_id': workspace,
              'terminal_id': 'term_9', 'focused': False, 'agent_status': 'idle', 'revision': 1,
              **fixture['move_result'].get('pane', {})}
     if fixture['during_move'] is not None:
         Path(fixture['config_dir'], 'bindings.json').write_text(json.dumps(fixture['during_move']))
+    fixture['panes'].append(moved)
+    Path('fixture.json').write_text(json.dumps(fixture))
     print(json.dumps({'id': 'cli:pane:move', 'result': {'type': 'pane_move', 'move_result': {
-        'changed': workspace == args[4], 'reason': None,
+        'changed': workspace == args[5], 'reason': None,
         'previous_pane_id': fixture['move_result'].get('previous_pane_id', args[2]),
         'previous_tab_id': 'new:t1', 'previous_workspace_id': 'new', 'pane': moved,
         'target_layout': {}, 'focused_pane_id': moved['pane_id']}}}))
@@ -226,6 +232,7 @@ else:
             'starts_during_stop_check': self.starts_during_stop_check,
             'config_dir': str(self.config_dir),
             'panes': self.panes, 'workspaces': workspaces,
+            'notice': self.notice, 'focused_workspace': self.focused_workspace,
             'unmoved': self.unmoved, 'moved': self.moved, 'new_names': self.new_names,
             'move_result': self.move_result, 'during_move': self.during_move,
             'resume_failures': self.resume_failures, 'move_failures': self.move_failures}))
@@ -284,7 +291,7 @@ else:
         self.assertEqual(commands, [
             ['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go',
              '--name', 'operator'],
-            ['herdr', 'pane', 'move', 'new:takolu', '--workspace', 'work-a', '--new-tab'],
+            ['herdr', 'pane', 'move', 'new:takolu', '--new-tab', '--workspace', 'work-a', '--no-focus'],
             ['hcom', 'r', 'unbound', '--terminal', 'herdr', '--no-run-here', '--go',
              '--name', 'operator'],
         ])
@@ -309,6 +316,12 @@ else:
 
         self.assertIn(['herdr', 'tab', 'rename', 'work-a:t99', 'Mac input stuck'], self.calls())
 
+    def test_recovers_with_a_notification_after_each_events_result(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID)]
+        self.notice = Path(__file__).with_name('hcom-events-notice.txt').read_text()
+        self.assertIn('takolu: resumed and moved to work-a', self.cli('--resume').stdout)
+
     def test_board_workspace_wins_over_the_binding_from_a_service(self):
         self.controller('takolu', SID, 'work-a')
         self.events = [stop(1, 'takolu', SID)]
@@ -326,6 +339,27 @@ else:
                        '--name', 'operator'], self.calls())
         self.assertIn(['herdr', 'tab', 'rename', 'work-b:t9', 'My tab'], self.calls())
         self.assertFalse(any(call[:3] == ['herdr', 'pane', 'move'] for call in self.calls()))
+
+    def test_moves_from_the_focused_workspace_before_restoring_the_board_tab_name(self):
+        self.controller('takolu', SID)
+        self.events = [stop(1, 'takolu', SID)]
+        self.workspaces = [
+            {'workspace_id': 'work-a', 'number': 1, 'label': 'Focus'},
+            {'workspace_id': 'work-b', 'number': 2, 'label': 'STUDY'},
+        ]
+        self.focused_workspace = 'work-a'
+        board = self.root / 'lat/board'
+        board.mkdir(parents=True)
+        (board / 'seen-agents.json').write_text(json.dumps({'agents': [
+            {'sessionId': SID, 'client': 'claude', 'tab': 'My tab', 'workspace': 'work-b',
+             'workspaceLabel': 'STUDY', 'seenAt': 1},
+        ]}))
+
+        self.cli('--resume')
+
+        self.assertIn(['herdr', 'pane', 'move', 'work-a:takolu', '--new-tab', '--workspace',
+                       'work-b', '--no-focus'], self.calls())
+        self.assertIn(['herdr', 'tab', 'rename', 'work-b:t99', 'My tab'], self.calls())
 
     def test_a_deleted_binding_falls_back_to_the_project_workspace(self):
         project = self.root / 'Project'
@@ -376,7 +410,8 @@ else:
         result = self.cli('--resume')
 
         self.assertIn('takolu: resumed and moved to work-own', result.stdout)
-        self.assertIn(['herdr', 'pane', 'move', 'new:takolu', '--workspace', 'work-own', '--new-tab'],
+        self.assertIn(['herdr', 'pane', 'move', 'new:takolu', '--new-tab', '--workspace', 'work-own',
+                       '--no-focus'],
                       self.calls())
 
     def test_pane_left_in_another_workspace_warns_and_keeps_the_binding(self):
@@ -519,7 +554,8 @@ else:
                 self.assertEqual([call for call in self.calls()[before:] if call[1] in ('r', 'pane')], [
                     ['hcom', 'r', new, '--terminal', 'herdr', '--no-run-here', '--go',
                      '--name', 'operator'],
-                    ['herdr', 'pane', 'move', f'new:{new}', '--workspace', 'work-own', '--new-tab']])
+                    ['herdr', 'pane', 'move', f'new:{new}', '--new-tab', '--workspace', 'work-own',
+                     '--no-focus']])
                 self.bindings = self.saved_bindings()
                 self.assertEqual(self.bindings[sid]['herdr_pane'], 'work-own:p99')
                 self.running = []

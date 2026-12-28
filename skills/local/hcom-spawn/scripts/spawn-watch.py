@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hcom_events import event_lines
 from screen import classify, capacity_is_current, hook_review
 
 _spec = importlib.util.spec_from_file_location(
@@ -116,7 +117,7 @@ def log(text):
 def events(*filters):
     _, out = hcom('events', '--last', '50', *filters)
     found = []
-    for line in out.splitlines():
+    for line in event_lines(out):
         try:
             event = json.loads(line)
         except ValueError:

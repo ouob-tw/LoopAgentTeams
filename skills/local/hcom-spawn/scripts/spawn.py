@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from codex_use import codex_use
+from hcom_events import event_rows
 from launch import launch, resume as resume_placed
 from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route, settings
 
@@ -133,7 +134,9 @@ def resume(target, name):
     event = subprocess.check_output(['hcom', 'events', '--sql', lookup, '--type', 'life', '--action',
                                      'stopped', '--full', '--last', '1', '--name', name],
                                     text=True, timeout=30)
-    event = json.loads(event)
+    event = next(event_rows(event), None)
+    if event is None:
+        raise ValueError('No stopped HCOM event found')
     snapshot = event['data']['snapshot']
     snapshot.setdefault('name', event.get('instance'))
     tool, flags = snapshot['tool'], snapshot['launch_args']

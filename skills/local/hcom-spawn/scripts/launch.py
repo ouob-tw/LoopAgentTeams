@@ -180,11 +180,7 @@ def resume(command, snapshot):
     if name and (space or label):
         pane, _ = started_pane(name, tag, tool, batch, session=snapshot.get('session_id'))
     if space:
-        wanted = space['workspace_id']
-        actual = pane and workspace.pane_workspace(pane)
-        if actual != wanted:
-            outcome = f'opened in {actual}' if actual else 'the new pane could not be verified'
-            say(f'could not restore workspace {wanted} ({outcome})')
+        pane = workspace.restore_workspace(pane, space['workspace_id'], env)
     workspace.restore_tab(label, pane, env)
     return 0
 

@@ -35,6 +35,14 @@ if args[:2] == ['pane', 'list']:
 if args[:2] == ['pane', 'get']:
     where = state.get('landed', args[2].split(':')[0])
     done({'pane': {'pane_id': args[2], 'workspace_id': where, 'tab_id': where + ':t9'}})
+if args[:2] == ['pane', 'move']:
+    if state.get('move_error'):
+        sys.exit(state['move_error'])
+    assert args[3:5] == ['--new-tab', '--workspace'] and args[6:] == ['--no-focus'], args
+    where = state['landed'] = args[5]
+    file.write_text(json.dumps(state))
+    done({'move_result': {'previous_pane_id': args[2], 'pane': {
+        'pane_id': args[2], 'workspace_id': where, 'tab_id': where + ':t9'}}})
 if args[:2] == ['agent', 'list']:
     done({'agents': state.get('agents', [])})
 if args[:2] == ['tab', 'list']:
@@ -74,6 +82,9 @@ if args[:1] == ['list']:
     sys.exit(0)
 if args[:1] == ['events']:
     print((here / 'event.json').read_text() if (here / 'event.json').exists() else '{"id": 1}')
+    notice = here / 'events-notice.txt'
+    if notice.exists():
+        print(notice.read_text(), end='')
     sys.exit(0)
 if args[0] in ('r', 'f') and args[1].startswith('-'):
     sys.exit(f"Error: No agent named '{args[1]}' to resume")  # as hcom 0.7.31 answers
@@ -317,6 +328,20 @@ class Resume(Case):
         self.assertIn('--terminal', call['args'])
         self.assertIn('tab rename w1:t9 剪髮', self.calls('herdr.txt'))
 
+    def test_resume_ignores_the_pending_notification_after_the_event(self):
+        self.remember('My tab')
+        shutil.copyfile(Path(__file__).with_name('hcom-events-notice.txt'), self.bin / 'events-notice.txt')
+        self.resume()
+        self.assertIn('tab rename w1:t9 My tab', self.calls('herdr.txt'))
+
+    def test_resume_moves_the_pane_before_renaming_the_destination_tab(self):
+        self.remember('My tab')
+        self.herdr([space(1, 'STUDY'), space(2, 'kiosk'), space(3, 'Explicit')], landed='w2')
+        self.resume(HCOM_WORKSPACE='current', HERDR_WORKSPACE_ID='w3')
+        calls = self.calls('herdr.txt')
+        self.assertLess(calls.index('pane move w3:p9 --new-tab --workspace w3 --no-focus'),
+                        calls.index('tab rename w3:t9 My tab'))
+
     def test_live_tab_wins_over_the_board_snapshot_even_with_an_explicit_destination(self):
         self.remember('Old label', 'w2')
         self.herdr([space(1, 'STUDY'), space(2, 'kiosk')], agents=[
@@ -368,9 +393,9 @@ class Resume(Case):
     def test_rename_and_placement_problems_are_reported_after_success(self):
         self.remember('My tab')
         self.herdr([space(1, 'STUDY'), space(2, 'kiosk')],
-                   landed='w2', rename_error='tab vanished')
+                   landed='w2', move_error='move denied', rename_error='tab vanished')
         done, _ = self.resume()
-        self.assertIn('could not restore workspace w1 (opened in w2)', done.stderr)
+        self.assertIn('could not restore workspace w1 (move denied)', done.stderr)
         self.assertIn("could not restore tab name 'My tab' (tab vanished)", done.stderr)
 
     def test_unreachable_default_socket_leaves_terminal_selection_to_hcom(self):
