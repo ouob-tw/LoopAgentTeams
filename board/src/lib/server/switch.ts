@@ -298,7 +298,10 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				if (entry.route === 'in-place') {
 					const error = step(board, entry.id, { state: 'refused', error: UNLISTED_MODEL_TEXT });
 					if (error) return respondLogged(board, entry.id, { reason: `寫不進送出紀錄，沒有重新啟動：${error}`, status: 500 }, error);
-					entry = { ...newEntry(board, controller.id, controller, entry.to), from: entry.from };
+					// Remembered on the restart, as a switch in place remembers it: it counts once the resume
+					// succeeded. Read before the stop, which makes hcom forget the launch arguments.
+					const pair = (await pairForSwitch(board.config, client, controller.id, entry.from, entry.to))?.pair;
+					entry = { ...newEntry(board, controller.id, controller, entry.to), from: entry.from, ...(pair && { nativePair: pair }) };
 				}
 			} else {
 				if (!native.sent) {
@@ -336,7 +339,7 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		return restartSwitch(board, controller, entry, agent);
 	}
 	entry.from = record.ok ? (record.page.current ?? null) : null;
-	if (carriesEffort(entry.to)) entry.carriedEffort = entry.from?.effort ?? null;
+	if (carriesEffort(entry.to)) entry.carriedEffort = entry.nativePair?.effort ?? entry.from?.effort ?? null;
 	return restartSwitch(board, controller, entry, agent);
 }
 
@@ -917,6 +920,12 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	const view = currentSwitch(board, switchId)!;
 	// A retry that chose nothing new sends what was resolved before.
 	const sent = switchResumeChoice(view);
+	if (view.route === 'restart' && view.nativePair) {
+		// Dated at the resume, so turns from before it do not replace it.
+		const nativePair = { model: sent.model ?? view.nativePair.model, effort: sent.effort ?? view.nativePair.effort };
+		const logError = step(board, switchId, { nativePair, nativeAt: new Date(board.config.now()).toISOString() });
+		if (logError) return respondLogged(board, switchId, { reason: `寫不進送出紀錄，沒有接回：${logError}`, status: 500 }, logError);
+	}
 	const wake: SentWake = {
 		id: randomUUID(),
 		kind: WAKE,

@@ -249,6 +249,41 @@ test.each(['claude-opus-5-5', 'claude-sonnet-5-5'])('native model switch: %s is 
 	}
 }, 30_000);
 
+test.each(['the latest turn', 'the launch arguments'])('native model switch: after a restart to an unlisted model, and no new turn, later resumes keep it (effort from %s)', async (source) => {
+	lastTurn('s-claude', 'claude-opus-5-6');
+	if (source === 'the launch arguments') {
+		writeFileSync(join(fixture.dir, 'transcripts', 's-claude.current.json'), JSON.stringify({ model: 'claude-opus-5-6', effort: null, time: '2026-10-19T09:00:00Z' }));
+		launchArgs('s-claude', ['--effort', 'xhigh']);
+	}
+	const effort = source === 'the latest turn' ? 'medium' : 'xhigh';
+	fixture.list([fixture.bound('ctl', 'clio', { session_id: 's-claude' })]);
+	const child = nativePlan('s-claude', claudeIdle, [
+		{ action: 'agent prompt /model', screen: captured('claude-model-picker.txt') },
+		{ action: 'pane send-keys esc', screen: claudeIdle }
+	]);
+	try {
+		hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-back'), resumedHerdr: herdrAgent('s-claude', 'wA:p-back') });
+		expect(await change('s-claude', 'claude-opus-5-5', null)).toMatchObject({ status: 200 });
+		await fixture.refresh(cookie);
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		expect(status.resumeCommand).toBe(`hcom r s-claude --go --model claude-opus-5-5 --effort ${effort}`);
+
+		rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
+		hcomPlan({ agents: [hcomAgent('coxa', 's-codex')] });
+		setHerdr(['s-codex']);
+		await fixture.refresh(cookie);
+		const response = await fixture.fetch('/api/wake', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, cookie,
+			body: JSON.stringify({ controllerId: 's-claude', text: '接著做', model: null, effort: 'high' })
+		});
+		expect({ status: response.status, body: await response.json() }).toMatchObject({ status: 200 });
+		expect(hcomCalls().filter((args) => args[0] === 'r').at(-1)!.join(' ')).toContain('--model claude-opus-5-5 --effort high');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
 test.each(['draft', 'busy'])('native model switch: a 5.5 choice with a %s client is refused without a restart', async (kind) => {
 	const child = nativePlan('s-claude', kind === 'draft' ? claudeIdle.replace('❯', '❯ keep this draft') : claudeIdle, []);
 	if (kind === 'busy') hcomPlan({ agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });

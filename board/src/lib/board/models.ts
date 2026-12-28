@@ -406,7 +406,8 @@ export type Applied = { time: string; to: ModelChoice; carriedEffort?: string | 
 export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 	for (const entry of entries) {
 		if (entry.kind === 'switch' && entry.nativePair && (entry.state === 'sent' || entry.state === 'done')) {
-			return { time: entry.nativeAt ?? entry.time, to: entry.nativePair, native: true, verified: entry.state === 'done' };
+			// A restart that succeeded still waits for a turn to show it.
+			return { time: entry.nativeAt ?? entry.time, to: entry.nativePair, native: true, verified: entry.state === 'done' && entry.route === 'in-place' };
 		}
 		if (entry.kind === 'switch' && (entry.state === 'sent' || entry.state === 'resuming' || entry.state === 'done')) {
 			return { time: entry.appliedAt ?? entry.time, to: entry.to, carriedEffort: entry.carriedEffort };
