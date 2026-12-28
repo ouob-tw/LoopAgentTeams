@@ -22,6 +22,8 @@ const ASKING_MS = 400;
 /** The sound that draws the wave at full height, and the least of the assistant's that draws it. */
 const WAVE_FULL = 0.2;
 const WAVE_LEAST = 0.005;
+/** The sounds of a word that carry no pitch still draw the wave this long after ones that do. */
+const WAVE_HELD_MS = 250;
 
 /** Why the microphone could not be opened, in the user's terms. */
 export function micFailure(error: unknown, action = '錄音'): string {
@@ -234,14 +236,19 @@ class VoiceCall {
 			const pitchWindow = 2 ** Math.round(Math.log2(ears.sampleRate * 0.043));
 			const mic = samplesOf(ears, stream, Math.max(1024, pitchWindow));
 			const other = samplesOf(ears, voice, 1024);
+			let spoke = { at: -Infinity, level: 0 };
 			line.listening = setInterval(() => {
 				const input = mic();
 				const level = rms(input.subarray(-1024));
 				const voiced = voicedLevel(input.subarray(-pitchWindow), ears.sampleRate);
 				const played = rms(other());
 				line.barge.levels(performance.now(), { rms: level, voiced }, played);
-				// The assistant while it is heard, else the user: keys and knocks are not voiced.
-				const heard = !this.#sound?.muted && played > WAVE_LEAST ? played : voiced;
+				// The assistant while it is heard, else the user: keys and knocks are not voiced, and
+				// between a word's voiced sounds they are held to the voice's own level.
+				const now = performance.now();
+				if (voiced) spoke = { at: now, level: voiced };
+				const user = now - spoke.at < WAVE_HELD_MS ? Math.min(level, spoke.level) : 0;
+				const heard = !this.#sound?.muted && played > WAVE_LEAST ? played : user;
 				voiceFeed.level = Math.min(1, Math.sqrt(heard / WAVE_FULL));
 			}, POLL_MS);
 		} catch {
