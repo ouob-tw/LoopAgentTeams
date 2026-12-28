@@ -19,8 +19,7 @@ const RECOVERY_LIMIT_MS = 15 * 60_000;
 const PRESS_STORAGE = 'agy-unresolved-switches';
 const PRESS_AGE_MS = 24 * 60 * 60_000;
 const PRESS_LIMIT = 24;
-const PRESS_LIMIT_PER_SESSION = 4;
-const missedHere = new Set<string>();
+const RESTORED_SWITCH_UNCONFIRMED = '無法確認上次切換結果，請查看目前設定。';
 type StoredPress = { id: string; session: string; at: number };
 
 function storedPresses(): StoredPress[] {
@@ -28,9 +27,15 @@ function storedPresses(): StoredPress[] {
 		const parsed: unknown = JSON.parse(sessionStorage.getItem(PRESS_STORAGE) ?? '[]');
 		if (!Array.isArray(parsed)) return [];
 		const now = Date.now();
-		const kept = parsed.filter((press): press is StoredPress => press && typeof press.session === 'string' &&
+		const valid = parsed.filter((press): press is StoredPress => press && typeof press.session === 'string' &&
 			typeof press.id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(press.id) &&
-			Number.isFinite(press.at) && press.at <= now && press.at > now - PRESS_AGE_MS).slice(-PRESS_LIMIT);
+			Number.isFinite(press.at) && press.at <= now && press.at > now - PRESS_AGE_MS);
+		const latest = new Map<string, StoredPress>();
+		for (const press of valid) {
+			latest.delete(press.session);
+			latest.set(press.session, press);
+		}
+		const kept = [...latest.values()].slice(-PRESS_LIMIT);
 		if (kept.length !== parsed.length) savePresses(kept);
 		return kept;
 	} catch {
@@ -45,20 +50,14 @@ function savePresses(presses: StoredPress[]) {
 	} catch { /* The current document can still track its press in memory. */ }
 }
 
-function restorePresses(session: string) {
-	return storedPresses().filter((press) => press.session === session && !localRequests.has(press.id) && !missedHere.has(press.id));
+function restoredPress(session: string) {
+	const press = storedPresses().find((item) => item.session === session);
+	return press && !localRequests.has(press.id) ? press : undefined;
 }
 
 function forgetPress(id: string) {
-	missedHere.delete(id);
 	const presses = storedPresses();
 	if (presses.some((press) => press.id === id)) savePresses(presses.filter((press) => press.id !== id));
-}
-
-function pauseMissingPress(id: string) {
-	// The user can act again now. Keep the ID for an exact check if this page is opened again.
-	missedHere.add(id);
-	if (missedHere.size > PRESS_LIMIT) missedHere.delete(missedHere.values().next().value!);
 }
 
 function waitForRead(ms: number, signal: AbortSignal) {
@@ -138,9 +137,7 @@ export function completeAgySwitch(
 
 export async function requestAgySwitch(path: SwitchPath, session: string, choice: object) {
 	const requestId = newId();
-	const presses = storedPresses();
-	const sameSession = presses.filter((press) => press.session === session).slice(-(PRESS_LIMIT_PER_SESSION - 1));
-	savePresses([...presses.filter((press) => press.session !== session || sameSession.includes(press)), { id: requestId, session, at: Date.now() }]);
+	savePresses([...storedPresses().filter((press) => press.session !== session), { id: requestId, session, at: Date.now() }]);
 	const stop = new AbortController();
 	const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) stop.abort(); };
 	window.addEventListener('pagehide', onPageHide);
@@ -180,7 +177,7 @@ async function sendAndRecover(path: SwitchPath, session: string, requestId: stri
 			if (status.value?.state === 'finished') return { ok: true as const, value: status.value.answer };
 			if (status.value?.state === 'pending') misses = 0;
 			if (status.value?.state === 'missing' && ++misses >= MISSING_READ_LIMIT) {
-				pauseMissingPress(requestId);
+				forgetPress(requestId);
 				break;
 			}
 		} else if (!recovery.aborted) {
@@ -201,19 +198,25 @@ export async function watchAgySwitch(
 	settled: (answer: SwitchResponse) => void
 ) {
 	let active: string | null = null;
+	let restoredPending: string | null = null;
+	let latestPending: string | null = null;
 	let listening: AbortController | null = null;
-	const missed = new Map<string, number>();
-	let restoring = false;
-	const update = () => pending(active !== null || restoring);
+	let restoringId: string | undefined;
+	let misses = 0;
 
-	function show(id: string | null) {
+	function show() {
+		const id = restoredPending ?? latestPending;
 		if (id === active) return;
 		listening?.abort();
 		active = id;
-		update();
+		pending(id !== null);
 		if (!id) return;
 		listening = new AbortController();
-		completions.addEventListener(id, () => show(null), { once: true, signal: AbortSignal.any([signal, listening.signal]) });
+		completions.addEventListener(id, () => {
+			if (restoredPending === id) restoredPending = null;
+			if (latestPending === id) latestPending = null;
+			show();
+		}, { once: true, signal: AbortSignal.any([signal, listening.signal]) });
 	}
 
 	function done(result: Extract<SwitchRecovery, { state: 'finished' }>) {
@@ -229,35 +232,41 @@ export async function watchAgySwitch(
 	}
 
 	while (!signal.aborted) {
-		const stored = restorePresses(session);
-		restoring = stored.length > 0;
-		update();
-		for (const { id } of stored) {
+		const id = restoredPress(session)?.id;
+		if (id !== restoringId) {
+			restoringId = id;
+			restoredPending = null;
+			misses = 0;
+			show();
+		}
+		if (id) {
 			const exact = await read(path, session, id, signal);
 			if (signal.aborted || (!exact.ok && exact.unpaired)) return;
-			if (!exact.ok) continue;
-			if (exact.value.state === 'pending') missed.delete(id);
-			if (exact.value.state === 'missing') {
-				const count = (missed.get(id) ?? 0) + 1;
-				if (count < MISSING_READ_LIMIT) missed.set(id, count);
-				else {
-					missed.delete(id);
-					pauseMissingPress(id);
+			// A new press may have replaced this one while its read was on the way.
+			if (restoredPress(session)?.id !== id) restoredPending = null;
+			else if (exact.ok) {
+				const value = exact.value;
+				restoredPending = value.state === 'pending' ? value.operationId : null;
+				if (value.state === 'pending') misses = 0;
+				else if (value.state === 'finished') {
+					forgetPress(id);
+					done(value);
+				} else if (++misses >= MISSING_READ_LIMIT) {
+					forgetPress(id);
+					toasts.show('info', RESTORED_SWITCH_UNCONFIRMED);
 				}
-			} else if (exact.value.state === 'finished') {
-				forgetPress(id);
-				done(exact.value);
 			}
+			show();
 		}
-		restoring = restorePresses(session).length > 0;
-		update();
 		const status = await read(path, session, undefined, signal);
 		if (signal.aborted || (!status.ok && status.unpaired)) return;
 		if (status.ok) {
 			const result = status.value;
-			show(result.state === 'pending' && ![...shown.keys()].some((key) => key.startsWith('agy-switch-notice:' + result.operationId + ':')) ? result.operationId : null);
+			latestPending = result.state === 'pending' &&
+				![...shown.keys()].some((key) => key.startsWith('agy-switch-notice:' + result.operationId + ':')) ? result.operationId : null;
+			show();
 			if (result.state === 'finished' && result.answer.operationId) done(result);
 		}
-		await waitForRead(active || restoring ? READ_INTERVAL_MS : 2_500, signal);
+		await waitForRead(active || restoredPress(session) ? READ_INTERVAL_MS : 2_500, signal);
 	}
 }

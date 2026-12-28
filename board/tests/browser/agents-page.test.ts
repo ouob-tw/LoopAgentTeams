@@ -2392,3 +2392,54 @@ for (const surface of ['agent', 'controller']) {
 		}
 	}, 35_000);
 }
+
+test.skipIf(!CHROME)('a restored missing agy press gives one notice without blocking the picker', async () => {
+	const agy = { ...LINKED, agent: 'agy' };
+	setHerdr([...AGENTS, agy]);
+	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const text = '無法確認上次切換結果，請查看目前設定。';
+	try {
+		await fixture.refresh(cookie);
+		await visit(390, '?agent=s-link');
+		await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+			window.lookedUpPresses = [];
+			const send = window.fetch;
+			window.fetch = (url, init) => {
+				if (String(url).includes('requestId=')) window.lookedUpPresses.push(new URL(url, location.href).searchParams.get('requestId'));
+				return send(url, init);
+			};
+		` });
+		await tab.eval(`(() => {
+			const send = window.fetch;
+			window.fetch = (url, init) => {
+				if (url !== '/api/agents/model' || init?.method !== 'POST') return send(url, init);
+				window.lostPress = JSON.parse(init.body).requestId;
+				return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+			};
+		})()`);
+		await tab.until(pickable('effort'), 'effort options');
+		await pickSetting('effort', 'medium');
+		await click(APPLY);
+		await tab.until("!!document.querySelector('.dock [data-action=confirm-switch]')", 'confirmation');
+		await click('.dock [data-action=confirm-switch]');
+		await tab.until('!!window.lostPress', 'the press lost before reaching the board');
+		const press = await tab.eval<string>('window.lostPress');
+		await tab.navigate(fixture.url + '/?agent=s-link');
+		await tab.boardStarted();
+		await tab.until(`window.lookedUpPresses?.includes(${JSON.stringify(press)})`, 'the exact lookup after navigation');
+		await tab.until(pickable('effort'), 'an enabled picker during the lookup', 6_000);
+		expect(await tab.eval("document.querySelector('.dock').innerText.includes('切換中…')")).toBe(false);
+		await notice(text, 'one plain result notice', 18_000);
+		expect(await tab.eval(`document.querySelector('.dock [data-kind=info]')?.innerText.includes(${JSON.stringify(text)})`)).toBe(true);
+		await shot(tab, 'agy-restored-press-unconfirmed');
+		await tab.navigate(fixture.url + '/?agent=s-link');
+		await tab.boardStarted();
+		await tab.until(pickable('effort'), 'the picker after a second navigation');
+		expect(await tab.eval('window.lookedUpPresses')).toEqual([]);
+		expect(await tab.eval('window.noticesShown')).toEqual([]);
+	} finally {
+		setHerdr(AGENTS);
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		await fixture.refresh(cookie);
+	}
+}, 35_000);
