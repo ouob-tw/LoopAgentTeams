@@ -41,6 +41,7 @@ export function claudePicker(screen: string, kind: PickerKind): Picker | null {
 	const heading = rows.findLastIndex((row) => row.trim() === (kind === 'model' ? 'Select model' : 'Effort'));
 	if (heading < 0) return null;
 	const menu = rows.slice(heading + 1, -footerRows);
+	if (menu.some((row) => row.trimStart().startsWith('❯') && (kind === 'effort' || !/^\s*❯\s*\d+\.\s+/.test(row)))) return null;
 	const shape = menu.map((row) => row.trim().replace(/^❯\s*/, '')
 		.replace(/[─▲]{8,}/, '─').replace(/^[○◐●◉]\s+\w+ effort(?: \([^)]*\))? ←\/→ to adjust$/, '◐ effort')).join('\n');
 	if (kind === 'effort') {
@@ -124,13 +125,50 @@ export function claudePickerFrame(screen: string, kind: PickerKind): string {
 	return rows.slice(rows.findLastIndex((row) => row.trim() === title)).join('\n');
 }
 
-/** Claude can still show its exact model command in the composer while the submitted picker opens. */
-export function claudeModelPickerOpening(screen: string): boolean {
+const claudeRule = /^\s*─{8,}\s*$/;
+const pickerRule = /^\s*▔{8,}\s*$/;
+const pickerHeading = (kind: PickerKind) => kind === 'model' ? 'Select model' : 'Effort';
+
+/** Before keys are allowed, a repaint can contain our submitted command or an incomplete picker. */
+export function claudePickerOpening(screen: string, kind: PickerKind): boolean {
 	const rows = screen.trimEnd().split('\n');
-	const rule = /^─{8,}$/;
-	const composer = rows.findLastIndex((row) => rule.test(row)) - 1;
-	return composer > 1 && /^❯\s+\/model$/.test(rows[composer].trimEnd()) && rule.test(rows[composer - 1]) &&
-		rows.slice(0, composer - 1).some((row) => /^\s+❯ \/model\s{2,}Switch model \(currently [^)]+\)$/.test(row.trimEnd()));
+	const composer = rows.findLastIndex((row, index) => row.startsWith('❯') && claudeRule.test(rows[index - 1] ?? ''));
+	if (composer >= 1 && rows[composer].slice(1).trim() === '/' + kind) {
+		// Autocomplete above the composer is harmless. Below it, keep the normal empty-footer proof.
+		const blank = [...rows];
+		blank[composer] = '❯';
+		if (!claudeRule.test(blank[composer + 1] ?? '')) blank.splice(composer + 1, 0, blank[composer - 1]);
+		if (nativeComposerEmpty('claude', blank.join('\n'))) return true;
+	}
+	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
+	if (heading < 0) return false;
+	const before = rows.slice(0, heading).findLast((row) => row.trim());
+	if (before && !pickerRule.test(before)) return false;
+	const content = rows.slice(heading + 1).map((row) => row.trim()).filter(Boolean);
+	const footer = (kind === 'model' ? '↑/↓ to navigate · ' : '←/→ to adjust · ') +
+		's to use this session only · enter to save · esc to cancel';
+	const footerStart = content.findIndex((row) => row.startsWith(kind === 'model' ? '↑' : '←') || row.startsWith('s to use'));
+	const choices = footerStart < 0 ? content : content.slice(0, footerStart);
+	if (footerStart >= 0) {
+		const drawn = content.slice(footerStart).join(' ');
+		if (!footer.startsWith(drawn) && !footer.split(' · ').slice(1).join(' · ').startsWith(drawn)) return false;
+	}
+	return kind === 'model'
+		? choices.every((row) => /^(?:❯\s*)?\d+\.\s+\S.*\s{2,}\S/.test(row))
+		: choices.every((row) => /^(?:Faster\s+Smarter|[─▲]{4,}(?:\s+Ultracode\s+(?:on|off))?|low\s+medium\s+high\s+xhigh\s+max(?:\s+tab to toggle)?)$/.test(row));
+}
+
+/** After applying, only wait on a fragment of the picker that actually received that key. */
+export function claudePickerErasing(screen: string, kind: PickerKind, previous: string): boolean {
+	const rows = screen.trimEnd().split('\n');
+	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
+	const boundary = heading < 0 ? rows.findLastIndex((row) => pickerRule.test(row)) + 1 : heading;
+	if (heading < 0 && boundary === 0) return false;
+	const fragment = rows.slice(boundary).map((row) => row.trim()).filter(Boolean);
+	const owned = previous.split('\n').map((row) => row.trim()).filter(Boolean);
+	return fragment.length > 0 && fragment.length <= owned.length && owned.some((_, at) =>
+		fragment.every((row, index) => row === owned[at + index] ||
+			(index === fragment.length - 1 && owned[at + index]?.startsWith(row))));
 }
 
 /** Claude can require a second confirmation when the current model has cached the conversation. */

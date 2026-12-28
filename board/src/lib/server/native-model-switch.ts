@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudeModelPickerOpening, claudePicker, claudePickerFrame, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerFrame, claudePickerOpening, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
@@ -233,8 +233,7 @@ async function confirmed(board: Board, target: Terminal, before: string, pair: N
 			if (!sent.ok) return false;
 			continue;
 		}
-		if (!empty && (target.client !== 'claude' ||
-			!claudePicker(screen.text, kind) || claudePickerFrame(screen.text, kind) !== previous)) return false;
+		if (!empty && (target.client !== 'claude' || !claudePickerErasing(screen.text, kind, previous))) return false;
 	}
 	return false;
 }
@@ -254,9 +253,9 @@ async function readPicker(board: Board, target: Terminal, kind: PickerKind, prev
 		const frame = current ? claudePickerFrame(screen.text, kind) : '';
 		if (current && (!expected || (samePicker(current, expected) && (moved || frame === previous))))
 			return { picker: current, text: frame };
-		// The initial command can paint its exact autocomplete before the picker. Before any key
-		// moves or applies a choice, only the already identified picker may still be repainting.
-		if (!expected && kind === 'model' && claudeModelPickerOpening(screen.text)) continue;
+		// Reading a partial opening is safe before choosing. Guards after a picker is
+		// identified still require the owned frame before moving or applying a choice.
+		if (!expected && claudePickerOpening(screen.text, kind)) continue;
 		if (expected ? frame !== previous : !nativeComposerEmpty('claude', screen.text)) return null;
 	}
 	return null;

@@ -1434,3 +1434,56 @@ test('native model switch: Codex waits for the pinned session to reappear before
 		await child.exited;
 	}
 }, 25_000);
+
+test.each(['own command', 'own autocomplete', 'foreign command', 'foreign dialog'])(
+	'native model switch: Claude effort opening redraw, %s', async (opening) => {
+		const picker = nativeCaptures.claudeNarrowEffortLow;
+		const command = opening === 'foreign command' ? '/effort high' : '/effort';
+		const composer = claudeIdle.replace(/^❯$/m, `❯ ${command}`);
+		const first = opening === 'foreign dialog' ? captured('claude-switch-cached-model.txt')
+			: opening === 'own autocomplete' ? '  ❯ /effort           Set effort level for Claude\n' + composer : composer;
+		const partial = picker.slice(0, picker.indexOf('←/→ to adjust')).trimEnd();
+		const child = nativePlan('s-claude', nativeCaptures.claudeEffortBefore, [
+			{ action: 'agent prompt /effort', screen: first },
+			{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortMedium },
+			{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
+		]);
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.afterRead = [{ screen: first, next: partial }, { screen: partial, next: picker }];
+		writeFileSync(file, JSON.stringify(plan));
+		try {
+			const { body } = await change('s-claude', null, 'medium');
+			const accepted = opening.startsWith('own');
+			expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+				.toEqual(accepted ? ['/effort', 'right', 's'] : ['/effort']);
+			expect(body.entry).toMatchObject({ state: accepted ? 'done' : 'sent' });
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 25_000);
+
+test('native model switch: Claude effort confirmation waits through a partly erased owned picker', async () => {
+	const picker = nativeCaptures.claudeNarrowEffortMedium;
+	const rows = picker.split('\n');
+	const heading = rows.findIndex((row) => row.trim() === 'Effort');
+	const partial = rows.slice(0, heading + 4).join('\n');
+	const child = nativePlan('s-claude', nativeCaptures.claudeEffortBefore, [
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow },
+		{ action: 'pane send-keys right', screen: picker },
+		{ action: 'pane send-text s', screen: partial }
+	]);
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	plan.afterRead = [{ screen: partial, next: nativeCaptures.claudeNarrowEffortAck }];
+	writeFileSync(file, JSON.stringify(plan));
+	try {
+		expect((await change('s-claude', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			.toEqual(['/effort', 'right', 's']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
