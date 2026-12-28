@@ -236,7 +236,7 @@
 			// Nothing staged would continue an open switch instead; that is the ⚠'s job.
 			if (choice.model === null && choice.effort === null) return;
 			const result = await switching.request(target, choice, controller?.client === 'agy');
-			if (result?.ok) {
+			if (result?.ok || (controller?.client === 'agy' && result?.unknown)) {
 				delete staged[target];
 				void switching.load(target);
 			}

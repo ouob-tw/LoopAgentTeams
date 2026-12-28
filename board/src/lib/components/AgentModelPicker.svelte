@@ -144,13 +144,13 @@
 		switching[target] = true;
 		const result = kind === 'abandon' ? await agentControl.abandonSwitch(target) : await agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agent.client === 'agy');
 		switching[target] = false;
-		if (result.ok && kind === 'switch') {
+		if (kind === 'switch' && (result.ok || (agent.client === 'agy' && result.unknown))) {
 			delete staged[target];
 			void agentControl.loadModel(target);
 		}
 		const applied = result.nativeSwitch
 			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
-			: `已切換 ${name}，等它在新分頁出現。`;
+			: agent.client === 'agy' ? `已切換 ${name}。` : `已切換 ${name}，等它在新分頁出現。`;
 		const done = { switch: applied, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
 		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
 	}

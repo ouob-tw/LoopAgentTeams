@@ -1,6 +1,7 @@
 // What the page keeps about switching controllers' model and effort: what each controller's switch
 // may offer right now, and the latest settings read from its conversation record.
 import { request } from './api.ts';
+import { requestAgySwitch } from './agy-switch-request.ts';
 import { messaging, type Outcome } from './messaging.svelte.ts';
 import { switchStateText, type CurrentSettings, type ModelChoice, type ModelStatus, type SwitchResponse } from './models.ts';
 import { toasts } from './toasts.svelte.ts';
@@ -119,11 +120,10 @@ class Switching {
 
 	/** Switch, or continue the open switch (with both left null to keep its settings). */
 	async switch(controllerId: string, choice: ModelChoice, agy = false): Promise<Outcome> {
-		const result = await request<SwitchResponse>('/api/model', {
+		const result = agy ? await requestAgySwitch('/api/model', controllerId, choice) : await request<SwitchResponse>('/api/model', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ controllerId, ...choice }),
-			signal: agy ? AbortSignal.timeout(20_000) : undefined
+			body: JSON.stringify({ controllerId, ...choice })
 		});
 		if (!result.ok && result.kind === 'network') {
 			void messaging.load(controllerId);
@@ -134,7 +134,7 @@ class Switching {
 		const body = (result.ok ? result.value : result.body) as SwitchResponse | null | undefined;
 		void messaging.load(controllerId);
 		void this.load(controllerId);
-		if (!body) return { ok: false, reason: UNKNOWN_OUTCOME };
+		if (typeof body?.ok !== 'boolean') return { ok: false, reason: UNKNOWN_OUTCOME, unknown: true };
 		const logNote = body.logError ? `（送出紀錄寫入失敗：${body.logError}）` : '';
 		const nativeSwitch = body.entry?.route === 'in-place' ? (body.entry.state === 'done' ? 'applied' : 'pending') : undefined;
 		return { ok: body.ok, reason: body.ok ? logNote || null : body.reason + logNote, abandon: body.abandon, nativeSwitch };

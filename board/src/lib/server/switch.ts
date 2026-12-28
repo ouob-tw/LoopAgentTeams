@@ -189,6 +189,7 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	const controller: SwitchTarget | undefined = found && (row ? { ...found, agent: switchPlace(row) } : found);
 	const choice: ModelChoice = { model: request.model, effort: request.effort };
 	const entry = newEntry(board, request.controllerId, controller, choice);
+	if (request.requestId) entry.requestId = request.requestId;
 	const refused = (reason: string) => finish(board, entry, { reason });
 
 	if (!controller) return refused(UNKNOWN_CONTROLLER_REASON);
@@ -204,7 +205,11 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	const client = open?.client === 'agy' ? open.client : controller.client;
 	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
-	if (open) return continueSwitch(board, controller, open, choice);
+	if (open) {
+		if (request.requestId && client === 'agy' && step(board, open.id, { requestId: request.requestId }))
+			return refused('寫不進送出紀錄，沒有繼續切換。');
+		return continueSwitch(board, controller, open, choice);
+	}
 	if (client === 'agy' && !chose(choice)) {
 		const done = completedAgySwitch(board, controller.id, choice, requestedAt);
 		if (done) return done;

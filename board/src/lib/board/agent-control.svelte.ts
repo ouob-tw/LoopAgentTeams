@@ -3,6 +3,7 @@
 // time of sending text, interrupting, closing, pausing or resuming its HCOM link, or switching.
 import type { AgentAction, AgentActionResponse, WorkspaceContents } from './agent-actions.ts';
 import { request } from './api.ts';
+import { requestAgySwitch } from './agy-switch-request.ts';
 import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
 import { NO_CHOICE, type AgentModelStatus, type ModelChoice, type SwitchResponse, type SwitchView } from './models.ts';
@@ -14,12 +15,12 @@ const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒�
 /** How long a started 接回 reads as under way without the board saying so. */
 const ASKED_KEPT_MS = 10_000;
 /** How long the confirmation of a resumed agy may take before its result is called unknown. */
-const AGY_CONFIRM_MS = 20_000;
+const AGY_CONFIRM_MS = 120_000;
 /** With no answer to a 接回 by then, its outcome is unknown: past the server's own waits, which add up. */
 const RESUME_MS = 300_000;
 
 export const AGY_CONTROL_WAIT = Symbol('agy-control-wait');
-export type AgyControlWait = { unpause: number; relink: number };
+export type AgyControlWait = { unpause: number };
 
 class AgentControl {
 	/** Operation record by session ID, newest first; an agent is missing until its record is loaded. */
@@ -63,8 +64,8 @@ class AgentControl {
 	}
 
 	/** An agent Herdr has no session for yet (null) has no record to load. */
-	async #post(path: string, agentId: string | null, body: object, signal?: AbortSignal): Promise<Outcome> {
-		const result = await request<AgentActionResponse | SwitchResponse | ClosedResumeResponse>(path, {
+	async #post(path: string, agentId: string | null, body: object, signal?: AbortSignal, agySwitch = false): Promise<Outcome> {
+		const result = agySwitch && agentId !== null ? await requestAgySwitch('/api/agents/model', agentId, body) : await request<AgentActionResponse | SwitchResponse | ClosedResumeResponse>(path, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ session: agentId, ...body }),
@@ -184,7 +185,7 @@ class AgentControl {
 	async switchPermission(client: PermissionClient, agentId: string, mode: string): Promise<Outcome> {
 		const key = permissionKey(client, agentId);
 		this.permissionSending[key] = true;
-		const outcome = await this.#post('/api/agents/permission', agentId, { client, mode }, client === 'agy' ? AbortSignal.timeout(20_000) : undefined);
+		const outcome = await this.#post('/api/agents/permission', agentId, { client, mode });
 		delete this.permissionSending[key];
 		if (client !== 'agy') void this.loadPermission(client, agentId);
 		return outcome;
@@ -193,7 +194,7 @@ class AgentControl {
 	/** Switch the model and effort, or with both null continue the open switch, after the user
 	 *  confirmed it. */
 	switchModel(agentId: string, choice: ModelChoice, agy = false): Promise<Outcome> {
-		return this.#post('/api/agents/model', agentId, choice, agy ? AbortSignal.timeout(20_000) : undefined);
+		return this.#post('/api/agents/model', agentId, choice, undefined, agy);
 	}
 
 	closedAgyChoices = $state<Record<string, ModelChoice>>({});

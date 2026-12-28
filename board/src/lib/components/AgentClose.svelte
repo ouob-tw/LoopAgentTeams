@@ -67,7 +67,7 @@
 	async function relink() {
 		const { id, name, client } = agent;
 		busy[id] = 'relink';
-		const result = await agentControl.relink(id, client === 'agy' && wait ? AbortSignal.timeout(wait.relink) : undefined);
+		const result = await agentControl.relink(id);
 		delete busy[id];
 		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${name} 已重新啟動並接回 HCOM。` : client === 'agy' && result.unknown ? '重新啟動結果不明。請先到 Herdr 查看。' : (result.reason ?? '重新啟動失敗'));
 	}
@@ -76,7 +76,7 @@
 	async function link(action: 'pause' | 'unpause') {
 		const { id, name, client } = agent;
 		busy[id] = action;
-		const signal = client === 'agy' ? AbortSignal.timeout(action === 'pause' ? 20_000 : (wait?.unpause ?? 60_000)) : undefined;
+		const signal = client === 'agy' && action === 'unpause' ? AbortSignal.timeout(wait?.unpause ?? 60_000) : undefined;
 		const result = await (action === 'pause' ? agentControl.pause(id, signal) : agentControl.unpause(id, signal));
 		delete busy[id];
 		const done = action === 'pause' ? `已暫停 ${name} 的 HCOM 通訊。` : `${name} 已恢復 HCOM 通訊。`;

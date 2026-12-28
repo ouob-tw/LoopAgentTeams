@@ -1457,6 +1457,28 @@ async function switchableAgy(says: object = {}) {
 const agentSwitch = (choice: { model: string | null; effort: string | null } = agyChoice) =>
 	r8Request(fixture, cookie, '/api/agents/model', { session, ...choice });
 
+test('a lost agy switch answer can be retrieved by its request, and repeating the request does not restart again', async () => {
+	await switchableAgy({ exitDelayMs: 1_500 });
+	const requestId = randomUUID();
+	const url = (id: string) => `/api/agents/model?${new URLSearchParams({ session, requestId: id })}`;
+	const status = async (id: string) => (await fixture.fetch(url(id), { cookie })).json();
+	const switchOnce = () => r8Request(fixture, cookie, '/api/agents/model', { session, ...agyChoice, requestId });
+	const running = switchOnce();
+	await untilTold(async () => (await status(requestId)).state === 'pending', 8_000, 'the exact request to be pending');
+	expect(await status(randomUUID())).toEqual({ state: 'missing' });
+	const completed = await running;
+	expect(completed).toMatchObject({ ok: true, entry: { state: 'done', requestId } });
+	expect(await status(requestId)).toMatchObject({ state: 'finished', answer: { ok: true, entry: { id: completed.entry.id, state: 'done' } } });
+	const launches = calls('r').length;
+	expect(launches).toBe(1);
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+	expect(await status(requestId)).toMatchObject({ state: 'finished', answer: { ok: true, entry: { id: completed.entry.id } } });
+	expect(await switchOnce()).toMatchObject({ ok: true, entry: { id: completed.entry.id } });
+	expect(calls('r')).toHaveLength(launches);
+}, 35_000);
+
 function standaloneAgy(args: string[], open?: string) {
 	const code = (open ? `require('node:fs').openSync(${JSON.stringify(open)}, 'a');` : '') + 'setInterval(() => {}, 1000);';
 	const client = Bun.spawn([NODE, '-e', code, '--', ...args], { argv0: 'agy' });

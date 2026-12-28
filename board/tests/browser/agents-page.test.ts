@@ -682,6 +682,74 @@ async function fromStatus(action: string) {
 	await click(`.dock [data-action="${action}"]`);
 }
 
+for (const width of [390, 1280]) {
+	for (const mode of ['slow', 'lost', 'unknown']) {
+		const lost = mode !== 'slow';
+		test.skipIf(!CHROME)(`${width}px: an agy switch ${lost ? `with a lost answer (${mode})` : 'longer than 20 seconds'} settles from its actual result`, async () => {
+			const agy = { ...LINKED, agent: 'agy' };
+			setHerdr([...AGENTS, agy]);
+			fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+			const path = join(fixture.dir, 'board-state/sent-log.jsonl');
+			try {
+				await fixture.refresh(cookie);
+				await visit(width, '?agent=s-link');
+				await tab.eval(`(() => {
+					const fetch = window.fetch;
+					window.switchRequests = 0;
+					window.switchReads = 0;
+					window.fetch = (input, init) => {
+						if (String(input).includes('/api/agents/model?') && String(input).includes('requestId=')) window.switchReads++;
+						if (String(input) !== '/api/agents/model' || init?.method !== 'POST') return fetch(input, init);
+						window.switchRequests++;
+						window.switchBody = JSON.parse(init.body);
+						window.switchStarted = performance.now();
+						return new Promise((resolve, reject) => {
+							init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+							window.finishSwitch = (body) => ${lost} ? reject(new TypeError('Connection lost')) : resolve(Response.json(body));
+						});
+					};
+				})()`);
+				await tab.until(pickable('effort'), 'agy effort options');
+				await pickSetting('effort', 'medium');
+				await click(APPLY);
+				await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the switch confirmation');
+				await click('.dock [data-action="confirm-switch"]');
+				await tab.until('window.switchRequests === 1', 'the model request');
+				const progress = `document.querySelector('.dock')?.innerText.includes('切換中…')`;
+				if (!lost) await tab.until('performance.now() - window.switchStarted >= 21000', 'after the old request deadline', 26_000);
+				expect(await tab.eval(progress)).toBe(true);
+				await shot(tab, `agy-switch-progress-${width}-${mode}`);
+				const request = await tab.eval<{ requestId?: string }>('window.switchBody');
+				const entry = { kind: 'switch', id: request.requestId ?? 'agy-browser-switch', requestId: request.requestId,
+					time: new Date().toISOString(), controllerId: 's-link', hcomName: 'lino', client: 'agy',
+					from: null, to: { model: null, effort: 'medium' }, route: 'restart', state: 'done', error: null, pane: agy.pane_id };
+				if (mode !== 'unknown') writeFileSync(path, JSON.stringify(lost ? { ...entry, state: 'resuming' } : entry) + '\n');
+				await tab.eval(`window.finishSwitch(${JSON.stringify({ ok: true, reason: null, entry, logError: null })})`);
+				if (lost) await tab.until('window.switchReads >= 2', 'the record was checked again');
+				if (mode === 'unknown') {
+					await tab.until(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`, 'uncertainty after checking the record', 18_000);
+					expect(await tab.eval(`!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
+					await shot(tab, `agy-switch-unknown-${width}`);
+					return;
+				}
+				if (lost) {
+					expect(await tab.eval(progress)).toBe(true);
+					appendFileSync(path, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
+				}
+				await notice('已切換', 'the confirmed success', 5_000);
+				expect(await tab.eval(`!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
+				expect(await tab.eval(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`)).toBe(false);
+				await shot(tab, `agy-switch-success-${width}-${mode}`);
+			} finally {
+				rmSync(path, { force: true });
+				setHerdr(AGENTS);
+				fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+				await fixture.refresh(cookie);
+			}
+		}, 65_000);
+	}
+}
+
 for (const width of [1280, 390]) {
 	test.skipIf(!CHROME)(`${width}px: both logs distinguish pending and applied in-place switches from restarts`, async () => {
 		const path = join(fixture.dir, 'board-state/sent-log.jsonl');

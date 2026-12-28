@@ -203,6 +203,7 @@ export interface AgySwitchRun {
 
 export interface SentSwitch {
 	id: string;
+	requestId?: string;
 	kind: 'switch';
 	agyRun?: AgySwitchRun;
 	/** Complete pair requested from a running Claude or Codex. */
@@ -294,6 +295,7 @@ export interface SwitchView extends SentSwitch {
 /** What `POST /api/model` takes. Both null on a switch that is open continues it as it is. */
 export interface SwitchRequest extends ModelChoice {
 	controllerId: string;
+	requestId?: string;
 }
 
 /** What `POST /api/model` answers. */

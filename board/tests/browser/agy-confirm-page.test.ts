@@ -84,7 +84,7 @@ for (const width of [1280, 390]) {
 		const text = `等待 ${width}`;
 		const { tab, press } = await heldBack(width, text);
 		// The board never answers; the page's own limit is what ends it.
-		await tab.eval(`(() => { const real = window.fetch; window.confirms = 0; window.fetch = (input, init) => String(input?.url ?? input).includes('agy-confirm') ? (window.confirms++, new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason)))) : real(input, init); })()`);
+		await tab.eval(`(() => { const real = window.fetch; const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (ms) => timeout(ms === 120000 ? 8000 : ms); window.confirms = 0; window.fetch = (input, init) => String(input?.url ?? input).includes('agy-confirm') ? (window.confirms++, new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason)))) : real(input, init); })()`);
 		await press('確認權限模式');
 		await tab.until(`${POPUP}.includes('確認後不會自動送出，請再按一次送出')`, 'what confirming does');
 		const pressed = Date.now();
@@ -100,7 +100,7 @@ for (const width of [1280, 390]) {
 		expect(await tab.eval(POPUP)).toContain('確認中');
 
 		await tab.until(`${POPUP}.includes('結果不明')`, 'the end of the wait', 25_000);
-		expect(Date.now() - pressed).toBeLessThan(23_000);
+		expect(Date.now() - pressed).toBeLessThan(13_000);
 		expect(await tab.eval(POPUP)).toContain('再按一次送出');
 		expect(await tab.eval(`document.querySelectorAll('.cmd .popup [aria-label="確認權限模式"] button').length`)).toBe(0);
 		expect(await tab.eval('window.confirms')).toBe(1);
