@@ -64,7 +64,7 @@ afterAll(() => fixture.cleanup());
 beforeEach(() => {
 	rmSync(processes(), { recursive: true, force: true });
 	mkdirSync(processes());
-	for (const file of ['herdr.json', 'hcom.json', 'herdr-calls.jsonl', 'hcom-calls.jsonl', 'hcom-events.jsonl', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
+	for (const file of ['herdr.json', 'hcom.json', 'herdr-calls.jsonl', 'hcom-calls.jsonl', 'hcom-events.jsonl', 'board-state/sent-log.jsonl', 'swap-holder-reads']) rmSync(join(fixture.dir, file), { force: true });
 	rmSync(fixture.reportsDir, { recursive: true, force: true });
 	mkdirSync(fixture.reportsDir);
 });
@@ -156,7 +156,7 @@ async function expectRefused(result: Awaited<ReturnType<typeof close>>, ...pids:
 	expect(result.body.ok).toBe(false);
 	expect(result.body.reason).toContain('沒有關閉');
 	// Whatever stops it, the user is told how to get the card closed, and never to end something by PID.
-	expect(result.body.reason).toMatch(/再按一次關閉|再關閉一次/);
+	expect(result.body.reason).toMatch(/再(?:回看板)?按一次關閉|再關閉一次/);
 	expect(result.body.reason).not.toMatch(/kill|分不出來就都留著/);
 	expect(closes()).toEqual([]);
 	expect(lines('hcom-calls.jsonl')).toEqual([]);
@@ -212,7 +212,7 @@ for (const client of CLIENTS) {
 		expect(alive(other.client)).toBe(true);
 		if (client === 'agy') {
 			await expectRefused(result, own.client);
-			expect(result.body.reason).toContain('無法確認');
+			expect(result.body.reason).toContain('等工作完成後自己結束它，再回看板按一次關閉');
 		} else {
 			expect(result.body.reason).toBeNull();
 			expect(result.status).toBe(200);
@@ -265,6 +265,22 @@ test('a different holder appears during the first pane check: neither holder is 
 	const result = await close();
 	await expectRefused(result, own.client, next.client);
 	expect(result.body.reason).toContain('它的程序或所在位置剛剛變了');
+});
+
+test('a duplicate holder appears during the second pane check: the close is refused before either holder is signalled', async () => {
+	await delivered('codex');
+	const own = await startClient('codex', [], controller.session_id);
+	const duplicate = await startClient('codex', [], controller.session_id, { hidden: true });
+	const link = join(processes(), String(duplicate.client));
+	setHerdr([], {
+		processes: { 'wB:p9': { foreground_processes: [] } },
+		swapHolderOnProcessInfo: { pane: 'wB:p9', read: 2, add: [`/proc/${duplicate.client}`, link] }
+	});
+	const result = await close();
+	expect(existsSync(link)).toBe(true);
+	expect(alive(own.client)).toBe(true);
+	await expectRefused(result, own.client, duplicate.client);
+	expect(result.body.reason).toContain('這段對話同時有 2 個程序在跑');
 });
 
 test('a client outside Herdr still running at the deadline is reported by PID and stays on the roster', async () => {

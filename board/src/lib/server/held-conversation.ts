@@ -339,7 +339,7 @@ export const sameClient = (one: HeldClient<string | null>, other: HeldClient<str
  * The pane is one Herdr lists this client in, with one process that has this conversation open, and
  * no other, and no other client in it but its launcher and what it started. The host is looked at last.
  */
-export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldClient<string | null> | { gone: true } | { refuse: string }> => find(board, target, act);
+export const findHeld = (board: Board, target: Target, act: Act, check?: { inventoryBeforeScan: true }): Promise<HeldClient<string | null> | { gone: true } | { refuse: string }> => find(board, target, act, check);
 
 /**
  * The same for a message (#1014): the pane to type it into, `gone` when the conversation may be resumed,
@@ -354,11 +354,17 @@ export async function findRunning(board: Board, target: Target, check?: RunningC
 
 const NOT_SEEN = '找不到它的程序';
 
+async function readAllPanes(config: BoardConfig) {
+	const all = await openPanes(config);
+	if ('reason' in all) return all;
+	return { panes: await Promise.all(all.panes.map(({ id }) => paneProcess(config, id))) };
+}
+
 /** `act` null: for a message. `why` is the reason alone, without what a close tells to do. */
 type FindResult<Pane extends string | null> = HeldClient<Pane> | { gone: true } | { refuse: string; why: string };
 function find(board: Board, target: Target, act: null, check?: RunningCheck): Promise<FindResult<string>>;
-function find(board: Board, target: Target, act: Act): Promise<FindResult<string | null>>;
-async function find(board: Board, target: Target, act: Act | null, check?: RunningCheck): Promise<FindResult<string | null>> {
+function find(board: Board, target: Target, act: Act, check?: { inventoryBeforeScan: true }): Promise<FindResult<string | null>>;
+async function find(board: Board, target: Target, act: Act | null, check?: RunningCheck & { inventoryBeforeScan?: true }): Promise<FindResult<string | null>> {
 	const { config } = board;
 	const ending = check?.ending;
 	const refuse = (why: string, next = RETRY) => ({ refuse: act ? tell(why, act, next) : why, why });
@@ -367,6 +373,8 @@ async function find(board: Board, target: Target, act: Act | null, check?: Runni
 	if (!herdr.ok) return refuse(herdr.reason);
 	if (!hcom.ok) return refuse(hcom.reason);
 	const infos = await Promise.all(herdr.agents.filter((agent) => agent.client === target.client).map(async (agent) => ({ agent, info: await paneProcess(config, agent.pane) })));
+	// The final outside-Herdr check must see any holders or conversations created during pane reads.
+	const checkedPanes = check?.inventoryBeforeScan ? await readAllPanes(config) : undefined;
 	let onHost: Map<number, ClientProcess>;
 	const places: { agent: HerdrAgent; shellPid: number | null; pids: number[] }[] = [];
 	const unreadPanes: string[] = [];
@@ -430,9 +438,9 @@ async function find(board: Board, target: Target, act: Act | null, check?: Runni
 		if (unreadPanes.length) return refuse(`它的程序還在執行（PID ${holder.pid}），但有窗格讀不到（${unreadPanes[0]}）`);
 		if (!act) return refuse(`它還在執行，但不在 Herdr 的分頁裡：${about(holder)}`);
 		if (holder.open.length > 1) return refuse(`程序 ${holder.pid} 還開著別的對話`);
-		const all = await openPanes(config);
+		const all = checkedPanes ?? await readAllPanes(config);
 		if ('reason' in all) return refuse(all.reason);
-		const panes = await Promise.all(all.panes.map(({ id }) => paneProcess(config, id)));
+		const { panes } = all;
 		const unread = panes.find((info) => 'reason' in info);
 		if (unread && 'reason' in unread) return refuse(`有窗格讀不到（${unread.reason}）`);
 		const { pid, ticks } = holder;

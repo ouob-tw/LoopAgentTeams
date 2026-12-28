@@ -303,7 +303,7 @@ const agyCloseLink = (agent: Agent, link: HcomAgent) =>
 	link.client === 'agy' && link.sessionId === agent.id && link.pane === agent.herdr.pane && isConnected(link);
 
 async function agyCloseInputRefusal(board: Board, sessionId: string, pane: string | null): Promise<string | null> {
-	if (pane === null) return '讀不到 Antigravity 的畫面，無法確認它是否閒置且輸入框是空的，所以沒有關閉。請到執行它的終端機確認後再按一次關閉。';
+	if (pane === null) return '讀不到 Antigravity 的畫面，無法確認它是否閒置且輸入框是空的，所以沒有關閉。請到執行它的終端機，等工作完成後自己結束它，再回看板按一次關閉。';
 	const busy = await busyNow(board, sessionId, pane);
 	if (busy?.kind === 'working') return '它正在工作，沒有關閉。等它停下後再按一次關閉。';
 	if (busy) return `${busy.why}，沒有關閉。請先到 Herdr 查看，等它閒置且輸入框是空的，再按一次關閉。`;
@@ -774,7 +774,7 @@ async function closeOutsideHerdr(
 ): Promise<ActionResult> {
 	const failed = (reason: string): ActionResult => ({ route: null, reason });
 	const changed = '它的程序或所在位置剛剛變了，沒有關閉。請再按一次關閉。';
-	const now = await findHeld(board, target, CLOSE_ACT);
+	const now = await findHeld(board, target, CLOSE_ACT, { inventoryBeforeScan: true });
 	if ('refuse' in now) return failed(now.refuse);
 	if ('gone' in now || !sameClient(found, now)) return failed(changed);
 	const [{ pid, ticks }] = now.processes;
