@@ -13,6 +13,7 @@ import {
 	AGENT_NO_OPEN_SWITCH_REASON,
 	AGENT_NOT_LINKED_SWITCH_REASON,
 	NOT_OFFERED_REASON,
+	modelShort,
 	type AgentModelStatus,
 	type SwitchResponse,
 	type SwitchView
@@ -1644,6 +1645,8 @@ test.each(['footer', 'native result'])('native model switch: live Codex manual m
 	}]);
 	lastTurn('s-codex', 'gpt-6.1-sol');
 	try {
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-codex', { cookie })).json();
+		expect(status.resumeCommand).toContain('model="gpt-6.1-terra"');
 		expect((await change('s-codex', null, 'low')).body.entry).toMatchObject({
 			state: 'done', nativePair: { model: 'gpt-6.1-terra', effort: 'low' }
 		});
@@ -1714,6 +1717,120 @@ test('native model switch: Codex carries the model from the final input check', 
 		await child.exited;
 	}
 }, 25_000);
+
+test('native model switch: an effort-only receipt carries into a model-only switch with no visible footer', async () => {
+	const picker = captured('claude-effort-picker.txt');
+	const commandAck = acknowledged(claudeIdle, effortAck);
+	const child = nativePlan('s-claude', claudeIdle, [
+		{ action: 'agent prompt /effort', screen: picker },
+		{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortMedium },
+		{ action: 'pane send-text s', screen: commandAck },
+		...nativePairReads.slice(0, 4),
+		{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortMedium },
+		{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
+	]);
+	writeFileSync(join(fixture.dir, 'transcripts', 's-claude.current.json'),
+		JSON.stringify({ model: 'claude-haiku-5-5', effort: 'low', time: '2026-10-19T09:00:00Z' }));
+	try {
+		expect((await change('s-claude', null, 'medium')).body.entry).toMatchObject({ state: 'done' });
+		const result = await change('s-claude', 'claude-sonnet-5-6', null);
+		expect(result.body.entry).toMatchObject({ state: 'done', nativePair: { model: 'claude-sonnet-5-6', effort: 'medium' } });
+		expect(nativeWrites()).toEqual(['/effort', 'right', 's', '/model', 'up', 's', 'enter', '/effort', 's']);
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		expect(status.resumeCommand).toContain('--model claude-sonnet-5-6 --effort medium');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+type SettingChange = 'model' | 'effort' | 'pair';
+const settingChanges: SettingChange[] = ['model', 'effort', 'pair'];
+const settingOrders = settingChanges.flatMap((first) => settingChanges.filter((second) => second !== first)
+	.flatMap((second) => [[first, second], [first, second, settingChanges.find((third) => third !== first && third !== second)!]]));
+
+for (const client of ['claude', 'codex'] as const) for (const turn of [false, true]) for (const footer of [false, true]) {
+	for (const order of settingOrders) test(`sequential native settings: ${client} turn=${turn} footer=${footer} ${order.join(' then ')}`, async () => {
+		const session = 's-' + client;
+		const models = client === 'claude' ? ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']
+			: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra'];
+		const levels = ['low', 'medium', 'high'];
+		let model = 0;
+		let effort = 0;
+		const history: string[] = [];
+		const idle = () => {
+			const name = modelShort(models[model]);
+			const status = footer ? [`  ${name} ${levels[effort]} · /project`] : [];
+			const box = client === 'claude' ? [divider, '❯', divider, ...status, '  ⏵⏵ auto mode on']
+				: [divider, '› Ask Codex to do anything', divider, ...status, '  ? for shortcuts'];
+			return [...history, ...box].join('\n');
+		};
+		const steps: { action: string; screen: string }[] = [];
+		const requests: { model: string | null; effort: string | null; expectedModel: string; expectedEffort: string; writes: number }[] = [];
+		const modelPicker = (selected: number) => ['  Select model',
+			...models.map((id, index) => `  ${selected === index ? '❯' : ' '} ${index + 1}. ${modelShort(id)}`),
+			'  s to use this session only · enter to save · esc to cancel'].join('\n');
+		const rail = '─'.repeat(44);
+		const effortPicker = (selected: number) => ['  Effort',
+			'  ' + rail.slice(0, selected * 10 + 1) + '▲' + rail.slice(selected * 10 + 2),
+			'  low     medium     high     xhigh      max',
+			'  ←/→ to adjust · s to use this session only · enter to save · esc to cancel'].join('\n');
+		const initial = idle();
+		for (const kind of order) {
+			const nextModel = kind === 'effort' ? model : (model + 1) % models.length;
+			const nextEffort = kind === 'model' ? effort : (effort + 1) % levels.length;
+			const chosenModel = kind === 'effort' ? null : models[nextModel];
+			const chosenEffort = kind === 'model' ? null : levels[nextEffort];
+			if (client === 'codex') {
+				model = nextModel;
+				effort = nextEffort;
+				history.push(`• Model changed to ${models[model]} ${levels[effort]} for this session only`);
+				steps.push({ action: `agent prompt /model ${models[model]} --reasoning=${levels[effort]}`, screen: idle() });
+			} else {
+				if (chosenModel) {
+					steps.push({ action: 'agent prompt /model', screen: modelPicker(model) });
+					while (model !== nextModel) {
+						const key = model < nextModel ? 'down' : 'up';
+						model += key === 'down' ? 1 : -1;
+						steps.push({ action: 'pane send-keys ' + key, screen: modelPicker(model) });
+					}
+					history.push('❯ /model', `  ⎿ Set model to ${modelShort(models[model])} for this session only`);
+					steps.push({ action: 'pane send-text s', screen: idle() });
+				}
+				steps.push({ action: 'agent prompt /effort', screen: effortPicker(effort) });
+				while (effort !== nextEffort) {
+					const key = effort < nextEffort ? 'right' : 'left';
+					effort += key === 'right' ? 1 : -1;
+					steps.push({ action: 'pane send-keys ' + key, screen: effortPicker(effort) });
+				}
+				history.push('❯ /effort', `  ⎿ Set effort level to ${levels[effort]} (this session only)`);
+				steps.push({ action: 'pane send-text s', screen: idle() });
+			}
+			requests.push({ model: chosenModel, effort: chosenEffort, expectedModel: models[model], expectedEffort: levels[effort], writes: steps.length });
+		}
+		const child = nativePlan(session, initial, steps);
+		const setTurn = (model: string, effort: string, time: string) =>
+			writeFileSync(join(fixture.dir, 'transcripts', `${session}.current.json`), JSON.stringify({ model, effort, time }));
+		setTurn(models[0], levels[0], '2026-10-19T09:00:00Z');
+		try {
+			for (const [index, request] of requests.entries()) {
+				expect((await change(session, request.model, request.effort)).body.entry).toMatchObject({ state: 'done' });
+				expect(nativeWrites()).toEqual(steps.slice(0, request.writes).map(({ action }) => action.replace(/^(?:agent prompt|pane send-keys|pane send-text) /, '')));
+				const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=' + session, { cookie })).json();
+				if (client === 'claude') expect(status.resumeCommand).toContain(`--model ${request.expectedModel} --effort ${request.expectedEffort}`);
+				else {
+					expect(status.resumeCommand).toContain(`model="${request.expectedModel}"`);
+					expect(status.resumeCommand).toContain(`model_reasoning_effort="${request.expectedEffort}"`);
+				}
+				if (turn && index < requests.length - 1)
+					setTurn(request.expectedModel, request.expectedEffort, new Date().toISOString());
+			}
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 40_000);
+}
 
 test('native model switch: Claude waits for a client-like child of the pinned process', async () => {
 	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, nativePairReads);

@@ -129,12 +129,13 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		lock: null,
 		lockReason: null
 	};
-	const [offer, list, lock, command] = await Promise.all([
+	const [offer, list, lock] = await Promise.all([
 		isLaunchClient(client) ? modelOptionsNow(board.config) : null,
 		listAgents(board.config),
-		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null),
-		copyResumeCommand(board.config, client, controller.id, () => storedLaunchArgs(board.config, controller.id, client))
+		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null)
 	]);
+	const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
+	const command = await copyResumeCommand(board.config, client, controller.id, () => storedLaunchArgs(board.config, controller.id, client), pane);
 	if (command) status.resumeCommand = command;
 	if (offer && isLaunchClient(client)) {
 		status.options = offer.options[client];
@@ -150,7 +151,6 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	if (lock) {
 		status.lock = lock.lock;
 		status.lockReason = lock.reason;
-		const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
 		if (lock.lock === 'fixed' && (status.running ? await nativeModelAvailable(board, 'codex', pane) : !!recordedModelChoice(board.config, 'codex', controller.id))) {
 			status.lock = 'free';
 			status.lockReason = null;

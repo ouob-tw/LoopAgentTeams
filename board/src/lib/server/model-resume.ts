@@ -1,8 +1,9 @@
 // Resolve a conversation's requested pair from the same sent log used by the model picker.
-import { fixedModel, modelArgs, type CurrentSettings, type ModelChoice, type NativeModelPair } from '../board/models.ts';
+import { fixedModel, modelArgs, type CurrentSettings, type ModelChoice } from '../board/models.ts';
 import type { BoardConfig } from './config.ts';
 import { readCurrent, readLaunchArgs } from './helper.ts';
-import type { NativeClient } from './native-model-screen.ts';
+import { listHerdrAgents, readScreen } from './herdr.ts';
+import { nativeComposerEmpty, nativePaneSettings, type NativeClient } from './native-model-screen.ts';
 import { appendTo, peerRecords, readLines } from './sent-log.ts';
 import { appendStep, switchesOf } from './switch-record.ts';
 import { wakesOf } from './wake-record.ts';
@@ -10,14 +11,21 @@ import { wakesOf } from './wake-record.ts';
 const receiptTime = (entry: { nativeAt?: string; nativeFinishedAt?: string; time: string }) =>
 	entry.nativeAt ?? entry.nativeFinishedAt ?? entry.time;
 
-export function recordedModelChoice(config: BoardConfig, client: NativeClient, sessionId: string) {
+type ProcessIdentity = { pid: number; ticks: number };
+
+export function recordedModelChoice(config: BoardConfig, client: NativeClient, sessionId: string, runs?: ProcessIdentity[]) {
 	const now = config.now();
-	const lines = [...readLines(config.stateDir, now), ...peerRecords(config).lines()]
+	const own = readLines(config.stateDir, now);
+	const lines = runs ? own : [...own, ...peerRecords(config).lines()]
 		.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
 	const wakes = wakesOf(lines, now, config.launchWaitMs);
-	const receipts = switchesOf(lines, wakes).filter((entry) => entry.controllerId === sessionId && entry.client === client &&
-		(entry.nativePair ? entry.state === 'sent' || entry.state === 'done' :
-			entry.route === 'in-place' && entry.state === 'done' && !entry.to.model && entry.to.effort))
+	const receipts = switchesOf(lines, wakes).filter((entry) => {
+		if (entry.controllerId !== sessionId || entry.client !== client) return false;
+		if (runs && (entry.state !== 'done' || entry.nativeRuns?.length !== runs.length ||
+			!runs.every((run) => entry.nativeRuns!.some((seen) => seen.pid === run.pid && seen.ticks === run.ticks)))) return false;
+		return entry.nativePair ? entry.state === 'sent' || entry.state === 'done' :
+			entry.route === 'in-place' && entry.state === 'done' && !entry.to.model && !!entry.to.effort;
+	})
 		.sort((left, right) => Date.parse(left.nativeAt ?? left.time) - Date.parse(right.nativeAt ?? right.time));
 	const latest = receipts.at(-1);
 	if (!latest) return null;
@@ -31,18 +39,25 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 	};
 }
 
-export function effectiveModelPair(
+export function resolveModelChoice(
 	recorded: ReturnType<typeof recordedModelChoice>,
-	current: (Pick<CurrentSettings, 'model' | 'effort'> & { time?: CurrentSettings['time'] }) | null,
+	current: CurrentSettings | null,
 	choice?: ModelChoice,
+	live?: ModelChoice | null,
 	fallback?: ModelChoice
-): NativeModelPair | null {
-	const newer = (time?: string | null) => Date.parse(current?.time ?? '') > Date.parse(time ?? '');
-	const model = choice?.model ?? (newer(recorded?.modelTime) ? current?.model : recorded?.pair.model) ??
-		current?.model ?? recorded?.pair.model ?? fallback?.model;
-	const effort = choice?.effort ?? (newer(recorded?.time) ? current?.effort : recorded?.pair.effort) ??
-		current?.effort ?? recorded?.pair.effort ?? fallback?.effort;
-	return model && effort ? { model, effort } : null;
+): ModelChoice {
+	const resolve = (field: 'model' | 'effort', receiptAt?: string | null) => {
+		const selected = choice?.[field] ?? live?.[field];
+		if (selected) return selected;
+		const saved = recorded?.pair[field];
+		const turn = current?.[field];
+		if (!saved || !turn || saved === turn) return saved ?? turn ?? fallback?.[field] ?? null;
+		const savedAt = Date.parse(receiptAt ?? '');
+		const turnAt = Date.parse(current?.time ?? '');
+		if (turnAt > savedAt) return turn;
+		return savedAt > turnAt ? saved : null;
+	};
+	return { model: resolve('model', recorded?.modelTime), effort: resolve('effort', recorded?.time) };
 }
 
 export function nativePairArgs(client: NativeClient, pair: ModelChoice, oldArgs: string[]): string[] {
@@ -53,35 +68,14 @@ export function nativePairArgs(client: NativeClient, pair: ModelChoice, oldArgs:
 
 export function pairForSwitch(
 	config: BoardConfig, client: NativeClient, sessionId: string, current: CurrentSettings | null, choice: ModelChoice,
-	live: Pick<CurrentSettings, 'model' | 'effort'> | null, runs: { pid: number; ticks: number }[]
+	live: ModelChoice | null, runs: ProcessIdentity[]
 ) {
 	// Claude operates on effort directly. A visible model may label the receipt, but no
 	// inferred model is needed to apply or confirm the operation.
-	if (client === 'claude' && !choice.model && choice.effort)
-		return { model: live?.model ?? null, effort: choice.effort };
-	const now = config.now();
-	const lines = readLines(config.stateDir, now);
-	const latest = switchesOf(lines, wakesOf(lines, now, config.launchWaitMs))
-		.filter((entry) => entry.controllerId === sessionId && entry.client === client && entry.nativePair &&
-			(entry.state === 'done' || entry.state === 'sent'))
-		.sort((left, right) => Date.parse(left.nativeFinishedAt ?? left.time) - Date.parse(right.nativeFinishedAt ?? right.time)).at(-1);
-	const proved = latest?.state === 'done' && latest.nativeRuns?.length === runs.length &&
-		runs.every((run) => latest.nativeRuns!.some((seen) => seen.pid === run.pid && seen.ticks === run.ticks))
-		? latest.nativePair ?? null : null;
-	const observed = (field: 'model' | 'effort') => {
-		const shown = live?.[field];
-		const saved = proved?.[field];
-		const turn = current?.[field];
-		if (shown) return shown;
-		if (!saved || !turn || saved === turn) return saved ?? turn ?? null;
-		const savedAt = Date.parse(latest?.nativeFinishedAt ?? latest?.time ?? '');
-		const turnAt = Date.parse(current?.time ?? '');
-		if (turnAt > savedAt) return turn;
-		return savedAt > turnAt ? saved : null;
-	};
-	const model = choice.model ?? observed('model');
-	const effort = choice.effort ?? observed('effort');
-	return model && effort ? { model, effort } : null;
+	const directEffort = client === 'claude' && !choice.model && !!choice.effort;
+	const recorded = directEffort ? null : recordedModelChoice(config, client, sessionId, runs);
+	const { model, effort } = resolveModelChoice(recorded, directEffort ? null : current, choice, live);
+	return effort && (model || directEffort) ? { model, effort } : null;
 }
 
 function settingsInArgs(client: NativeClient, args: string[]): CurrentSettings {
@@ -106,22 +100,19 @@ function settingsInArgs(client: NativeClient, args: string[]): CurrentSettings {
 }
 
 export async function pairForResume(
-	config: BoardConfig, client: string, sessionId: string, choice?: ModelChoice, stored?: () => Promise<string[] | null>, includeNativeOnly = false
+	config: BoardConfig, client: string, sessionId: string, choice?: ModelChoice, stored?: () => Promise<string[] | null>,
+	includeNativeOnly = false, live?: ModelChoice | null
 ) {
 	if (client !== 'claude' && client !== 'codex') return null;
 	const recorded = recordedModelChoice(config, client, sessionId);
 	if (!recorded && !includeNativeOnly && !choice?.model && !choice?.effort) return null;
 	const current = await readCurrent(config, client, sessionId);
-	let pair: ModelChoice | null = effectiveModelPair(recorded, current, choice);
-	if (!pair && stored) {
+	let pair = resolveModelChoice(recorded, current, choice, live);
+	if ((!pair.model || !pair.effort) && stored) {
 		const remembered = settingsInArgs(client, await stored() ?? []);
-		pair = effectiveModelPair(recorded, current, choice, remembered);
+		pair = resolveModelChoice(recorded, current, choice, live, remembered);
 	}
-	if (!pair && recorded && !recorded.pending && recorded.pair.effort) {
-		const newer = current?.effort && Date.parse(current.time ?? '') > Date.parse(recorded.time);
-		pair = { model: null, effort: choice?.effort ?? (newer ? current.effort : recorded.pair.effort) };
-	}
-	return pair && { client: client as NativeClient, pair, recorded };
+	return pair.effort && (pair.model || (recorded && !recorded.pending)) ? { client: client as NativeClient, pair, recorded } : null;
 }
 
 export async function observeNativeChoice(config: BoardConfig, sessionId: string): Promise<void> {
@@ -141,11 +132,23 @@ export async function observeNativeChoice(config: BoardConfig, sessionId: string
 
 const quote = (word: string) => /^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
-export async function copyResumeCommand(config: BoardConfig, client: string, sessionId: string, stored: () => Promise<string[] | null>): Promise<string | undefined> {
+async function liveResumeSettings(config: BoardConfig, client: NativeClient, sessionId: string, pane: string) {
+	const listing = await listHerdrAgents(config);
+	if (!listing.ok) return null;
+	const sessions = listing.agents.filter((agent) => agent.sessionId === sessionId);
+	if (sessions.length !== 1 || sessions[0].pane !== pane || sessions[0].client !== client) return null;
+	const screen = await readScreen(config, pane, 'recent', 40, 'ansi');
+	return 'text' in screen && nativeComposerEmpty(client, screen.text) ? nativePaneSettings(client, screen.text) : null;
+}
+
+export async function copyResumeCommand(
+	config: BoardConfig, client: string, sessionId: string, stored: () => Promise<string[] | null>, pane?: string | null
+): Promise<string | undefined> {
 	try {
 		let saved: Promise<string[] | null> | undefined;
 		const remembered = () => saved ??= stored();
-		const resume = await pairForResume(config, client, sessionId, undefined, remembered, true);
+		const live = pane && (client === 'claude' || client === 'codex') ? await liveResumeSettings(config, client, sessionId, pane) : null;
+		const resume = await pairForResume(config, client, sessionId, undefined, remembered, true, live);
 		if (!resume) return undefined;
 		const old = client === 'codex' ? await readLaunchArgs(config, sessionId) : null;
 		const inherited = client === 'codex' ? await remembered() : null;
