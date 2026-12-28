@@ -6,7 +6,7 @@ import { request } from './api.ts';
 import { BargeIn, POLL_MS, voicedLevel } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
-import { voiceFeed } from './voice-feed.svelte.ts';
+import { voiceFeed, type MicWait } from './voice-feed.svelte.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
 import { micDevices } from './mic-devices.svelte.ts';
 import { EMPTY_VOICE, VOICE_BEAT_MS, VOICE_CONNECT_MS, VOICE_FAILED_TEXT, VOICE_PHASE_TEXT, VOICE_TAKEN_TEXT, type VoicePageNews, type VoiceStarted, type VoiceView } from './voice-call.ts';
@@ -22,7 +22,7 @@ const ASKING_MS = 400;
 /** The sound that draws the wave at full height, and the least of the assistant's that draws it. */
 const WAVE_FULL = 0.2;
 const WAVE_LEAST = 0.005;
-/** The sounds of a word that carry no pitch still draw the wave this long after ones that do. */
+/** How long the wave takes to fall from the last voiced sound. */
 const WAVE_HELD_MS = 250;
 
 /** Why the microphone could not be opened, in the user's terms. */
@@ -64,6 +64,8 @@ interface Line {
 	barge: BargeIn;
 	ears: AudioContext | null;
 	listening?: ReturnType<typeof setInterval>;
+	/** Says what the microphone waits for, once it has waited a while. */
+	asking?: ReturnType<typeof setTimeout>;
 	/** Gives up on a microphone or a connection that does not come. */
 	late?: ReturnType<typeof setTimeout>;
 	heard: number;
@@ -80,6 +82,8 @@ class VoiceCall {
 	/** A recording for a text box is under way: the call hears nothing meanwhile. */
 	#paused = 0;
 	#line: Line | null = null;
+	/** The call this page had last: the server's word on it may be behind what happened here. */
+	#was = $state<string | null>(null);
 	#sound: HTMLAudioElement | null = null;
 
 	constructor() {
@@ -88,9 +92,10 @@ class VoiceCall {
 		if (typeof addEventListener === 'function') addEventListener('pagehide', () => this.#line && this.#drop(this.#line, null, true));
 	}
 
-	/** Whether a call is on, here or on another page. */
+	/** Whether a call is on, here or on another page. One this page had and let go of is over,
+	 *  whatever the server still says: offline it cannot be told. */
 	get live(): boolean {
-		return this.mine || this.view.phase !== 'off';
+		return this.mine || (this.view.phase !== 'off' && this.view.callId !== this.#was);
 	}
 	/** The wave moves: the call hears or speaks. */
 	get moving(): boolean {
@@ -144,13 +149,13 @@ class VoiceCall {
 	}
 
 	async #open(line: Line, sound: HTMLAudioElement, resume: string | null): Promise<void> {
-		const asking = setTimeout(() => this.#line === line && (voiceFeed.askingMic = true), ASKING_MS);
-		try {
-			line.stream = await this.#microphone();
-		} finally {
-			clearTimeout(asking);
-			if (this.#line === line) voiceFeed.askingMic = false;
-		}
+		line.asking = setTimeout(async () => {
+			const waiting = await micWait();
+			if (this.#line === line && !line.stream) voiceFeed.mic = waiting;
+		}, ASKING_MS);
+		line.stream = await this.#microphone();
+		clearTimeout(line.asking);
+		if (this.#line === line) voiceFeed.mic = null;
 		// Ended or given up while the browser asked for the microphone; another call may be on by now.
 		if (this.#line !== line) return line.stream.getTracks().forEach((track) => track.stop());
 		// The time the user took to allow it is not the connection's.
@@ -183,6 +188,7 @@ class VoiceCall {
 			throw failed;
 		}
 		line.started = result.value;
+		this.#was = result.value.callId;
 		if (this.#line !== line) return void this.#tellEnd(line.key, null);
 		line.heard = performance.now();
 		line.beat = setInterval(() => void this.#news(line), VOICE_BEAT_MS);
@@ -237,17 +243,20 @@ class VoiceCall {
 			const mic = samplesOf(ears, stream, Math.max(1024, pitchWindow));
 			const other = samplesOf(ears, voice, 1024);
 			let spoke = { at: -Infinity, level: 0 };
+			let before = [0, 0];
 			line.listening = setInterval(() => {
 				const input = mic();
 				const level = rms(input.subarray(-1024));
 				const voiced = voicedLevel(input.subarray(-pitchWindow), ears.sampleRate);
 				const played = rms(other());
 				line.barge.levels(performance.now(), { rms: level, voiced }, played);
-				// The assistant while it is heard, else the user: keys and knocks are not voiced, and
-				// between a word's voiced sounds they are held to the voice's own level.
+				// The assistant while it is heard, else the user's voiced sound, which falls off over
+				// the unpitched sounds of a word: how loud the microphone is never raises the wave.
 				const now = performance.now();
-				if (voiced) spoke = { at: now, level: voiced };
-				const user = now - spoke.at < WAVE_HELD_MS ? Math.min(level, spoke.level) : 0;
+				// A key's sound can pass for voiced in one reading; a voice does so again at once.
+				if (voiced && before.some(Boolean)) spoke = { at: now, level: voiced };
+				before = [before[1], voiced];
+				const user = spoke.level * Math.max(0, 1 - (now - spoke.at) / WAVE_HELD_MS);
 				const heard = !this.#sound?.muted && played > WAVE_LEAST ? played : user;
 				voiceFeed.level = Math.min(1, Math.sqrt(heard / WAVE_FULL));
 			}, POLL_MS);
@@ -350,9 +359,10 @@ class VoiceCall {
 		clearInterval(line.beat);
 		clearTimeout(line.dropped);
 		clearTimeout(line.late);
+		clearTimeout(line.asking);
 		clearInterval(line.listening);
 		voiceFeed.level = 0;
-		voiceFeed.askingMic = false;
+		voiceFeed.mic = null;
 		void line.ears?.close().catch(() => undefined);
 		for (const track of line.stream?.getTracks() ?? []) track.stop();
 		line.peer?.close();
@@ -360,6 +370,16 @@ class VoiceCall {
 			this.#sound.pause();
 			this.#sound.srcObject = null;
 		}
+	}
+}
+
+/** What a microphone not given yet waits for, as far as the browser can say. */
+async function micWait(): Promise<MicWait | null> {
+	try {
+		const { state } = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+		return state === 'prompt' ? 'asking' : null;
+	} catch {
+		return 'unknown';
 	}
 }
 

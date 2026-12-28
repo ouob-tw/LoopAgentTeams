@@ -22,7 +22,7 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
 	import { getContext, tick, untrack } from 'svelte';
-	import { VOICE_ACTION_TEXT, VOICE_PHASE_TEXT } from '#lib/board/voice-call.ts';
+	import { VOICE_ACTION_TEXT, VOICE_PHASE_TEXT, VOICE_TAKEN_TEXT } from '#lib/board/voice-call.ts';
 	import { voiceCall } from '#lib/board/voice-call.svelte.ts';
 	import { voiceFeed } from '#lib/board/voice-feed.svelte.ts';
 	import { voiceStage } from '#lib/board/voice-stage.svelte.ts';
@@ -40,6 +40,9 @@
 	$effect(() => {
 		if (active) return voiceStage.show();
 	});
+
+	/** A try to take another device's call over failed here. */
+	const failed = $derived(!voiceCall.mine && trouble && trouble.reason !== VOICE_TAKEN_TEXT ? trouble : null);
 
 	/** This page's call cannot be spoken to yet. */
 	const loading = $derived(voiceCall.mine && voiceCall.status === VOICE_PHASE_TEXT.connecting);
@@ -97,9 +100,9 @@
 	<div class="talk" bind:this={talk} onscroll={read}>
 		{#if loading}
 			<div class="loading">
-				{#if voiceFeed.askingMic}
+				{#if voiceFeed.mic}
 					<Mic size="3rem" aria-hidden="true" />
-					<p role="status">請按「允許」使用麥克風</p>
+					<p role="status">{voiceFeed.mic === 'asking' ? '請按「允許」使用麥克風' : '等待麥克風，如有詢問請按「允許」'}</p>
 				{:else}
 					<LoaderCircle size="3rem" class="spin" aria-hidden="true" />
 					<p>正在接通語音</p>
@@ -130,6 +133,9 @@
 
 	{#if voiceCall.live}
 		{@const Icon = row.Icon}
+		{#if failed}
+			<p class="failed notice" role="alert"><CircleAlert size="1.3em" aria-hidden="true" /><span>{failed.reason}</span></p>
+		{/if}
 		<div class="bar" data-state={row.state} data-phase={voiceCall.view.phase}>
 			{#if voiceCall.mine}<VoiceWave plain />{/if}
 			<div class="st">
@@ -145,7 +151,7 @@
 				</button>
 				<button type="button" class="round end" data-action="end" aria-label="結束通話" title="結束通話" onclick={() => voiceCall.end()}><X size="1.6rem" aria-hidden="true" /></button>
 			{:else}
-				<button type="button" class="primary" data-action="start" title="會結束另一台裝置上的通話" onclick={() => void voiceCall.start()}>接過來</button>
+				<button type="button" class="primary" data-action="start" title="會結束另一台裝置上的通話" onclick={() => void voiceCall.start()}>{failed ? '重試' : '接過來'}</button>
 			{/if}
 		</div>
 	{:else}
@@ -240,6 +246,10 @@
 	}
 	.failed {
 		color: var(--danger);
+	}
+	.notice {
+		flex: none;
+		padding-bottom: 0.6rem;
 	}
 	.look :global(svg),
 	.what :global(svg),

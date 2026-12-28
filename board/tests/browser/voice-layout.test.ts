@@ -25,6 +25,14 @@ const FAKE_CALL = `(() => {
 		tracks.push(track);
 		return { getTracks: () => [track], getAudioTracks: () => [track] };
 	} } });
+	// What the browser says of the microphone permission: \`micPermission\`, or nothing with 'unsupported'.
+	Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => {
+		if (window.micPermission === 'unsupported') throw new TypeError('no such permission');
+		return { state: window.micPermission ?? 'prompt' };
+	} } });
+	// \`offline\`: the call's requests do not reach the board, which keeps its own view of the call.
+	const fetch = window.fetch;
+	window.fetch = (input, init) => (window.offline && String(input).includes('/api/voice-call') ? Promise.reject(new TypeError('offline')) : fetch(input, init));
 	window.RTCPeerConnection = class {
 		connectionState = 'new';
 		iceGatheringState = 'complete';
@@ -48,11 +56,13 @@ const FAKE_CALL = `(() => {
 		createAnalyser() {
 			const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel';
 			return { fftSize: 0, getFloatTimeDomainData: (samples) => {
+				// \`blip\`: that many of the microphone's next readings are voiced, as a key's can be.
+				const blip = which === 'micLevel' && window.blip > 0 && window.blip--;
 				for (let i = 0; i < samples.length; i++) {
 					const phase = 2 * Math.PI * 180 * i / 48000;
 					samples[i] = which === 'micLevel' && window.clicking
 						? (i >= samples.length - 144 ? 0.8 * Math.sin(i * i) : 0)
-						: (window[which] ?? 0) * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.35 * Math.sin(3 * phase));
+						: (blip ? 0.1 : window[which] ?? 0) * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.35 * Math.sin(3 * phase));
 				}
 			} };
 		}
@@ -273,6 +283,88 @@ test('the wave rises with the user’s voice and the assistant’s, not with typ
 	await Bun.sleep(400);
 	expect(await tab.eval<number>(tall)).toBe(flat);
 	await tab.eval(`${button('end')}.click()`);
+	expect(tab.errors).toEqual([]);
+}, 60_000);
+
+test('a key in a pause right after speech does not lift the wave', async () => {
+	setVoice(fixture, {});
+	const tab = await open();
+	await openVoice(tab);
+	await talk(tab);
+	await tab.eval(`peer.hearVoice(); window.micLevel = 0.1`);
+	await Bun.sleep(300);
+	// The height the wave is given, every 10 ms from the last voiced sound: a silence, then a click.
+	const seen = await tab.eval<number[]>(`new Promise((resolve) => {
+		const seen = [];
+		const height = () => Math.max(...[...${PANEL}.querySelectorAll('.bar .wave i')].map((bar) => Number(bar.style.transform.match(/[0-9.]+/)[0])));
+		window.micLevel = 0;
+		const sampling = setInterval(() => seen.push(height()), 10);
+		setTimeout(() => (window.clicking = true), 70);
+		setTimeout(() => { clearInterval(sampling); resolve(seen); }, 400);
+	})`);
+	expect(seen.filter((height, n) => n > 0 && height > seen[n - 1] + 0.001)).toEqual([]);
+	expect(seen.at(-1)).toBeLessThan(0.29);
+	await tab.eval(`${button('end')}.click()`);
+}, 60_000);
+
+test('one voiced reading alone does not lift the wave', async () => {
+	setVoice(fixture, {});
+	const tab = await open();
+	await openVoice(tab);
+	await talk(tab);
+	await tab.eval(`peer.hearVoice()`);
+	await Bun.sleep(200);
+	const seen = await tab.eval<number[]>(`new Promise((resolve) => {
+		const seen = [];
+		const height = () => Math.max(...[...${PANEL}.querySelectorAll('.bar .wave i')].map((bar) => Number(bar.style.transform.match(/[0-9.]+/)[0])));
+		window.blip = 1;
+		const sampling = setInterval(() => seen.push(height()), 10);
+		setTimeout(() => { clearInterval(sampling); resolve(seen); }, 300);
+	})`);
+	expect(await tab.eval(`window.blip`)).toBe(0);
+	expect(Math.max(...seen)).toBeLessThan(0.29);
+	await tab.eval(`${button('end')}.click()`);
+}, 60_000);
+
+test('taking another device’s call over that fails says why and can be retried', async () => {
+	setVoice(fixture, {});
+	const tab = await open();
+	await openVoice(tab);
+	await begin(fixture, cookie);
+	await tab.until(status('另一台裝置通話中'), 'the other call');
+	await tab.eval(`window.noMic = true; ${button('start')}.click()`);
+	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('沒有麥克風權限') && ${button('start')}?.innerText.trim() === '重試'`, 'the reason');
+	await tab.eval(`window.noMic = false; ${button('start')}.click()`);
+	await tab.until(`${status('在聽你說')} && !${PANEL}.querySelector('[role=alert]')`, 'taken over');
+	await tab.eval(`${button('end')}.click()`);
+}, 60_000);
+
+test('this device’s own call lost offline is shown as lost, not as another device’s', async () => {
+	setVoice(fixture, {});
+	const tab = await open();
+	await openVoice(tab);
+	await talk(tab);
+	await tab.eval(`window.offline = true; callState('failed')`);
+	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('已斷線') && ${button('start')}?.innerText.trim() === '重新連線'`, 'lost, with a retry');
+	await Bun.sleep(500);
+	expect(await tab.eval(`${PANEL}.innerText.includes('另一台裝置通話中')`)).toBe(false);
+	await tab.eval(`window.offline = false; ${button('start')}.click()`);
+	await tab.until(status('在聽你說'), 'connected again');
+	await tab.eval(`${button('end')}.click()`);
+}, 60_000);
+
+test('the loading view asks to allow the microphone only when the browser is asking', async () => {
+	setVoice(fixture, {});
+	const tab = await open();
+	await openVoice(tab);
+	const loading = `${PANEL}.querySelector('.loading')?.innerText`;
+	for (const [state, told] of [['granted', '正在接通語音'], ['unsupported', '等待麥克風，如有詢問請按「允許」'], ['prompt', '請按「允許」使用麥克風']] as const) {
+		await tab.eval(`window.micPermission = '${state}'; window.slowMic = true`);
+		await start(tab);
+		await Bun.sleep(700);
+		expect([state, await tab.eval(`${loading}?.trim()`)]).toEqual([state, told]);
+		await tab.eval(`${button('end')}.click(); window.slowMic = false; answerMic()`);
+	}
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
