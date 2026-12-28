@@ -429,7 +429,7 @@ test('放棄切換 closes a restart switch kept by an earlier board without touc
 	expect(body.entry).toMatchObject({ id: 'ada44c6f', route: 'restart', state: 'abandoned', open: false });
 	expect(alive(running.client)).toBe(true);
 	expect(hcomCalls()).toEqual([]);
-	const mutations = ['pane split', 'pane close', 'pane send-keys', 'pane send-text', 'agent prompt', 'agent send-keys'];
+	const mutations = ['pane split', 'tab create', 'pane move', 'pane run', 'pane close', 'pane send-keys', 'pane send-text', 'agent prompt', 'agent send-keys'];
 	expect(herdrActs().filter((call) => mutations.includes(call.slice(0, 2).join(' ')))).toEqual([]);
 }, 30_000);
 
@@ -1392,7 +1392,11 @@ function lastPane() {
 	plan.tabs = plan.tabs.filter((tab: { tab_id: string }) => tab.tab_id === 'wA:t1');
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(plan));
 }
-const SPLIT = ['pane', 'split', PANE, '--direction', 'right', '--no-focus'];
+const SPLIT = [
+	['tab', 'create', '--workspace', 'wA', '--cwd', '/projects/a', '--label', '看板暫用', '--no-focus'],
+	['pane', 'move', expect.any(String), '--tab', 'wA:t1', '--split', 'right', '--target-pane', PANE, '--no-focus'],
+	['pane', 'run', `${PANE}-split`, `export HERDR_PANE_ID=${PANE}-split`]
+];
 /** A draft typed into its input box, with Herdr's panes as they are now. */
 function typeDraft() {
 	const plan = herdrPlan();
@@ -1555,14 +1559,14 @@ function tracked(fields: object = {}) {
 }
 const otherFailure = () => writeSwitch({ ...oldEntry(), error: '停止失敗，沒有接回：it was busy' });
 const TRACKED: [string, () => void, () => Promise<Acted>, string[]][] = [
-	['a switch', () => tracked(), () => change(null, 'high'), ['herdr pane process-info', 'hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
-	['繼續切換', () => (tracked(), otherFailure()), carryOn, ['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
+	['a switch', () => tracked(), () => change(null, 'high'), ['herdr pane process-info', 'hcom config terminal', 'herdr tab create', 'herdr pane move', 'herdr pane run', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
+	['繼續切換', () => (tracked(), otherFailure()), carryOn, ['hcom config terminal', 'herdr tab create', 'herdr pane move', 'herdr pane run', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]],
 	['a close of its workspace\'s last pane', () => (tracked(), lastPane()), close, ['herdr tab create', 'hcom kill lat-clio']],
 	[
 		'a switch with no pane in its launch context (#501)',
 		() => tracked({ agents: [untracked({ untracked: false, launch_context: {} })], kill: { closes: [PANE] } }),
 		() => change(null, 'high'),
-		['herdr pane process-info', 'hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]
+		['herdr pane process-info', 'hcom config terminal', 'herdr tab create', 'herdr pane move', 'herdr pane run', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]
 	],
 	[
 		'a close with no pane in its launch context (#501)',
@@ -1607,7 +1611,7 @@ test('no PID in hcom\'s record but hcom kill works: the pane is held before the 
 	const { status, body } = await change(null, 'high');
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
-	expect(acting().filter((call) => !call.includes('process-info'))).toEqual(['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]);
+	expect(acting().filter((call) => !call.includes('process-info'))).toEqual(['hcom config terminal', 'herdr tab create', 'herdr pane move', 'herdr pane run', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]);
 	expect(resumes()[0]).toContain('herdr-reuse');
 	expect(panes()).toContain(HOLD);
 	expect(panes()).not.toContain(PANE);
@@ -1624,7 +1628,7 @@ test('a transcript read fails without a tracked PID and the second PID read lets
 	const { status, body } = await change(null, 'high').finally(() => rmSync(failing, { force: true }));
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
-	expect(acting().filter((call) => !call.includes('process-info'))).toEqual(['hcom config terminal', 'herdr pane split', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]);
+	expect(acting().filter((call) => !call.includes('process-info'))).toEqual(['hcom config terminal', 'herdr tab create', 'herdr pane move', 'herdr pane run', 'hcom kill lat-clio', 'hcom config terminal', 'hcom r ' + SESSION]);
 	expect(looks() - read).toBe(2);
 }, 20_000);
 
@@ -1636,7 +1640,7 @@ test('a PID in hcom\'s record, or none known, while hcom kill refuses: the held 
 		const { status, body } = await whileKilling(() => change(null, 'high'), typeDraft);
 		expect(status).toBe(409);
 		expect(body.reason).toContain('還沒送出的文字');
-		expect(herdrChanges()).toEqual([SPLIT, ['pane', 'close', HOLD]]);
+		expect(herdrChanges()).toEqual([...SPLIT, ['pane', 'close', HOLD]]);
 		expect(hcomCalls()).toEqual([['kill', NAME]]);
 		expect(panes()).toEqual([PANE, 'wA:p9']);
 		expect(alive(running.client)).toBe(true);
@@ -1661,7 +1665,7 @@ for (const [what, plan] of [
 		expect(status).toBe(409);
 		expect(body.reason).toContain('還沒送出的文字');
 		// As for a record not known: the pane held, hcom kill asked, then the pane taken back.
-		expect(herdrChanges()).toEqual([SPLIT, ['pane', 'close', HOLD]]);
+		expect(herdrChanges()).toEqual([...SPLIT, ['pane', 'close', HOLD]]);
 		expect(hcomCalls()).toEqual([['kill', NAME]]);
 		if ('trackedPidChildMs' in plan) expect(alive(Number(readFileSync(join(fixture.dir, 'tracked-pid-child.pid'), 'utf8')))).toBe(false);
 	}, 30_000);
@@ -1670,9 +1674,9 @@ for (const [what, plan] of [
 /** The split for the hold answers slowly; `change_` is made while it does, so only what comes after the hold sees it. */
 async function whileHolding<T>(act: () => Promise<T>, change_: () => void): Promise<T> {
 	const plan = herdrPlan();
-	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...plan, slowMs: { 'pane split': 1_500 } }));
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...plan, slowMs: { 'pane move': 1_500 } }));
 	const done = act();
-	await until(() => lines(join(fixture.dir, 'herdr-calls.jsonl')).some((call: string[]) => call[1] === 'split'), 5_000, 'the split');
+	await until(() => lines(join(fixture.dir, 'herdr-calls.jsonl')).some((call: string[]) => call[1] === 'move'), 5_000, 'the move');
 	change_();
 	return done;
 }
@@ -1686,7 +1690,7 @@ test('no PID in hcom\'s record and a change once the pane is held: the pane this
 	expect(busy.status).toBe(409);
 	expect(busy.body.reason).toBe(`它正在工作，沒有切換；${wait('再切換一次')}。`);
 	expect(busy.body.entry).toMatchObject({ state: 'refused', open: false });
-	expect(herdrChanges()).toEqual([SPLIT, ['pane', 'close', HOLD]]);
+	expect(herdrChanges()).toEqual([...SPLIT, ['pane', 'close', HOLD]]);
 	expect(hcomCalls()).toEqual([]);
 	rmSync(sentLog(), { force: true });
 
@@ -1699,7 +1703,7 @@ test('no PID in hcom\'s record and a change once the pane is held: the pane this
 		const { status, body } = await whileKilling(carryOn, typeDraft);
 		expect(status).toBe(409);
 		expect(body.reason).toContain('還沒送出的文字');
-		expect(herdrChanges()).toEqual(held ? [] : [SPLIT, ['pane', 'close', HOLD]]);
+		expect(herdrChanges()).toEqual(held ? [] : [...SPLIT, ['pane', 'close', HOLD]]);
 		// The log names the pane held before again, never the one closed.
 		expect(body.entry).toMatchObject({ open: true });
 		expect(body.entry!.holdPane).toBe(held);

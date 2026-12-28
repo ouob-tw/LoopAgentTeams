@@ -126,6 +126,12 @@ export function claudePicker(screen: string, kind: PickerKind): Picker | null {
 	return { items: EFFORT, selected: offsets.indexOf(distance) };
 }
 
+/** No row says the menu goes on above or below what is drawn, so a model not in it is not offered. */
+export function claudePickerWhole(screen: string): boolean {
+	const rows = rowsOf(screen);
+	return !rows.slice(rows.findLastIndex((row) => row.trim() === MODEL_HEADING) + 1).some((row) => /^\s*(?:❯\s*)?(?:[↑↓](?!\/)|…|\.\.\.)/.test(row));
+}
+
 export function pickerGoal(picker: Picker, kind: PickerKind, chosen: string): number {
 	return picker.items.indexOf(kind === 'model' ? modelShort(chosen) : chosen);
 }
@@ -260,6 +266,19 @@ export function claudeCachedModelConfirmation(screen: string, model: string): bo
 		rows.slice(selected, -2).join(' ') === `❯ 1. Yes, switch to ${label}` &&
 		rows.at(-2) === '2. No, go back' &&
 		rows.at(-1) === 'enter to confirm · esc to cancel';
+}
+
+/** The screen after closing a model picker shows no model change since `before`. */
+export function modelUnchanged(before: string, after: string): boolean {
+	const rows = history('claude', after);
+	// Claude says so under the command it just ran, whatever a redraw repeated above it.
+	const command = rows.findLastIndex((row) => row.startsWith('❯ /model'));
+	if (command >= 0 && rows[command + 1]?.startsWith('⎿ Kept model as ')) return true;
+	const changes = (lines: string[]) => lines.filter((row) => row.startsWith('⎿ Set model to '));
+	const earlier = changes(history('claude', before));
+	const later = changes(rows);
+	// Older rows may have scrolled away; a new one would be the last.
+	return later.length <= earlier.length && (!later.length || later.at(-1) === earlier.at(-1));
 }
 
 /** Native acknowledgements belong directly above the composer, independently of the status header. */

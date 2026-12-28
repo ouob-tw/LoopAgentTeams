@@ -231,6 +231,97 @@ test('native model switch: Claude follows the cursor rather than the tick, then 
 	}
 }, 30_000);
 
+test.each(['claude-opus-5-5', 'claude-sonnet-5-5'])('native model switch: %s is not in the Claude picker, so it is closed and the conversation resumed once with the full ID', async (model) => {
+	const child = nativePlan('s-claude', claudeIdle, [
+		{ action: 'agent prompt /model', screen: captured('claude-model-picker.txt') },
+		{ action: 'pane send-keys esc', screen: claudeIdle }
+	]);
+	try {
+		const result = await change('s-claude', model, 'high');
+		expect(result.body.entry).toMatchObject({ route: 'restart', to: { model, effort: 'high' } });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1))).toEqual(['/model', 'esc']);
+		const resumes = hcomCalls().filter((args) => args[0] === 'r');
+		expect(resumes).toHaveLength(1);
+		expect(resumes[0].slice(resumes[0].indexOf('--model'), resumes[0].indexOf('--model') + 2)).toEqual(['--model', model]);
+		expect((await record('s-claude')).switches.map((entry) => [entry.route, entry.state === 'refused'])).toEqual([['restart', false], ['in-place', true]]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test('native model switch: after a restart to an unlisted model, and no new turn, later resumes keep it', async () => {
+	lastTurn('s-claude', 'claude-opus-5-6');
+	fixture.list([fixture.bound('ctl', 'clio', { session_id: 's-claude' })]);
+	const child = nativePlan('s-claude', claudeIdle, [
+		{ action: 'agent prompt /model', screen: captured('claude-model-picker.txt') },
+		{ action: 'pane send-keys esc', screen: claudeIdle }
+	]);
+	try {
+		hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-back'), resumedHerdr: herdrAgent('s-claude', 'wA:p-back') });
+		expect(await change('s-claude', 'claude-opus-5-5', null)).toMatchObject({ status: 200 });
+		await fixture.refresh(cookie);
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		expect(status.resumeCommand).toBe('hcom r s-claude --go --model claude-opus-5-5 --effort medium');
+
+		rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
+		hcomPlan({ agents: [hcomAgent('coxa', 's-codex')] });
+		setHerdr(['s-codex']);
+		await fixture.refresh(cookie);
+		const response = await fixture.fetch('/api/wake', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, cookie,
+			body: JSON.stringify({ controllerId: 's-claude', text: '接著做', model: null, effort: 'high' })
+		});
+		expect({ status: response.status, body: await response.json() }).toMatchObject({ status: 200 });
+		expect(hcomCalls().filter((args) => args[0] === 'r').at(-1)!.join(' ')).toContain('--model claude-opus-5-5 --effort high');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test.each([false, true])('native model switch: the restart to an unlisted model keeps the effort set by hand (earlier switch %s)', async (earlier) => {
+	lastTurn('s-claude', 'claude-opus-5-6');
+	fixture.list([fixture.bound('ctl', 'clio', { session_id: 's-claude' })]);
+	if (earlier) appendSent(join(fixture.dir, 'board-state'), {
+		kind: 'switch', id: 'earlier-switch', time: new Date(Date.now() - 60_000).toISOString(),
+		controllerId: 's-claude', hcomName: 'clio', client: 'claude', from: null,
+		to: { model: 'claude-opus-5-6', effort: 'low' }, route: 'in-place', state: 'done',
+		error: null, pane: null, nativePair: { model: 'claude-opus-5-6', effort: 'low' }
+	});
+	const before = '❯ /effort\n  ⎿ Set effort level to high (this session only)\n\n     ● high · /effort\n' +
+		[divider, '❯', divider, '  ⏵⏵ auto mode on'].join('\n');
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /model', screen: captured('claude-model-picker.txt') },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	try {
+		hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-back'), resumedHerdr: herdrAgent('s-claude', 'wA:p-back') });
+		expect(await change('s-claude', 'claude-opus-5-5', null)).toMatchObject({ status: 200 });
+		expect(hcomCalls().filter((args) => args[0] === 'r').at(-1)!.join(' ')).toContain('--model claude-opus-5-5 --effort high');
+		await fixture.refresh(cookie);
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		expect(status.resumeCommand).toBe('hcom r s-claude --go --model claude-opus-5-5 --effort high');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test.each(['draft', 'busy'])('native model switch: a 5.5 choice with a %s client is refused without a restart', async (kind) => {
+	const child = nativePlan('s-claude', kind === 'draft' ? claudeIdle.replace('❯', '❯ keep this draft') : claudeIdle, []);
+	if (kind === 'busy') hcomPlan({ agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
+	try {
+		const result = await change('s-claude', 'claude-opus-5-5', null);
+		expect(result.status).toBe(409);
+		expect(herdrActs().filter((args) => args[1] === 'prompt' || args[1].startsWith('send'))).toEqual([]);
+		expect(hcomCalls().filter((args) => ['kill', 'r'].includes(args[0]))).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
 test('native model switch: retained Claude menu above a new draft receives neither s nor Esc', async () => {
 	const menu = captured('claude-effort-picker.txt');
 	const child = nativePlan('s-claude', claudeIdle, [
@@ -266,13 +357,16 @@ test('native model switch: both boards share the claim with other writes and mod
 			LAT_BOARD_HCOM_COMMAND: command('hcom'),
 			LAT_BOARD_HERDR_COMMAND: command('herdr'),
 			LAT_BOARD_INJECT_COMMAND: command('inject'),
-			HERDR_SOCKET_PATH: join(fixture.dir, 'herdr.sock')
+			HERDR_SOCKET_PATH: join(fixture.dir, 'herdr.sock'),
+			// Holds the typed command until released, however slow the host answers the requests below.
+			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '60'
 		}
 	});
 	const secondCookie = await other.login();
-	let switching: ReturnType<typeof change> | undefined;
+	let switching: Promise<Response> | undefined;
 	try {
-		switching = change('s-claude', null, 'high');
+		switching = other.fetch('/api/agents/model', { method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ session: 's-claude', model: null, effort: 'high' }), cookie: secondCookie });
 		await until(() => existsSync(reached), 5000, 'the original prompt is still in flight');
 		for (const [path, status, body] of [
 			['/api/agents/send', 502, { session: 's-claude', text: 'hold this message' }],
@@ -281,7 +375,7 @@ test('native model switch: both boards share the claim with other writes and mod
 			['/api/agents/model', 409, { session: 's-claude', model: null, effort: 'medium' }],
 			['/api/agents/close', 409, { session: 's-claude' }]
 		] as const) {
-			const response = await other.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: secondCookie });
+			const response = await fixture.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie });
 			expect({ path, status: response.status, body: await response.json() }).toMatchObject({
 				path, status, body: { reason: expect.stringContaining('另一個看板') }
 			});
@@ -329,6 +423,13 @@ test('native model switch: a failed final log append leaves the acknowledged com
 	}
 }, 30_000);
 
+/** The calls that hold a shell beside s-claude: made in a tab of its own, moved over, told its new ID. */
+const HELD = [
+	['tab', 'create', '--workspace', 'wA', '--cwd', '/projects/s-claude', '--label', '看板暫用', '--no-focus'],
+	['pane', 'move', expect.any(String), '--tab', 'wA:t-s-claude', '--split', 'right', '--target-pane', 'wA:p-s-claude', '--no-focus'],
+	['pane', 'run', 'wA:p-s-claude-split', 'export HERDR_PANE_ID=wA:p-s-claude-split']
+];
+
 test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before the stop, and it is resumed there without moving the tab', async () => {
 	// Planned in a pane and tab of its own: only HCOM_REUSE_PANE puts it in the held one.
 	hcomPlan({ holdTerminal: true, resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: { ...herdrAgent('s-claude', 'wA:p-new'), tab_id: 'wA:t-new' } });
@@ -336,7 +437,7 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 
 	const switched = await change('s-claude', 'claude-sonnet-5-6', 'high');
 	expect(switched.status).toBe(200);
-	expect(herdrActs()).toEqual([['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus']]);
+	expect(herdrActs()).toEqual(HELD);
 	const [kill, resume] = hcomCalls();
 	expect(kill).toEqual(['kill', 'clio']);
 	expect(resume).toEqual(['r', 's-claude', '--terminal', 'herdr-reuse', '--no-run-here', '--go', '--model', 'claude-sonnet-5-6', '--effort', 'high']);
@@ -351,14 +452,41 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 	expect(JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8')).tabs).toEqual(tabsBefore);
 });
 
-/** Hold the fake Herdr's `pane split` at a barrier, or make it fail. */
+/** Hold the fake Herdr's move of the held shell at a barrier, or make it and the split fail. */
 function splitPlan(plan: { barrier?: { ready: string; release: string }; fail?: boolean }) {
 	const file = join(fixture.dir, 'herdr.json');
 	const herdr = JSON.parse(readFileSync(file, 'utf8'));
-	if (plan.barrier) herdr.barriers = { 'pane split': plan.barrier };
-	if (plan.fail) herdr.fail = { 'pane split': { exit: 1, stderr: 'split refused' } };
+	if (plan.barrier) herdr.barriers = { 'pane move': plan.barrier };
+	if (plan.fail) herdr.fail = { 'pane move': { exit: 1, stderr: 'move refused' }, 'pane split': { exit: 1, stderr: 'split refused' } };
 	writeFileSync(file, JSON.stringify(herdr));
 }
+
+test.each([false, true])('the held shell is made full size in its own tab and moved beside the client (ID kept %s)', async (keeps) => {
+	const planPath = join(fixture.dir, 'herdr.json');
+	writeFileSync(planPath, JSON.stringify({ ...JSON.parse(readFileSync(planPath, 'utf8')), ...(keeps && { moveKeepsId: true }) }));
+	hcomPlan({ holdTerminal: true });
+	expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).status).toBe(200);
+	const acts = herdrActs();
+	const made = acts.find((args) => args[1] === 'create')!;
+	expect(made).toEqual(['tab', 'create', '--workspace', 'wA', '--cwd', '/projects/s-claude', '--label', '看板暫用', '--no-focus']);
+	const move = acts.find((args) => args[1] === 'move')!;
+	expect(move.slice(3)).toEqual(['--tab', 'wA:t-s-claude', '--split', 'right', '--target-pane', 'wA:p-s-claude', '--no-focus']);
+	const held = keeps ? move[2] : 'wA:p-s-claude-split';
+	expect(acts.filter((args) => args[1] === 'run')).toEqual(keeps ? [] : [['pane', 'run', held, `export HERDR_PANE_ID=${held}`]]);
+	expect(acts.filter((args) => args[1] === 'split')).toEqual([]);
+	const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+	expect(plan.panes.find((listed: { pane_id: string }) => listed.pane_id === held)).toMatchObject({ tab_id: 'wA:t-s-claude', size: 'full' });
+});
+
+test('a move that fails closes the tab made for the held shell and splits the pane as before', async () => {
+	hcomPlan({ holdTerminal: true });
+	const planPath = join(fixture.dir, 'herdr.json');
+	writeFileSync(planPath, JSON.stringify({ ...JSON.parse(readFileSync(planPath, 'utf8')), fail: { 'pane move': { exit: 1, stderr: 'move refused' } } }));
+	expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).status).toBe(200);
+	const acts = herdrActs();
+	const made = acts.find((args) => args[1] === 'move')![2];
+	expect(acts.filter((args) => ['close', 'split'].includes(args[1])).map((args) => args.slice(1, 3))).toEqual([['close', made], ['split', 'wA:p-s-claude']]);
+});
 
 test('an agent that starts working while its shell is split off is not stopped, and the shell is closed again', async () => {
 	hcomPlan({ holdTerminal: true });
@@ -380,7 +508,7 @@ test('an agent that starts working while its shell is split off is not stopped, 
 	expect(refused.status).toBe(409);
 	expect(hcomCalls()).toEqual([]);
 	expect(herdrActs()).toEqual([
-		['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus'],
+		...HELD,
 		['pane', 'close', 'wA:p-s-claude-split']
 	]);
 });
@@ -817,11 +945,11 @@ test('with hcom\'s herdr-reuse preset an agent with no saved conversation starts
 
 	const switched = await change('s-claude', null, 'medium');
 	expect(switched.status).toBe(200);
-	expect(herdrActs()).toContainEqual(['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus']);
+	expect(herdrActs()).toEqual(expect.arrayContaining(HELD));
 	expect(hcomCalls().at(-1)).toEqual(['claude', '--dir', '/projects/s-claude', '--terminal', 'herdr-reuse', '--no-run-here', '--go', '--dangerously-skip-permissions', '--effort', 'medium']);
 	await switchReaches(switched.body.entry!.id, ['done']);
 	// Already where it was, under its old label: neither renamed nor moved.
-	expect(herdrActs().filter((call) => call[0] === 'tab')).toEqual([]);
+	expect(herdrActs().filter((call) => call[0] === 'tab' && call[1] !== 'create')).toEqual([]);
 	expect(lines(join(fixture.dir, 'herdr-socket-calls.jsonl')).filter((call: string[]) => call[0] === 'tab' && call[1] === 'move')).toEqual([]);
 	await fixture.refresh(cookie);
 	expect(await find('s-mira')).toMatchObject({ inHerdr: true, herdr: { pane: 'wA:p-s-claude-split', tabPlace: { label: 'tab-s-claude' } } });

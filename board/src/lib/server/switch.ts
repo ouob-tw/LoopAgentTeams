@@ -69,7 +69,7 @@ import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './he
 import { readInputScreen } from './client-exit.ts';
 import { switchPlace } from './agents.ts';
 import { queued } from './send.ts';
-import { appendTo, readLines } from './sent-log.ts';
+import { appendSent, appendTo, readLines } from './sent-log.ts';
 import { appendStep, appendSwitch, openSwitch, readSwitches, SWITCH, switchView, type SwitchStep } from './switch-record.ts';
 import { appendWake, WAKE } from './wake-record.ts';
 import { relaunchSwitch } from './relaunch.ts';
@@ -236,6 +236,8 @@ export function newEntry(board: Board, controllerId: string, controller: SwitchT
 	};
 }
 
+const UNLISTED_MODEL_TEXT = '終端機選單沒有這個模型，沒有在原地切換，改用重開接回。';
+
 /** Start a switch for a listening client, using its native session-only control when supported. */
 export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, requestedAt = board.config.now(), explicitPress = false): Promise<Result<SwitchResponse>> {
 	const refused = (reason: string) => finish(board, entry, { reason });
@@ -273,6 +275,8 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		entry.from = record.page.current ?? null;
 		return restartSwitch(board, controller, entry, agent);
 	}
+	// The effort the switch in place resolved, live screen included, for a restart that follows it.
+	let resolvedEffort: string | null = null;
 	if (controller.client === 'claude' || controller.client === 'codex') {
 		const client = controller.client;
 		entry.from = record.ok ? (record.page.current ?? null) : null;
@@ -287,13 +291,28 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				log: record.ok ? record.path : null,
 				pair: (current, live, runs) => pairForSwitch(board.config, client, controller.id, current, entry.to, live, runs),
 				start: (pane, pair, runs) => {
+					resolvedEffort = pair.effort;
 					const nativePair = pair.model ? { model: pair.model, effort: pair.effort } : undefined;
 					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair,
 						nativeRuns: runs, nativeModelUnproven: pair.unprovenModel });
 					entry.route = 'in-place';
 				}
 			});
-			if (!('fallback' in native)) {
+			if ('fallback' in native) {
+				// The picker was opened and lists no such model: that try is over, and the restart is its own entry.
+				if (entry.route === 'in-place') {
+					const error = step(board, entry.id, { state: 'refused', error: UNLISTED_MODEL_TEXT });
+					if (error) return respondLogged(board, entry.id, { reason: `寫不進送出紀錄，沒有重新啟動：${error}`, status: 500 }, error);
+					// Effort set by hand is on the screen only; the receipt outranks older turns and switches in the resume.
+					try {
+						appendSent(board.config.stateDir, { kind: 'native-resume-settings', id: randomUUID(), time: new Date(board.config.now()).toISOString(),
+							sessionId: controller.id, client, pair: { model: null, effort: resolvedEffort } });
+					} catch (error) {
+						return refused(`寫不進送出紀錄，沒有重新啟動：${(error as Error).message}`);
+					}
+					entry = { ...newEntry(board, controller.id, controller, entry.to), from: entry.from };
+				}
+			} else {
 				if (!native.sent) {
 					if (native.checkInput) {
 						const checked = await findUntracked(board, controller, agent, FIRST_ACT);
@@ -329,7 +348,7 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		return restartSwitch(board, controller, entry, agent);
 	}
 	entry.from = record.ok ? (record.page.current ?? null) : null;
-	if (carriesEffort(entry.to)) entry.carriedEffort = entry.from?.effort ?? null;
+	if (carriesEffort(entry.to)) entry.carriedEffort = resolvedEffort ?? entry.from?.effort ?? null;
 	return restartSwitch(board, controller, entry, agent);
 }
 

@@ -250,13 +250,41 @@ export async function paneExists(config: BoardConfig, paneId: string): Promise<{
 	return { exists: paneList.some((pane) => pane.pane_id === paneId) };
 }
 
-/** Split this pane, leaving a plain shell beside it without taking the focus; returns the new
- *  pane's ID, or why there is none. */
+/** The label of the tab a held shell is made in before it moves beside its pane: one left by a
+ *  board stopped in between says what it is. */
+export const HOLD_TAB_LABEL = '看板暫用';
+
+/** A plain shell beside this pane without taking the focus; returns its pane ID, or why there is
+ *  none. Herdr sizes a background tab's terminal only when its pane is made, so a split there keeps
+ *  half the width for good: the shell is made full size in a tab of its own and moved over
+ *  (`moveInShell`). When that does not work, the pane is split. */
 export async function splitPane(config: BoardConfig, paneId: string): Promise<{ pane: string } | { reason: string }> {
+	const moved = await moveInShell(config, paneId);
+	if (moved) return { pane: moved };
 	const split = await herdr(config, ['pane', 'split', paneId, '--direction', 'right', '--no-focus']);
 	if ('reason' in split) return { reason: `切分 Herdr 窗格失敗：${split.reason}` };
 	const id = (split.result.pane as { pane_id?: unknown } | undefined)?.pane_id;
 	return typeof id === 'string' ? { pane: id } : { reason: '切分 Herdr 窗格失敗：輸出缺少窗格編號' };
+}
+
+/** A shell made in a new tab, in the folder a split would start in, and moved beside the pane; its
+ *  tab closes by itself. Null when that does not work, with the tab's pane closed again. */
+async function moveInShell(config: BoardConfig, paneId: string): Promise<string | null> {
+	const panes = await herdr(config, ['pane', 'list']);
+	if ('reason' in panes || !Array.isArray(panes.result.panes)) return null;
+	const from = panes.result.panes.find((candidate) => candidate?.pane_id === paneId);
+	const cwd = from?.foreground_cwd ?? from?.cwd;
+	if (typeof from?.tab_id !== 'string' || typeof from.workspace_id !== 'string' || typeof cwd !== 'string') return null;
+	const created = await herdrAct(config, ['tab', 'create', '--workspace', from.workspace_id, '--cwd', cwd, '--label', HOLD_TAB_LABEL, '--no-focus']);
+	const made = created.ok ? createdPane(created.stdout) : null;
+	if (!made) return null;
+	const moved = await herdr(config, ['pane', 'move', made, '--tab', from.tab_id, '--split', 'right', '--target-pane', paneId, '--no-focus']);
+	const id = 'reason' in moved ? undefined : (moved.result.move_result as { pane?: { pane_id?: unknown } } | undefined)?.pane?.pane_id;
+	// A move can give the pane a new ID while its shell still has the old one in HERDR_PANE_ID, which
+	// the client started in it would report: the shell is told first.
+	if (typeof id === 'string' && (id === made || (/^[\w:.-]+$/.test(id) && (await herdrAct(config, ['pane', 'run', id, `export HERDR_PANE_ID=${id}`])).ok))) return id;
+	await closePane(config, typeof id === 'string' ? id : made);
+	return null;
 }
 
 /** The tab and workspace of the pane with this ID, null when Herdr does not list it; or why that
