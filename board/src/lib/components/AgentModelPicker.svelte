@@ -10,7 +10,7 @@
 
 <script lang="ts">
 	// The open agent's model and effort beside the send button, looking like a controller's. Picks
-	// are staged and sent as one switch with the apply button, after the user confirms it. A ⚠ beside
+	// are staged and sent as one switch with the apply button. A ⚠ beside
 	// them opens a switch left unfinished, to continue or give up. The current settings are those of
 	// its latest turn, as its open conversation's live feed reads them; unknown before its first.
 	// While the latest switch waits for a turn after it, they are what it sent, like a controller's.
@@ -21,7 +21,6 @@
 	import {
 		AGENT_ABANDON_CONFIRM_TEXT,
 		AGENT_BUSY_REASON,
-		AGENT_CONTINUE_CONFIRM_TEXT,
 		AGENT_FIXED_MODEL_REASON,
 		AGENT_HCOM_UNKNOWN_SWITCH_REASON,
 		AGENT_NO_HOOKS_SWITCH_REASON,
@@ -118,18 +117,16 @@
 		};
 	}
 
-	/** The open menu, or the confirmation of a switch, a continue or a give-up. */
-	let menu = $state<Kind | 'status' | 'switch' | null>(null);
-	let confirming = $state<'continue' | 'abandon' | null>(null);
+	let menu = $state<Kind | 'status' | null>(null);
+	let confirmingAbandon = $state(false);
 	let alertButton = $state<HTMLButtonElement>();
-	let applyButton = $state<HTMLButtonElement>();
 	let picker = $state<PickerMenu>();
 
 	// The menus belong to one agent: another one closes them.
 	$effect.pre(() => {
 		void id;
 		menu = null;
-		confirming = null;
+		confirmingAbandon = false;
 	});
 
 	function toggle(kind: Kind) {
@@ -142,10 +139,9 @@
 	function close(focus = false) {
 		const open = menu;
 		menu = null;
-		confirming = null;
+		confirmingAbandon = false;
 		if (!focus || !open) return;
 		if (open === 'status') alertButton?.focus();
-		else if (open === 'switch') applyButton?.focus();
 		else picker?.focusPart(open);
 	}
 
@@ -165,10 +161,10 @@
 		void agentControl.loadModel(target);
 	}
 
-	/** Send the staged settings (`switch`), continue the open switch with its own, or give it up;
-	 *  each once the user confirmed it. */
+	/** Send the staged settings, continue the open switch with its own, or give it up. */
 	async function run(kind: 'switch' | 'continue' | 'abandon') {
 		const { id: target, name } = agent;
+		if (switching[target] || (kind === 'switch' && (blocked || !anyStaged))) return;
 		const sent = choice;
 		close();
 		switching[target] = true;
@@ -190,6 +186,7 @@
 	}
 
 	const applyText = $derived(`切換為 ${choiceText(choice)}`);
+	const applyTitle = $derived(blocked ?? (isAgy ? `${applyText}。agy 會重新啟動並接回同一段對話。` : applyText));
 </script>
 
 <PickerMenu
@@ -215,23 +212,21 @@
 				title="切換尚未完成"
 				aria-haspopup="dialog"
 				aria-expanded={menu === 'status'}
-				onclick={() => (menu === 'status' ? close() : ((confirming = null), (menu = 'status')))}
+				onclick={() => (menu === 'status' ? close() : (menu = 'status'))}
 			>
 				<TriangleAlert size="1em" />
 			</button>
 		{/if}
 		{#if anyStaged}
 			<button
-				bind:this={applyButton}
 				type="button"
 				class="act"
 				data-action="apply"
 				aria-label="套用：{applyText}"
-				title={blocked ?? applyText}
+				title={applyTitle}
 				aria-disabled={!!blocked}
-				aria-haspopup="dialog"
-				aria-expanded={menu === 'switch'}
-				onclick={() => (menu === 'switch' ? close() : !blocked && (menu = 'switch'))}
+				disabled={switching[id]}
+				onclick={() => run('switch')}
 			>
 				<Check size="1em" />
 			</button>
@@ -242,21 +237,7 @@
 	{/snippet}
 
 	{#snippet dialog()}
-		{#if menu === 'switch'}
-			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-			<div
-				class="menu status"
-				role="dialog"
-				aria-label="確認切換"
-				tabindex="-1"
-				onkeydown={(event) => event.key === 'Escape' && (event.preventDefault(), close(true))}
-				{@attach focusFirst}
-			>
-				<p>{agent.client === 'agy' ? `切換為${choiceText(choice)}？agy 會先結束，再以新設定接回同一段對話。` : `切換為${choiceText(choice)}？支援時會在原對話套用，舊版會重新接回。`}</p>
-				<button type="button" class="wide primary" data-action="confirm-switch" onclick={() => run('switch')}>確認切換</button>
-				<button type="button" class="wide" onclick={() => close(true)}>取消</button>
-			</div>
-		{:else if menu === 'status' && agent.switch && !progress}
+		{#if menu === 'status' && agent.switch && !progress}
 			{@const open = agent.switch}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
@@ -272,23 +253,16 @@
 				<p class="note">舊設定：{open.from ? settingsText(open.from) : '不明'}</p>
 				<p class="note">新設定：{choiceText(open.to)}</p>
 				{#if carryNote(open)}<p class="note">{carryNote(open)}</p>{/if}
-				{#if confirming}
-					<p class={confirming === 'abandon' ? 'failed' : ''}>{confirming === 'continue' ? AGENT_CONTINUE_CONFIRM_TEXT : AGENT_ABANDON_CONFIRM_TEXT}</p>
-					<button
-						type="button"
-						class="wide {confirming === 'continue' ? 'primary' : 'danger'}"
-						data-action="confirm-{confirming}"
-						onclick={() => run(confirming as 'continue' | 'abandon')}
-					>
-						{confirming === 'continue' ? '確認繼續' : '確認放棄'}
-					</button>
-					<button type="button" class="wide" onclick={() => (confirming = null)}>取消</button>
+				{#if confirmingAbandon}
+					<p class="failed">{AGENT_ABANDON_CONFIRM_TEXT}</p>
+					<button type="button" class="wide danger" data-action="confirm-abandon" onclick={() => run('abandon')}>確認放棄</button>
+					<button type="button" class="wide" onclick={() => (confirmingAbandon = false)}>取消</button>
 				{:else}
-					<button type="button" class="wide primary" data-action="continue" disabled={switching[id]} onclick={() => (confirming = 'continue')}>
+					<button type="button" class="wide primary" data-action="continue" disabled={switching[id]} onclick={() => run('continue')}>
 						{switching[id] ? '處理中…' : '繼續切換'}
 					</button>
 					<!-- While this page's stop or resume of it runs, it is given up only after (the server queues it too). -->
-					<button type="button" class="wide" data-action="abandon" disabled={switching[id]} onclick={() => (confirming = 'abandon')}>放棄切換</button>
+					<button type="button" class="wide" data-action="abandon" disabled={switching[id]} onclick={() => (confirmingAbandon = true)}>放棄切換</button>
 				{/if}
 			</div>
 		{/if}
@@ -304,8 +278,8 @@
 		{/if}
 		{#if kind === 'model' && modelStatus?.notice}<p class="note" data-model-notice>{modelStatus.notice}</p>{/if}
 		<p class="note">
-			{agent.client === 'agy'
-				? '等這回合做完後按 ✓ 套用。agy 會先結束，再以新設定接回同一段對話。'
+			{isAgy
+				? '等這回合做完後按 ✓ 套用。'
 				: '等它這回合做完後按 ✓ 套用。支援時在原對話切換，舊版會重新接回。'}
 		</p>
 		{#if kind === 'model' && modelStatus?.lock === 'unknown'}

@@ -386,11 +386,6 @@ export const AGENT_SWITCH_UNFINISHED_TEXT = '這個 Agent 的模型切換未完�
 export const AGENT_SWITCH_UNFINISHED_REASON = `${AGENT_SWITCH_UNFINISHED_TEXT}，沒有執行。`;
 export const AGENT_NO_OPEN_SWITCH_REASON = '這個 Agent 沒有未完成的切換，不用放棄。';
 
-/** What a switch from the Herdr 分頁 does, asked before it is sent. */
-export const agentSwitchConfirmText = (choice: ModelChoice) =>
-	`切換為${choiceText(choice)}？看板會停止這個 Agent，再以新設定在新分頁接回同一段對話，原分頁會關掉。還沒有對話的 Agent 沒有可接回的內容，會改用新設定重新啟動（HCOM 名稱會換新）。`;
-
-export const AGENT_CONTINUE_CONFIRM_TEXT = '繼續這次切換？看板會先查證它停到哪裡，需要時再停止或接回這個 Agent。';
 export const AGENT_ABANDON_CONFIRM_TEXT =
 	'放棄這次切換？看板之後不會再停止或接回它，也不會執行任何指令；它若已不在 Herdr 的清單上，就會從清單消失。';
 
