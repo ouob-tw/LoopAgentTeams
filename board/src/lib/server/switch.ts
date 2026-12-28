@@ -69,7 +69,7 @@ import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './he
 import { readInputScreen } from './client-exit.ts';
 import { switchPlace } from './agents.ts';
 import { queued } from './send.ts';
-import { appendTo, readLines } from './sent-log.ts';
+import { appendSent, appendTo, readLines } from './sent-log.ts';
 import { appendStep, appendSwitch, openSwitch, readSwitches, SWITCH, switchView, type SwitchStep } from './switch-record.ts';
 import { appendWake, WAKE } from './wake-record.ts';
 import { relaunchSwitch } from './relaunch.ts';
@@ -275,6 +275,8 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		entry.from = record.page.current ?? null;
 		return restartSwitch(board, controller, entry, agent);
 	}
+	// The effort the switch in place resolved, live screen included, for a restart that follows it.
+	let resolvedEffort: string | null = null;
 	if (controller.client === 'claude' || controller.client === 'codex') {
 		const client = controller.client;
 		entry.from = record.ok ? (record.page.current ?? null) : null;
@@ -289,6 +291,7 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				log: record.ok ? record.path : null,
 				pair: (current, live, runs) => pairForSwitch(board.config, client, controller.id, current, entry.to, live, runs),
 				start: (pane, pair, runs) => {
+					resolvedEffort = pair.effort;
 					const nativePair = pair.model ? { model: pair.model, effort: pair.effort } : undefined;
 					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair,
 						nativeRuns: runs, nativeModelUnproven: pair.unprovenModel });
@@ -300,6 +303,13 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				if (entry.route === 'in-place') {
 					const error = step(board, entry.id, { state: 'refused', error: UNLISTED_MODEL_TEXT });
 					if (error) return respondLogged(board, entry.id, { reason: `寫不進送出紀錄，沒有重新啟動：${error}`, status: 500 }, error);
+					// Effort set by hand is on the screen only; the receipt outranks older turns and switches in the resume.
+					try {
+						appendSent(board.config.stateDir, { kind: 'native-resume-settings', id: randomUUID(), time: new Date(board.config.now()).toISOString(),
+							sessionId: controller.id, client, pair: { model: null, effort: resolvedEffort } });
+					} catch (error) {
+						return refused(`寫不進送出紀錄，沒有重新啟動：${(error as Error).message}`);
+					}
 					entry = { ...newEntry(board, controller.id, controller, entry.to), from: entry.from };
 				}
 			} else {
@@ -338,7 +348,7 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 		return restartSwitch(board, controller, entry, agent);
 	}
 	entry.from = record.ok ? (record.page.current ?? null) : null;
-	if (carriesEffort(entry.to)) entry.carriedEffort = entry.from?.effort ?? null;
+	if (carriesEffort(entry.to)) entry.carriedEffort = resolvedEffort ?? entry.from?.effort ?? null;
 	return restartSwitch(board, controller, entry, agent);
 }
 

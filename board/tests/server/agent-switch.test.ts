@@ -280,6 +280,34 @@ test('native model switch: after a restart to an unlisted model, and no new turn
 	}
 }, 30_000);
 
+test.each([false, true])('native model switch: the restart to an unlisted model keeps the effort set by hand (earlier switch %s)', async (earlier) => {
+	lastTurn('s-claude', 'claude-opus-5-6');
+	fixture.list([fixture.bound('ctl', 'clio', { session_id: 's-claude' })]);
+	if (earlier) appendSent(join(fixture.dir, 'board-state'), {
+		kind: 'switch', id: 'earlier-switch', time: new Date(Date.now() - 60_000).toISOString(),
+		controllerId: 's-claude', hcomName: 'clio', client: 'claude', from: null,
+		to: { model: 'claude-opus-5-6', effort: 'low' }, route: 'in-place', state: 'done',
+		error: null, pane: null, nativePair: { model: 'claude-opus-5-6', effort: 'low' }
+	});
+	const before = '❯ /effort\n  ⎿ Set effort level to high (this session only)\n\n     ● high · /effort\n' +
+		[divider, '❯', divider, '  ⏵⏵ auto mode on'].join('\n');
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /model', screen: captured('claude-model-picker.txt') },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	try {
+		hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-back'), resumedHerdr: herdrAgent('s-claude', 'wA:p-back') });
+		expect(await change('s-claude', 'claude-opus-5-5', null)).toMatchObject({ status: 200 });
+		expect(hcomCalls().filter((args) => args[0] === 'r').at(-1)!.join(' ')).toContain('--model claude-opus-5-5 --effort high');
+		await fixture.refresh(cookie);
+		const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=s-claude', { cookie })).json();
+		expect(status.resumeCommand).toBe('hcom r s-claude --go --model claude-opus-5-5 --effort high');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
 test.each(['draft', 'busy'])('native model switch: a 5.5 choice with a %s client is refused without a restart', async (kind) => {
 	const child = nativePlan('s-claude', kind === 'draft' ? claudeIdle.replace('❯', '❯ keep this draft') : claudeIdle, []);
 	if (kind === 'busy') hcomPlan({ agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
@@ -329,13 +357,16 @@ test('native model switch: both boards share the claim with other writes and mod
 			LAT_BOARD_HCOM_COMMAND: command('hcom'),
 			LAT_BOARD_HERDR_COMMAND: command('herdr'),
 			LAT_BOARD_INJECT_COMMAND: command('inject'),
-			HERDR_SOCKET_PATH: join(fixture.dir, 'herdr.sock')
+			HERDR_SOCKET_PATH: join(fixture.dir, 'herdr.sock'),
+			// Holds the typed command until released, however slow the host answers the requests below.
+			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '60'
 		}
 	});
 	const secondCookie = await other.login();
-	let switching: ReturnType<typeof change> | undefined;
+	let switching: Promise<Response> | undefined;
 	try {
-		switching = change('s-claude', null, 'high');
+		switching = other.fetch('/api/agents/model', { method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ session: 's-claude', model: null, effort: 'high' }), cookie: secondCookie });
 		await until(() => existsSync(reached), 5000, 'the original prompt is still in flight');
 		for (const [path, status, body] of [
 			['/api/agents/send', 502, { session: 's-claude', text: 'hold this message' }],
@@ -344,7 +375,7 @@ test('native model switch: both boards share the claim with other writes and mod
 			['/api/agents/model', 409, { session: 's-claude', model: null, effort: 'medium' }],
 			['/api/agents/close', 409, { session: 's-claude' }]
 		] as const) {
-			const response = await other.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: secondCookie });
+			const response = await fixture.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie });
 			expect({ path, status: response.status, body: await response.json() }).toMatchObject({
 				path, status, body: { reason: expect.stringContaining('另一個看板') }
 			});
