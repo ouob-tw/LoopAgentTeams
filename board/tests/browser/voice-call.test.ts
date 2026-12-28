@@ -47,11 +47,13 @@ const FAKE_CALL = `(() => {
 		createMediaStreamSource() { return { connect() {} }; }
 		createAnalyser() {
 			const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel';
+			const contextRate = this.sampleRate;
 			return { fftSize: 0, getFloatTimeDomainData(samples) {
 				for (let i = 0; i < samples.length; i++) {
+					const phase = 2 * Math.PI * 180 * i / contextRate;
 					samples[i] = which === 'micLevel' && window.clicking
-						? (i < 144 ? 0.8 * Math.sin(i * i) : 0)
-						: (window[which] ?? 0) * Math.sin(2 * Math.PI * 180 * i / 48000);
+						? (i >= samples.length - contextRate * 0.003 ? 0.8 * Math.sin(i * i) : 0)
+						: (window[which] ?? 0) * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.35 * Math.sin(3 * phase));
 				}
 			} };
 		}

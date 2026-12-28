@@ -3,16 +3,17 @@
 // after (measured 2026-12-27). So the page silences playback when it hears sustained, voiced
 // microphone sound over the assistant, and lets the sound through again for the next reply.
 //
-// Brief clicks and knocks lack that sustained periodic sound (#1135). The microphone can still
-// hear the assistant's voice as an echo. Silence is brief, and a repeat then needs to be clearly
-// louder than that echo.
+// Clicks and knocks lack sustained periodic sound, and simple alert tones lack the mix of
+// harmonics in speech (#1135). The microphone can still hear the assistant's voice as an echo.
+// Silence is brief, and a repeat then needs to be clearly louder than that echo.
 
 export const POLL_MS = 30;
-/** Voiced and above the room for this many of the last polls is someone speaking. */
+/** Require the original level evidence, with several voiced frames to distinguish speech. */
 const LOUD_POLLS = 5;
+const VOICED_POLLS = 3;
 const LAST_POLLS = 8;
 /** The least level (RMS) of speech, and how far it is above the room's own. */
-const SPEECH = 0.014;
+const SPEECH = 0.02;
 const ABOVE_ROOM = 2;
 /** A level at which the voice is heard, and how long after it a pause is still the same speech. */
 const VOICE = 0.005;
@@ -23,8 +24,10 @@ const PAUSE_MS = 500;
 /** The longest the sound is off: by then the voice has stopped its old answer by itself. */
 export const MOST_MS = 3_000;
 
-/** The level of a voiced microphone frame. A voice repeats at its pitch across the frame; a
- *  click can be louder, but its energy dies away quickly and does not repeat across the frame. */
+type MicLevel = { rms: number; voiced: number };
+
+/** The level of a voiced microphone frame. Speech repeats at its pitch and has several harmonics.
+ *  Loud clicks are brief and alert tones tend to concentrate their energy at one or two pitches. */
 export function voicedLevel(samples: Float32Array, sampleRate: number): number {
 	const stride = Math.max(1, Math.floor(sampleRate / 8_000));
 	const length = Math.floor(samples.length / stride);
@@ -45,37 +48,73 @@ export function voicedLevel(samples: Float32Array, sampleRate: number): number {
 	}
 	const quietest = Math.sqrt(Math.min(...power) * 3 / length);
 	if (quietest < SPEECH / 2) return 0;
-	// Limit peaks relative to the quietest third so a click over a vowel cannot drown out its pitch.
-	const peak = 3 * quietest;
-	let energy = 0;
-	for (let i = 0; i < length; i++) {
-		signal[i] = Math.max(-peak, Math.min(peak, signal[i]));
-		energy += signal[i] ** 2;
-	}
-	const rms = Math.sqrt(energy / length);
+	const rms = Math.sqrt((power[0] + power[1] + power[2]) / length);
 	if (rms < SPEECH) return 0;
+	// Limit peaks relative to the quietest third so a click over a vowel cannot drown out its pitch.
+	const peak = 2.25 * quietest;
+	for (let i = 0; i < length; i++) signal[i] = Math.max(-peak, Math.min(peak, signal[i]));
 
-	// Search the pitch range of ordinary voices, including low-pitched voices.
-	for (let lag = Math.floor(rate / 400); lag <= Math.ceil(rate / 70); lag++) {
-		let cross = 0;
-		let early = 0;
-		let late = 0;
-		for (let i = lag; i < length; i++) {
-			const a = signal[i - lag];
-			const b = signal[i];
-			cross += a * b;
-			early += a * a;
-			late += b * b;
+	// Use the first strong correlation peak. Starting above the voice range prevents counting a
+	// multiple of a short-period beep as a longer speech period.
+	let before = 1;
+	let previous = 1;
+	for (let lag = Math.floor(rate / 2_200); lag <= Math.ceil(rate / 70) + 1; lag++) {
+		const score = correlation(signal, lag);
+		if (previous > 0.73 && previous > before && previous >= score) {
+			const offset = 0.5 * (before - score) / (before - 2 * previous + score);
+			const pitch = rate / (lag - 1 + offset);
+			if (pitch <= 400) return hasHarmonics(signal, pitch, rate) ? rms : 0;
+			// A weak short-lag peak can also come from a click riding on a lower voice.
+			if (previous > 0.9) return 0;
 		}
-		if (cross > 0.73 * Math.sqrt(early * late)) return rms;
+		before = previous;
+		previous = score;
 	}
 	return 0;
+}
+
+function correlation(signal: Float32Array, lag: number): number {
+	let cross = 0;
+	let early = 0;
+	let late = 0;
+	for (let i = lag; i < signal.length; i++) {
+		const a = signal[i - lag];
+		const b = signal[i];
+		cross += a * b;
+		early += a * a;
+		late += b * b;
+	}
+	return cross / Math.sqrt(early * late);
+}
+
+/** Measure energy at the pitch and its harmonics. Tapering the frame keeps a strong tone from
+ *  spilling into neighbouring harmonics when the frame ends partway through its cycle. */
+function hasHarmonics(signal: Float32Array, pitch: number, rate: number): boolean {
+	let energy = 0;
+	for (let i = 0; i < signal.length; i++) {
+		signal[i] *= 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (signal.length - 1));
+		energy += signal[i] ** 2;
+	}
+	let peaks = 0;
+	for (let harmonic = 1; harmonic <= 8; harmonic++) {
+		const coefficient = 2 * Math.cos(2 * Math.PI * harmonic * pitch / rate);
+		let previous = 0;
+		let older = 0;
+		for (const sample of signal) {
+			const next = sample + coefficient * previous - older;
+			older = previous;
+			previous = next;
+		}
+		const power = previous ** 2 + older ** 2 - coefficient * previous * older;
+		if (power > 0.002 * energy * signal.length && ++peaks >= 3) return true;
+	}
+	return false;
 }
 
 export class BargeIn {
 	#silence: (silent: boolean) => void;
 	/** The microphone's last levels. */
-	#last: number[] = [];
+	#last: MicLevel[] = [];
 	/** What the microphone hears of the room and the voice's echo while the voice speaks. */
 	#room = 0;
 	#voiceAt = -Infinity;
@@ -86,11 +125,11 @@ export class BargeIn {
 		this.#silence = silence;
 	}
 
-	/** The voiced microphone level and the level of what the assistant sends, heard or not. */
-	levels(now: number, mic: number, voice: number): void {
+	/** The microphone levels and the level of what the assistant sends, heard or not. */
+	levels(now: number, mic: MicLevel, voice: number): void {
 		if (voice > VOICE) this.#voiceAt = now;
 		this.#last = [...this.#last.slice(1 - LAST_POLLS), mic];
-		const level = Math.max(...this.#last);
+		const level = Math.max(...this.#last.map((entry) => entry.voiced));
 		const silent = this.#silent;
 		if (silent) {
 			const paused = silent.word !== null && now - Math.max(this.#voiceAt, silent.word) >= PAUSE_MS;
@@ -102,8 +141,10 @@ export class BargeIn {
 		}
 		if (now - this.#voiceAt > VOICE_HELD_MS) return;
 		const speech = Math.max(SPEECH, this.#room * ABOVE_ROOM);
-		if (mic <= speech) this.#room += (mic - this.#room) * 0.05;
-		if (this.#last.filter((entry) => entry > speech).length < LOUD_POLLS) return;
+		// A pause or an unvoiced frame tells us nothing about how loud the echo is.
+		if (voice > VOICE && mic.voiced > 0 && mic.voiced <= speech) this.#room += (mic.voiced - this.#room) * 0.05;
+		if (this.#last.filter((entry) => entry.rms > speech).length < LOUD_POLLS) return;
+		if (this.#last.filter((entry) => entry.voiced > speech).length < VOICED_POLLS) return;
 		this.#silent = { at: now, level, word: null };
 		this.#silence(true);
 	}

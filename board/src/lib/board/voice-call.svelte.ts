@@ -218,9 +218,17 @@ class VoiceCall {
 		const { ears, stream } = line;
 		if (!ears || !stream || line.listening) return;
 		try {
-			const mic = levelOf(ears, stream, voicedLevel);
-			const other = levelOf(ears, voice);
-			line.listening = setInterval(() => line.barge.levels(performance.now(), mic(), other()), POLL_MS);
+			// About 40 ms for pitch detection even when the device uses a different sample rate.
+			const pitchWindow = 2 ** Math.round(Math.log2(ears.sampleRate * 0.043));
+			const mic = samplesOf(ears, stream, Math.max(1024, pitchWindow));
+			const other = samplesOf(ears, voice, 1024);
+			line.listening = setInterval(() => {
+				const input = mic();
+				line.barge.levels(performance.now(), {
+					rms: rms(input.subarray(-1024)),
+					voiced: voicedLevel(input.subarray(-pitchWindow), ears.sampleRate)
+				}, rms(other()));
+			}, POLL_MS);
 		} catch {
 			// As without them.
 		}
@@ -342,18 +350,19 @@ function ears(): AudioContext | null {
 	}
 }
 
-/** The level of a stream at the time asked, optionally limited to voiced sound. */
-function levelOf(context: AudioContext, stream: MediaStream, measure?: typeof voicedLevel): () => number {
+function samplesOf(context: AudioContext, stream: MediaStream, size: number): () => Float32Array {
 	const analyser = context.createAnalyser();
-	// About 40 ms for pitch detection even when the device uses a different sample rate.
-	analyser.fftSize = measure ? 2 ** Math.round(Math.log2(context.sampleRate * 0.043)) : 1024;
+	analyser.fftSize = size;
 	context.createMediaStreamSource(stream).connect(analyser);
-	const samples = new Float32Array(analyser.fftSize);
+	const samples = new Float32Array(size);
 	return () => {
 		analyser.getFloatTimeDomainData(samples);
-		if (measure) return measure(samples, context.sampleRate);
-		return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+		return samples;
 	};
+}
+
+function rms(samples: Float32Array): number {
+	return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
 }
 
 /** The browser's own addresses are in the offer, as no more can be sent after it. */

@@ -5,7 +5,9 @@ import { BargeIn, MOST_MS, POLL_MS, voicedLevel } from '../../src/lib/board/barg
 
 /** Levels over time, the microphone's also by whether the sound is off; `words`: when a word of the
  *  user came. Returns when the sound was off. */
-function play(ms: number, { mic, voice, words = [] }: { mic: (at: number, off: boolean) => number; voice: (at: number) => number; words?: number[] }) {
+type Reading = number | { rms: number; voiced: number };
+
+function play(ms: number, { mic, voice, words = [] }: { mic: (at: number, off: boolean) => Reading; voice: (at: number) => number; words?: number[] }) {
 	const off: [number, number][] = [];
 	let now = 0;
 	let silent = false;
@@ -17,7 +19,8 @@ function play(ms: number, { mic, voice, words = [] }: { mic: (at: number, off: b
 	const due = [...words];
 	for (; now < ms; now += POLL_MS) {
 		while (due.length && due[0] <= now) barge.userWord(due.shift()!);
-		barge.levels(now, mic(now, silent), voice(now));
+		const input = mic(now, silent);
+		barge.levels(now, typeof input === 'number' ? { rms: input, voiced: input } : input, voice(now));
 	}
 	return off;
 }
@@ -28,14 +31,70 @@ const voiceIn = (...spans: [number, number][]) => (at: number) => (within(at, sp
 const speech = (spans: [number, number][], level = 0.1, room = QUIET) => (at: number) => (within(at, spans) && at % 250 < 180 ? level : room);
 const heard = (off: [number, number][], from: number, to: number) => off.every(([start, end]) => end <= from || start >= to);
 
+const tone = (seconds: number, hz: number) => Math.sin(2 * Math.PI * hz * seconds);
+const vowel = (seconds: number) => 0.033 * tone(seconds, 130) + 0.018 * tone(seconds, 260) + 0.013 * tone(seconds, 390);
+const read = (frame: Float32Array, rate: number, pitchSize = frame.length) => ({
+	rms: Math.sqrt(frame.subarray(-1024).reduce((sum, sample) => sum + sample ** 2, 0) / Math.min(1024, frame.length)),
+	voiced: voicedLevel(frame.subarray(-pitchSize), rate)
+});
+
+test('short tones and two-tone chimes leave the assistant audible at every poll phase', () => {
+	const alerts = [
+		{ ms: 180, tones: [880] }, { ms: 400, tones: [300] }, { ms: 350, tones: [440] },
+		{ ms: 270, tones: [1600] }, { ms: 395, tones: [2000] }, { ms: 400, tones: [330, 660] },
+		{ ms: 380, tones: [440, 554] }, { ms: 350, tones: [300, 1600] }
+	];
+	const mutes: string[] = [];
+	for (const rate of [16_000, 44_100, 48_000]) {
+		const pitchSize = rate === 16_000 ? 512 : 2048;
+		const frame = new Float32Array(Math.max(1024, pitchSize));
+		for (const { ms, tones } of alerts) {
+			for (let phase = 0; phase < POLL_MS; phase++) {
+				const off = play(650, { voice: () => 0.1, mic(at) {
+					for (let i = 0; i < frame.length; i++) {
+						const t = at - 80 - phase - (frame.length - i) * 1000 / rate;
+						const envelope = Math.max(0, Math.min(t / 5, (ms - t) / 5, 1));
+						frame[i] = envelope * 0.05 / tones.length *
+							tones.reduce((sum, hz) => sum + tone(t / 1000, hz), 0);
+					}
+					return read(frame, rate, pitchSize);
+				} });
+				if (off.length) mutes.push(`${rate} Hz, ${tones.join('+')} Hz, ${ms} ms, phase ${phase}: muted at ${off[0][0]} ms`);
+			}
+		}
+	}
+	expect({ count: mutes.length, first: mutes.slice(0, 6) }).toEqual({ count: 0, first: [] });
+});
+
+test('the same echo stays audible after pauses and unvoiced frames, while louder speech interrupts', () => {
+	const voice = voiceIn([0, 600], [1_200, 1_800], [2_400, 3_000], [3_600, 4_200], [4_800, 5_400], [6_000, 6_600], [7_200, 9_000]);
+	for (const rate of [16_000, 44_100, 48_000]) {
+		const pitchSize = rate === 16_000 ? 512 : 2048;
+		const frame = Float32Array.from({ length: Math.max(pitchSize, 1024) }, (_, i) => vowel(i / rate));
+		const echo = read(frame, rate, pitchSize);
+		const speech = { rms: 5 * echo.rms, voiced: 5 * echo.voiced };
+		const off = play(10_000, {
+			voice,
+			mic: (at, silent) => at >= 8_400 && at < 9_000 ? speech : voice(at) > 0 && !silent && at % 120 > 20 ? echo : 0
+		});
+		expect(off).toHaveLength(2);
+		expect(off[0][0]).toBeLessThan(600);
+		expect(off[1][0]).toBeGreaterThanOrEqual(8_400);
+		expect(off[1][0]).toBeLessThan(8_700);
+	}
+});
+
+test('a speech-shaped echo under the original level floor leaves the assistant audible', () => {
+	expect(play(1_200, { mic: () => 0.017, voice: () => 0.1 })).toEqual([]);
+});
+
 test('repeated loud clicks leave playback audible, and quiet speech over them still interrupts', () => {
-	for (const rate of [44_100, 48_000]) {
-		const size = 2048;
+	for (const rate of [16_000, 44_100, 48_000]) {
+		const size = rate === 16_000 ? 512 : 2048;
 		const click = (i: number) => i < rate * 0.002 ? 0.6 * Math.sin(i * i) : 0;
-		const vowel = (i: number) => 0.033 * Math.sin(2 * Math.PI * 130 * i / rate);
 		const clicks = Float32Array.from({ length: size }, (_, i) => click(i));
-		const speaking = Float32Array.from({ length: size }, (_, i) => click(i) + vowel(i));
-		const mic = (at: number) => voicedLevel(at < 600 ? clicks : speaking, rate);
+		const speaking = Float32Array.from({ length: size }, (_, i) => click(i) + vowel(i / rate));
+		const mic = (at: number) => read(at < 600 ? clicks : speaking, rate);
 		const off = play(1_500, { mic, voice: () => 0.1 });
 		expect(off).toHaveLength(1);
 		expect(off[0][0]).toBeGreaterThanOrEqual(600);
