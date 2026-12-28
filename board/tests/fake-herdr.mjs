@@ -254,10 +254,12 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'pane read') {
 		let screens = plan.screens?.[args[2]];
 		const fault = plan.nativeReadFault;
-		if (fault?.pane === args[2] && fault.screen) {
+		if (fault?.pane === args[2] && (fault.screen || fault.frames?.length)) {
 			const file = join(dir, 'native-read-checks.jsonl');
-			const latest = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').at(-1) : null;
-			if (latest && JSON.parse(latest).active) screens = [fault.screen];
+			const reads = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
+			const latest = reads.at(-1);
+			if (latest && JSON.parse(latest).active)
+				screens = [fault.frames?.[Math.floor((reads.length - 1) / 2) % fault.frames.length] ?? fault.screen];
 		}
 		const afterRead = Array.isArray(plan.afterRead) ? plan.afterRead[0] : plan.afterRead;
 		if (afterRead && screens?.[0] === afterRead.screen) {

@@ -1,14 +1,13 @@
 import { readlinkSync } from 'node:fs';
 import { basename } from 'node:path';
-import { OWN_PANE_REASON, type CurrentSettings, type NativeModelPair, type SentSwitch } from '../board/models.ts';
-import { readClaudeScreen } from '../board/permissions.ts';
+import { OWN_PANE_REASON, type CurrentSettings, type SentSwitch } from '../board/models.ts';
 import type { Board } from './board.ts';
-import { pendingBackgroundAgents, readInputScreen, startedAt, startTicks } from './client-exit.ts';
+import { pendingBackgroundAgents, startedAt, startTicks } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
-import { agentCommand, listHerdrAgents, paneProcess, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerOpening, liveNativeSettings, nativeComposerEmpty, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { agentCommand, listHerdrAgents, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, nativeComposerHasDraft, nativePaneSettings, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
@@ -23,18 +22,19 @@ const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
 const SWITCH_DEADLINE_MS = 15_000;
 const BEFORE_COMMAND_WORKING_MS = 1_800;
 const AFTER_COMMAND_WORKING_MS = 8_000;
+const SCREEN_WAIT_MS = 5_000;
+const BEFORE_COMMAND_SCREEN_MS = 2_000;
 const sameRun = (a: ProcessRun, b: ProcessRun) => a.pid === b.pid && a.ticks === b.ticks;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Actions {
 	log: string | null;
-	pair(current: CurrentSettings | null, live: NativeModelPair | null, runs: ProcessRun[]):
-		Promise<{ pair: NativeModelPair; modelProven: boolean; unchanged: boolean } | null>;
+	pair(current: CurrentSettings | null, live: ReturnType<typeof nativePaneSettings>, runs: ProcessRun[]): NativePair | null;
 	/** Must write the request to the existing switch log before the first terminal write. */
-	start(pane: string, pair: NativeModelPair, runs: ProcessRun[], alreadyApplied?: true): void;
+	start(pane: string, pair: NativePair, runs: ProcessRun[]): void;
 }
 
-export type NativeSwitch = { fallback: true } | { unchanged: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
+export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
 
 type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number; dispatched: boolean };
 type TerminalFailure = { reason: string; predicate: string; process?: { pid: number; parentPid: number } };
@@ -43,14 +43,16 @@ type Stage = 'prompt' | 'picker_key' | 'picker_open' | 'picker_move' | 'picker_o
 
 const failed = (predicate: string, reason = CHANGED_REASON): TerminalFailure => ({ predicate, reason });
 const deadline = () => failed('deadline', PENDING_REASON);
+const screenTimeout = (target: Terminal) => failed('screen_wait_expired', target.dispatched ? PENDING_REASON : INPUT_REASON);
 const working = (predicate: string) => failed(predicate, WORKING_REASON);
 const readDeadline = (target: Terminal, workingUntil?: number) => Math.min(target.deadline, workingUntil ?? Infinity);
 const expired = (target: Terminal, workingUntil?: number) =>
 	workingUntil !== undefined && workingUntil <= target.deadline ? working('working_grace_expired') : deadline();
 
-function stop(target: Terminal, stage: Stage, failure: TerminalFailure, last?: string): TerminalFailure {
+function stop(target: Terminal, stage: Stage, failure: TerminalFailure, last?: string, frame?: string): TerminalFailure {
 	log('WARNING', 'board.native-model-switch', 'native_switch_stopped', {
-		client: target.client, stage, predicate: failure.predicate, last_passing_predicate: last, process: failure.process
+		client: target.client, stage, predicate: failure.predicate, last_passing_predicate: last, process: failure.process,
+		frame: frame === undefined ? undefined : nativeScreenFingerprint(target.client, frame)
 	});
 	return failure;
 }
@@ -77,14 +79,17 @@ function pinnedInPane(run: ProcessRun, pane: PaneProcess): boolean {
 
 function nativeScreen(config: Board['config'], client: NativeClient, pane: string) {
 	// Herdr's detection source can clip the top of a menu on a short terminal.
-	return client === 'claude' ? readScreen(config, pane, 'recent', 40, 'ansi') : readInputScreen(config, client, pane);
+	return client === 'claude' ? readScreen(config, pane, 'recent', 120, 'ansi') : readPaneScreen(config, pane, 120);
 }
 
 async function terminalNow(
-	board: Board, target: Terminal, workingUntil: number | undefined, acceptsBlocked?: (text: string) => boolean
+	board: Board, target: Terminal, workingUntil: number | undefined, screenUntil: number,
+	acceptsBlocked?: (text: string) => boolean
 ): Promise<Screen> {
-	const remaining = Math.ceil(readDeadline(target, workingUntil) - performance.now());
-	if (remaining <= 0) return expired(target, workingUntil);
+	const limit = () => Math.min(readDeadline(target, workingUntil), screenUntil);
+	const timeUp = () => limit() === screenUntil ? screenTimeout(target) : expired(target, workingUntil);
+	const remaining = Math.ceil(limit() - performance.now());
+	if (remaining <= 0) return timeUp();
 	if (isOwnPane(board.config, target.pane)) return failed('own_pane', OWN_PANE_REASON);
 	const config = { ...board.config,
 		herdrTimeoutMs: Math.min(remaining, board.config.herdrTimeoutMs),
@@ -93,7 +98,7 @@ async function terminalNow(
 	const [links, herdr, pane] = await Promise.all([
 		listAgents(config), listHerdrAgents(config), paneProcess(config, target.pane)
 	]);
-	if (performance.now() >= readDeadline(target, workingUntil)) return expired(target, workingUntil);
+	if (performance.now() >= limit()) return timeUp();
 	const linkRows = links.ok ? links.agents : [];
 	const roster = herdr.ok ? herdr.agents : [];
 	const entries = linkRows.filter((candidate) => candidate.sessionId === target.session);
@@ -137,11 +142,11 @@ async function terminalNow(
 				return failed('background_agent_running', '它還有背景 Agent 正在工作，請等它們結束再切換。');
 		} catch { return failed('background_log_unavailable', '讀不到它的對話紀錄，無法確認背景 Agent 的狀態。'); }
 	}
-	// Read the frame last, even with a stale listing: a foreign dialog or draft ends the operation.
-	const screenBudget = Math.ceil(readDeadline(target, workingUntil) - performance.now());
-	if (screenBudget <= 0) return expired(target, workingUntil);
+	// Read the frame after checking the process and session, as close to the write as possible.
+	const screenBudget = Math.ceil(limit() - performance.now());
+	if (screenBudget <= 0) return timeUp();
 	const shown = await nativeScreen({ ...config, herdrTimeoutMs: Math.min(screenBudget, board.config.herdrTimeoutMs) }, target.client, target.pane);
-	if (performance.now() >= readDeadline(target, workingUntil)) return expired(target, workingUntil);
+	if (performance.now() >= limit()) return timeUp();
 	try {
 		if (!target.runs.every((run) => {
 			const now = startTicks(run.pid);
@@ -163,26 +168,37 @@ async function terminalNow(
 	return { text: shown.text, notReady, workingUntil };
 }
 
-function unexpectedScreen(client: NativeClient, text: string): TerminalFailure {
-	const draft = client === 'claude' && readClaudeScreen(text).mode !== null && !nativeComposerEmpty(client, text);
-	return failed(draft ? 'unrelated_draft' : 'foreign_or_unrecognized_screen', INPUT_REASON);
-}
-
 async function readTerminal(
 	board: Board, target: Terminal, stage: Stage, accepts: (text: string) => boolean,
 	acceptsBlocked?: (text: string) => boolean
 ): Promise<{ text: string } | TerminalFailure> {
 	let last: string | undefined;
+	let frame: string | undefined;
 	let workingUntil: number | undefined;
+	let screenUntil = Infinity;
 	while (true) {
-		const shown = await terminalNow(board, target, workingUntil, acceptsBlocked);
-		if ('reason' in shown) return stop(target, stage, shown, last);
-		if (!accepts(shown.text)) return stop(target, stage, unexpectedScreen(target.client, shown.text), last);
-		if (!shown.notReady) return shown;
-		last = shown.notReady;
-		workingUntil = shown.workingUntil;
-		const remaining = readDeadline(target, workingUntil) - performance.now();
-		if (remaining <= 0) return stop(target, stage, expired(target, workingUntil), last);
+		const shown = await terminalNow(board, target, workingUntil, screenUntil, acceptsBlocked);
+		if ('reason' in shown) {
+			if (!target.dispatched || shown.predicate !== 'screen_unavailable')
+				return stop(target, stage, shown, last, Number.isFinite(screenUntil) ? frame : undefined);
+			last = shown.predicate;
+		} else {
+			frame = shown.text;
+			workingUntil = shown.workingUntil;
+			if (accepts(frame)) {
+				if (!shown.notReady) return shown;
+				last = shown.notReady;
+			} else {
+				if (!target.dispatched && nativeComposerHasDraft(target.client, frame))
+					return stop(target, stage, failed('unrelated_draft', INPUT_REASON), last);
+				last = 'screen_mismatch';
+			}
+		}
+		if (last === 'screen_mismatch' || last === 'screen_unavailable')
+			screenUntil = Math.min(screenUntil, performance.now() + (target.dispatched ? SCREEN_WAIT_MS : BEFORE_COMMAND_SCREEN_MS));
+		const remaining = Math.min(readDeadline(target, workingUntil), screenUntil) - performance.now();
+		if (remaining <= 0)
+			return stop(target, stage, screenUntil <= readDeadline(target, workingUntil) ? screenTimeout(target) : expired(target, workingUntil), last, frame);
 		await wait(Math.min(120, remaining));
 	}
 }
@@ -247,17 +263,17 @@ export async function switchNative(
 	const pane = agent.pane ?? observed[0]?.pane;
 	if (!pane) return deny(CHANGED_REASON);
 	if (isOwnPane(board.config, pane)) return deny(OWN_PANE_REASON);
-	const screen = await nativeScreen(board.config, client, pane);
-	if ('reason' in screen) return deny(screen.reason, true);
 	const info = await paneProcess(board.config, pane);
 	const runs = 'reason' in info ? [] : clientsIn(info, client);
 	const version = await runningVersion(client, runs);
-	if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON, true);
 	if (observed.length > 1 || (observed[0] && observed[0].pane !== pane) ||
 		herdr.agents.some((row) => row.pane === pane && row !== observed[0] && (row.sessionId !== null || row.client !== client)))
 		return deny(CHANGED_REASON, true);
 	// Do not take the restart path until Herdr positively identifies this idle session.
 	if (version && !supportsNativeModel(client, version)) {
+		const screen = await nativeScreen(board.config, client, pane);
+		if ('reason' in screen) return deny(screen.reason, true);
+		if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON, true);
 		const status = observed[0]?.status;
 		if (!status) return deny(CHANGED_REASON, true);
 		if (status === 'working') return deny(WORKING_REASON, true);
@@ -278,14 +294,9 @@ export async function switchNative(
 		const before = await readyForPrompt(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
 		const identity = runs.map(({ pid, ticks }) => ({ pid, ticks }));
-		const choice = await actions.pair(entry.from, liveNativeSettings(client, before.text), identity);
-		const pair = choice?.pair;
-		if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
+		const pair = actions.pair(entry.from, nativePaneSettings(client, before.text), identity);
+		if (!pair || (pair.model !== null && !SAFE_TOKEN.test(pair.model)) || !SAFE_TOKEN.test(pair.effort))
 			return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
-		if (choice.unchanged) {
-			actions.start(pane, pair, identity, true);
-			return { unchanged: true };
-		}
 		const start = () => actions.start(pane, pair, identity);
 		if (client === 'codex') {
 			const sent = await promptNative(board, target, `/model ${pair.model} --reasoning=${pair.effort}`, start);
@@ -307,9 +318,7 @@ export async function switchNative(
 			const result = await chooseClaude(board, target, opened.before, kind, pair);
 			if (result !== 'applied') return { ...observedResult(false), ...(result === 'refused' && index === 0 && { definite: true }) };
 		}
-		const modelProven = !!entry.to.model || !!choice?.modelProven;
-		if (!modelProven) stop(target, 'confirmation', failed('effort_applied_model_unverified'));
-		return observedResult(modelProven);
+		return observedResult(true);
 	} finally {
 		claim.release();
 	}
@@ -317,37 +326,26 @@ export async function switchNative(
 
 const observedResult = (applied: boolean) => ({ reason: applied ? null : PENDING_REASON, sent: true, applied });
 
-async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind, previous?: Picker): Promise<boolean> {
-	let confirmedCachedModel = false;
+async function confirmed(board: Board, target: Terminal, before: string, pair: NativePair, kind: PickerKind): Promise<boolean> {
 	let composerSeen = false;
-	const cached = (text: string) => target.client === 'claude' && kind === 'model' &&
+	const cached = (text: string) => target.client === 'claude' && kind === 'model' && pair.model !== null &&
 		!composerSeen && claudeCachedModelConfirmation(text, pair.model);
-	for (let attempt = 0; attempt < 8; attempt++) {
-		if (attempt) await wait(150);
-		const screen = await readTerminal(board, target, 'confirmation', (text) => {
-			if (nativeComposerEmpty(target.client, text)) {
-				composerSeen = true;
-				return true;
-			}
-			if (cached(text)) return true;
-			if (!previous || composerSeen) return false;
-			const picker = claudePicker(text, kind);
-			return picker ? samePickerLayout(picker, previous) && picker.selected === previous.selected :
-				claudePickerErasing(text, kind);
+	const acknowledged = (text: string) => {
+		if (!nativeComposerEmpty(target.client, text)) return false;
+		composerSeen = true;
+		return acknowledgedAfter(target.client, before, text, pair, kind);
+	};
+	const screen = await readTerminal(board, target, 'confirmation', (text) => acknowledged(text) || cached(text), cached);
+	if ('reason' in screen) return false;
+	if (!cached(screen.text)) return true;
+	if (!await pickerKey(board, target, 'cached_confirmation', { key: 'enter' }, async () => {
+		const current = await readTerminal(board, target, 'cached_confirmation', (text) => {
+			if (nativeComposerEmpty(target.client, text)) composerSeen = true;
+			return cached(text);
 		}, cached);
-		if ('reason' in screen) return false;
-		if (nativeComposerEmpty(target.client, screen.text) &&
-			acknowledgedAfter(target.client, before, screen.text, pair, kind)) return true;
-		if (!confirmedCachedModel && cached(screen.text)) {
-			if (!await pickerKey(board, target, 'cached_confirmation', { key: 'enter' }, async () => {
-				const current = await readTerminal(board, target, 'cached_confirmation', cached, cached);
-				return 'reason' in current ? current.reason : null;
-			})) return false;
-			confirmedCachedModel = true;
-		}
-	}
-	stop(target, 'confirmation', failed('acknowledgement_frame_limit', PENDING_REASON));
-	return false;
+		return 'reason' in current ? current.reason : null;
+	})) return false;
+	return !('reason' in await readTerminal(board, target, 'confirmation', acknowledged));
 }
 
 function samePickerLayout(left: Picker, right: Picker): boolean {
@@ -358,25 +356,12 @@ function samePickerLayout(left: Picker, right: Picker): boolean {
 async function readPicker(board: Board, target: Terminal, kind: PickerKind, previous?: Picker, selected = previous?.selected): Promise<Picker | null> {
 	const moved = previous !== undefined && selected !== previous.selected;
 	const stage = !previous ? 'picker_open' : moved ? 'picker_move' : 'picker_owned';
-	for (let attempt = 0; attempt < (previous ? 4 : 10); attempt++) {
-		if (attempt) await wait(120);
-		let accepted: Picker | null = null;
-		const screen = await readTerminal(board, target, stage, (text) => {
-			const current = claudePicker(text, kind);
-			if (!previous) {
-				accepted = current;
-				return !!current || claudePickerOpening(text, kind) || nativeComposerEmpty('claude', text);
-			}
-			if (!current || !samePickerLayout(current, previous)) return false;
-			if (current.selected === selected && (moved || current.items[current.selected] === previous.items[previous.selected]))
-				accepted = current;
-			return !!accepted || (moved && current.selected === previous.selected);
-		});
-		if ('reason' in screen) return null;
-		if (accepted) return accepted;
-	}
-	stop(target, stage, failed('picker_frame_limit', PENDING_REASON));
-	return null;
+	const screen = await readTerminal(board, target, stage, (text) => {
+		const current = claudePicker(text, kind);
+		return current !== null && (!previous || (samePickerLayout(current, previous) &&
+			current.selected === selected && (moved || current.items[current.selected] === previous.items[previous.selected])));
+	});
+	return 'reason' in screen ? null : claudePicker(screen.text, kind);
 }
 
 async function pickerKey(
@@ -394,13 +379,15 @@ async function pickerKey(
 }
 
 async function chooseClaude(
-	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativeModelPair
+	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativePair
 ): Promise<'applied' | 'refused' | 'pending'> {
+	const chosen = pair[kind];
+	if (!chosen) return 'refused';
 	let picker = await readPicker(board, target, kind);
 	if (!picker) return 'pending';
 	const ownsPicker = (owned: Picker) => async () =>
 		await readPicker(board, target, kind, owned) ? null : PENDING_REASON;
-	let goal = pickerGoal(picker, kind, pair[kind]);
+	let goal = pickerGoal(picker, kind, chosen);
 	let searchDown = true;
 	while (picker.selected !== goal) {
 		if (goal < 0 && (!picker.windowed || (!searchDown && picker.selected === 0))) {
@@ -415,8 +402,8 @@ async function chooseClaude(
 		const next = await readPicker(board, target, kind, picker, picker.selected + direction);
 		if (!next) return 'pending';
 		picker = next;
-		goal = pickerGoal(picker, kind, pair[kind]);
+		goal = pickerGoal(picker, kind, chosen);
 	}
 	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(picker));
-	return applied && await confirmed(board, target, before, pair, kind, picker) ? 'applied' : 'pending';
+	return applied && await confirmed(board, target, before, pair, kind) ? 'applied' : 'pending';
 }

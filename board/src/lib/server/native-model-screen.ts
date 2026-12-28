@@ -3,7 +3,7 @@ import { claudeComposerEmpty, claudeInputFrame, inputBoxEmpty } from '../board/p
 import { screenLines } from '../board/screen.ts';
 
 export type NativeClient = 'claude' | 'codex';
-export type NativePair = { model: string; effort: string };
+export type NativePair = { model: string | null; effort: string };
 export type PickerKind = 'model' | 'effort';
 export type Picker = { items: string[]; selected: number; windowed?: true };
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -12,6 +12,19 @@ const CLAUDE_MODEL_ACK = /^⎿ Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.
 
 export function nativeComposerEmpty(client: NativeClient, screen: string): boolean {
 	return client === 'claude' ? claudeComposerEmpty(screen) : inputBoxEmpty(client, screen);
+}
+
+export function nativeComposerHasDraft(client: NativeClient, screen: string): boolean {
+	if (client === 'claude') {
+		const frame = claudeInputFrame(screen);
+		return frame !== null && (frame.bottom > frame.top + 2 || frame.lines[frame.top + 1].trim() !== '❯');
+	}
+	const rows = screenLines(screen);
+	const index = rows.findLastIndex((row) => row[0]?.text.startsWith('›'));
+	if (index < 0) return false;
+	const input = rows[index].map((part) => part.text).join('').slice(1).trim();
+	return !!input && (input !== 'Ask Codex to do anything' ||
+		!rows[index].some((part) => part.text.trim() === input && part.style.split(';').includes('opacity:.65')));
 }
 
 const plainRows = (screen: string) => screenLines(screen).map((row) => row.map((part) => part.text).join(''));
@@ -38,7 +51,7 @@ function rowsOf(screen: string): string[] {
 const claudeRule = /^\s*─{8,}\s*$/;
 const pickerRule = /^\s*▔{8,}\s*$/;
 const ordinal = /^\s*(❯\s*)?(\d+)\.\s+(\S.*)$/;
-const versionedLabel = /^(?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)*/;
+const modelFamily = /^(?:Opus|Sonnet|Haiku|Fable)$/;
 const effortRail = /^\s*[─▲]{8,}(?:\s.*)?$/;
 const effortLabels = /^\s*low\s+medium\s+high\s+xhigh\s+max(?:\s.*)?$/;
 const foreignControl = /^\s*(?:[›>]\s|Switch model\?|Do you want to proceed\?|Requesting permission for:)/i;
@@ -56,7 +69,8 @@ function modelOption(row: string) {
 	if (!match) return [];
 	const [name, detail] = match[3].split(/\s{2,}/, 2);
 	const title = name.replace(/\s*✔$/, '');
-	const label = versionedLabel.exec(title)?.[0] ?? versionedLabel.exec(detail ?? '')?.[0] ?? title;
+	const detailLabel = detail?.split(' · ', 1)[0];
+	const label = modelFamily.test(title) && detailLabel?.startsWith(title + ' ') ? detailLabel : title;
 	return [{ selected: Boolean(match[1]), ordinal: Number(match[2]), label }];
 }
 
@@ -145,13 +159,6 @@ function history(client: NativeClient, screen: string): string[] {
 	return events;
 }
 
-function latestResult(client: NativeClient, rows: string[]): string | undefined {
-	const result = client === 'codex' ? /^(?:• Model changed to |■)/ : /^⎿/;
-	const index = rows.findLastIndex((row) => result.test(row));
-	if (index < 0) return undefined;
-	return rows[index];
-}
-
 const modelAck = (model: string) => `⎿ Set model to ${modelShort(model)} for this session only`;
 const effortAck = (effort: string) => `⎿ Set effort level to ${effort} (this session only)`;
 const codexAck = (pair: NativePair) => `• Model changed to ${pair.model} ${pair.effort} for this session only`;
@@ -178,48 +185,44 @@ export function liveNativeSettings(client: NativeClient, screen: string): Native
 	return null;
 }
 
-/** Before keys are allowed, a repaint can contain our submitted command or an incomplete picker. */
-export function claudePickerOpening(screen: string, kind: PickerKind): boolean {
-	const rows = rowsOf(screen);
-	const composer = rows.findLastIndex((row, index) => row.startsWith('❯') && claudeRule.test(rows[index - 1] ?? ''));
-	if (composer >= 1 && rows[composer].slice(1).trim() === '/' + kind) {
-		// Autocomplete above the composer is harmless. Below it, keep the normal empty-footer proof.
-		const blank = [...rows];
-		blank[composer] = '❯';
-		if (!claudeRule.test(blank[composer + 1] ?? '')) blank.splice(composer + 1, 0, blank[composer - 1]);
-		if (nativeComposerEmpty('claude', blank.join('\n'))) return true;
+/** A Claude badge exposes effort even with a custom or disabled status line. Codex's
+ * standalone native result exposes the session pair when the status line is hidden. */
+export function nativePaneSettings(client: NativeClient, screen: string): { model: string | null; effort: string | null } | null {
+	const live = liveNativeSettings(client, screen);
+	if (live) return live;
+	if (client === 'codex') {
+		const recent = /^• Model changed to (\S+) (\S+) for this session only$/.exec(history(client, screen).at(-1) ?? '');
+		return recent ? { model: recent[1], effort: recent[2] } : null;
 	}
-	const ownCommand = '❯ /' + kind;
-	const autocomplete = new RegExp('^❯ /' + kind + ' {2,}\\S');
-	const picked = rows.findLastIndex((row) => autocomplete.test(row.trim()));
-	const divider = rows.findLastIndex((row, index) => index < picked && claudeRule.test(row));
-	const top = rows.findLastIndex((row, index) => index < divider && claudeRule.test(row));
-	if (top >= 0 && rows.slice(top + 1, picked).every((line) =>
-		(!/^\s*[❯›>]\s+\S/.test(line) || line.trim() === ownCommand) && !foreignControl.test(line)) &&
-		rows.slice(picked + 1).every((row) => !row.trim() ||
-			(/^ {2,}\S/.test(row) && !/^\s*[❯›>]/.test(row) && !foreignControl.test(row)))) return true;
-	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
-	if (heading < 0) {
-		const last = rows.map((row) => row.trim()).filter(Boolean).slice(-2);
-		return last.at(-1) === ownCommand || (last[0] === ownCommand && claudeRule.test(last[1] ?? ''));
-	}
-	const above = rows.slice(0, heading).map((row) => row.trim()).filter(Boolean);
-	const before = above.at(-1);
-	if (before && !pickerRule.test(before) &&
-		!(claudeRule.test(before) && above.at(-2) === ownCommand)) return false;
-	return !panelHasForeignControl(rows.slice(heading + 1), kind);
+	const frame = claudeInputFrame(screen);
+	const badge = frame?.lines.slice(0, frame.top).findLastIndex((line) => line.trim() !== '') ?? -1;
+	const effort = /^\s{5,}[○◐●◉]\s+(\w+)\s+·\s+\/effort\s*$/.exec(frame?.lines[badge] ?? '')?.[1];
+	const rows = history(client, screen);
+	const modelResult = rows.findLastIndex((row, index) => rows[index - 1] === '❯ /model' && CLAUDE_MODEL_ACK.test(row));
+	const onlyEffortSince = rows.slice(modelResult + 1).every((row, index) =>
+		index % 2 === 0 ? row === '❯ /effort' : row.startsWith('⎿ Set effort level to '));
+	const name = onlyEffortSince ? /^⎿ Set model to (\S+) ([\d.]+) /.exec(rows[modelResult] ?? '') : null;
+	const model = name ? 'claude-' + name[1].toLowerCase() + '-' + name[2].replaceAll('.', '-') : null;
+	return model || (effort && EFFORT.includes(effort)) ? { model, effort: effort && EFFORT.includes(effort) ? effort : null } : null;
 }
 
-/** A disappearing picker can be reread, but does not prove a choice or authorize a key. */
-export function claudePickerErasing(screen: string, kind: PickerKind): boolean {
+/** Log redraw structure without retaining terminal text. */
+export function nativeScreenFingerprint(client: NativeClient, screen: string) {
 	const rows = rowsOf(screen);
-	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
-	const boundary = heading < 0 ? rows.findLastIndex((row) => pickerRule.test(row)) : heading;
-	if (boundary < 0) return false;
-	const panel = rows.slice(boundary + 1);
-	return !panelHasForeignControl(panel, kind) &&
-		(kind === 'effort' ? panel.some((row) => effortRail.test(row) && row.includes('▲')) :
-			panel.some((row) => ordinal.test(row)));
+	const panel = rows.map((row) => row.trim());
+	const footer = [1, 2, 3].some((count) => {
+		const text = panel.slice(-count).join(' ');
+		return PICKER_FOOTER.model.test(text) || PICKER_FOOTER.effort.test(text) ||
+			/^(?:enter to (?:confirm|expand)) · esc to cancel$/.test(text);
+	});
+	return {
+		rows: rows.length,
+		heading: panel.some((row) => row === EFFORT_HEADING || row === MODEL_HEADING || row === 'Switch model?'),
+		rail: rows.some((row) => effortRail.test(row)),
+		labels: rows.some((row) => effortLabels.test(row) || ordinal.test(row)),
+		footer,
+		input_box: client === 'claude' ? claudeInputFrame(screen) !== null : rows.some((row) => /^›(?:\s|$)/.test(row))
+	};
 }
 
 /** Claude can require a second confirmation when the current model has cached the conversation. */
@@ -246,9 +249,29 @@ export function acknowledgedAfter(client: NativeClient, before: string, after: s
 	const earlier = history(client, before);
 	const later = history(client, after);
 	const last = later.at(-1);
-	const previous = latestResult(client, earlier);
-	if (client === 'codex') return last === codexAck(pair) && previous !== codexAck(pair);
+	if (client === 'codex') {
+		const count = (rows: string[]) => rows.filter((row) => CODEX_ACK.test(row)).length;
+		return last === codexAck(pair) && (count(later) > count(earlier) || appendedAfterScroll(earlier, later));
+	}
 	if (later.at(-2) !== `❯ /${kind}`) return false;
-	return kind === 'model' ? last === modelAck(pair.model) && previous !== modelAck(pair.model)
-		: isEffortAck(last, pair.effort) && !isEffortAck(previous, pair.effort);
+	const count = (rows: string[]) => rows.filter((row, index) =>
+		rows[index - 1] === `❯ /${kind}` && (kind === 'model' ? CLAUDE_MODEL_ACK.test(row) : row.startsWith('⎿ Set effort level to '))).length;
+	return (count(later) > count(earlier) || appendedAfterScroll(earlier, later)) && (kind === 'model' ? pair.model !== null && last === modelAck(pair.model) :
+		isEffortAck(last, pair.effort));
+}
+
+/** A fixed-size recent read can lose an old result at the top as a new one arrives.
+ * Align the existing tail with the new history, ignoring a partially clipped first result. */
+function appendedAfterScroll(before: string[], after: string[]): boolean {
+	let longest = 1;
+	let end = after.length;
+	for (let start = 0; start < Math.min(4, after.length); start++) {
+		for (let length = Math.min(before.length, after.length - start); length >= longest; length--) {
+			if (!before.slice(-length).every((row, index) => row === after[start + index])) continue;
+			end = length > longest ? start + length : Math.max(end, start + length);
+			longest = length;
+			break;
+		}
+	}
+	return end < after.length;
 }

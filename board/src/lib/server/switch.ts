@@ -285,12 +285,12 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 			const native = await switchNative(board, client, entry, agent, {
 				log: record.ok ? record.path : null,
 				pair: (current, live, runs) => pairForSwitch(board.config, client, controller.id, current, entry.to, live, runs),
-				start: (pane, pair, runs, alreadyApplied) => {
-					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: alreadyApplied ? 'done' : 'sent', pane, nativePair: pair, nativeRuns: runs });
+				start: (pane, pair, runs) => {
+					const nativePair = pair.model ? { model: pair.model, effort: pair.effort } : undefined;
+					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair, nativeRuns: runs });
 					entry.route = 'in-place';
 				}
 			});
-			if ('unchanged' in native) return respondLogged(board, entry.id, { reason: null }, null);
 			if (!('fallback' in native)) {
 				if (!native.sent) {
 					if (native.checkInput) {

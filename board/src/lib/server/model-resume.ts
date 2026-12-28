@@ -36,35 +36,37 @@ export function nativePairArgs(client: NativeClient, pair: NativeModelPair, oldA
 	return modelArgs(client, pair);
 }
 
-export async function pairForSwitch(
+export function pairForSwitch(
 	config: BoardConfig, client: NativeClient, sessionId: string, current: CurrentSettings | null, choice: ModelChoice,
-	live: NativeModelPair | null, runs: { pid: number; ticks: number }[]
+	live: Pick<CurrentSettings, 'model' | 'effort'> | null, runs: { pid: number; ticks: number }[]
 ) {
+	// Claude operates on effort directly. A visible model may label the receipt, but no
+	// inferred model is needed to apply or confirm the operation.
+	if (client === 'claude' && !choice.model && choice.effort)
+		return { model: live?.model ?? null, effort: choice.effort };
 	const now = config.now();
 	const lines = readLines(config.stateDir, now);
 	const latest = switchesOf(lines, wakesOf(lines, now, config.launchWaitMs))
 		.filter((entry) => entry.controllerId === sessionId && entry.client === client && entry.nativePair &&
 			(entry.state === 'done' || entry.state === 'sent'))
-		.sort((left, right) => Date.parse(left.nativeAt ?? left.time) - Date.parse(right.nativeAt ?? right.time)).at(-1);
+		.sort((left, right) => Date.parse(left.nativeFinishedAt ?? left.time) - Date.parse(right.nativeFinishedAt ?? right.time)).at(-1);
 	const proved = latest?.state === 'done' && latest.nativeRuns?.length === runs.length &&
 		runs.every((run) => latest.nativeRuns!.some((seen) => seen.pid === run.pid && seen.ticks === run.ticks))
 		? latest.nativePair ?? null : null;
-	const newerTurn = !!(current?.model && current.effort && latest &&
-		Date.parse(current.time ?? '') > Date.parse(latest.nativeAt ?? latest.time));
-	const observed = (newerTurn ? current : live ?? proved) ?? current;
-	const pair = effectiveModelPair(null, observed, choice);
-	if (pair) return {
-		pair,
-		modelProven: observed?.model === pair.model,
-		unchanged: !newerTurn && proved?.model === pair.model && proved.effort === pair.effort &&
-			(!live || (live.model === pair.model && live.effort === pair.effort))
+	const observed = (field: 'model' | 'effort') => {
+		const shown = live?.[field];
+		const saved = proved?.[field];
+		const turn = current?.[field];
+		if (shown) return shown;
+		if (!saved || !turn || saved === turn) return saved ?? turn ?? null;
+		const savedAt = Date.parse(latest?.nativeFinishedAt ?? latest?.time ?? '');
+		const turnAt = Date.parse(current?.time ?? '');
+		if (turnAt > savedAt) return turn;
+		return savedAt > turnAt ? saved : null;
 	};
-	const launch = await readLaunchArgs(config, sessionId);
-	const fallback = effectiveModelPair(null, launch.ok ? settingsInArgs(client, launch.args) : null, {
-		model: choice.model ?? observed?.model ?? null,
-		effort: choice.effort ?? observed?.effort ?? null
-	});
-	return fallback && { pair: fallback, modelProven: observed?.model === fallback.model, unchanged: false };
+	const model = choice.model ?? observed('model');
+	const effort = choice.effort ?? observed('effort');
+	return model && effort ? { model, effort } : null;
 }
 
 function settingsInArgs(client: NativeClient, args: string[]): CurrentSettings {

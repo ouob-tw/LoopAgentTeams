@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerOpening, nativeComposerEmpty, liveNativeSettings } from '../../src/lib/server/native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, liveNativeSettings } from '../../src/lib/server/native-model-screen.ts';
 
 import { inputBoxEmpty, readClaudeScreen } from '../../src/lib/board/permissions.ts';
 
@@ -39,6 +39,16 @@ test('Codex footer normalizes an explicit zero minor version', () => {
 test('Codex does not confirm a quoted result from indented output', () => {
 	const quote = '› What does this mean?\n  ' + codexAck.replace('\n', '\n  ');
 	expect(acknowledgedAfter('codex', codexBox, quote + '\n' + codexBox, codexPair, 'model')).toBe(false);
+});
+
+test('Codex confirms a newly appended result when a scroll drops an older result', () => {
+	const low = codexAck.replace('\n', ' ');
+	const high = low.replace(' low ', ' high ');
+	const medium = low.replace(' low ', ' medium ');
+	const before = [low, medium, high, codexBox].join('\n');
+	const after = [medium, high, low, codexBox].join('\n');
+	expect(acknowledgedAfter('codex', before, after, codexPair, 'model')).toBe(true);
+	expect(acknowledgedAfter('codex', after, after, codexPair, 'model')).toBe(false);
 });
 test('Codex accepts a truncated status only with its shortcuts footer', () => {
 	const truncated = codexBox.replace(' · ~/workspace · Ctx 2.1W ·…', ' ·…');
@@ -80,13 +90,6 @@ test('Claude recognizes the narrow cached-model dialog only for the selected tar
 	expect(claudeCachedModelConfirmation(frame, 'claude-sonnet-5-6')).toBe(false);
 });
 
-test('Claude waits for a narrow model picker to finish drawing after its echoed command', () => {
-	const start = ['❯ /model', '─'.repeat(46), '  Select model', '  Your pick is the default for new sessions.',
-		'  For other models, use --model.', '    ↑ 3 more', '  ❯ 4.  Sonnet 5.6 ✔           Most'].join('\n');
-	expect(claudePickerOpening(start, 'model')).toBe(true);
-	expect(claudePickerOpening(start + '\n❯ typed draft', 'model')).toBe(false);
-});
-
 test('Claude effort ownership ignores the cost hint that changes with an arrow', () => {
 	const slider = '─▲────────────────────────────────────────';
 	const base = ['  Effort', '  Faster                             Smarter', '  ' + slider,
@@ -112,25 +115,6 @@ test('Claude counts More models as navigation only in a narrow model picker', ()
 	expect(picker?.items).toEqual(['', '', '', '', '', '']);
 });
 
-test('Claude waits when only its submitted autocomplete row has painted', () => {
-	const rule = '─'.repeat(46);
-	const frame = [rule, '❯', rule, "  ❯ /effort           Set the model's effort"].join('\n');
-	expect(claudePickerOpening(frame, 'effort')).toBe(true);
-	expect(claudePickerOpening(frame.replace('❯\n', '\n'), 'effort')).toBe(true);
-	expect(claudePickerOpening(frame.replace('❯\n', '❯ typed draft\n'), 'effort')).toBe(false);
-	expect(claudePickerOpening(frame.replace('/effort', '/model'), 'effort')).toBe(false);
-});
-
-test('Claude waits on its bottom autocomplete choice during a redraw without requiring old frame contents', () => {
-	const rule = '─'.repeat(46);
-	const opening = ['❯ /model', '  ⎿ Set model to Haiku 5.5 for this session', '  only', rule,
-		'  Terminal status repaint', rule, "  ❯ /effort           Set the model's effort"].join('\n');
-	expect(claudePickerOpening(opening, 'effort')).toBe(true);
-	expect(claudePickerOpening(opening + '\n                    continued detail', 'effort')).toBe(true);
-	expect(claudePickerOpening(opening.replace('Terminal status repaint', '❯ a draft'), 'effort')).toBe(false);
-	expect(claudePickerOpening(opening + '\n❯ 2. No, go back', 'effort')).toBe(false);
-});
-
 test('Claude only uses a single slider and ordered level labels, regardless of surrounding hints', () => {
 	const base = ['  Effort', '  ─▲────────────────────────────────────────',
 		'  low     medium     high     xhigh      max',
@@ -151,6 +135,10 @@ test('Claude model menu identity ignores descriptions and uses its numbered opti
 	expect(claudePicker(menu.replace('Old hint', 'New hint').replace('Rounded estimate', 'Some other explanation'), 'model'))
 		.toEqual(claudePicker(menu, 'model'));
 	expect(claudePicker(menu.replace('1. Haiku', '3. Haiku'), 'model')).toBeNull();
+	const extended = menu.replace('Sonnet   Sonnet 5.6', 'Sonnet 5.6 Extended   Sonnet 5.6');
+	expect(claudePicker(extended, 'model')?.items).toEqual(['Haiku 5.5', 'Sonnet 5.6 Extended']);
+	const unknown = menu.replace('Sonnet   Sonnet 5.6', 'Nova   Sonnet 5.6');
+	expect(claudePicker(unknown, 'model')?.items).toEqual(['Haiku 5.5', 'Nova']);
 });
 
 for (const width of [46, 47, 62, 119]) {
