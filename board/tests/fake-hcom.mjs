@@ -86,7 +86,7 @@
 import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { closePanes } from './fake-herdr.mjs';
+import { closePanes, nativeReadFault } from './fake-herdr.mjs';
 import { promptArrives } from './fake-prompt.mjs';
 
 /** Write a file whole, so a fake run alongside (the board reads the lists while a switch is
@@ -130,9 +130,17 @@ if (args[0] === 'list') {
 	}
 	// Taken from the plan as they are used: the board lists on every read too, so only lists after
 	// the plan was written count.
-	const listed = plan.listSeries?.length ? plan.listSeries.shift() : (plan.agents ?? defaultAgents());
+	const herdrFile = join(dir, 'herdr.json');
+	const fault = existsSync(herdrFile) && nativeReadFault(dir, JSON.parse(readFileSync(herdrFile, 'utf8')), 'hcom');
+	const listed = plan.listSeries?.length ? plan.listSeries.shift() : (plan.agents ?? defaultAgents()).map((/** @type {any} */ agent) =>
+		fault && agent.launch_context?.pane_id === fault.pane
+			? { ...agent, ...(fault.kind === 'name' ? { name: 'substituted-agent' } : { status: 'active' }) } : agent);
 	const defaults = bindingAgents();
 	if (plan.listSeries) write(planFile, JSON.stringify(plan));
+	if (fault?.kind === 'hcom listing') {
+		process.stderr.write('test hcom listing temporarily unavailable');
+		process.exit(1);
+	}
 	if (listed.fail) {
 		process.stderr.write(listed.fail.stderr ?? '');
 		process.exit(listed.fail.exit ?? 1);

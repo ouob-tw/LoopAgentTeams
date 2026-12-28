@@ -67,12 +67,13 @@ export async function pendingBackgroundAgents(path: string, since: number): Prom
 
 /** When this process started, in ticks of 1/100 s since boot on Linux, and its state, from /proc.
  *  Throws when that cannot be read. */
-export function startTicks(pid: number): { ticks: number; state: string } {
+export function startTicks(pid: number): { ticks: number; state: string; parentPid: number } {
 	const stat = readFileSync(`/proc/${pid}/stat`, 'latin1');
 	const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
 	const ticks = Number(fields[19]);
-	if (!Number.isFinite(ticks)) throw new Error('/proc 的格式不是預期的');
-	return { ticks, state: fields[0] };
+	const parentPid = Number(fields[1]);
+	if (!Number.isFinite(ticks) || !Number.isInteger(parentPid)) throw new Error('/proc 的格式不是預期的');
+	return { ticks, state: fields[0], parentPid };
 }
 
 /** The same as board clock milliseconds. */
