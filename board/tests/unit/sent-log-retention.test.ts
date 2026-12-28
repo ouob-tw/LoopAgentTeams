@@ -100,6 +100,15 @@ test('a switch and the wake that resumes it are kept or dropped together', () =>
 	expect(left()).toEqual(['switch:sw-kept', 'wake:wk-kept', 'resume-closed:wk-kept']);
 });
 
+test('the last confirmed model and effort-only receipt survive sent-log pruning', () => {
+	const model = { ...switchLine('shown-model', 45), route: 'in-place', state: 'done',
+		nativePair: { model: 'gpt-6.1-sol', effort: 'low' } };
+	const effort = { ...switchLine('effort-only', 40), route: 'in-place', state: 'sent',
+		to: { model: null, effort: 'medium' } };
+	write([model, effort, { kind: 'switch-step', switchId: effort.id, time: ago(39), state: 'done' }]);
+	expect(readLines(stateDir, NOW)).toHaveLength(3);
+});
+
 test('the cleaned file keeps mode 0600', () => {
 	write([message('old', 31), message('new', 1)]);
 	read();

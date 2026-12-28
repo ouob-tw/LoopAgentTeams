@@ -725,8 +725,6 @@ for (const width of [390, 1280]) {
 				await tab.until(pickable('effort'), 'agy effort options');
 				await pickSetting('effort', 'medium');
 				await click(APPLY);
-				await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the switch confirmation');
-				await click('.dock [data-action="confirm-switch"]');
 				await tab.until('window.switchRequests === 1', 'the model request');
 				const progress = `document.querySelector('.dock')?.innerText.includes('切換中…')`;
 				if (!lost) await tab.until('performance.now() - window.switchStarted >= 21000', 'after the old request deadline', 26_000);
@@ -745,8 +743,6 @@ for (const width of [390, 1280]) {
 					await shot(tab, `agy-switch-unknown-${width}`);
 					await tab.until(pickable('effort'), 'the picker after the lost request');
 					await click(APPLY);
-					await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'explicit retry confirmation');
-					await click('.dock [data-action="confirm-switch"]');
 					await tab.until('window.switchRequests === 2', 'the explicit retry');
 					expect(await tab.eval('window.switchBody.requestId')).not.toBe(request.requestId);
 					const next = await tab.eval<string>('window.switchBody.requestId');
@@ -818,7 +814,7 @@ for (const width of [1280, 390]) {
 		}
 	}, TEST_MS);
 
-	test.skipIf(!CHROME)(`${width}px: a switch asks first; one left unfinished stays listed, and giving it up asks first and runs nothing`, async () => {
+	test.skipIf(!CHROME)(`${width}px: one press starts a switch; one left unfinished stays listed and giving it up still asks first`, async () => {
 		for (const file of ['hcom-calls.jsonl', 'hcom-added.json', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
 		// The stop goes through; the resume fails.
 		setLinked({ exit: 1, stderr: 'resume refused' });
@@ -829,12 +825,13 @@ for (const width of [1280, 390]) {
 			// Nothing picked: nothing to send.
 			expect(await tab.eval(`!!document.querySelector(${JSON.stringify(APPLY)})`)).toBe(false);
 			await pickSetting('effort', 'high');
-			await click(APPLY);
-			await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
-			expect(await pickerText()).toContain('思考強度 high');
-			expect(await tab.eval(FITS)).toBe(true);
+			await click('.dock .discard');
+			expect(await tab.eval(`!!document.querySelector(${JSON.stringify(APPLY)})`)).toBe(false);
 			expect(hcomCalls()).toEqual([]);
-			await click('.dock [data-action="confirm-switch"]');
+			await pickSetting('effort', 'high');
+			expect(await tab.eval(FITS)).toBe(true);
+			await shot(tab, `single-press-agent-${width}-staged`);
+			await click(APPLY);
 			await tab.until(`document.querySelector('.dock')?.innerText.includes('resume refused')`, 'the resume failure');
 			expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 
@@ -892,8 +889,6 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 		await tab.until(`${pickable('model')} && document.querySelector(${JSON.stringify(part('model'))}).title.includes('claude-opus-5-5')`, 'the latest turn');
 		await pickSetting('model', 'claude-sonnet-5-6');
 		await click(APPLY);
-		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
-		await click('.dock [data-action="confirm-switch"]');
 		await notice('已切換 lino', 'the switch sent');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 
@@ -968,7 +963,7 @@ test.skipIf(!CHROME)("the agent's model picker is worked by keys, and a click el
 	}
 }, TEST_MS);
 
-test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; a busy agent, or one not linked, says why it cannot switch', async () => {
+test.skipIf(!CHROME)('繼續切換 resumes an unfinished switch on the first press; a busy agent, or one not linked, says why it cannot switch', async () => {
 	for (const file of ['hcom-calls.jsonl', 'hcom-added.json', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
 	setLinked({ exit: 1, stderr: 'resume refused' });
 	await fixture.refresh(cookie);
@@ -977,18 +972,14 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 		await tab.until(pickable('model'), 'the switch parts');
 		await pickSetting('model', 'claude-sonnet-5-6');
 		await click(APPLY);
-		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
-		await click('.dock [data-action="confirm-switch"]');
 		// The ⚠ is there from the switch's start: its notice says this resume has failed, so the one set up next is for 繼續切換.
 		await tab.until(`document.querySelector('.dock')?.innerText.includes('resume refused')`, 'the resume failure');
 		await tab.until(`!!document.querySelector(${JSON.stringify(SWITCH_STATUS)})`, 'the unfinished switch');
 
 		// The resume goes through this time and puts it back in Herdr.
 		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }], resumed: { name: 'lino', session_id: 's-link', status: 'listening' }, resumedHerdr: LINKED });
-		await fromStatus('continue');
-		await tab.until(`!!document.querySelector('.dock [data-action="confirm-continue"]')`, 'the continue confirmation');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
-		await click('.dock [data-action="confirm-continue"]');
+		await fromStatus('continue');
 		await notice('已繼續切換 lino', 'the continue notice');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r', 'r']);
 		expect(hcomCalls()[2]).toContain('claude-sonnet-5-6');
@@ -1024,8 +1015,6 @@ test.skipIf(!CHROME)('an agent still in Herdr whose switch did not stop it offer
 		await tab.until(pickable('effort'), 'the switch parts');
 		await pickSetting('effort', 'low');
 		await click(APPLY);
-		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
-		await click('.dock [data-action="confirm-switch"]');
 		// The ⚠ is there from the switch's start: its notice says the stop has failed.
 		await tab.until(`document.querySelector('.dock')?.innerText.includes('no such agent')`, 'the stop failure');
 		await tab.until(`!!document.querySelector(${JSON.stringify(SWITCH_STATUS)})`, 'the unfinished switch');
@@ -2143,8 +2132,6 @@ for (const surface of ['agent', 'controller']) {
 			await tab.eval(`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find(item => item.querySelector('small')?.innerText === 'medium').click()`);
 			await click(surface === 'agent' ? APPLY : '.dock button[aria-label^="套用："]');
 			if (surface === 'agent') {
-				await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
-				await click('.dock [data-action="confirm-switch"]');
 			}
 			await tab.until('!!window.press', 'one valid press without randomUUID');
 			const { requestId } = await tab.eval<{ requestId: string }>('window.press');
@@ -2242,8 +2229,6 @@ test.skipIf(!CHROME)('a latest result settles only the matching local agy press,
 		await tab.until(pickable('effort'), 'effort picker');
 		await pickSetting('effort', 'medium');
 		await click(APPLY);
-		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
-		await click('.dock [data-action="confirm-switch"]');
 		await tab.until('!!window.requestId', 'the held POST');
 		const requestId = await tab.eval<string>('window.requestId');
 		const completed = (press: string, effort: string) => {
@@ -2313,8 +2298,14 @@ test.skipIf(!CHROME)('abandoning a switch in another tab preserves a staged choi
 	}
 }, 30_000);
 
-for (const surface of ['agent', 'controller']) {
-	test.skipIf(!CHROME)(`agy ${surface} Continue clears the applied choice and the resolved warning`, async () => {
+const switchSurfaces = [
+	{ surface: 'agent', width: 390 },
+	{ surface: 'agent', width: 1280 },
+	{ surface: 'controller', width: 390 },
+	{ surface: 'controller', width: 1280 }
+];
+for (const { surface, width } of switchSurfaces) {
+	test.skipIf(!CHROME)(`${width}px: agy ${surface} Continue clears the applied choice and the resolved warning`, async () => {
 		const agy = { ...LINKED, agent: 'agy' };
 		const onController = surface === 'controller';
 		const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
@@ -2331,11 +2322,13 @@ for (const surface of ['agent', 'controller']) {
 		const refusal = 'QA: a draft blocked the original exit';
 		try {
 			await fixture.refresh(cookie);
-			await visit(390, `?${surface}=s-link`);
+			await visit(width, `?${surface}=s-link`);
 			await tab.eval(`(() => {
 				const send = window.fetch;
+				window.switchPresses = 0;
 				window.fetch = (url, init) => {
 					if (url !== ${JSON.stringify(endpoint)} || init?.method !== 'POST') return send(url, init);
+					window.switchPresses++;
 					window.press = JSON.parse(init.body);
 					return new Promise(resolve => { window.answerPress = answer => resolve(Response.json(answer)); });
 				};
@@ -2349,12 +2342,13 @@ for (const surface of ['agent', 'controller']) {
 			await pick(effort, 'medium');
 			// The first press hits an earlier open switch. Its continuation applies only the effort.
 			if (onController) await pick(model, 'gemini-4-carbon');
-			await click(apply);
-			if (!onController) {
-				await tab.until("!!document.querySelector('.dock [data-action=confirm-switch]')", 'confirmation');
-				await click('.dock [data-action=confirm-switch]');
-			}
+			const button = `document.querySelector(${JSON.stringify(apply)})`;
+			expect(await tab.eval(`${button}.title.includes('agy 會重新啟動')`)).toBe(true);
+			await shot(tab, `single-press-agy-${surface}-${width}-staged`);
+			await tab.eval(`{ const button = ${button}; button.click(); button.click(); }`);
 			await tab.until("window.press?.effort === 'medium'", 'the first press');
+			expect(await tab.eval(`${button}.disabled && window.switchPresses === 1 && !document.querySelector('.dock [aria-label="確認切換"]')`)).toBe(true);
+			await shot(tab, `single-press-agy-${surface}-${width}-sending`);
 			const id = await tab.eval<string>('window.press.requestId');
 			const open = { kind: 'switch', id, requestId: id, time: new Date().toISOString(), controllerId: 's-link',
 				hcomName: 'lino', client: 'agy', route: 'restart', state: 'agy-disconnected', error: refusal,
@@ -2364,14 +2358,12 @@ for (const surface of ['agent', 'controller']) {
 			await fixture.refresh(cookie);
 			await notice(refusal, 'the refusal');
 			await tab.until(`!!document.querySelector(${JSON.stringify(status)})`, 'unfinished switch');
-			if (onController) {
-				await click(status);
-				await tab.eval("[...document.querySelectorAll('.dock button')].find(button => button.innerText.trim() === '繼續切換').click()");
-			} else {
-				await fromStatus('continue');
-				await click('.dock [data-action="confirm-continue"]');
-			}
+			await click(status);
+			await tab.until(`document.querySelector('.dock [aria-label="模型切換"]')?.innerText.includes('繼續切換')`, 'the recovery actions');
+			await shot(tab, `single-press-agy-${surface}-${width}-recovery`);
+			await tab.eval("[...document.querySelectorAll('.dock button')].find(button => button.innerText.trim() === '繼續切換').click()");
 			await tab.until('window.press?.effort === null', 'the continuation');
+			expect(await tab.eval('window.switchPresses')).toBe(2);
 			const continued = await tab.eval<string>('window.press.requestId');
 			const done = { ...open, state: 'done', error: null };
 			writeFileSync(log, JSON.stringify(done) + '\n');
@@ -2421,8 +2413,6 @@ test.skipIf(!CHROME)('a restored missing agy press gives one notice without bloc
 		await tab.until(pickable('effort'), 'effort options');
 		await pickSetting('effort', 'medium');
 		await click(APPLY);
-		await tab.until("!!document.querySelector('.dock [data-action=confirm-switch]')", 'confirmation');
-		await click('.dock [data-action=confirm-switch]');
 		await tab.until('!!window.lostPress', 'the press lost before reaching the board');
 		const press = await tab.eval<string>('window.lostPress');
 		const completed = (effort: string) => {

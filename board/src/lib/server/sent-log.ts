@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import type { ActingVia, AnswerState, SentAnswer } from '../board/answers.ts';
 import type { SentMessage } from '../board/messages.ts';
+import type { ModelChoice } from '../board/models.ts';
 import type { WakeLine } from './wake-record.ts';
 import type { SwitchRequestLine } from './agy-switch-request.ts';
 import type { SwitchLine } from './switch-record.ts';
@@ -112,6 +113,15 @@ export interface RestartMark {
 	done?: true;
 }
 
+export type NativeResumeSettings = {
+	kind: 'native-resume-settings';
+	id: string;
+	time: string;
+	sessionId: string;
+	client: 'claude' | 'codex';
+	pair: ModelChoice;
+};
+
 export type Line =
 	| RestartMark
 	| AgyExit
@@ -129,6 +139,7 @@ export type Line =
 	| SwitchLine
 	| LaunchLine
 	| ResumeLine
+	| NativeResumeSettings
 	| AgentAction;
 
 /** How long a group of lines is kept after its latest line, as the reports are. */
@@ -289,13 +300,40 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 	const ended = new Set(cached.lines.flatMap((line) => (line.kind === 'agy-plan-end' ? [line.id] : [])));
 	const ownedAgyPlans = new Set(cached.lines.flatMap((line) => line.kind === 'agy-plan' ? [line.id] : []));
 	const switchSteps = new Map(cached.lines.flatMap((line) => line.kind === 'switch-step' ? [[line.switchId, line] as const] : []));
+	const startedResumes = new Set(cached.lines.flatMap((line) =>
+		(line.kind === 'resume-result' && line.outcome === 'started') ||
+		(line.kind === 'resume-closed' && line.result === 'succeeded') ? [line.wakeId] : []));
+	const discardedResumes = new Set(cached.lines.flatMap((line) =>
+		line.kind === 'resume-closed' && line.result !== 'succeeded' ? [line.wakeId] : []));
 	const latestPair = new Map<string, string>();
+	const latestDonePair = new Map<string, string>();
+	const latestEffort = new Map<string, string>();
+	const latestResume = new Map<string, string>();
 	for (const line of cached.lines) {
-		if (line.kind !== 'switch' || !line.nativePair) continue;
-		const state = switchSteps.get(line.id)?.state ?? line.state;
-		if (state === 'sent' || state === 'done') latestPair.set(`${line.client}:${line.controllerId}`, root(line.id));
+		if (line.kind === 'native-resume-settings') {
+			for (const field of ['model', 'effort'] as const)
+				if (line.pair[field]) latestResume.set(`${line.client}:${line.sessionId}:${field}`, root(line.id));
+		}
+		if (line.kind === 'wake' && line.nativeSettings && !discardedResumes.has(line.id) &&
+			(line.outcome === 'started' || startedResumes.has(line.id)))
+			for (const field of ['model', 'effort'] as const)
+				if (line.nativeSettings.pair[field]) latestResume.set(`${line.resumeClient}:${line.controllerId}:${field}`, root(line.id));
+		if (line.kind !== 'switch') continue;
+		const key = `${line.client}:${line.controllerId}`;
+		const step = switchSteps.get(line.id);
+		const state = step?.state ?? line.state;
+		if (line.nativePair || step?.nativePair) {
+			if (state === 'sent' || state === 'done') latestPair.set(key, root(line.id));
+			if (state === 'done') latestDonePair.set(key, root(line.id));
+		} else if (state === 'done' && line.route === 'in-place' && !line.to.model && line.to.effort) {
+			latestEffort.set(key, root(line.id));
+		}
 	}
-	const currentPairs = new Set(latestPair.values());
+	const currentPairs = new Set([...latestPair.values(), ...latestEffort.values(), ...latestResume.values()]);
+	for (const key of latestEffort.keys()) {
+		const model = latestDonePair.get(key);
+		if (model) currentPairs.add(model);
+	}
 	const ownSwitches = new Set(cached.lines.flatMap((line) => line.kind === 'switch' ? [line.id] : []));
 	for (const line of cached.lines) {
 		const group = root(keysOf(line)[0]);
