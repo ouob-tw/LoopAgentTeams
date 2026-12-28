@@ -13,6 +13,9 @@ import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
 const INPUT_REASON = '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；請到 Herdr 查看。';
 const PENDING_REASON = '請到 Herdr 查看設定是否生效。看板不會重按或重新啟動。';
+const WORKING_REASON = '它正在工作，等它停下後再試。';
+const BLOCKED_REASON = '它停在需要核准的確認畫面，請到 Herdr 查看。';
+const STATUS_REASON = '無法確認它現在的工作狀態，請到 Herdr 查看。';
 const CHANGED_REASON = '無法確認原本的程序與終端機都還在，請到 Herdr 查看。';
 const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
 const SWITCH_DEADLINE_MS = 15_000;
@@ -29,9 +32,9 @@ interface Actions {
 export type NativeSwitch = { fallback: true } | { unchanged: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
 
 type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number };
-type Screen = { text: string } | { reason: string };
+type Screen = { text: string } | { reason: string; retry?: true };
 
-async function terminalNow(board: Board, target: Terminal, menu = false): Promise<Screen> {
+async function terminalNow(board: Board, target: Terminal, menu = false, beforePrompt = false): Promise<Screen> {
 	if (performance.now() >= target.deadline) return { reason: PENDING_REASON };
 	if (isOwnPane(board.config, target.pane)) return { reason: OWN_PANE_REASON };
 	const [links, herdr, pane] = await Promise.all([
@@ -40,15 +43,23 @@ async function terminalNow(board: Board, target: Terminal, menu = false): Promis
 	if (!links.ok || !herdr.ok || 'reason' in pane) return { reason: CHANGED_REASON };
 	const entries = links.agents.filter((candidate) => candidate.sessionId === target.session);
 	const agents = herdr.agents.filter((agent) => agent.sessionId === target.session && agent.client === target.client);
-	if (entries.length !== 1 || entries[0].name !== target.name || (entries[0].pane && entries[0].pane !== target.pane) ||
-		agents.length !== 1 || agents[0].pane !== target.pane ||
-		herdr.agents.some((agent) => agent.pane === target.pane && agent !== agents[0]) ||
-		links.agents.some((agent) => agent.pane === target.pane && agent !== entries[0] && agent.status !== 'inactive'))
+	const [link] = entries;
+	const [row] = agents;
+	if (entries.length > 1 || agents.length > 1 ||
+		(link && (link.name !== target.name || (link.pane && link.pane !== target.pane))) ||
+		(row && row.pane !== target.pane) ||
+		herdr.agents.some((agent) => agent.pane === target.pane && agent !== row && (!beforePrompt || agent.sessionId !== null || agent.client !== target.client)) ||
+		links.agents.some((agent) => agent.pane === target.pane && agent !== link && agent.status !== 'inactive' &&
+			(!beforePrompt || agent.sessionId !== null || agent.name !== target.name)))
 		return { reason: CHANGED_REASON };
-	const status = agents[0].status;
-	if (entries[0].status !== 'listening' || status === 'working') return { reason: '它正在工作，等它停下後再試。' };
-	if (!menu && status === 'blocked') return { reason: '它停在需要核准的確認畫面，請到 Herdr 查看。' };
-	if (status !== 'idle' && status !== 'done' && status !== 'blocked') return { reason: '無法確認它現在的工作狀態，請到 Herdr 查看。' };
+	const status = row?.status;
+	const blocked = status === 'blocked' && !menu;
+	const readiness = !link || !row ? CHANGED_REASON
+		: blocked ? BLOCKED_REASON
+		: link.status !== 'listening' || status === 'working' ? WORKING_REASON
+		: status !== 'idle' && status !== 'done' && status !== 'blocked' ? STATUS_REASON : null;
+	if (readiness && (!beforePrompt || (link && ![null, 'listening', 'active', 'blocked'].includes(link.status)) ||
+		(row && !['idle', 'done', 'blocked', 'working', 'unknown'].includes(row.status)))) return { reason: readiness };
 	const running = clientsIn(pane, target.client);
 	if (running.length !== target.runs.length || !target.runs.every((run) => running.some((client) => sameRun(run, client))))
 		return { reason: CHANGED_REASON };
@@ -67,14 +78,29 @@ async function terminalNow(board: Board, target: Terminal, menu = false): Promis
 			return now.ticks === run.ticks && now.state !== 'Z';
 		})) return { reason: CHANGED_REASON };
 	} catch { return { reason: CHANGED_REASON }; }
-	return shown;
+	if (!readiness || 'reason' in shown) return shown;
+	// The roster can still say blocked after the previous dialog has already closed. A draft
+	// or a dialog visible now is decisive even when the roster says the client is between states.
+	return nativeComposerEmpty(target.client, shown.text)
+		? { reason: readiness, retry: true }
+		: { reason: blocked ? BLOCKED_REASON : INPUT_REASON };
+}
+
+async function readyForPrompt(board: Board, target: Terminal): Promise<Screen> {
+	while (true) {
+		const shown = await terminalNow(board, target, false, true);
+		if (!('reason' in shown) || !shown.retry) return shown;
+		const remaining = target.deadline - performance.now();
+		if (remaining <= 0) return { reason: shown.reason };
+		await wait(Math.min(120, remaining));
+	}
 }
 
 /** Keep the actual pre-write screen for confirmation, after Herdr's voice guard. */
 async function promptNative(board: Board, target: Terminal, command: string, start?: () => void): Promise<{ result: HerdrAct; before: string }> {
 	let before = '';
 	const result = await agentCommand(board.config, ['prompt', target.pane, command], async () => {
-		const screen = await terminalNow(board, target);
+		const screen = await readyForPrompt(board, target);
 		if ('reason' in screen) return screen.reason;
 		if (!nativeComposerEmpty(target.client, screen.text)) return INPUT_REASON;
 		before = screen.text;
@@ -130,15 +156,19 @@ export async function switchNative(
 	const info = await paneProcess(board.config, pane);
 	const runs = 'reason' in info ? [] : clientsIn(info, client);
 	const version = await runningVersion(client, runs);
-	if (observed[0]?.status === 'working') return deny('它正在工作，等它停下後再試。', true);
-	if (observed[0]?.status === 'blocked') return deny('它停在需要核准的確認畫面，請到 Herdr 查看。', true);
-	if (observed[0] && !['idle', 'done'].includes(observed[0].status)) return deny('無法確認它現在的工作狀態，請到 Herdr 查看。', true);
 	if (!nativeComposerEmpty(client, screen.text)) return deny(INPUT_REASON, true);
-	if (observed.length !== 1 || observed[0].pane !== pane || herdr.agents.some((row) => row.pane === pane && row !== observed[0]))
+	if (observed.length > 1 || (observed[0] && observed[0].pane !== pane) ||
+		herdr.agents.some((row) => row.pane === pane && row !== observed[0] && (row.sessionId !== null || row.client !== client)))
 		return deny(CHANGED_REASON, true);
-	// The sole identified session must be idle before an unsupported version can take the restart path.
-	if (version && !supportsNativeModel(client, version) && (runs.length || agent.processBound) &&
-		['idle', 'done'].includes(observed[0].status)) return { fallback: true };
+	// Do not take the restart path until Herdr positively identifies this idle session.
+	if (version && !supportsNativeModel(client, version)) {
+		const status = observed[0]?.status;
+		if (!status) return deny(CHANGED_REASON, true);
+		if (status === 'working') return deny(WORKING_REASON, true);
+		if (status === 'blocked') return deny(BLOCKED_REASON, true);
+		if (!['idle', 'done'].includes(status)) return deny(STATUS_REASON, true);
+		if (runs.length || agent.processBound) return { fallback: true };
+	}
 	if (!runs.length) return deny('無法確認原本的程序還在，請到 Herdr 查看。', true);
 	if (!version) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
 	const choice = await actions.pair(entry.from);
@@ -150,7 +180,7 @@ export async function switchNative(
 	if ('reason' in claim) return deny(claim.reason);
 	const target = { client, session: entry.controllerId, name: agent.name, pane, runs, log: actions.log, deadline: performance.now() + SWITCH_DEADLINE_MS };
 	try {
-		const before = await terminalNow(board, target);
+		const before = await readyForPrompt(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
 		if (nativePairShown(client, before.text, pair)) {
 			actions.start(pane, pair, true);

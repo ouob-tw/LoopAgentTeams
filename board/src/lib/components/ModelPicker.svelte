@@ -37,7 +37,7 @@
 		type SwitchView
 	} from '#lib/board/models.ts';
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
-	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch, watchedAgySwitchText } from '#lib/board/agy-switch-request.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import CopyButton from './CopyButton.svelte';
@@ -67,8 +67,12 @@
 		if (!isAgy) return;
 		const target = id;
 		const abort = new AbortController();
-		void watchAgySwitch('/api/model', target, abort.signal, (active) => { recovering = active; }, (answer) => {
-			finishAgy(target, answer.ok, appliedAgyChoice(answer), answer.reason ?? (answer.ok ? '已切換' : '切換失敗'));
+		void watchAgySwitch('/api/model', target, abort.signal, (active) => { recovering = active; }, (answer, announce) => {
+			if (announce) finishAgy(target, answer.ok, appliedAgyChoice(answer), watchedAgySwitchText(answer));
+			else {
+				void messaging.load(target);
+				void switching.load(target);
+			}
 		});
 		return () => abort.abort();
 	});

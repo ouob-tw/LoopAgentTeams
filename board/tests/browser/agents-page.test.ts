@@ -2397,6 +2397,7 @@ test.skipIf(!CHROME)('a restored missing agy press gives one notice without bloc
 	const agy = { ...LINKED, agent: 'agy' };
 	setHerdr([...AGENTS, agy]);
 	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
 	const text = '無法確認上次切換結果，請查看目前設定。';
 	try {
 		await fixture.refresh(cookie);
@@ -2424,20 +2425,42 @@ test.skipIf(!CHROME)('a restored missing agy press gives one notice without bloc
 		await click('.dock [data-action=confirm-switch]');
 		await tab.until('!!window.lostPress', 'the press lost before reaching the board');
 		const press = await tab.eval<string>('window.lostPress');
+		const completed = (effort: string) => {
+			const id = crypto.randomUUID();
+			const operationId = crypto.randomUUID();
+			const time = new Date().toISOString();
+			const choice = { model: null, effort };
+			const entry = { kind: 'switch', id: operationId, time, controllerId: 's-link', hcomName: 'lino', client: 'agy',
+				from: null, to: choice, route: 'restart', state: 'done', error: null, pane: agy.pane_id };
+			return [
+				{ kind: 'switch-request', id, session: 's-link', operationId, choice, time },
+				entry,
+				{ kind: 'switch-request-result', id: operationId, time,
+					result: { status: 200, body: { ok: true, reason: null, entry, operationId, abandon: null, logError: null } } }
+			].map((line) => JSON.stringify(line)).join('\n') + '\n';
+		};
+		// Another device applied Low while this page's Medium request never reached the board.
+		writeFileSync(log, completed('low'));
 		await tab.navigate(fixture.url + '/?agent=s-link');
 		await tab.boardStarted();
 		await tab.until(`window.lookedUpPresses?.includes(${JSON.stringify(press)})`, 'the exact lookup after navigation');
 		await tab.until(pickable('effort'), 'an enabled picker during the lookup', 6_000);
 		expect(await tab.eval("document.querySelector('.dock').innerText.includes('切換中…')")).toBe(false);
+		await tab.until(`document.querySelector(${JSON.stringify(part('effort'))})?.title.includes('low')`, 'the other result updates the shown setting');
 		await notice(text, 'one plain result notice', 18_000);
+		expect(await tab.eval("window.noticesShown.some(text => text.includes('已切換'))")).toBe(false);
 		expect(await tab.eval(`document.querySelector('.dock [data-kind=info]')?.innerText.includes(${JSON.stringify(text)})`)).toBe(true);
 		await shot(tab, 'agy-restored-press-unconfirmed');
+		appendFileSync(log, completed('high'));
+		await notice('已切換為 H', 'a later watched completion identifies its applied setting');
+		rmSync(log, { force: true });
 		await tab.navigate(fixture.url + '/?agent=s-link');
 		await tab.boardStarted();
 		await tab.until(pickable('effort'), 'the picker after a second navigation');
 		expect(await tab.eval('window.lookedUpPresses')).toEqual([]);
 		expect(await tab.eval('window.noticesShown')).toEqual([]);
 	} finally {
+		rmSync(log, { force: true });
 		setHerdr(AGENTS);
 		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
 		await fixture.refresh(cookie);

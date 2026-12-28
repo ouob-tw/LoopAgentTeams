@@ -1,6 +1,6 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { request, type ApiResult } from './api.ts';
-import type { ModelChoice, SwitchRecovery, SwitchResponse } from './models.ts';
+import { effortShort, modelShort, type ModelChoice, type SwitchRecovery, type SwitchResponse } from './models.ts';
 import { newId } from './new-id.ts';
 import { toasts } from './toasts.svelte.ts';
 
@@ -116,6 +116,15 @@ export function appliedAgyChoice(answer: { ok: boolean; alreadySet?: ModelChoice
 	return answer.ok ? answer.alreadySet ?? (answer.entry?.state === 'done' ? answer.entry.to : undefined) : undefined;
 }
 
+export function watchedAgySwitchText(answer: SwitchResponse): string {
+	if (answer.reason) return answer.reason;
+	if (!answer.ok) return '切換失敗';
+	const choice = appliedAgyChoice(answer);
+	const effort = choice?.effort ?? answer.entry?.carriedEffort;
+	const settings = [choice?.model && modelShort(choice.model), effort && effortShort(effort)].filter(Boolean).join(' ');
+	return settings ? `已切換為 ${settings}` : '已切換';
+}
+
 function clearAppliedAgyChoice(staged: Partial<Record<'model' | 'effort', string>>, applied: ModelChoice) {
 	const next = { ...staged };
 	if (next.model === applied.model) delete next.model;
@@ -195,7 +204,7 @@ export async function watchAgySwitch(
 	session: string,
 	signal: AbortSignal,
 	pending: (active: boolean) => void,
-	settled: (answer: SwitchResponse) => void
+	settled: (answer: SwitchResponse, announce: boolean) => void
 ) {
 	let active: string | null = null;
 	let restoredPending: string | null = null;
@@ -225,9 +234,12 @@ export async function watchAgySwitch(
 			return local?.session === session ? [local] : [];
 		});
 		for (const local of matches) local.finish({ ok: true, value: result.answer });
+		const restored = restoredPress(session);
+		const matchesStored = restored && result.requestIds?.includes(restored.id);
+		if (matchesStored) forgetPress(restored.id);
 		if (!matches.length && !alreadyShown(result.answer)) {
 			note(result.answer);
-			if (!hasPendingAgySwitch(session)) settled(result.answer);
+			settled(result.answer, !hasPendingAgySwitch(session) && (!restored || !!matchesStored));
 		}
 	}
 

@@ -225,9 +225,12 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		}
 	} else if (command === 'pane read') {
 		let screens = plan.screens?.[args[2]];
-		const afterRead = plan.afterRead;
+		const afterRead = Array.isArray(plan.afterRead) ? plan.afterRead[0] : plan.afterRead;
 		if (afterRead && screens?.[0] === afterRead.screen) {
 			plan.screens[args[2]] = [afterRead.next];
+			if (afterRead.agents) plan.agents = afterRead.agents;
+			if (afterRead.processes) plan.processes = afterRead.processes;
+			if (Array.isArray(plan.afterRead)) plan.afterRead.shift();
 			write(planFile, JSON.stringify(plan));
 		}
 		if (plan.observeDraft && screens?.[0]?.includes('typed draft')) writeFileSync(join(dir, 'saw-draft'), '1');

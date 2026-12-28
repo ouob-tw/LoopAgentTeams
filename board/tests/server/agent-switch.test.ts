@@ -1367,3 +1367,70 @@ test('native model switch: Claude waits for the submitted model command to paint
 		await child.exited;
 	}
 }, 30_000);
+
+test.each(['settles', 'draft', 'dialog', 'different pane', 'different session', 'different process'])(
+	'native model switch: Claude stale blocked status before effort, %s', async (outcome) => {
+		const frames = JSON.parse(captured('claude-switch-cached-live.json'));
+		const child = nativePlan('s-claude', frames.before, [
+			{ action: 'agent prompt /model', screen: frames.picker },
+			{ action: 'pane send-keys up', screen: frames.sonnet },
+			{ action: 'pane send-text s', screen: frames.dialog },
+			{ action: 'pane send-keys enter', screen: frames.ack },
+			{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow },
+			{ action: 'pane send-keys right', screen: nativeCaptures.claudeNarrowEffortMedium },
+			{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
+		]);
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		const blocked = plan.agents.map((row: ReturnType<typeof herdrAgent>) =>
+			row.pane_id === pane('s-claude') ? { ...row, agent_status: 'blocked' } : row);
+		const next = outcome === 'draft' ? frames.ack.replace(/^❯$/m, '❯ typed draft')
+			: outcome === 'dialog' ? frames.dialog : frames.ack;
+		const replacement = blocked.map((row: ReturnType<typeof herdrAgent>) => {
+			if (row.pane_id !== pane('s-claude')) return row;
+			if (outcome === 'different session') return { ...row, agent_session: { kind: 'id', value: 'unrelated-session' } };
+			if (outcome === 'different pane') return { ...row, pane_id: 'wA:p-moved' };
+			return row;
+		});
+		const processes = outcome === 'different process' ? { [pane('s-claude')]: {
+			shell_pid: 42, foreground_process_group_id: 42, foreground_processes: []
+		} } : undefined;
+		plan.afterRead = [
+			{ screen: frames.ack, next, agents: replacement, processes },
+			{ screen: frames.ack, next: frames.ack, agents: plan.agents }
+		];
+		writeFileSync(file, JSON.stringify(plan));
+		try {
+			const result = await change('s-claude', 'claude-sonnet-5-6', 'medium');
+			expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+				.toEqual(outcome === 'settles' ? ['/model', 'up', 's', 'enter', '/effort', 'right', 's'] : ['/model', 'up', 's', 'enter']);
+			expect(result.body.entry).toMatchObject({ state: outcome === 'settles' ? 'done' : 'sent', nativePair: { model: 'claude-sonnet-5-6', effort: 'medium' } });
+			expect(hcomCalls()).toEqual([]);
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 25_000);
+
+test('native model switch: Codex waits for the pinned session to reappear before the first prompt', async () => {
+	const child = nativePlan('s-codex', codexIdle, [{
+		action: 'agent prompt /model gpt-6.1-sol --reasoning=high',
+		screen: acknowledged(codexIdle, '• Model changed to gpt-6.1-sol high for this session only')
+	}]);
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	plan.afterRead = [
+		{ screen: codexIdle, next: codexIdle, agents: plan.agents.filter((row: ReturnType<typeof herdrAgent>) => row.pane_id !== pane('s-codex')) },
+		{ screen: codexIdle, next: codexIdle, agents: plan.agents }
+	];
+	writeFileSync(file, JSON.stringify(plan));
+	try {
+		const result = await change('s-codex', 'gpt-6.1-sol', 'high');
+		expect(herdrActs().filter((args) => args[0] === 'agent')).toEqual([['agent', 'prompt', pane('s-codex'), '/model gpt-6.1-sol --reasoning=high']]);
+		expect(result.body.entry).toMatchObject({ state: 'done', nativePair: { model: 'gpt-6.1-sol', effort: 'high' } });
+		expect(hcomCalls()).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);

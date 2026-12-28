@@ -40,7 +40,7 @@
 		restartActivityText,
 		type ModelChoice
 	} from '#lib/board/models.ts';
-	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch, watchedAgySwitchText } from '#lib/board/agy-switch-request.ts';
 	import { switching as feeds } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -60,8 +60,12 @@
 		if (!isAgy) return;
 		const target = id;
 		const abort = new AbortController();
-		void watchAgySwitch('/api/agents/model', target, abort.signal, (active) => { recovering = active; }, (answer) => {
-			finishAgy(target, answer.ok, appliedAgyChoice(answer), answer.reason ?? (answer.ok ? `已切換 ${agent.name}。` : '切換失敗'));
+		void watchAgySwitch('/api/agents/model', target, abort.signal, (active) => { recovering = active; }, (answer, announce) => {
+			if (announce) finishAgy(target, answer.ok, appliedAgyChoice(answer), watchedAgySwitchText(answer));
+			else {
+				void agentControl.load(target);
+				void agentControl.loadModel(target);
+			}
 		});
 		return () => abort.abort();
 	});

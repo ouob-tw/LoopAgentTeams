@@ -26,6 +26,7 @@ test.each(cases)('agy press storage and status %o', async ({ state, delivered, r
 	const other = { session: 'another session', id: crypto.randomUUID(), at: Date.now() };
 	const prior = { session, id: crypto.randomUUID(), at: Date.now() };
 	const finishing = state === 'done' || state === 'failed';
+	const recoverFromLatest = reload && !delivered && !newer && state === 'done';
 	const answer = { ok: state === 'done', operationId: crypto.randomUUID(), entry: { state } };
 	const result = finishing ? { state: 'finished', answer } : { state, operationId: answer.operationId };
 	const stop = new AbortController();
@@ -85,6 +86,10 @@ test.each(cases)('agy press storage and status %o', async ({ state, delivered, r
 			} else latestReads++;
 			if (inReplacement && latestReads >= exactReads) stop.abort();
 			if (!inReplacement && state === 'pending' && requests.length >= exactReads) queueMicrotask(hide);
+			if (inReplacement && recoverFromLatest) {
+				if (id) throw new TypeError('The exact read lost its connection');
+				return Response.json({ ...result, requestIds: [pressId] });
+			}
 			return Response.json(id ? result : { state: 'missing' });
 		}) as typeof fetch;
 
