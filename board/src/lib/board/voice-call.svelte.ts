@@ -3,7 +3,7 @@
 // The page talks to OpenAI over its own WebRTC connection; the server only passes the two sides'
 // connection data, and shows the conversation (`view`, by the board's event stream).
 import { request } from './api.ts';
-import { BargeIn, POLL_MS } from './barge-in.ts';
+import { BargeIn, POLL_MS, voicedLevel } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
@@ -212,14 +212,23 @@ class VoiceCall {
 		else if (state === 'disconnected') line.dropped = setTimeout(() => this.#lose(line, '語音連線中斷'), DROPPED_MS);
 	}
 
-	/** Tell the levels of the microphone and the voice, for speaking over it. Without them (a browser
-	 *  that refuses) the voice still stops by itself, only later. */
+	/** Measure voiced microphone sound and playback level. If the browser refuses, the assistant
+	 *  still stops by itself, only later. */
 	#overhear(line: Line, voice: MediaStream): void {
 		const { ears, stream } = line;
 		if (!ears || !stream || line.listening) return;
 		try {
-			const [mic, other] = [stream, voice].map((source) => levelOf(ears, source));
-			line.listening = setInterval(() => line.barge.levels(performance.now(), mic(), other()), POLL_MS);
+			// About 40 ms for pitch detection even when the device uses a different sample rate.
+			const pitchWindow = 2 ** Math.round(Math.log2(ears.sampleRate * 0.043));
+			const mic = samplesOf(ears, stream, Math.max(1024, pitchWindow));
+			const other = samplesOf(ears, voice, 1024);
+			line.listening = setInterval(() => {
+				const input = mic();
+				line.barge.levels(performance.now(), {
+					rms: rms(input.subarray(-1024)),
+					voiced: voicedLevel(input.subarray(-pitchWindow), ears.sampleRate)
+				}, rms(other()));
+			}, POLL_MS);
 		} catch {
 			// As without them.
 		}
@@ -341,16 +350,19 @@ function ears(): AudioContext | null {
 	}
 }
 
-/** The level (RMS) of a stream at the time asked. */
-function levelOf(context: AudioContext, stream: MediaStream): () => number {
+function samplesOf(context: AudioContext, stream: MediaStream, size: number): () => Float32Array {
 	const analyser = context.createAnalyser();
-	analyser.fftSize = 1024;
+	analyser.fftSize = size;
 	context.createMediaStreamSource(stream).connect(analyser);
-	const samples = new Float32Array(analyser.fftSize);
+	const samples = new Float32Array(size);
 	return () => {
 		analyser.getFloatTimeDomainData(samples);
-		return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+		return samples;
 	};
+}
+
+function rms(samples: Float32Array): number {
+	return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
 }
 
 /** The browser's own addresses are in the offer, as no more can be sent after it. */

@@ -41,10 +41,22 @@ const FAKE_CALL = `(() => {
 	// Levels as set in \`micLevel\` and \`voiceLevel\`: the microphone is listened to first.
 	let analysers = 0;
 	window.AudioContext = class {
+		sampleRate = 48000;
 		resume = async () => {};
 		close = async () => {};
 		createMediaStreamSource() { return { connect() {} }; }
-		createAnalyser() { const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel'; return { fftSize: 0, getFloatTimeDomainData: (samples) => samples.fill(window[which] ?? 0) }; }
+		createAnalyser() {
+			const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel';
+			const contextRate = this.sampleRate;
+			return { fftSize: 0, getFloatTimeDomainData(samples) {
+				for (let i = 0; i < samples.length; i++) {
+					const phase = 2 * Math.PI * 180 * i / contextRate;
+					samples[i] = which === 'micLevel' && window.clicking
+						? (i >= samples.length - contextRate * 0.003 ? 0.8 * Math.sin(i * i) : 0)
+						: (window[which] ?? 0) * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.35 * Math.sin(3 * phase));
+				}
+			} };
+		}
 	};
 	window.Audio = class { muted = false; play = async () => {}; pause() {} constructor() { window.speaker = this; } };
 	window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable?.({ data: new Blob(['x']) }); this.onstop?.(); } };
@@ -284,9 +296,10 @@ test('speaking over the voice silences it on the page at once, and its next repl
 	await openVoice(tab);
 	await talk(tab);
 	await tab.eval(`window.voiceLevel = 0.1; peer.hearVoice()`);
-	await Bun.sleep(500);
+	await tab.eval(`window.clicking = true`);
+	await Bun.sleep(450);
 	expect(await tab.eval(`speaker.muted`)).toBe(false);
-	await tab.eval(`window.micLevel = 0.1`);
+	await tab.eval(`window.clicking = false; window.micLevel = 0.1`);
 	await tab.until(`speaker.muted`, 'silence', 1_000);
 	await tab.eval(`voiceEvent({ type: 'input_transcript.added' })`);
 	expect(await tab.eval(`speaker.muted`)).toBe(true);
