@@ -15,6 +15,9 @@ const LAST_POLLS = 8;
 /** The least level (RMS) of speech, and how far it is above the room's own. */
 const SPEECH = 0.02;
 const ABOVE_ROOM = 2;
+const MOST_ECHO = 0.06;
+const ECHO_PROBE_MS = 150;
+const ECHO_CLEAR_MS = 1_500;
 /** A level at which the voice is heard, and how long after it a pause is still the same speech. */
 const VOICE = 0.005;
 const VOICE_HELD_MS = 300;
@@ -117,9 +120,13 @@ export class BargeIn {
 	#last: MicLevel[] = [];
 	/** What the microphone hears of the room and the voice's echo while the voice speaks. */
 	#room = 0;
+	#clearPlaybackMs = 0;
 	#voiceAt = -Infinity;
-	/** The silence now: since when, the level that began it, and when a word of the user came. */
-	#silent: { at: number; level: number; word: number | null } | null = null;
+	#wordAt = -Infinity;
+	/** An echo candidate must go quiet when the speaker does, with the remote voice still active. */
+	#silent: { at: number; word: number | null; echo: { level: number; quiet: number } | null } | null = null;
+	/** The same sound may continue after release. Forget it once it has a gap. */
+	#tail: { level: number; quiet: number } | null = null;
 
 	constructor(silence: (silent: boolean) => void) {
 		this.#silence = silence;
@@ -127,30 +134,54 @@ export class BargeIn {
 
 	/** The microphone levels and the level of what the assistant sends, heard or not. */
 	levels(now: number, mic: MicLevel, voice: number): void {
-		if (voice > VOICE) this.#voiceAt = now;
+		const playing = voice > VOICE;
+		if (playing) this.#voiceAt = now;
 		this.#last = [...this.#last.slice(1 - LAST_POLLS), mic];
-		const level = Math.max(...this.#last.map((entry) => entry.voiced));
 		const silent = this.#silent;
 		if (silent) {
+			if (silent.echo && silent.word === null) {
+				if (silent.echo.quiet >= 2) {
+					if (mic.voiced > SPEECH) silent.echo = null;
+				} else if (now - silent.at <= ECHO_PROBE_MS) {
+					const quietWhilePlaying = mic.rms < SPEECH && (playing || silent.echo.quiet > 0);
+					silent.echo.quiet = quietWhilePlaying ? silent.echo.quiet + 1 : 0;
+				}
+			}
 			const paused = silent.word !== null && now - Math.max(this.#voiceAt, silent.word) >= PAUSE_MS;
 			if (!paused && now - silent.at < MOST_MS) return;
-			// Without a word it was a noise or the echo, and the echo is gone while the sound is off.
-			this.#room = silent.word === null ? Math.max(silent.level, level) : level;
+			if (silent.word === null && silent.echo && silent.echo.quiet >= 2) {
+				this.#room = Math.max(this.#room, Math.min(silent.echo.level, MOST_ECHO));
+			}
+			const tail = Math.max(...this.#last.map((entry) => entry.voiced));
+			this.#tail = tail > SPEECH ? { level: tail, quiet: 0 } : null;
+			this.#last = [];
 			this.#silent = null;
 			return this.#silence(false);
 		}
+		if (playing && this.#room > 0) {
+			// Count only audible playback without the old echo. Gaps in playback tell us nothing.
+			const clear = mic.rms < Math.max(SPEECH, this.#room / 2);
+			this.#clearPlaybackMs = clear ? this.#clearPlaybackMs + POLL_MS : 0;
+			if (this.#clearPlaybackMs >= ECHO_CLEAR_MS) this.#room = 0;
+		}
+		if (this.#tail) {
+			this.#tail.quiet = mic.voiced <= Math.max(SPEECH, this.#room * ABOVE_ROOM) ? this.#tail.quiet + 1 : 0;
+			if (this.#tail.quiet >= LAST_POLLS) this.#tail = null;
+		}
 		if (now - this.#voiceAt > VOICE_HELD_MS) return;
-		const speech = Math.max(SPEECH, this.#room * ABOVE_ROOM);
-		// A pause or an unvoiced frame tells us nothing about how loud the echo is.
-		if (voice > VOICE && mic.voiced > 0 && mic.voiced <= speech) this.#room += (mic.voiced - this.#room) * 0.05;
+		const speech = Math.max(SPEECH, this.#room * ABOVE_ROOM, (this.#tail?.level ?? 0) * ABOVE_ROOM);
 		if (this.#last.filter((entry) => entry.rms > speech).length < LOUD_POLLS) return;
 		if (this.#last.filter((entry) => entry.voiced > speech).length < VOICED_POLLS) return;
-		this.#silent = { at: now, level, word: null };
+		const word = now - this.#wordAt <= POLL_MS * LAST_POLLS ? this.#wordAt : null;
+		const echo = playing && mic.voiced > speech ? { level: mic.voiced, quiet: 0 } : null;
+		this.#clearPlaybackMs = 0;
+		this.#silent = { at: now, word, echo };
 		this.#silence(true);
 	}
 
 	/** A word of the user came. */
 	userWord(now: number): void {
+		this.#wordAt = now;
 		if (this.#silent) this.#silent.word ??= now;
 	}
 }

@@ -67,7 +67,7 @@ test('short tones and two-tone chimes leave the assistant audible at every poll 
 });
 
 test('the same echo stays audible after pauses and unvoiced frames, while louder speech interrupts', () => {
-	const voice = voiceIn([0, 600], [1_200, 1_800], [2_400, 3_000], [3_600, 4_200], [4_800, 5_400], [6_000, 6_600], [7_200, 9_000]);
+	const voice = voiceIn([0, 240], [1_200, 1_800], [2_400, 3_000], [3_600, 4_200], [4_800, 5_400], [6_000, 6_600], [7_200, 9_000]);
 	for (const rate of [16_000, 44_100, 48_000]) {
 		const pitchSize = rate === 16_000 ? 512 : 2048;
 		const frame = Float32Array.from({ length: Math.max(pitchSize, 1024) }, (_, i) => vowel(i / rate));
@@ -86,6 +86,54 @@ test('the same echo stays audible after pauses and unvoiced frames, while louder
 
 test('a speech-shaped echo under the original level floor leaves the assistant audible', () => {
 	expect(play(1_200, { mic: () => 0.017, voice: () => 0.1 })).toEqual([]);
+});
+
+test('long speech does not prevent normal interruptions in subsequent replies, even after echo', () => {
+	const voice = voiceIn([0, 1_500], [2_000, 4_800], [5_800, 8_800], [9_800, 12_800], [13_800, 16_800]);
+	const onsets = [4_000, 8_000, 12_000, 16_000];
+	for (const rate of [16_000, 44_100, 48_000]) {
+		const pitchSize = rate === 16_000 ? 512 : 2048;
+		const frame = Float32Array.from({ length: Math.max(1024, pitchSize) }, (_, i) => vowel(i / rate));
+		const echo = read(frame, rate, pitchSize);
+		const mic = (at: number, silent: boolean) => {
+			// Echo disappears with the speaker. Each user sentence keeps going after the old answer ends.
+			const onset = onsets.find((start) => at >= start && at < start + 1_600);
+			const gain = onset === undefined
+				? !silent && voice(at) > 0 && (at < onsets[0] || at % 600 < 100) ? 1 : 0
+				: at - onset > 900 ? 8 : 3;
+			return { rms: gain * echo.rms, voiced: gain * echo.voiced };
+		};
+		const off = play(18_000, { mic, voice, words: onsets.map((at) => at + 480) });
+		expect(off).toHaveLength(1 + onsets.length);
+		expect(off[0][0]).toBeLessThan(600);
+		for (const [index, onset] of onsets.entries()) {
+			expect(off[index + 1][0]).toBeGreaterThanOrEqual(onset);
+			expect(off[index + 1][0]).toBeLessThan(onset + 1_500);
+		}
+	}
+});
+
+test('an old echo estimate clears after sustained audible playback without echo', () => {
+	const voice = voiceIn([0, 3_600], [4_000, 9_000]);
+	const off = play(9_000, {
+		voice,
+		mic: (at, silent) => at < 3_600 && !silent ? 0.09 : at >= 6_100 && at < 7_100 ? 0.06 : 0
+	});
+	expect(off).toHaveLength(2);
+	expect(off[0][0]).toBeLessThan(600);
+	expect(off[1][0]).toBeGreaterThanOrEqual(6_100);
+	expect(off[1][0]).toBeLessThan(7_600);
+});
+
+test('even a loud echo leaves room for a later interruption', () => {
+	const off = play(7_500, {
+		voice: () => 0.1,
+		mic: (at, silent) => at >= 5_000 && at < 6_000 ? 0.15 : silent ? 0 : 0.09
+	});
+	expect(off).toHaveLength(2);
+	expect(off[0][0]).toBeLessThan(600);
+	expect(off[1][0]).toBeGreaterThanOrEqual(5_000);
+	expect(off[1][0]).toBeLessThan(6_000);
 });
 
 test('repeated loud clicks leave playback audible, and quiet speech over them still interrupts', () => {
