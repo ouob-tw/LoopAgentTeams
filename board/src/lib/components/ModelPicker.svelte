@@ -96,7 +96,8 @@
 	const givingUp = $state<Record<string, boolean>>({});
 	/** The latest turn's settings, or what a switch sent while its next turn is still to come. */
 	const shownNow = $derived(controller ? shownSettings(lastApplied(entries), switching.current[id]) : { settings: undefined, waiting: false });
-	const current = $derived(shownNow.settings);
+	const nativeClient = $derived(controller?.client === 'claude' || controller?.client === 'codex');
+	const current = $derived(nativeClient ? status?.currentSettings : shownNow.settings);
 
 	/** Ended when another recipient is shown or the picker goes: the reads for this one stop. New
 	 *  board data does not end them, or a slow read would never answer. */

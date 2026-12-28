@@ -34,7 +34,7 @@ import { queued } from './send.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendStep, openSwitch, switchView } from './switch-record.ts';
 import { closeResume, openResume } from './resume-record.ts';
-import { copyResumeCommand } from './model-resume.ts';
+import { nativeResumeSnapshot } from './model-resume.ts';
 import { nativeModelAvailable } from './native-model-switch.ts';
 import { storedLaunchArgs } from './hcom.ts';
 import { modelOptionsNow } from './model-config.ts';
@@ -61,8 +61,8 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
 	const offer = isLaunchClient(client) ? await modelOptionsNow(board.config) : null;
 	const status: AgentModelStatus = { options: offer && isLaunchClient(client) ? offer.options[client] : null, notice: offer?.notice ?? null, lock: null, lockReason: null };
 	if (client === 'codex' && agent.hcom === 'linked') ({ lock: status.lock, reason: status.lockReason } = await modelLock(board.config, agentId, signal));
-	status.resumeCommand = await copyResumeCommand(board.config, client, agentId, () => storedLaunchArgs(board.config, agentId, client),
-		agent.inHerdr ? agent.herdr.pane : null);
+	Object.assign(status, await nativeResumeSnapshot(board.config, client, agentId, () => storedLaunchArgs(board.config, agentId, client),
+		agent.inHerdr ? agent.herdr.pane : null));
 	if (status.lock === 'fixed' && await nativeModelAvailable(board, 'codex', agent.herdr.pane)) {
 		status.lock = 'free';
 		status.lockReason = null;

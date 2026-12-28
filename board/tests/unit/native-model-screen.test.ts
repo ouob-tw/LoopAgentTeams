@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, liveNativeSettings } from '../../src/lib/server/native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, liveNativeSettings, nativePaneEvidence } from '../../src/lib/server/native-model-screen.ts';
+import { resolveModelChoice } from '../../src/lib/server/model-resume.ts';
 
 import { inputBoxEmpty, readClaudeScreen } from '../../src/lib/board/permissions.ts';
 
@@ -24,6 +25,13 @@ for (const [index, width] of [46, 62, 119].entries()) {
 const codexPair = { model: 'gpt-6.1-terra', effort: 'low' };
 const codexBox = '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT 6.1 Terra L · ~/workspace · Ctx 2.1W ·…\n  ← for agents · ? for shortcuts';
 const codexAck = '• Model changed to gpt-6.1-terra low for this\nsession only';
+test('Claude session acknowledgement wins while the status line still shows the old model', () => {
+	const rule = '─'.repeat(46);
+	const frame = ['❯ /model', '  ⎿  Set model to Haiku 5.5 for this session', '     only',
+		rule, '❯', rule, '  Sonnet 5.6 L · /project', '  ⏵⏵ auto mode on'].join('\n');
+	expect(resolveModelChoice(null, null, undefined, nativePaneEvidence('claude', frame)))
+		.toEqual({ model: 'claude-haiku-5-5', effort: 'low' });
+});
 test('Codex confirms an exact wrapped acknowledgement and ignores one followed by rejection', () => {
 	const applied = codexAck + '\n\n' + codexBox;
 	expect(acknowledgedAfter('codex', codexBox, applied, codexPair, 'model')).toBe(true);

@@ -842,6 +842,9 @@ test('接回 preserves a confirmed effort with the model from the last turn', as
 	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
 	expect((await resume(session)).status).toBe(200);
 	expect(resumeCalls().at(-1)?.args.slice(-4)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'medium']);
+	expect(sentLog().find((line) => line.kind === 'wake')).toMatchObject({
+		controllerId: session, nativeSettings: { pair: { model: 'claude-sonnet-5-6', effort: 'medium' } }
+	});
 }, 25_000);
 
 test("接回 moves its new tab to the front as soon as hcom lists its pane, while hcom's command still waits for the client, and only once", async () => {

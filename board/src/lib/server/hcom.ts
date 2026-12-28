@@ -4,7 +4,8 @@ import type { BoardConfig } from './config.ts';
 import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import { FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
-import { nativePairArgs, pairForResume, recordedModelChoice } from './model-resume.ts';
+import { randomUUID } from 'node:crypto';
+import { nativePairArgs, pairForResume, recordedModelChoice, settingsInArgs } from './model-resume.ts';
 import { appendStep } from './switch-record.ts';
 import { appendTo } from './sent-log.ts';
 import type { ModelChoice } from '../board/models.ts';
@@ -168,28 +169,31 @@ export async function prepareNativeResume(
  *  after hcom's own flags. An agy one is resumed by `resumeAgy` only, once its checks are done. */
 export async function resumeAgent(
 	config: BoardConfig,
-	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; native?: NativeResume | null; intoPane?: string; folder?: string; agyChecked?: true }
+	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; native?: NativeResume | null;
+		intoPane?: string; folder?: string; agyChecked?: true; recordedByWake?: true }
 ): Promise<LaunchResult> {
 	if (resume.client === 'agy' && !resume.agyChecked) return { outcome: 'failed', hcomName: null, reason: '看板還沒檢查這段 agy 對話的權限，沒有接回' };
 	const prompt = promptArgs(resume.prompt);
 	const folder = resume.folder ? ['--dir', resume.folder] : [];
 	const resolved = resume.native?.resolved;
 	const carried = resume.native?.args ?? [];
-	const dispatched = resolved?.recorded ? config.now() : null;
+	const dispatched = config.now();
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs, ...carried];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
 	const result = launchResult(run, '接回');
-	if (!resolved?.recorded || !resolved.pair.model || !resolved.pair.effort || dispatched === null || result.outcome !== 'started') return result;
+	if (result.outcome !== 'started' || (resume.client !== 'claude' && resume.client !== 'codex')) return result;
 	try {
-		const fresh = recordedModelChoice(config, resolved.client, resume.sessionId);
-		if (fresh?.switchId === resolved.recorded.switchId && fresh.time === resolved.recorded.time)
-			appendStep(appendTo(config.stateDir), fresh.switchId, {
-				state: 'done', error: null, nativePair: { model: resolved.pair.model, effort: resolved.pair.effort },
-				nativeAt: new Date(dispatched).toISOString()
-			}, config.now());
+		const fresh = recordedModelChoice(config, resume.client, resume.sessionId);
+		const pair = resolved?.pair ?? settingsInArgs(resume.client, resume.extraArgs);
+		const time = new Date(dispatched).toISOString();
+		const append = appendTo(config.stateDir);
+		if (fresh?.pending && fresh.switchId && fresh.switchId === resolved?.recorded?.switchId && fresh.time === resolved.recorded.time)
+			appendStep(append, fresh.switchId, { state: 'done', error: null }, config.now());
+		if (!resume.recordedByWake && (pair.model || pair.effort)) append({ kind: 'native-resume-settings', id: randomUUID(), time,
+			sessionId: resume.sessionId, client: resume.client, pair: { model: pair.model, effort: pair.effort } });
 	} catch { /* The client still started, but the old switch record could not be updated. */ }
 	return result;
 }

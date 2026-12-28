@@ -58,7 +58,7 @@ import type { SwitchPress } from './agy-switch-request.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
-import { copyResumeCommand, pairForSwitch, pairForResume, nativePairArgs, recordedModelChoice } from './model-resume.ts';
+import { nativeResumeSnapshot, pairForSwitch, pairForResume, nativePairArgs, recordedModelChoice } from './model-resume.ts';
 import { nativeModelAvailable, switchNative } from './native-model-switch.ts';
 import { nativeComposerEmpty } from './native-model-screen.ts';
 import type { ExternalResult } from './external.ts';
@@ -135,8 +135,8 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null)
 	]);
 	const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
-	const command = await copyResumeCommand(board.config, client, controller.id, () => storedLaunchArgs(board.config, controller.id, client), pane);
-	if (command) status.resumeCommand = command;
+	Object.assign(status, await nativeResumeSnapshot(board.config, client, controller.id,
+		() => storedLaunchArgs(board.config, controller.id, client), pane));
 	if (offer && isLaunchClient(client)) {
 		status.options = offer.options[client];
 		status.notice = offer.notice;
@@ -151,7 +151,8 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	if (lock) {
 		status.lock = lock.lock;
 		status.lockReason = lock.reason;
-		if (lock.lock === 'fixed' && (status.running ? await nativeModelAvailable(board, 'codex', pane) : !!recordedModelChoice(board.config, 'codex', controller.id))) {
+		if (lock.lock === 'fixed' && (status.running ? await nativeModelAvailable(board, 'codex', pane) :
+			recordedModelChoice(board.config, 'codex', controller.id)?.nativeSwitch)) {
 			status.lock = 'free';
 			status.lockReason = null;
 		}
@@ -287,7 +288,8 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				pair: (current, live, runs) => pairForSwitch(board.config, client, controller.id, current, entry.to, live, runs),
 				start: (pane, pair, runs) => {
 					const nativePair = pair.model ? { model: pair.model, effort: pair.effort } : undefined;
-					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair, nativeRuns: runs });
+					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair,
+						nativeRuns: runs, nativeModelUnproven: pair.unprovenModel });
 					entry.route = 'in-place';
 				}
 			});

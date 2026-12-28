@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, nativeComposerHasDraft, nativePaneSettings, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, nativeComposerEmpty, nativeComposerHasDraft, nativePaneEvidence, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
@@ -30,7 +30,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Actions {
 	log: string | null;
-	pair(current: CurrentSettings | null, live: ReturnType<typeof nativePaneSettings>, runs: ProcessRun[]): NativePair | null;
+	pair(current: CurrentSettings | null, live: ReturnType<typeof nativePaneEvidence>, runs: ProcessRun[]): NativePair | null;
 	/** Must write the request to the existing switch log before the first terminal write. */
 	start(pane: string, pair: NativePair, runs: ProcessRun[]): void;
 }
@@ -288,7 +288,7 @@ export async function switchNative(
 		if (runs.length || agent.processBound) return { fallback: true };
 	}
 	if (!runs.length) return deny('無法確認原本的程序還在，請到 Herdr 查看。', true);
-	if (!version) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
+	if (!version) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。', true);
 	// A failed release append cannot leave the peer blocked beyond this bounded input sequence.
 	const claim = reserveTerminalInput(board.config, entry.controllerId, client, SWITCH_DEADLINE_MS + 2 * board.config.herdrTimeoutMs);
 	if ('reason' in claim) return deny(claim.reason);
@@ -300,13 +300,17 @@ export async function switchNative(
 		const before = await readyForPrompt(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
 		const identity = runs.map(({ pid, ticks }) => ({ pid, ticks }));
+		const prepare = (screen: string) => {
+			const pair = actions.pair(entry.from, nativePaneEvidence(client, screen), identity);
+			if (!pair || (pair.model !== null && !SAFE_TOKEN.test(pair.model)) || !SAFE_TOKEN.test(pair.effort)) return null;
+			actions.start(pane, pair, identity);
+			return pair;
+		};
 		if (client === 'codex') {
 			let pair: NativePair | null = null;
 			const sent = await promptNative(board, target, (screen) => {
-				pair = actions.pair(entry.from, nativePaneSettings(client, screen), identity);
-				if (!pair?.model || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort)) return null;
-				actions.start(pane, pair, identity);
-				return `/model ${pair.model} --reasoning=${pair.effort}`;
+				pair = prepare(screen);
+				return pair?.model ? `/model ${pair.model} --reasoning=${pair.effort}` : null;
 			});
 			if (!sent.result.ok) {
 				if (neverWrote(sent.result)) return deny(sent.result.reason);
@@ -316,20 +320,18 @@ export async function switchNative(
 			}
 			return observedResult(pair !== null && await confirmed(board, target, sent.before, pair, 'model'));
 		}
-		const pair = actions.pair(entry.from, nativePaneSettings(client, before.text), identity);
-		if (!pair || (pair.model !== null && !SAFE_TOKEN.test(pair.model)) || !SAFE_TOKEN.test(pair.effort))
-			return deny(PAIR_REASON);
+		let pair: NativePair | null = null;
 		const kinds: PickerKind[] = entry.to.model ? ['model', 'effort'] : ['effort'];
 		for (const [index, kind] of kinds.entries()) {
-			const opened = await promptNative(board, target, () => {
-				if (!index) actions.start(pane, pair, identity);
-				return `/${kind}`;
+			const opened = await promptNative(board, target, (screen) => {
+				if (!index) pair = prepare(screen);
+				return pair ? `/${kind}` : null;
 			});
 			if (!opened.result.ok) {
 				if (!neverWrote(opened.result)) stop(target, 'prompt', failed('command_' + opened.result.code));
 				return index === 0 && neverWrote(opened.result) ? deny(opened.result.reason) : observedResult(false);
 			}
-			const result = await chooseClaude(board, target, opened.before, kind, pair);
+			const result = pair ? await chooseClaude(board, target, opened.before, kind, pair) : 'pending';
 			if (result !== 'applied') return { ...observedResult(false), ...(result === 'refused' && index === 0 && { definite: true }) };
 		}
 		return observedResult(true);

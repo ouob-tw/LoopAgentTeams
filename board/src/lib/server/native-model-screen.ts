@@ -3,12 +3,15 @@ import { claudeComposerEmpty, claudeInputFrame, inputBoxEmpty } from '../board/p
 import { screenLines } from '../board/screen.ts';
 
 export type NativeClient = 'claude' | 'codex';
-export type NativePair = { model: string | null; effort: string };
+export type NativePair = { model: string | null; effort: string; unprovenModel?: true };
+export type NativePaneChoice = { model: string | null; effort: string | null; unprovenModel?: true; unprovenEffort?: true };
 export type PickerKind = 'model' | 'effort';
 export type Picker = { items: string[]; selected: number; windowed?: true };
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CODEX_ACK = /^• Model changed to \S+ \S+ for this session only$/;
 const CLAUDE_MODEL_ACK = /^⎿ Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)* for this session only$/;
+const CLAUDE_MODEL_RESULT = /^⎿ Set model to (Opus|Sonnet|Haiku|Fable) (\d+(?:\.\d+)*) (?:for this session only|and saved as your default)\.?$/;
+const CLAUDE_EFFORT_RESULT = /^⎿ Set effort level to (low|medium|high|xhigh|max)(?: \(this session only\)| and saved as your default)(?:: .+|\.?)$/;
 
 export function nativeComposerEmpty(client: NativeClient, screen: string): boolean {
 	return client === 'claude' ? claudeComposerEmpty(screen) : inputBoxEmpty(client, screen);
@@ -136,7 +139,8 @@ function history(client: NativeClient, screen: string): string[] {
 	for (const line of rows.slice(0, composer)) {
 		const row = line.trim().replace(/\s+/g, ' ');
 		if (!row || /^─{8,}$/.test(row) || /^\s{5,}[○◐●◉]\s+\w+\s+·\s+\/effort\s*$/.test(line)) continue;
-		if (client === 'codex' && /^\s+• Model changed to /.test(line)) {
+		if ((client === 'codex' && /^\s+• Model changed to /.test(line)) ||
+			(client === 'claude' && /^\s+❯ \/(?:model|effort)\b/.test(line))) {
 			events.push(line.trimEnd());
 			continue;
 		}
@@ -146,12 +150,13 @@ function history(client: NativeClient, screen: string): string[] {
 	}
 	// Narrow panes can wrap the result without indenting its continuation.
 	// Only join an exact native result, and never skip a later event.
-	const exact = client === 'codex' ? CODEX_ACK : CLAUDE_MODEL_ACK;
+	const exact = (row: string) => client === 'codex' ? CODEX_ACK.test(row) :
+		CLAUDE_MODEL_RESULT.test(row) || CLAUDE_EFFORT_RESULT.test(row);
 	for (let i = events.length - 2; i >= 0; i--) {
-		if (!/^([•] Model changed to |⎿ Set model to )/.test(events[i]) || exact.test(events[i])) continue;
+		if (!/^(?:• Model changed to |⎿ Set (?:model|effort level) to )/.test(events[i]) || exact(events[i])) continue;
 		for (let count = 2; count <= 4 && i + count <= events.length; count++) {
 			const joined = events.slice(i, i + count).join(' ');
-			if (!exact.test(joined)) continue;
+			if (!exact(joined)) continue;
 			events.splice(i, count, joined);
 			break;
 		}
@@ -187,23 +192,36 @@ export function liveNativeSettings(client: NativeClient, screen: string): Native
 
 /** A Claude badge exposes effort even with a custom or disabled status line. Codex's
  * standalone native result exposes the session pair when the status line is hidden. */
-export function nativePaneSettings(client: NativeClient, screen: string): { model: string | null; effort: string | null } | null {
-	const live = liveNativeSettings(client, screen);
-	if (live) return live;
+export function nativePaneEvidence(client: NativeClient, screen: string): NativePaneChoice[] {
+	const footer = liveNativeSettings(client, screen);
+	const rows = history(client, screen);
+	const evidence: NativePaneChoice[] = footer ? [footer] : [];
 	if (client === 'codex') {
-		const recent = /^• Model changed to (\S+) (\S+) for this session only$/.exec(history(client, screen).at(-1) ?? '');
-		return recent ? { model: recent[1], effort: recent[2] } : null;
+		const recent = /^• Model changed to (\S+) (\S+) for this session only$/.exec(rows.at(-1) ?? '');
+		if (recent) evidence.push({ model: recent[1], effort: recent[2] });
+		return evidence;
 	}
 	const frame = claudeInputFrame(screen);
 	const badge = frame?.lines.slice(0, frame.top).findLastIndex((line) => line.trim() !== '') ?? -1;
-	const effort = /^\s{5,}[○◐●◉]\s+(\w+)\s+·\s+\/effort\s*$/.exec(frame?.lines[badge] ?? '')?.[1];
-	const rows = history(client, screen);
-	const modelResult = rows.findLastIndex((row, index) => rows[index - 1] === '❯ /model' && CLAUDE_MODEL_ACK.test(row));
-	const onlyEffortSince = rows.slice(modelResult + 1).every((row, index) =>
-		index % 2 === 0 ? row === '❯ /effort' : row.startsWith('⎿ Set effort level to '));
-	const name = onlyEffortSince ? /^⎿ Set model to (\S+) ([\d.]+) /.exec(rows[modelResult] ?? '') : null;
-	const model = name ? 'claude-' + name[1].toLowerCase() + '-' + name[2].replaceAll('.', '-') : null;
-	return model || (effort && EFFORT.includes(effort)) ? { model, effort: effort && EFFORT.includes(effort) ? effort : null } : null;
+	const badgeEffort = /^\s{5,}[○◐●◉]\s+(\w+)\s+·\s+\/effort\s*$/.exec(frame?.lines[badge] ?? '')?.[1];
+	if (badgeEffort && EFFORT.includes(badgeEffort)) evidence.push({ model: null, effort: badgeEffort });
+	const actions: NativePaneChoice[] = [];
+	// A result immediately under a real command can arrive before the custom footer redraws.
+	// Walk the consecutive native actions above the composer, keeping the newest result per field.
+	for (let index = rows.length - 1; index >= 1; index -= 2) {
+		const command = rows[index - 1];
+		const result = rows[index];
+		if (/^❯ \/model(?: [\w.-]+)?$/.test(command) && result.startsWith('⎿ Set model to ')) {
+			const name = CLAUDE_MODEL_RESULT.exec(result);
+			if (name) actions.push({ model: 'claude-' + name[1].toLowerCase() + '-' + name[2].replaceAll('.', '-'), effort: null });
+			else actions.push({ model: null, effort: null, unprovenModel: true });
+		} else if (/^❯ \/effort(?: [\w.-]+)?$/.test(command) && result.startsWith('⎿ Set effort level to ')) {
+			const level = CLAUDE_EFFORT_RESULT.exec(result)?.[1];
+			if (level) actions.push({ model: null, effort: level });
+			else if (!badgeEffort) actions.push({ model: null, effort: null, unprovenEffort: true });
+		} else break;
+	}
+	return [...evidence, ...actions.reverse()];
 }
 
 /** Log redraw structure without retaining terminal text. */

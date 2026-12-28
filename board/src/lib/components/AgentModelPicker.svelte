@@ -99,7 +99,8 @@
 	/** The latest turn's settings, or what a switch sent while its next turn is still to come. The
 	 *  switches are the agent's record, which its page keeps loaded. */
 	const shownNow = $derived(shownSettings(lastApplied(agentControl.switches[id] ?? []), feeds.current[id] ?? null));
-	const current = $derived(shownNow.settings ?? null);
+	const nativeClient = $derived(agent.client === 'claude' || agent.client === 'codex');
+	const current = $derived(nativeClient ? modelStatus?.currentSettings ?? null : shownNow.settings ?? null);
 	const shown = (kind: Kind) => pending(kind) || current?.[kind] || PLACEHOLDER[kind];
 	function part(kind: Kind): Part {
 		const unknown = shown(kind) === PLACEHOLDER[kind];

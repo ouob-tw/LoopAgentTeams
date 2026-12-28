@@ -1130,9 +1130,25 @@ for (const client of ['claude', 'codex'] as const) {
 		const status = await offer(target.id);
 		expect(status.resumeCommand).toContain(model);
 		expect(status.resumeCommand).toContain('medium');
-		expect((await wake(target.id, null, null)).status).toBe(200);
+		const resumed = await wake(target.id, model, null);
+		expect(resumed.status).toBe(200);
+		expect(resumed.body.entry?.carriedEffort).toBe('medium');
 		expect(resumes().at(-1)?.slice(-4)).toEqual(client === 'claude'
 			? ['--model', model, '--effort', 'medium']
 			: ['-c', `model="${model}"`, '-c', 'model_reasoning_effort="medium"']);
 	});
 }
+
+test('a successful wake with only a proven effort records the applied effort for the next copy', async () => {
+	const target = await ended('claude');
+	lastTurn(target.id, null);
+	const time = new Date(Date.now() - 4_000).toISOString();
+	appendSent(join(fixture.dir, 'board-state'), { kind: 'switch', id: target.id + '-partial', time,
+		controllerId: target.id, hcomName: target.name, client: 'claude', from: null, to: { model: null, effort: 'medium' },
+		route: 'in-place', state: 'done', error: null, pane: null });
+	hcomPlan({});
+	expect((await offer(target.id)).resumeCommand).toContain('--effort medium');
+	expect((await wake(target.id, null, 'high')).status).toBe(200);
+	expect(resumes().at(-1)?.slice(-2)).toEqual(['--effort', 'high']);
+	expect((await offer(target.id)).resumeCommand).toContain('--effort high');
+});

@@ -1817,6 +1817,7 @@ for (const client of ['claude', 'codex'] as const) for (const turn of [false, tr
 				expect((await change(session, request.model, request.effort)).body.entry).toMatchObject({ state: 'done' });
 				expect(nativeWrites()).toEqual(steps.slice(0, request.writes).map(({ action }) => action.replace(/^(?:agent prompt|pane send-keys|pane send-text) /, '')));
 				const status: AgentModelStatus = await (await fixture.fetch('/api/agents/model?session=' + session, { cookie })).json();
+				expect(status.currentSettings).toEqual({ model: request.expectedModel, effort: request.expectedEffort });
 				if (client === 'claude') expect(status.resumeCommand).toContain(`--model ${request.expectedModel} --effort ${request.expectedEffort}`);
 				else {
 					expect(status.resumeCommand).toContain(`model="${request.expectedModel}"`);

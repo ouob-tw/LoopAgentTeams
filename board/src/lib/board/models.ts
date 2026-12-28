@@ -126,6 +126,7 @@ export type NativeModelPair = { model: string; effort: string };
 /** What `GET /api/model` answers for one controller. */
 export interface ModelStatus {
 	resumeCommand?: string;
+	currentSettings?: ModelChoice;
 	client: string;
 	/** What the forms offer this client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
@@ -152,6 +153,7 @@ export function wakeChoice(status: ModelStatus | undefined, model: string | unde
 /** What `GET /api/agents/model` answers for one agent of the Herdr 分頁. */
 export interface AgentModelStatus {
 	resumeCommand?: string;
+	currentSettings?: ModelChoice;
 	/** What the form offers its client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
 	/** What is wrong with the host's model settings, for beside the model menu; null when nothing is. */
@@ -209,6 +211,8 @@ export interface SentSwitch {
 	agyRun?: AgySwitchRun;
 	/** Complete pair requested from a running Claude or Codex. */
 	nativePair?: NativeModelPair;
+	/** An acknowledged terminal model change whose resulting model could not be read. */
+	nativeModelUnproven?: true;
 	/** Foreground client processes that received an in-place command. */
 	nativeRuns?: { pid: number; ticks: number }[];
 	/** When a later, successful resume supplied a different pair. */
@@ -407,8 +411,11 @@ export type Applied = { time: string; to: ModelChoice; carriedEffort?: string | 
  *  resumed with a choice. Entries come newest first. */
 export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 	for (const entry of entries) {
-		if (entry.kind === 'switch' && entry.nativePair && (entry.state === 'sent' || entry.state === 'done')) {
-			return { time: entry.nativeAt ?? entry.time, to: entry.nativePair, native: true, verified: entry.state === 'done' };
+		if (entry.kind === 'wake' && entry.nativeSettings && (entry.outcome === 'started' || entry.closed === 'succeeded'))
+			return { time: entry.nativeSettings.time, to: entry.nativeSettings.pair, native: true };
+		if (entry.kind === 'switch' && entry.route === 'in-place' && (entry.state === 'sent' || entry.state === 'done')) {
+			return { time: entry.nativeAt ?? entry.appliedAt ?? entry.time, to: entry.nativePair ?? entry.to,
+				native: true, verified: entry.state === 'done' };
 		}
 		if (entry.kind === 'switch' && (entry.state === 'sent' || entry.state === 'resuming' || entry.state === 'done')) {
 			return { time: entry.appliedAt ?? entry.time, to: entry.to, carriedEffort: entry.carriedEffort };
