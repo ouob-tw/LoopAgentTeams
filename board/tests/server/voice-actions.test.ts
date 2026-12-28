@@ -401,7 +401,7 @@ for (const [client, opened] of [['claude', false], ['codex', false], ['claude', 
 				const picker = readFileSync(join(import.meta.dir, '../fixtures/claude-effort-picker.txt'), 'utf8');
 				plan.inputSteps = { [pane]: [{ action: 'agent prompt /effort', screen: picker }] };
 			}
-			plan.workingAfterModelReads = { pane, count: opened ? 4 : 2 };
+			plan.workingBeforeModelWrite = { pane, moment: opened ? 'picker' : 'prompt' };
 			writeFileSync(file, JSON.stringify(plan));
 			mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 			writeFileSync(join(fixture.dir, 'transcripts', 's-an.jsonl'), '');

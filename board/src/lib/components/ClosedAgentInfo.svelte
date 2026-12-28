@@ -14,6 +14,7 @@
 	import RecordTabs from './RecordTabs.svelte';
 	import ScreenPanel from './ScreenPanel.svelte';
 	import Transcript from './Transcript.svelte';
+	import VoiceHead from './VoiceHead.svelte';
 	import VoicePanel from './VoicePanel.svelte';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { SCREEN_CLOSED_TEXT } from '#lib/board/screen.ts';
@@ -52,6 +53,7 @@
 	});
 </script>
 
+<VoiceHead title={name} />
 {#if folded}
 	<ScreenBar status="closed" text="已關閉" {name} warnings={[]} bind:unfolded />
 {/if}

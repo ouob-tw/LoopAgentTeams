@@ -96,7 +96,8 @@
 	const givingUp = $state<Record<string, boolean>>({});
 	/** The latest turn's settings, or what a switch sent while its next turn is still to come. */
 	const shownNow = $derived(controller ? shownSettings(lastApplied(entries), switching.current[id]) : { settings: undefined, waiting: false });
-	const current = $derived(shownNow.settings);
+	const nativeClient = $derived(controller?.client === 'claude' || controller?.client === 'codex');
+	const current = $derived(nativeClient ? status?.currentSettings : shownNow.settings);
 
 	/** Ended when another recipient is shown or the picker goes: the reads for this one stop. New
 	 *  board data does not end them, or a slow read would never answer. */
@@ -257,9 +258,10 @@
 	}
 
 	const applyText = $derived(`切換為 ${short('model', shown('model'))}・${short('effort', shown('effort'))}`);
+	const applyTitle = $derived(blocked ?? (controller?.client === 'agy' ? `${applyText}。agy 會重新啟動並接回同一段對話。` : applyText));
 
 	/** Set from the first click until the switch is answered, so a second click sends nothing. */
-	let applying = false;
+	let applying = $state(false);
 
 	/** Send both staged values as one switch; a guard that holds now keeps them staged. */
 	async function apply() {
@@ -317,8 +319,9 @@
 				type="button"
 				class="act"
 				aria-label="套用：{applyText}"
-				title={blocked ?? applyText}
-				aria-disabled={!!blocked}
+				title={applyTitle}
+				aria-disabled={applying || !!blocked}
+				disabled={applying}
 				onclick={apply}
 			>
 				<Check size="1em" />
@@ -400,7 +403,7 @@
 			{waking
 				? '只用在這次喚醒，送出時才套用。'
 				: controller?.client === 'agy'
-					? '按 ✓ 套用。agy 會先結束，再以新設定接回同一段對話。'
+					? '按 ✓ 套用。'
 					: '選好設定後按 ✓ 套用。支援時在原對話切換，舊版會重新接回。'}
 		</p>
 		{#if kind === 'model' && !(waking ? chosen.effort : null) && !current?.effort}

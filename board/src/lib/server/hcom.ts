@@ -4,7 +4,8 @@ import type { BoardConfig } from './config.ts';
 import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import { FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
-import { nativePairArgs, pairForResume, recordedModelChoice } from './model-resume.ts';
+import { randomUUID } from 'node:crypto';
+import { planNativeResume, recordedModelChoice, settingsInArgs } from './model-resume.ts';
 import { appendStep } from './switch-record.ts';
 import { appendTo } from './sent-log.ts';
 import type { ModelChoice } from '../board/models.ts';
@@ -149,18 +150,14 @@ export async function launchAgent(
 	return result.hcomName ? { ...result, hcomName: full(result.hcomName) } : result;
 }
 
-type NativeResume = { resolved: NonNullable<Awaited<ReturnType<typeof pairForResume>>>; args: string[] };
+type NativeResume = NonNullable<Awaited<ReturnType<typeof planNativeResume>>>;
 
 /** Resolve the native pair before the caller's final check for a competing resume or event. */
 export async function prepareNativeResume(
 	config: BoardConfig, client: string, sessionId: string, extraArgs: string[], choice?: ModelChoice
 ): Promise<NativeResume | null> {
-	let inherited: Promise<string[] | null> | undefined;
-	const saved = () => inherited ??= storedLaunchArgs(config, sessionId, client);
-	const resolved = await pairForResume(config, client, sessionId, choice, saved);
-	if (!resolved) return null;
-	const launch = client === 'codex' ? (await saved() ?? []) : [];
-	return { resolved, args: nativePairArgs(resolved.client, resolved.pair, [...launch, ...extraArgs]) };
+	const plan = await planNativeResume(config, client, sessionId, () => storedLaunchArgs(config, sessionId, client), extraArgs, choice);
+	return plan?.args.length ? plan : null;
 }
 
 /** Resume the conversation with this session ID in a new Herdr tab of the workspace, or in
@@ -168,27 +165,33 @@ export async function prepareNativeResume(
  *  after hcom's own flags. An agy one is resumed by `resumeAgy` only, once its checks are done. */
 export async function resumeAgent(
 	config: BoardConfig,
-	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; native?: NativeResume | null; intoPane?: string; folder?: string; agyChecked?: true }
+	resume: { client: string; sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; native?: NativeResume | null;
+		intoPane?: string; folder?: string; agyChecked?: true; recordedByWake?: true }
 ): Promise<LaunchResult> {
 	if (resume.client === 'agy' && !resume.agyChecked) return { outcome: 'failed', hcomName: null, reason: '看板還沒檢查這段 agy 對話的權限，沒有接回' };
 	const prompt = promptArgs(resume.prompt);
 	const folder = resume.folder ? ['--dir', resume.folder] : [];
 	const resolved = resume.native?.resolved;
 	const carried = resume.native?.args ?? [];
-	const dispatched = resolved?.recorded ? config.now() : null;
+	const pair = resume.client === 'claude' || resume.client === 'codex'
+		? resolved?.pair ?? settingsInArgs(resume.client, resume.extraArgs) : null;
+	const dispatched = pair?.model || pair?.effort ? config.now() : null;
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs, ...carried];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
 	const result = launchResult(run, '接回');
-	if (!resolved?.recorded || dispatched === null || result.outcome !== 'started') return result;
+	if (result.outcome !== 'started' || dispatched === null || !pair ||
+		(resume.client !== 'claude' && resume.client !== 'codex')) return result;
 	try {
-		const fresh = recordedModelChoice(config, resolved.client, resume.sessionId);
-		if (fresh?.switchId === resolved.recorded.switchId && fresh.time === resolved.recorded.time)
-			appendStep(appendTo(config.stateDir), fresh.switchId, {
-				state: 'done', error: null, nativePair: resolved.pair, nativeAt: new Date(dispatched).toISOString()
-			}, config.now());
+		const fresh = recordedModelChoice(config, resume.client, resume.sessionId);
+		const time = new Date(dispatched).toISOString();
+		const append = appendTo(config.stateDir);
+		if (fresh?.pending && fresh.switchId && fresh.switchId === resolved?.recorded?.switchId && fresh.time === resolved.recorded.time)
+			appendStep(append, fresh.switchId, { state: 'done', error: null }, config.now());
+		if (!resume.recordedByWake) append({ kind: 'native-resume-settings', id: randomUUID(), time,
+			sessionId: resume.sessionId, client: resume.client, pair: { model: pair.model, effort: pair.effort } });
 	} catch { /* The client still started, but the old switch record could not be updated. */ }
 	return result;
 }

@@ -5,6 +5,7 @@ import type { ActingVia, SentEntry } from './answers.ts';
 import type { RestartActivity } from './types.ts';
 import type { LaunchClient } from './launch.ts';
 import { CLAUDE_MODE_LABEL, CODEX_MODE_LABEL, codexPermissionArgs, isCodexMode, type CodexMode } from './permissions.ts';
+import { wakeSettingsApplied } from './wake.ts';
 
 export interface ClientOptions {
 	models: string[];
@@ -126,6 +127,7 @@ export type NativeModelPair = { model: string; effort: string };
 /** What `GET /api/model` answers for one controller. */
 export interface ModelStatus {
 	resumeCommand?: string;
+	currentSettings?: ModelChoice;
 	client: string;
 	/** What the forms offer this client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
@@ -152,6 +154,7 @@ export function wakeChoice(status: ModelStatus | undefined, model: string | unde
 /** What `GET /api/agents/model` answers for one agent of the Herdr 分頁. */
 export interface AgentModelStatus {
 	resumeCommand?: string;
+	currentSettings?: ModelChoice;
 	/** What the form offers its client; null for a client the board cannot switch. */
 	options: ClientOptions | null;
 	/** What is wrong with the host's model settings, for beside the model menu; null when nothing is. */
@@ -209,6 +212,10 @@ export interface SentSwitch {
 	agyRun?: AgySwitchRun;
 	/** Complete pair requested from a running Claude or Codex. */
 	nativePair?: NativeModelPair;
+	/** An acknowledged terminal model change whose resulting model could not be read. */
+	nativeModelUnproven?: true;
+	/** Foreground client processes that received an in-place command. */
+	nativeRuns?: { pid: number; ticks: number }[];
 	/** When a later, successful resume supplied a different pair. */
 	nativeAt?: string;
 	time: string;
@@ -380,11 +387,6 @@ export const AGENT_SWITCH_UNFINISHED_TEXT = '這個 Agent 的模型切換未完�
 export const AGENT_SWITCH_UNFINISHED_REASON = `${AGENT_SWITCH_UNFINISHED_TEXT}，沒有執行。`;
 export const AGENT_NO_OPEN_SWITCH_REASON = '這個 Agent 沒有未完成的切換，不用放棄。';
 
-/** What a switch from the Herdr 分頁 does, asked before it is sent. */
-export const agentSwitchConfirmText = (choice: ModelChoice) =>
-	`切換為${choiceText(choice)}？看板會停止這個 Agent，再以新設定在新分頁接回同一段對話，原分頁會關掉。還沒有對話的 Agent 沒有可接回的內容，會改用新設定重新啟動（HCOM 名稱會換新）。`;
-
-export const AGENT_CONTINUE_CONFIRM_TEXT = '繼續這次切換？看板會先查證它停到哪裡，需要時再停止或接回這個 Agent。';
 export const AGENT_ABANDON_CONFIRM_TEXT =
 	'放棄這次切換？看板之後不會再停止或接回它，也不會執行任何指令；它若已不在 Herdr 的清單上，就會從清單消失。';
 
@@ -405,9 +407,11 @@ export type Applied = { time: string; to: ModelChoice; carriedEffort?: string | 
  *  resumed with a choice. Entries come newest first. */
 export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 	for (const entry of entries) {
-		if (entry.kind === 'switch' && entry.nativePair && (entry.state === 'sent' || entry.state === 'done')) {
-			// A restart that succeeded still waits for a turn to show it.
-			return { time: entry.nativeAt ?? entry.time, to: entry.nativePair, native: true, verified: entry.state === 'done' && entry.route === 'in-place' };
+		if (entry.kind === 'wake' && entry.nativeSettings && wakeSettingsApplied(entry))
+			return { time: entry.nativeSettings.time, to: entry.nativeSettings.pair, native: true };
+		if (entry.kind === 'switch' && entry.route === 'in-place' && (entry.state === 'sent' || entry.state === 'done')) {
+			return { time: entry.nativeAt ?? entry.appliedAt ?? entry.time, to: entry.nativePair ?? entry.to,
+				native: true, verified: entry.state === 'done' };
 		}
 		if (entry.kind === 'switch' && (entry.state === 'sent' || entry.state === 'resuming' || entry.state === 'done')) {
 			return { time: entry.appliedAt ?? entry.time, to: entry.to, carriedEffort: entry.carriedEffort };
@@ -416,7 +420,7 @@ export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 			entry.kind === 'wake' &&
 			!entry.switchId &&
 			entry.route === 'resume' &&
-			(entry.outcome === 'started' || entry.outcome === 'pending') &&
+			wakeSettingsApplied(entry, true) &&
 			chose(entry.choice)
 		) {
 			return { time: entry.time, to: entry.choice, carriedEffort: entry.carriedEffort };

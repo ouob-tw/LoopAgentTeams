@@ -15,6 +15,10 @@
     {
       "paths": ["board/src/lib/board/voice-call.svelte.ts", "board/src/lib/components/VoicePanel.svelte", "board/src/lib/components/VoiceWave.svelte"],
       "tests": ["board/tests/browser/voice-call.test.ts", "board/tests/browser/record-tabs-phone.test.ts", "board/tests/browser/voice-remount.test.ts", "board/tests/browser/voice-actions.test.ts"]
+    },
+    {
+      "paths": ["board/src/lib/components/VoicePanel.svelte", "board/src/lib/components/VoiceWave.svelte", "board/src/lib/components/LevelWave.svelte", "board/src/lib/components/VoiceHead.svelte", "board/src/lib/board/voice-stage.svelte.ts", "board/src/lib/board/voice-feed.svelte.ts", "board/src/lib/board/voice-call.ts"],
+      "tests": ["board/tests/browser/voice-layout.test.ts"]
     }
   ]
 }
