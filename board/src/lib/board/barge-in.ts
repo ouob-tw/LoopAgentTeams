@@ -141,7 +141,8 @@ export class BargeIn {
 		if (silent) {
 			if (silent.echo && silent.word === null) {
 				if (silent.echo.quiet >= 2) {
-					if (mic.voiced > SPEECH) silent.echo = null;
+					// Sound that returns while playback is still muted cannot be its echo.
+					if (mic.rms >= SPEECH) silent.echo = null;
 				} else if (now - silent.at <= ECHO_PROBE_MS) {
 					const quietWhilePlaying = mic.rms < SPEECH && (playing || silent.echo.quiet > 0);
 					silent.echo.quiet = quietWhilePlaying ? silent.echo.quiet + 1 : 0;

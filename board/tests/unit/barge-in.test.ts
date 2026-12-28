@@ -125,6 +125,19 @@ test('an old echo estimate clears after sustained audible playback without echo'
 	expect(off[1][0]).toBeLessThan(7_600);
 });
 
+test('continued microphone noise during an unconfirmed mute rules out learning an echo', () => {
+	const off = play(5_000, {
+		voice: () => 0.1,
+		mic(at, silent) {
+			if ((at < 480 && !silent) || (at >= 3_800 && at < 4_700)) return 0.08;
+			return silent && at >= 450 && at < 2_500 ? { rms: 0.06, voiced: 0 } : 0;
+		}
+	});
+	expect(off).toHaveLength(2);
+	expect(off[1][0]).toBeGreaterThanOrEqual(3_800);
+	expect(off[1][0]).toBeLessThan(4_700);
+});
+
 test('even a loud echo leaves room for a later interruption', () => {
 	const off = play(7_500, {
 		voice: () => 0.1,
