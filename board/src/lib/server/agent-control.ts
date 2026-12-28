@@ -27,7 +27,7 @@ import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyIn
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
-import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver } from './held-conversation.ts';
+import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver, type HeldClient } from './held-conversation.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, readScreen, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { runCommand } from './external.ts';
@@ -302,7 +302,8 @@ async function closeAgyByProcess(board: Board, agent: Agent): Promise<boolean> {
 const agyCloseLink = (agent: Agent, link: HcomAgent) =>
 	link.client === 'agy' && link.sessionId === agent.id && link.pane === agent.herdr.pane && isConnected(link);
 
-async function agyCloseInputRefusal(board: Board, sessionId: string, pane: string): Promise<string | null> {
+async function agyCloseInputRefusal(board: Board, sessionId: string, pane: string | null): Promise<string | null> {
+	if (pane === null) return '讀不到 Antigravity 的畫面，無法確認它是否閒置且輸入框是空的，所以沒有關閉。請到執行它的終端機確認後再按一次關閉。';
 	const busy = await busyNow(board, sessionId, pane);
 	if (busy?.kind === 'working') return '它正在工作，沒有關閉。等它停下後再按一次關閉。';
 	if (busy) return `${busy.why}，沒有關閉。請先到 Herdr 查看，等它閒置且輸入框是空的，再按一次關閉。`;
@@ -459,6 +460,34 @@ with os.fdopen(os.pidfd_open(pid)) as handle:
         signal.pidfd_send_signal(fd, signal.SIGKILL)
         if not poll.poll(4000):
             sys.exit(3)
+`;
+
+/** Send TERM only, through a handle to this exact run, then wait for the kernel to report exit. */
+const TERMINATE_OUTSIDE_HERDR = `
+import os, select, signal, sys
+pid, ticks, board, wait_ms = map(int, sys.argv[1:])
+
+def stat_fields(process):
+    with open(f"/proc/{process}/stat") as stat:
+        return stat.read().rsplit(")", 1)[1].split()
+
+try:
+    with os.fdopen(os.pidfd_open(pid)) as handle:
+        while board:
+            if board == pid:
+                sys.exit(4)
+            board = int(stat_fields(board)[1])
+        fields = stat_fields(pid)
+        if int(fields[19]) != ticks or fields[0] in ("Z", "X"):
+            sys.exit(2)
+        fd = handle.fileno()
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        if not poll.poll(wait_ms):
+            sys.exit(3)
+except (FileNotFoundError, ProcessLookupError):
+    sys.exit(2)
 `;
 
 async function agyTerminationRefusal(board: Board, sessionId: string, pane: string): Promise<string | null> {
@@ -634,8 +663,8 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 
 /**
  * Close by the process holding the conversation when the roster cannot route the close to HCOM.
- * A listed agy taking this path must be idle with an empty input. Check the holder again before
- * closing its pane. When closing a controller, finish its binding only once no client is left.
+ * A listed agy taking this path must be idle with an empty input. When closing a controller,
+ * finish its binding only once no client is left.
  */
 async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 'client' | 'workspace'>, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>, guardAgyInput = false, owned?: OwnedAgyClose): Promise<ActionResult> {
 	const { config } = board;
@@ -650,6 +679,10 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 	if (owned && !found.processes.some(({ pid, ticks }) => pid === owned.process.pid && ticks === owned.process.ticks))
 		return { route: null, reason: '送出關閉的 agy 程序已變更。' };
 	const { pane } = found;
+	if (pane === null) {
+		if (target.client === 'agy') return { route: null, reason: await agyCloseInputRefusal(board, target.id, pane) };
+		return closeOutsideHerdr(board, target, found, finish);
+	}
 	if (!owned?.terminate && target.client === 'agy' && agyPermissionUnconfirmed(config, target.id) &&
 		(found.processes.length !== 1 || !(await recoverAgyPermission(config, target.id, found.processes[0]))))
 		return { route: null, reason: agyPermissionRecovery(target.id) };
@@ -731,6 +764,43 @@ async function closeByProcess(board: Board, controller: Pick<Controller, 'id' | 
 		// Its pane is gone, so a later read removes it.
 	}
 	return { route: 'herdr', pane, ...done };
+}
+
+async function closeOutsideHerdr(
+	board: Board,
+	target: { id: string; client: string },
+	found: HeldClient<string | null>,
+	finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>
+): Promise<ActionResult> {
+	const failed = (reason: string): ActionResult => ({ route: null, reason });
+	const changed = '它的程序或所在位置剛剛變了，沒有關閉。請再按一次關閉。';
+	const now = await findHeld(board, target, CLOSE_ACT);
+	if ('refuse' in now) return failed(now.refuse);
+	if ('gone' in now || !sameClient(found, now)) return failed(changed);
+	const [{ pid, ticks }] = now.processes;
+	const deadline = performance.now() + EXIT_WAIT_MS;
+	const stop = await runCommand(
+		['uv', 'run', '--offline', '--no-project', '--python', '/usr/bin/python3', 'python', '-c', TERMINATE_OUTSIDE_HERDR],
+		[String(pid), String(ticks), String(process.pid), String(EXIT_WAIT_MS)],
+		{ timeoutMs: EXIT_WAIT_MS + 1_000 }
+	);
+	if (stop.code === 2) return failed(changed);
+	if (stop.code === 4) return failed('看板是在這個程序底下啟動的，所以沒有關閉。');
+	let left = runsLeft(now.processes);
+	while (!stop.failure && left.length && performance.now() < deadline) {
+		await sleep(Math.min(50, deadline - performance.now()));
+		left = runsLeft(now.processes);
+	}
+	if (left.length) return failed(`無法關閉，程序仍在執行（PID ${left.map(({ pid }) => pid).join('、')}）。請到執行它的終端機查看。`);
+	if (stop.failure) return failed(`無法確認程序 ${pid} 已由看板關閉，請重新整理後查看。`);
+	const again = await whyNotOver(board, target, now);
+	if (again) return failed(`原本的程序已結束，但${again}。請重新整理後查看。`);
+	const done = await finish();
+	if (done.reason) return failed(done.reason);
+	try {
+		clearOrdinaryPause(board.config.pausedDir, target.id);
+	} catch {}
+	return { route: null, ...done };
 }
 
 /** Why a close of one hcom has no PID for stops when Herdr has it in another pane than it was asked for. */

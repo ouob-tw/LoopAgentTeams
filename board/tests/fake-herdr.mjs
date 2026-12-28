@@ -353,6 +353,11 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			plan.processes[args[2]] = { foreground_processes: [] };
 		}
 		const pane = args.at(-1) ?? '';
+		const swap = plan.swapHolderOnProcessInfo;
+		if (swap?.pane === pane && existsSync(swap.remove)) {
+			rmSync(swap.remove);
+			symlinkSync(swap.add[0], swap.add[1]);
+		}
 		let info = plan.processes?.[pane];
 		const versions = join(dir, 'legacy-model-processes.json');
 		const marker = join(dir, 'legacy-model-switch');
