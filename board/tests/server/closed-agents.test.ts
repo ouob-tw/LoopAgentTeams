@@ -825,7 +825,7 @@ test('接回 resumes the same conversation in a new tab of its old workspace, mo
 	expect(log.entries[0]).toMatchObject({ action: 'resume', ok: true });
 });
 
-test('接回 preserves a confirmed effort with the model from the last turn', async () => {
+test('接回 overrides the confirmed effort and lets the client restore its last-turn model', async () => {
 	const session = 's-a';
 	record(session);
 	const now = Date.now();
@@ -841,9 +841,9 @@ test('接回 preserves a confirmed effort with the model from the last turn', as
 	appendSent(state, { kind: 'switch-step', switchId: 'effort-change', time: new Date(now - 1000).toISOString(), state: 'done' });
 	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
 	expect((await resume(session)).status).toBe(200);
-	expect(resumeCalls().at(-1)?.args.slice(-4)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'medium']);
+	expect(resumeCalls().at(-1)?.args.slice(6)).toEqual(['--effort', 'medium']);
 	expect(sentLog().find((line) => line.kind === 'wake')).toMatchObject({
-		controllerId: session, nativeSettings: { pair: { model: 'claude-sonnet-5-6', effort: 'medium' } }
+		controllerId: session, nativeSettings: { pair: { model: null, effort: 'medium' } }
 	});
 }, 25_000);
 

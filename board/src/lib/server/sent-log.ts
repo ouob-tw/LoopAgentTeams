@@ -303,6 +303,8 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 	const startedResumes = new Set(cached.lines.flatMap((line) =>
 		(line.kind === 'resume-result' && line.outcome === 'started') ||
 		(line.kind === 'resume-closed' && line.result === 'succeeded') ? [line.wakeId] : []));
+	const discardedResumes = new Set(cached.lines.flatMap((line) =>
+		line.kind === 'resume-closed' && line.result !== 'succeeded' ? [line.wakeId] : []));
 	const latestPair = new Map<string, string>();
 	const latestDonePair = new Map<string, string>();
 	const latestEffort = new Map<string, string>();
@@ -312,7 +314,8 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 			for (const field of ['model', 'effort'] as const)
 				if (line.pair[field]) latestResume.set(`${line.client}:${line.sessionId}:${field}`, root(line.id));
 		}
-		if (line.kind === 'wake' && line.nativeSettings && (line.outcome === 'started' || startedResumes.has(line.id)))
+		if (line.kind === 'wake' && line.nativeSettings && !discardedResumes.has(line.id) &&
+			(line.outcome === 'started' || startedResumes.has(line.id)))
 			for (const field of ['model', 'effort'] as const)
 				if (line.nativeSettings.pair[field]) latestResume.set(`${line.resumeClient}:${line.controllerId}:${field}`, root(line.id));
 		if (line.kind !== 'switch') continue;

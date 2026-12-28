@@ -944,6 +944,12 @@ for (const manual of [false, true]) {
 
 test('a wake that keeps the settings adds nothing, and a running client with a choice is refused', async () => {
 	const kept = await ended('claude');
+	const now = Date.now();
+	const earlier = { model: 'claude-haiku-5-5', effort: 'high' };
+	appendSent(join(fixture.dir, 'board-state'), { kind: 'switch', id: kept.id + '-older', time: new Date(now - 4_000).toISOString(),
+		controllerId: kept.id, hcomName: kept.name, client: 'claude', from: null, to: earlier,
+		route: 'in-place', state: 'done', error: null, pane: null, nativePair: earlier });
+	lastTurn(kept.id, { model: 'claude-sonnet-5-6', effort: 'medium', time: new Date(now - 2_000).toISOString() });
 	hcomPlan({});
 	await wake(kept.id, null, null);
 	expect(resumes()[0]).toEqual(['r', kept.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做']);

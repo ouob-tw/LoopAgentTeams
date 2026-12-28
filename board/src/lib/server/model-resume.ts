@@ -46,7 +46,7 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 			receipts.push({ order: line.time, time: line.time, pair: line.pair });
 	for (const wake of wakes)
 		if (wake.controllerId === sessionId && wake.resumeClient === client && wake.nativeSettings &&
-			(wake.outcome === 'started' || wake.closed === 'succeeded'))
+			(wake.closed === 'succeeded' || (wake.closed === null && wake.outcome === 'started')))
 			receipts.push({ order: wake.nativeSettings.time, time: wake.nativeSettings.time, pair: wake.nativeSettings.pair });
 	receipts.sort((left, right) => Date.parse(left.order) - Date.parse(right.order));
 	const latest = receipts.at(-1);
@@ -64,7 +64,8 @@ export function resolveModelChoice(
 	current: CurrentSettings | null,
 	choice?: ModelChoice,
 	live?: readonly NativePaneChoice[] | null,
-	fallback?: ModelChoice
+	fallback?: ModelChoice,
+	overridesOnly = false
 ): ModelChoice {
 	const events = [
 		...(recorded?.events ?? []).map((event) => ({ time: event.time,
@@ -77,11 +78,12 @@ export function resolveModelChoice(
 	for (const field of ['model', 'effort'] as const) {
 		let receiptAt: string | null = null;
 		let hasEvidence = false;
+		let fromTurn = false;
 		for (const event of events) {
 			const value = event.fields[field];
 			const unknown = field === 'model' ? event.fields.unprovenModel : event.fields.unprovenEffort;
 			if (!value && !unknown) continue;
-			if (event.turn && hasEvidence && value !== resolved[field]) {
+			if (event.turn && hasEvidence && (overridesOnly || value !== resolved[field])) {
 				const seenAt = Date.parse(receiptAt ?? '');
 				const turnAt = Date.parse(event.time ?? '');
 				if (!(turnAt > seenAt)) {
@@ -92,8 +94,12 @@ export function resolveModelChoice(
 			hasEvidence = true;
 			receiptAt = event.time;
 			resolved[field] = value;
+			fromTurn = event.turn;
 		}
-		if (!hasEvidence) resolved[field] = fallback?.[field] ?? null;
+		// A plain resume lets the client restore its settings. Only newer evidence
+		// should become an override, never a value supplied solely by its last turn.
+		if (overridesOnly && fromTurn) resolved[field] = null;
+		else if (!hasEvidence) resolved[field] = fallback?.[field] ?? null;
 	}
 	return resolved;
 }
@@ -144,10 +150,11 @@ export async function pairForResume(
 ) {
 	if (client !== 'claude' && client !== 'codex') return null;
 	const recorded = recordedModelChoice(config, client, sessionId);
-	if (!recorded && !includeNativeOnly && !choice?.model && !choice?.effort) return null;
+	const overridesOnly = !includeNativeOnly && !choice?.model && !choice?.effort;
+	if (!recorded && overridesOnly) return null;
 	const current = await readCurrent(config, client, sessionId);
-	let pair = resolveModelChoice(recorded, current, choice, live);
-	if ((!pair.model || !pair.effort) && stored) {
+	let pair = resolveModelChoice(recorded, current, choice, live, undefined, overridesOnly);
+	if (!overridesOnly && (!pair.model || !pair.effort) && stored) {
 		const remembered = settingsInArgs(client, await stored() ?? []);
 		pair = resolveModelChoice(recorded, current, choice, live, remembered);
 	}

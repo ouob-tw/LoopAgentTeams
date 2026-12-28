@@ -177,22 +177,24 @@ export async function resumeAgent(
 	const folder = resume.folder ? ['--dir', resume.folder] : [];
 	const resolved = resume.native?.resolved;
 	const carried = resume.native?.args ?? [];
-	const dispatched = config.now();
+	const pair = resume.client === 'claude' || resume.client === 'codex'
+		? resolved?.pair ?? settingsInArgs(resume.client, resume.extraArgs) : null;
+	const dispatched = pair?.model || pair?.effort ? config.now() : null;
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), ...folder, '--go', ...prompt, ...resume.extraArgs, ...carried];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,
 		env: hcomEnv(resume.herdrWorkspace, resume.intoPane)
 	});
 	const result = launchResult(run, '接回');
-	if (result.outcome !== 'started' || (resume.client !== 'claude' && resume.client !== 'codex')) return result;
+	if (result.outcome !== 'started' || dispatched === null || !pair ||
+		(resume.client !== 'claude' && resume.client !== 'codex')) return result;
 	try {
 		const fresh = recordedModelChoice(config, resume.client, resume.sessionId);
-		const pair = resolved?.pair ?? settingsInArgs(resume.client, resume.extraArgs);
 		const time = new Date(dispatched).toISOString();
 		const append = appendTo(config.stateDir);
 		if (fresh?.pending && fresh.switchId && fresh.switchId === resolved?.recorded?.switchId && fresh.time === resolved.recorded.time)
 			appendStep(append, fresh.switchId, { state: 'done', error: null }, config.now());
-		if (!resume.recordedByWake && (pair.model || pair.effort)) append({ kind: 'native-resume-settings', id: randomUUID(), time,
+		if (!resume.recordedByWake) append({ kind: 'native-resume-settings', id: randomUUID(), time,
 			sessionId: resume.sessionId, client: resume.client, pair: { model: pair.model, effort: pair.effort } });
 	} catch { /* The client still started, but the old switch record could not be updated. */ }
 	return result;
