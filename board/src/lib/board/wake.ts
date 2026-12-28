@@ -100,6 +100,11 @@ export interface WakeView extends SentWake {
 	overdue: boolean;
 }
 
+/** A started resume can supply settings while it is open or after it was confirmed. */
+export function wakeSettingsApplied(wake: Pick<WakeView, 'outcome' | 'closed'>, pending = false): boolean {
+	return wake.closed === 'succeeded' || (wake.closed == null && (wake.outcome === 'started' || (pending && wake.outcome === 'pending')));
+}
+
 /** What `POST /api/wake` takes. */
 export interface WakeRequest {
 	controllerId: string;

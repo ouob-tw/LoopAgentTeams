@@ -1,7 +1,8 @@
 // Resolve a conversation's requested pair from the same sent log used by the model picker.
 import { fixedModel, modelArgs, type CurrentSettings, type ModelChoice } from '../board/models.ts';
+import { wakeSettingsApplied } from '../board/wake.ts';
 import type { BoardConfig } from './config.ts';
-import { readCurrent, readLaunchArgs } from './helper.ts';
+import { readCurrent } from './helper.ts';
 import { listHerdrAgents, readScreen } from './herdr.ts';
 import { nativeComposerEmpty, nativePaneEvidence, type NativeClient, type NativePaneChoice } from './native-model-screen.ts';
 import { appendTo, peerRecords, readLines } from './sent-log.ts';
@@ -46,7 +47,7 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 			receipts.push({ order: line.time, time: line.time, pair: line.pair });
 	for (const wake of wakes)
 		if (wake.controllerId === sessionId && wake.resumeClient === client && wake.nativeSettings &&
-			(wake.closed === 'succeeded' || (wake.closed === null && wake.outcome === 'started')))
+			wakeSettingsApplied(wake))
 			receipts.push({ order: wake.nativeSettings.time, time: wake.nativeSettings.time, pair: wake.nativeSettings.pair });
 	receipts.sort((left, right) => Date.parse(left.order) - Date.parse(right.order));
 	const latest = receipts.at(-1);
@@ -64,8 +65,7 @@ export function resolveModelChoice(
 	current: CurrentSettings | null,
 	choice?: ModelChoice,
 	live?: readonly NativePaneChoice[] | null,
-	fallback?: ModelChoice,
-	overridesOnly = false
+	fallback?: ModelChoice
 ): ModelChoice {
 	const events = [
 		...(recorded?.events ?? []).map((event) => ({ time: event.time,
@@ -78,12 +78,11 @@ export function resolveModelChoice(
 	for (const field of ['model', 'effort'] as const) {
 		let receiptAt: string | null = null;
 		let hasEvidence = false;
-		let fromTurn = false;
 		for (const event of events) {
 			const value = event.fields[field];
 			const unknown = field === 'model' ? event.fields.unprovenModel : event.fields.unprovenEffort;
 			if (!value && !unknown) continue;
-			if (event.turn && hasEvidence && (overridesOnly || value !== resolved[field])) {
+			if (event.turn && hasEvidence && value !== resolved[field]) {
 				const seenAt = Date.parse(receiptAt ?? '');
 				const turnAt = Date.parse(event.time ?? '');
 				if (!(turnAt > seenAt)) {
@@ -94,12 +93,8 @@ export function resolveModelChoice(
 			hasEvidence = true;
 			receiptAt = event.time;
 			resolved[field] = value;
-			fromTurn = event.turn;
 		}
-		// A plain resume lets the client restore its settings. Only newer evidence
-		// should become an override, never a value supplied solely by its last turn.
-		if (overridesOnly && fromTurn) resolved[field] = null;
-		else if (!hasEvidence) resolved[field] = fallback?.[field] ?? null;
+		if (!hasEvidence) resolved[field] = fallback?.[field] ?? null;
 	}
 	return resolved;
 }
@@ -144,21 +139,45 @@ export function settingsInArgs(client: NativeClient, args: string[]): CurrentSet
 	return { model: fixed ?? model, effort, time: null };
 }
 
-export async function pairForResume(
-	config: BoardConfig, client: string, sessionId: string, choice?: ModelChoice, stored?: () => Promise<string[] | null>,
-	includeNativeOnly = false, live?: readonly NativePaneChoice[] | null
+export type NativeLaunchBaseline = { args: string[]; at: number | null };
+
+export function resumeOverrides(
+	client: NativeClient, recorded: ReturnType<typeof recordedModelChoice>, baseline: NativeLaunchBaseline | null,
+	current: CurrentSettings | null
+): ModelChoice {
+	const saved = settingsInArgs(client, baseline?.args ?? []);
+	const launchedAt = baseline?.at;
+	const sinceLaunch = recorded && {
+		...recorded,
+		events: launchedAt == null ? recorded.events : recorded.events.filter((event) => Date.parse(event.order) >= launchedAt)
+	};
+	const chosen = resolveModelChoice(sinceLaunch, null);
+	const resolved = resolveModelChoice(sinceLaunch, current);
+	return {
+		model: chosen.model && resolved.model !== saved.model ? resolved.model : null,
+		effort: chosen.effort && resolved.effort !== saved.effort ? resolved.effort : null
+	};
+}
+
+/** Both the dispatched resume and its copy use the same client overrides. */
+export async function planNativeResume(
+	config: BoardConfig, client: string, sessionId: string, baseline: () => Promise<NativeLaunchBaseline | null>,
+	extraArgs: string[] = [], choice?: ModelChoice, live?: readonly NativePaneChoice[] | null
 ) {
 	if (client !== 'claude' && client !== 'codex') return null;
 	const recorded = recordedModelChoice(config, client, sessionId);
-	const overridesOnly = !includeNativeOnly && !choice?.model && !choice?.effort;
-	if (!recorded && overridesOnly) return null;
-	const current = await readCurrent(config, client, sessionId);
-	let pair = resolveModelChoice(recorded, current, choice, live, undefined, overridesOnly);
-	if (!overridesOnly && (!pair.model || !pair.effort) && stored) {
-		const remembered = settingsInArgs(client, await stored() ?? []);
-		pair = resolveModelChoice(recorded, current, choice, live, remembered);
-	}
-	return (pair.effort || pair.model) ? { client: client as NativeClient, pair, recorded } : null;
+	const explicit = !!(choice?.model || choice?.effort);
+	const snapshot = live !== undefined;
+	if (!recorded && !explicit && !snapshot) return null;
+	const [launch, current] = await Promise.all([
+		baseline(),
+		readCurrent(config, client, sessionId)
+	]);
+	const args = [...(launch?.args ?? []), ...extraArgs];
+	const saved = settingsInArgs(client, args);
+	const pair = explicit ? resolveModelChoice(recorded, current, choice, null, saved) : resumeOverrides(client, recorded, launch, current);
+	const currentSettings = snapshot ? resolveModelChoice(recorded, current, undefined, live, saved) : undefined;
+	return { resolved: { client: client as NativeClient, pair, recorded }, args: nativePairArgs(client, pair, args), currentSettings };
 }
 
 export async function observeNativeChoice(config: BoardConfig, sessionId: string): Promise<void> {
@@ -188,18 +207,13 @@ async function liveResumeSettings(config: BoardConfig, client: NativeClient, ses
 }
 
 export async function nativeResumeSnapshot(
-	config: BoardConfig, client: string, sessionId: string, stored: () => Promise<string[] | null>, pane?: string | null
+	config: BoardConfig, client: string, sessionId: string, stored: () => Promise<NativeLaunchBaseline | null>, pane?: string | null
 ): Promise<{ resumeCommand?: string; currentSettings?: ModelChoice }> {
 	try {
-		let saved: Promise<string[] | null> | undefined;
-		const remembered = () => saved ??= stored();
 		const live = pane && (client === 'claude' || client === 'codex') ? await liveResumeSettings(config, client, sessionId, pane) : null;
-		const resume = await pairForResume(config, client, sessionId, undefined, remembered, true, live);
-		if (!resume) return {};
-		const old = client === 'codex' ? await readLaunchArgs(config, sessionId) : null;
-		const inherited = client === 'codex' ? await remembered() : null;
-		const args = nativePairArgs(resume.client, resume.pair, [...(old?.ok ? old.args : []), ...(inherited ?? [])]);
-		return { resumeCommand: ['hcom', 'r', sessionId, '--go', ...args].map(quote).join(' '), currentSettings: resume.pair };
+		const resume = await planNativeResume(config, client, sessionId, stored, [], undefined, live);
+		if (!resume?.currentSettings || (!resume.currentSettings.model && !resume.currentSettings.effort)) return {};
+		return { resumeCommand: ['hcom', 'r', sessionId, '--go', ...resume.args].map(quote).join(' '), currentSettings: resume.currentSettings };
 	} catch {
 		return {};
 	}

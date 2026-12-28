@@ -5,6 +5,7 @@ import type { ActingVia, SentEntry } from './answers.ts';
 import type { RestartActivity } from './types.ts';
 import type { LaunchClient } from './launch.ts';
 import { CLAUDE_MODE_LABEL, CODEX_MODE_LABEL, codexPermissionArgs, isCodexMode, type CodexMode } from './permissions.ts';
+import { wakeSettingsApplied } from './wake.ts';
 
 export interface ClientOptions {
 	models: string[];
@@ -406,7 +407,7 @@ export type Applied = { time: string; to: ModelChoice; carriedEffort?: string | 
  *  resumed with a choice. Entries come newest first. */
 export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 	for (const entry of entries) {
-		if (entry.kind === 'wake' && entry.nativeSettings && (entry.outcome === 'started' || entry.closed === 'succeeded'))
+		if (entry.kind === 'wake' && entry.nativeSettings && wakeSettingsApplied(entry))
 			return { time: entry.nativeSettings.time, to: entry.nativeSettings.pair, native: true };
 		if (entry.kind === 'switch' && entry.route === 'in-place' && (entry.state === 'sent' || entry.state === 'done')) {
 			return { time: entry.nativeAt ?? entry.appliedAt ?? entry.time, to: entry.nativePair ?? entry.to,
@@ -419,7 +420,7 @@ export function lastApplied(entries: readonly SentEntry[]): Applied | null {
 			entry.kind === 'wake' &&
 			!entry.switchId &&
 			entry.route === 'resume' &&
-			(entry.outcome === 'started' || entry.outcome === 'pending') &&
+			wakeSettingsApplied(entry, true) &&
 			chose(entry.choice)
 		) {
 			return { time: entry.time, to: entry.choice, carriedEffort: entry.carriedEffort };

@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { modelShort, type ModelChoice } from '../../src/lib/board/models.ts';
+import { lastApplied, modelShort, switchCheck, type ModelChoice } from '../../src/lib/board/models.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
-import { nativePairArgs, pairForSwitch, recordedModelChoice, resolveModelChoice } from '../../src/lib/server/model-resume.ts';
+import { nativePairArgs, pairForSwitch, planNativeResume, recordedModelChoice, resolveModelChoice, type NativeLaunchBaseline } from '../../src/lib/server/model-resume.ts';
 import { nativePaneEvidence, type NativeClient } from '../../src/lib/server/native-model-screen.ts';
-import { appendSent } from '../../src/lib/server/sent-log.ts';
+import { appendSent, readLines } from '../../src/lib/server/sent-log.ts';
+import { wakesOf } from '../../src/lib/server/wake-record.ts';
 
 const actions = ['model', 'effort', 'pair'] as const;
 const orders = actions.flatMap((first) => actions.filter((second) => second !== first).flatMap((second) =>
@@ -86,6 +87,79 @@ for (const client of ['claude', 'codex'] as const) for (const footer of [true, f
 				}
 			} finally {
 				rmSync(stateDir, { recursive: true, force: true });
+			}
+		}
+	});
+}
+
+for (const client of ['claude', 'codex'] as const) {
+	test(`${client}: launch flags and board choices, before and after a confirming turn`, async () => {
+		const model = client === 'claude' ? 'claude-haiku-5-5' : 'gpt-6.1-terra';
+		const previousModel = client === 'claude' ? 'claude-sonnet-5-6' : 'gpt-6.1-sol';
+		const switched = { model, effort: 'medium' };
+		for (const baselineKind of ['equal', 'different', 'none'] as const) {
+			for (const turnAfter of [false, true]) {
+				for (const outcome of ['abandoned', 'failed', 'applied'] as const) {
+					const dir = mkdtempSync(join(tmpdir(), 'lat-restore-order-'));
+					const config = loadConfig({
+						LAT_BOARD_STATE_DIR: dir,
+						LAT_BOARD_HELPER_COMMAND: JSON.stringify([process.execPath, join(import.meta.dir, '../fake-helper.mjs'), dir])
+					});
+					const now = config.now();
+					const time = (offset: number) => new Date(now + offset).toISOString();
+					const baseline: NativeLaunchBaseline = {
+						at: now - 5_000,
+						args: nativePairArgs(client, {
+							model: baselineKind === 'equal' ? model : baselineKind === 'different' ? previousModel : null,
+							effort: baselineKind === 'equal' ? 'medium' : baselineKind === 'different' ? 'low' : null
+						}, [])
+					};
+					try {
+						const session = 'session';
+						const common = { controllerId: session, hcomName: 'agent', client };
+						const older = { model: previousModel, effort: 'low' };
+						mkdirSync(join(dir, 'transcripts'));
+						writeFileSync(join(dir, 'helper.json'), '{}');
+						writeFileSync(join(dir, 'transcripts', session + '.jsonl'), '');
+						writeFileSync(join(dir, 'transcripts', session + '.current.json'), JSON.stringify({
+							...(turnAfter ? switched : older), time: time(turnAfter ? -3_000 : -4_500)
+						}));
+						appendSent(dir, { ...common, kind: 'switch', id: 'before-launch', time: time(-6_000), from: null,
+							to: older, nativePair: older, route: 'in-place', state: 'done', error: null, pane: null });
+						// A board change before this launch cannot add an override even if it differs.
+						const before = await planNativeResume(config, client, session, async () => baseline);
+						expect(before?.args).toEqual([]);
+
+						appendSent(dir, { ...common, kind: 'switch', id: 'board-switch', time: time(-4_000), from: null,
+							to: switched, nativePair: switched, route: 'in-place', state: 'sent', error: null, pane: null });
+						appendSent(dir, { kind: 'switch-step', switchId: 'board-switch',
+							state: 'done', time: time(turnAfter ? -3_000 : -4_000) });
+						const wakeChoice = { model: null, effort: 'high' };
+						appendSent(dir, { ...common, kind: 'wake', id: 'wake', time: time(-2_000), choice: wakeChoice,
+							route: 'resume', text: '', herdrWorkspace: null, herdrWorkspaceLabel: null, workspaceCreated: false,
+							resumedName: null, pane: null, extraArgs: [], outcome: 'pending', error: null, resumeClient: client,
+							nativeSettings: { time: time(-2_000), pair: wakeChoice } });
+						appendSent(dir, { kind: 'resume-result', wakeId: 'wake', time: time(-1_500),
+							outcome: outcome === 'failed' ? 'failed' : 'started', error: null, resumedName: null, pane: null });
+						if (outcome !== 'failed') appendSent(dir, { kind: 'resume-closed', wakeId: 'wake',
+							time: time(-1_000), result: outcome === 'applied' ? 'succeeded' : 'abandoned' });
+
+						const kept = outcome === 'applied' ? 'high' : 'medium';
+						const expected = {
+							model: baselineKind === 'equal' ? null : model,
+							effort: baselineKind === 'equal' && kept === 'medium' ? null : kept
+						};
+						const resume = await planNativeResume(config, client, session, async () => baseline, [], undefined, null);
+						expect(resume?.resolved.pair).toEqual(expected);
+						expect(resume?.args).toEqual(nativePairArgs(client, expected, baseline.args));
+						const wakes = wakesOf(readLines(dir, now), now, config.launchWaitMs);
+						const applied = lastApplied(wakes);
+						expect(applied?.to.effort ?? null).toBe(outcome === 'applied' ? 'high' : null);
+						expect(switchCheck(applied, { model, effort: kept, time: time(-500) })).toBe(outcome === 'applied' ? 'took' : null);
+					} finally {
+						rmSync(dir, { recursive: true, force: true });
+					}
+				}
 			}
 		}
 	});

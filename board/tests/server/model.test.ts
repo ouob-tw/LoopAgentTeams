@@ -944,12 +944,7 @@ for (const manual of [false, true]) {
 
 test('a wake that keeps the settings adds nothing, and a running client with a choice is refused', async () => {
 	const kept = await ended('claude');
-	const now = Date.now();
-	const earlier = { model: 'claude-haiku-5-5', effort: 'high' };
-	appendSent(join(fixture.dir, 'board-state'), { kind: 'switch', id: kept.id + '-older', time: new Date(now - 4_000).toISOString(),
-		controllerId: kept.id, hcomName: kept.name, client: 'claude', from: null, to: earlier,
-		route: 'in-place', state: 'done', error: null, pane: null, nativePair: earlier });
-	lastTurn(kept.id, { model: 'claude-sonnet-5-6', effort: 'medium', time: new Date(now - 2_000).toISOString() });
+	lastTurn(kept.id, { model: 'claude-sonnet-5-6', effort: 'medium', time: new Date().toISOString() });
 	hcomPlan({});
 	await wake(kept.id, null, null);
 	expect(resumes()[0]).toEqual(['r', kept.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做']);
@@ -1106,13 +1101,13 @@ test("a model of the host's settings is offered and taken for a switch and a wak
 	}
 });
 
-test('native pair on wake: explicit effort keeps a native-only model and copy uses the same pair', async () => {
+test('native pair on wake: explicit effort keeps a native-only model while plain copy leaves the restore alone', async () => {
 	const target = await ended('codex');
 	lastTurn(target.id, { model: 'gpt-6.2-sol', effort: 'medium', time: new Date(Date.now() - 5000).toISOString() });
 	hcomPlan({});
 	const status = await offer(target.id);
-	expect(status.resumeCommand).toContain('gpt-6.2-sol');
-	expect(status.resumeCommand).toContain('medium');
+	expect(status.currentSettings).toEqual({ model: 'gpt-6.2-sol', effort: 'medium' });
+	expect(status.resumeCommand).toBe(`hcom r ${target.id} --go`);
 	expect((await wake(target.id, null, 'high')).status).toBe(200);
 	expect(resumes().at(-1)?.slice(-4)).toEqual(['-c', 'model="gpt-6.2-sol"', '-c', 'model_reasoning_effort="high"']);
 });
@@ -1158,3 +1153,57 @@ test('a successful wake with only a proven effort records the applied effort for
 	expect(resumes().at(-1)?.slice(-2)).toEqual(['--effort', 'high']);
 	expect((await offer(target.id)).resumeCommand).toContain('--effort high');
 });
+
+for (const client of ['claude', 'codex'] as const) {
+	test(`${client}: a plain wake and its copied command carry the board's confirmed switch over older launch flags`, async () => {
+		const target = await ended(client);
+		const now = Date.now();
+		const baseline = client === 'claude' ? ['--model', 'claude-sonnet-5-6', '--effort', 'low'] :
+			['--model', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="low"'];
+		const model = client === 'claude' ? 'claude-haiku-5-5' : 'gpt-6.1-terra';
+		const effort = 'medium';
+		const flags = client === 'claude' ? ['--model', model, '--effort', effort] :
+			['--model', model, '-c', 'model_reasoning_effort="medium"'];
+		const snapshot = { session_id: target.id, tool: client, created_at: (now - 10_000) / 1000, launch_args: JSON.stringify(baseline) };
+		const path = join(commandDir, 'hcom-events.jsonl');
+		writeFileSync(path, JSON.stringify({
+			id: 99, instance: target.name, ts: new Date(now).toISOString(), type: 'life',
+			data: { action: 'stopped', by: 'cli', reason: 'stop', snapshot }
+		}) + '\n');
+		try {
+			appendSent(join(fixture.dir, 'board-state'), { kind: 'switch', id: target.id + '-board', time: new Date(now - 5_000).toISOString(),
+				controllerId: target.id, hcomName: target.name, client, from: null, to: { model, effort },
+				route: 'in-place', state: 'done', error: null, pane: null, nativePair: { model, effort } });
+			lastTurn(target.id, { model, effort, time: new Date(now - 1_000).toISOString() });
+			hcomPlan({});
+			const status = await offer(target.id);
+			expect(status.resumeCommand).toBe(`hcom r ${target.id} --go ${client === 'claude'
+				? flags.join(' ') : `--model ${model} -c 'model_reasoning_effort="medium"'`}`);
+			expect((await wake(target.id, null, null)).status).toBe(200);
+			expect(resumes().at(-1)?.slice(8)).toEqual(flags);
+		} finally {
+			rmSync(path, { force: true });
+		}
+	});
+
+	test(`${client}: an abandoned wake choice stays out of the next wake, copy, and switch history`, async () => {
+		const target = await ended(client);
+		hcomPlan({});
+		const chosen = await wake(target.id, null, 'high');
+		expect(chosen.status).toBe(200);
+		const abandoned = await fixture.fetch('/api/wake/abandon', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ controllerId: target.id, wakeId: chosen.body.entry?.id }), cookie
+		});
+		expect(abandoned.status).toBe(200);
+		const current = {
+			model: client === 'claude' ? 'claude-sonnet-5-6' : 'gpt-6.1-sol',
+			effort: 'low', time: new Date().toISOString()
+		};
+		lastTurn(target.id, current);
+		expect((await offer(target.id)).resumeCommand).toBe(`hcom r ${target.id} --go`);
+		expect((await wake(target.id, null, null)).status).toBe(200);
+		expect(resumes().at(-1)?.slice(8)).toEqual([]);
+		expect(switchCheck(lastApplied(await sent(target.id)), current)).toBeNull();
+	});
+}
