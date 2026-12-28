@@ -461,7 +461,7 @@ function matchesModelArgs(actual: Map<string, string>, expected: Map<string, str
 	return ['model', 'effort'].every((flag) => !expected.has(flag) || expected.get(flag) === actual.get(flag));
 }
 
-async function checkAgyReplay(config: BoardConfig, plan: AgyPlan, extraArgs: readonly string[], choice: ModelChoice): Promise<AgyDispatchPair | { refuse: string }> {
+export async function checkAgyReplay(config: BoardConfig, plan: AgyPlan, extraArgs: readonly string[], choice: ModelChoice): Promise<AgyDispatchPair | { refuse: string }> {
 	if (!offered((await modelOptionsNow(config)).options.agy, choice, 'agy')) return { refuse: NOT_OFFERED_REASON };
 	const stored = await storedLaunchArgs(config, plan.sessionId, 'agy');
 	const replay = [...(stored ?? []), ...extraArgs];

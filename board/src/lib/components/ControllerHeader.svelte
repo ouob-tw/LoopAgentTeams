@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { restartActivityText } from '#lib/board/models.ts';
 	// A controller's header: one line of who and where it stands
 	// with its latest phase (the details behind a disclosure, its duty first), its unattended mode while
 	// it is on, and, while it runs, its context use, quota, prompt cache and permission mode in small print.
@@ -41,12 +42,13 @@
 		remember(INFO_DETAILS_KEY, details ? '1' : '0');
 	}
 
+	const progress = $derived(restartActivityText(controller.restartActivity));
 	const place = $derived(controller.herdrPlace ?? undefined);
 </script>
 
 <article class="profile">
 	<header>
-		<span class="status"><StatusMark status={terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} decorative={!!agyTerminalLabel(terminal)} />{agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]}</span>
+		<span class="status"><StatusMark status={progress ? 'working' : terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} decorative={!!(progress || agyTerminalLabel(terminal))} />{progress ?? agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]}</span>
 		<h2>{controller.project}</h2>
 		<span class="handle" title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
 		{#if controller.paused}<span class="chip"><HcomBadge hcom="paused" /></span>{/if}

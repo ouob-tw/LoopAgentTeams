@@ -31,9 +31,13 @@
 		SWITCH_UNSETTLED_REASON,
 		SWITCH_WAITING_TEXT,
 		switchCheck,
+		SWITCHING_TEXT,
+		restartActivityText,
+		type ModelChoice,
 		type SwitchView
 	} from '#lib/board/models.ts';
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch, watchedAgySwitchText } from '#lib/board/agy-switch-request.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import CopyButton from './CopyButton.svelte';
@@ -54,6 +58,25 @@
 	const UNSETTLED_TEXT = SWITCH_UNSETTLED_REASON.replace(/，沒有送出$/, '');
 
 	const id = $derived(controller?.id ?? '');
+	const isAgy = $derived(controller?.client === 'agy');
+	let recovering = $state(false);
+	const progress = $derived(restartActivityText(controller?.restartActivity) ?? (switching.sending[id] || recovering ? SWITCHING_TEXT : null));
+
+	$effect(() => {
+		recovering = false;
+		if (!isAgy) return;
+		const target = id;
+		const abort = new AbortController();
+		void watchAgySwitch('/api/model', target, abort.signal, (active) => { recovering = active; }, (answer, announce) => {
+			if (announce) finishAgy(target, answer.ok, appliedAgyChoice(answer), watchedAgySwitchText(answer));
+			else {
+				void messaging.load(target);
+				void switching.load(target);
+			}
+		});
+		return () => abort.abort();
+	});
+
 	// An ended controller woken outside LAT runs again, and is switched like a running one.
 	const waking = $derived(!!controller && !controller.running);
 	const status = $derived(controller ? switching.status[id] : undefined);
@@ -109,6 +132,7 @@
 	/** Why neither part can be picked from now; null when both can (the model may still be fixed). */
 	const blocked = $derived.by((): string | null => {
 		if (!controller) return '先指定主控';
+		if (progress) return progress;
 		if (controller.eventWait) return EVENT_WAIT_REASON;
 		if (!status) return switching.loadFailed[id] ? '讀不到能不能切換，請重新整理' : '讀取中…';
 		if (!status.options) return `看板不會切換 ${controller.client} 主控的模型與思考強度`;
@@ -120,7 +144,6 @@
 		if (status.running === false) return NOT_RUNNING_REASON;
 		if (status.running === null) return status.reason ?? '無法確認主控有沒有在跑';
 		if (status.status !== 'listening') return BUSY_REASON;
-		if (switching.sending[id]) return '切換中…';
 		return null;
 	});
 	const reason = (kind: Kind) => blocked ?? (kind === 'model' && status?.lock === 'fixed' ? FIXED_MODEL_REASON : null);
@@ -182,10 +205,24 @@
 		else picker?.focusPart(kind);
 	}
 
+	function finishAgy(target: string, ok: boolean, applied: ModelChoice | undefined, text: string) {
+		const remaining = completeAgySwitch(target, staged[target], { ok, applied }, text);
+		if (remaining) staged[target] = remaining;
+		if (ok) delete switching.outcomes[target];
+		void messaging.load(target);
+		void switching.load(target);
+	}
+
+	async function sendSwitch(target: string, choice: ModelChoice, agy: boolean) {
+		const result = await switching.request(target, choice, agy);
+		if (agy && result) finishAgy(target, result.ok, result.agyApplied, result.reason ?? (result.ok ? '已切換' : '切換失敗'));
+		return result;
+	}
+
 	/** Continue the unfinished switch with the settings it had. */
 	async function resume() {
 		close(true);
-		await switching.request(id, { model: null, effort: null }, controller?.client === 'agy');
+		await sendSwitch(id, { model: null, effort: null }, controller?.client === 'agy');
 	}
 
 	async function giveUp(wakeId: string) {
@@ -198,13 +235,15 @@
 
 	/** Give up the unfinished switch as a whole, as the Herdr 分頁 does: nothing is run. */
 	async function giveUpSwitch() {
-		const { id: target, hcomName } = controller!;
+		const { id: target, hcomName, client } = controller!;
 		close(true);
 		givingUp[target] = true;
 		const result = await agentControl.abandonSwitch(target);
 		await messaging.load(target);
 		givingUp[target] = false;
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已放棄 @${lastSegment(hcomName)} 的這次切換。${result.reason ?? ''}` : (result.reason ?? '放棄失敗'));
+		const text = result.ok ? `已放棄 @${lastSegment(hcomName)} 的這次切換。${result.reason ?? ''}` : (result.reason ?? '放棄失敗');
+		if (client === 'agy') finishAgy(target, result.ok, undefined, text);
+		else toasts.show(result.ok ? 'ok' : 'failed', text);
 	}
 
 	function pick(kind: Kind, value: string) {
@@ -235,8 +274,9 @@
 			const choice = { model: staged[target]?.model ?? null, effort: staged[target]?.effort ?? null };
 			// Nothing staged would continue an open switch instead; that is the ⚠'s job.
 			if (choice.model === null && choice.effort === null) return;
-			const result = await switching.request(target, choice, controller?.client === 'agy');
-			if (result?.ok) {
+			const agy = controller?.client === 'agy';
+			const result = await sendSwitch(target, choice, agy);
+			if (!agy && result?.ok) {
 				delete staged[target];
 				void switching.load(target);
 			}
@@ -257,8 +297,8 @@
 	onclose={close}
 >
 	{#snippet actions()}
-		{#if controller?.client === 'agy' && switching.sending[id]}<span role="status">切換中…</span>{/if}
-		{#if alerting}
+		{#if progress}<span role="status">{progress}{waitingForSwitchConnection(id) ? ` ${AGY_SWITCH_RECONNECT_TEXT}` : ''}</span>{/if}
+		{#if alerting && !progress}
 			<button
 				bind:this={alertButton}
 				type="button"
@@ -290,7 +330,7 @@
 	{/snippet}
 
 	{#snippet dialog()}
-		{#if menu === 'status'}
+		{#if menu === 'status' && !progress}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="menu status"

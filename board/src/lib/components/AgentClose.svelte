@@ -10,7 +10,7 @@
 	import { AGENT_ACTION_LABEL, AGENT_HCOM_UNKNOWN_REASON, AGENT_NO_HOOKS_TEXT, AGENT_PAUSE_POINTS, agentCloseConfirmText } from '#lib/board/agent-actions.ts';
 	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { agentControl, AGY_CONTROL_WAIT, type AgyControlWait } from '#lib/board/agent-control.svelte.ts';
-	import { AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
+	import { AGENT_SWITCH_UNFINISHED_TEXT, restartActivityText } from '#lib/board/models.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
 	import Lock from '@lucide/svelte/icons/lock';
@@ -67,7 +67,7 @@
 	async function relink() {
 		const { id, name, client } = agent;
 		busy[id] = 'relink';
-		const result = await agentControl.relink(id, client === 'agy' && wait ? AbortSignal.timeout(wait.relink) : undefined);
+		const result = await agentControl.relink(id);
 		delete busy[id];
 		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `${name} 已重新啟動並接回 HCOM。` : client === 'agy' && result.unknown ? '重新啟動結果不明。請先到 Herdr 查看。' : (result.reason ?? '重新啟動失敗'));
 	}
@@ -76,7 +76,7 @@
 	async function link(action: 'pause' | 'unpause') {
 		const { id, name, client } = agent;
 		busy[id] = action;
-		const signal = client === 'agy' ? AbortSignal.timeout(action === 'pause' ? 20_000 : (wait?.unpause ?? 60_000)) : undefined;
+		const signal = client === 'agy' && action === 'unpause' ? AbortSignal.timeout(wait?.unpause ?? 60_000) : undefined;
 		const result = await (action === 'pause' ? agentControl.pause(id, signal) : agentControl.unpause(id, signal));
 		delete busy[id];
 		const done = action === 'pause' ? `已暫停 ${name} 的 HCOM 通訊。` : `${name} 已恢復 HCOM 通訊。`;
@@ -86,7 +86,9 @@
 </script>
 
 <section class="controls" aria-label="操作">
-	{#if agent.pausedUnconfirmed}
+	{#if agent.restartActivity}
+		<p role="status">{restartActivityText(agent.restartActivity)}</p>
+	{:else if agent.pausedUnconfirmed}
 		<p class="note">{agent.client === 'agy'
 			? '通訊仍暫停。請到 Herdr 確認 agy 的程序，或等正在進行的操作完成後再查看。'
 			: '通訊仍暫停。看板目前無法確認原程序是否已結束，請到 Herdr 查看。'}</p>

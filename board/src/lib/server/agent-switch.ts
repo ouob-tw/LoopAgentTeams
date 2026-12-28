@@ -21,6 +21,7 @@ import {
 } from '../board/models.ts';
 import type { Agent } from '../board/types.ts';
 import { AGENT_GONE_REASON, listedNow } from './agent-control.ts';
+import type { SwitchPress } from './agy-switch-request.ts';
 import type { Board } from './board.ts';
 import { agyAbsent } from './held-conversation.ts';
 import { stillRuns } from './untracked-stop.ts';
@@ -37,7 +38,7 @@ import { copyResumeCommand } from './model-resume.ts';
 import { nativeModelAvailable } from './native-model-switch.ts';
 import { storedLaunchArgs } from './hcom.ts';
 import { modelOptionsNow } from './model-config.ts';
-import { completedAgySwitch, continueSwitch, finish, newEntry, peerAgySwitch, startSwitch, type SwitchTarget } from './switch.ts';
+import { completedAgySwitch, continueSwitch, finish, newEntry, peerAgySwitch, startSwitch, step, type SwitchTarget } from './switch.ts';
 
 type Result<T> = { status: number; body: T };
 
@@ -73,9 +74,15 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
  * in Herdr's list as read now and linked to hcom; continuing one does not, since the switch itself
  * may have taken it out. Queued with everything else done to the same session.
  */
-export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex'): Promise<Result<SwitchResponse>> {
+export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt, permissionClient)));
+	return queued(agentId, async () => {
+		const peer = peerAgySwitch(board, agentId);
+		if (peer) return peer;
+		const answer = await board.withRestartActivity(agentId, 'switch', () => attempt(board, agentId, choice, requestedAt, permissionClient, press));
+		board.agentActed(agentId);
+		return answer;
+	});
 }
 
 /** Give up the agent's open switch as a whole, once the user confirmed it: a line in the sent log,
@@ -93,22 +100,23 @@ async function announced<T>(board: Board, agentId: string, result: Promise<T>): 
 	return answer;
 }
 
-async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: 'claude' | 'codex'): Promise<Result<SwitchResponse>> {
+async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const { config } = board;
 	const listed = await listedNow(board, agentId, permissionClient);
 	// Herdr's list as read now has it; a row kept from an earlier list does not count.
 	const agent = 'reason' in listed ? undefined : (listed.agent as Agent & { id: string });
+	const makeEntry = () => newEntry(board, agentId, agent && targetOf(agent), choice, press?.switchId);
 	const busy = board.peerBusy(agentId, agent?.hcomName ?? null);
-	if (busy) return finish(board, newEntry(board, agentId, agent && targetOf(agent), choice), { reason: busy });
+	if (busy) return finish(board, makeEntry(), { reason: busy });
 	let open: SwitchView | null;
 	try {
 		const now = config.now();
 		open = openSwitch(readLines(config.stateDir, now), agentId, now, config.launchWaitMs);
 	} catch (error) {
-		return finish(board, newEntry(board, agentId, agent && targetOf(agent), choice), { reason: `讀不到送出紀錄，沒有切換：${(error as Error).message}` });
+		return finish(board, makeEntry(), { reason: `讀不到送出紀錄，沒有切換：${(error as Error).message}` });
 	}
 	if (permissionClient && (!agent || (open && open.client !== permissionClient))) {
-		return finish(board, newEntry(board, agentId, agent && targetOf(agent), choice), { reason: '無法確認所選 Agent，沒有切換權限。' });
+		return finish(board, makeEntry(), { reason: '無法確認所選 Agent，沒有切換權限。' });
 	}
 	if (open) {
 		// Where Herdr lists it now, or where the switch kept it while Herdr does not.
@@ -122,12 +130,13 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice, reque
 		const refused = (reason: string) => ({ status: 409, body: { ok: false, reason, entry: open, abandon: null, logError: null } });
 		if (!target) return refused(AGENT_GONE_REASON);
 		if (!isLaunchClient(target.client) || !offered((await modelOptionsNow(config)).options[target.client], choice, target.client)) return refused(NOT_OFFERED_REASON);
+		try { press?.bind(open.id); } catch { return refused('寫不進送出紀錄，沒有繼續切換。'); }
 		return continueSwitch(board, target, open, choice);
 	}
 
-	const duplicate = completedAgySwitch(board, agentId, choice, requestedAt);
+	const duplicate = !press && completedAgySwitch(board, agentId, choice, requestedAt);
 	if (duplicate) return duplicate;
-	const entry = newEntry(board, agentId, agent && targetOf(agent), choice);
+	const entry = makeEntry();
 	const refused = (reason: string) => finish(board, entry, { reason });
 	if (await eventWaitRead(board, agentId)) return refused(EVENT_WAIT_REASON);
 	if (!agent) return refused('reason' in listed ? listed.reason : AGENT_GONE_REASON);
@@ -139,7 +148,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice, reque
 	const client = agent.client;
 	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered((await modelOptionsNow(config)).options[client], choice, client)) return refused(NOT_OFFERED_REASON);
-	return startSwitch(board, targetOf(agent), entry, requestedAt);
+	return startSwitch(board, targetOf(agent), entry, requestedAt, !!press);
 }
 
 async function abandon(board: Board, agentId: string): Promise<Result<SwitchResponse>> {

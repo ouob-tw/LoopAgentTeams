@@ -339,7 +339,7 @@ test('a Codex agent resumes its conversation in a fresh launch without its store
 	// Before its first turn: one row, the switch's, and none for the unbound launch.
 	await fixture.refresh(cookie);
 	const before = await agents();
-	expect(before.filter((agent) => agent.client === 'codex').map((agent) => [agent.id, agent.inHerdr])).toEqual([['s-codex', false]]);
+	expect(before.filter((agent) => agent.client === 'codex')).toMatchObject([{ id: 's-codex', inHerdr: false, restartActivity: 'switch' }]);
 
 	// Wait a little past hcom's grace for a name it does not list, so a wait for the wrong name would fail first.
 	await new Promise((resolve) => setTimeout(resolve, 3_500));
@@ -350,6 +350,7 @@ test('a Codex agent resumes its conversation in a fresh launch without its store
 	await fixture.refresh(cookie);
 	const after = (await agents()).filter((agent) => agent.client === 'codex');
 	expect(after).toHaveLength(1);
+	expect(after[0].restartActivity).toBeUndefined();
 	expect(after[0]).toMatchObject({ id: 's-codex', hcomName: 'team-coxa', inHerdr: true, switch: null, herdr: { pane: 'wA:p-tmpa' } });
 });
 

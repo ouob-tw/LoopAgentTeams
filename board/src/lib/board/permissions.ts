@@ -52,6 +52,7 @@ export const SCREEN_NO_MODE_REASON = '輸入框下方讀不到權限模式的提
 const RULE = /^\s*─{8,}\s*$/;
 const CODEX_HINT = 'Ask Codex to do anything';
 const CODEX_SHORTCUTS = /^\s*(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/;
+const CODEX_STATUS = /^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/;
 const MODE_LINE = /(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|accept edits|plan mode) on\b/;
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
@@ -62,7 +63,7 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	const lines = screen.trimEnd().split('\n').map((line) => line.trimEnd());
 	const end = lines.length - 2;
 	const bottom = lines[end];
-	if (end >= 2 && /^─{8,}$/.test(bottom) && / · .+ · (?:5h|7d) /.test(lines[end + 1])) {
+	if (end >= 2 && /^─{8,}$/.test(bottom) && / · .* · (?:5h|7d) /.test(lines[end + 1])) {
 		const first = lines.lastIndexOf(bottom, end - 1) + 1;
 		const input = lines[first];
 		const continuation = lines.slice(first + 1, end);
@@ -112,13 +113,19 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	const footer = lines.slice(box + 1).filter((line) => line.trim());
 	if (RULE.test(lines[box - 1] ?? '') && RULE.test(footer[0] ?? '')) {
 		if (footer.length === 2 && CODEX_SHORTCUTS.test(footer[1])) return true;
-		return (footer.length === 2 || (footer.length === 3 && CODEX_SHORTCUTS.test(footer[2]))) &&
-			/^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/.test(footer[1]);
+		if (!CODEX_STATUS.test(footer[1] ?? '')) return false;
+		// The status can include the conversation title. Its continuation is below the closed input box.
+		return footer.length === 2 || (CODEX_SHORTCUTS.test(footer.at(-1) ?? '') &&
+			footer.slice(2, -1).every((row) => /^ {2}\S/.test(row)));
 	}
 	if (lines[box + 1]?.trim()) return false;
-	// Under it only its footer (`model · folder`): a draft that starts with new lines shows its text there.
+	// Without the frame, the status may be followed by Codex's own shortcuts line.
 	const below = lines.slice(box + 1).filter((line) => line.trim());
-	return below.length === 1 && below[0].includes(' · ');
+	if (below.length === 1) return below[0].includes(' · ');
+	if (!CODEX_STATUS.test(below[0] ?? '') || !CODEX_SHORTCUTS.test(below.at(-1) ?? '')) return false;
+	const wrappedTitle = below.slice(1, -1);
+	return wrappedTitle.length === 0 || (below[0].split(' · ').length >= 3 &&
+		wrappedTitle.every((row) => /^ {2}[^\s›❯•■⚠]/.test(row) && !CODEX_STATUS.test(row)));
 }
 
 /**

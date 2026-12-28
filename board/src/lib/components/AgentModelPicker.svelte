@@ -36,8 +36,11 @@
 		shownSettings,
 		switchStateText,
 		SWITCH_WAITING_TEXT,
+		SWITCHING_TEXT,
+		restartActivityText,
 		type ModelChoice
 	} from '#lib/board/models.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch, watchedAgySwitchText } from '#lib/board/agy-switch-request.ts';
 	import { switching as feeds } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -48,6 +51,25 @@
 
 	const id = $derived(agent.id);
 	const modelStatus = $derived(agentControl.model[id]);
+	const isAgy = $derived(agent.client === 'agy');
+	let recovering = $state(false);
+	const progress = $derived(restartActivityText(agent.restartActivity) ?? (switching[id] || recovering ? SWITCHING_TEXT : null));
+
+	$effect(() => {
+		recovering = false;
+		if (!isAgy) return;
+		const target = id;
+		const abort = new AbortController();
+		void watchAgySwitch('/api/agents/model', target, abort.signal, (active) => { recovering = active; }, (answer, announce) => {
+			if (announce) finishAgy(target, answer.ok, appliedAgyChoice(answer), watchedAgySwitchText(answer));
+			else {
+				void agentControl.load(target);
+				void agentControl.loadModel(target);
+			}
+		});
+		return () => abort.abort();
+	});
+
 
 	// What a switch may offer: read again for another agent, or once hcom reaches it.
 	$effect(() => {
@@ -59,6 +81,7 @@
 
 	/** Why neither part can be picked now; null when both can (the model may still be fixed). */
 	const blocked = $derived.by((): string | null => {
+		if (progress) return progress;
 		if (agent.switch || !agent.inHerdr) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (agent.hcom === 'none') return AGENT_NOT_LINKED_SWITCH_REASON;
 		if (agent.hcom === 'paused') return agent.noHooks ? AGENT_NO_HOOKS_SWITCH_REASON : AGENT_PAUSED_SWITCH_REASON;
@@ -66,7 +89,6 @@
 		if (!modelStatus) return '讀取中…';
 		if (!modelStatus.options) return `看板不會切換 ${agent.client} 的模型與思考強度`;
 		if (agent.status !== 'idle') return AGENT_BUSY_REASON;
-		if (switching[id]) return '切換中…';
 		return null;
 	});
 	const reason = (kind: Kind) => blocked ?? (kind === 'model' && modelStatus?.lock === 'fixed' ? AGENT_FIXED_MODEL_REASON : null);
@@ -135,6 +157,13 @@
 		staged[id] = next;
 	}
 
+	function finishAgy(target: string, ok: boolean, applied: ModelChoice | undefined, text: string) {
+		const remaining = completeAgySwitch(target, staged[target], { ok, applied }, text);
+		if (remaining) staged[target] = remaining;
+		void agentControl.load(target);
+		void agentControl.loadModel(target);
+	}
+
 	/** Send the staged settings (`switch`), continue the open switch with its own, or give it up;
 	 *  each once the user confirmed it. */
 	async function run(kind: 'switch' | 'continue' | 'abandon') {
@@ -142,17 +171,21 @@
 		const sent = choice;
 		close();
 		switching[target] = true;
-		const result = kind === 'abandon' ? await agentControl.abandonSwitch(target) : await agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agent.client === 'agy');
-		switching[target] = false;
-		if (result.ok && kind === 'switch') {
+		const agy = agent.client === 'agy';
+		const result = await (kind === 'abandon' ? agentControl.abandonSwitch(target)
+			: agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agy))
+			.finally(() => { switching[target] = false; });
+		if (kind === 'switch' && result.ok && !agy) {
 			delete staged[target];
 			void agentControl.loadModel(target);
 		}
 		const applied = result.nativeSwitch
 			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
-			: `已切換 ${name}，等它在新分頁出現。`;
+			: agy ? `已切換 ${name}。` : `已切換 ${name}，等它在新分頁出現。`;
 		const done = { switch: applied, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
-		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${done}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
+		const text = result.ok ? (result.alreadySet ? result.reason ?? done : done + (result.reason ?? '')) : result.reason ?? '切換失敗';
+		if (agy) finishAgy(target, result.ok, result.agyApplied, text);
+		else toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', text);
 	}
 
 	const applyText = $derived(`切換為 ${choiceText(choice)}`);
@@ -170,8 +203,8 @@
 	onclose={close}
 >
 	{#snippet actions()}
-		{#if agent.client === 'agy' && switching[id]}<span role="status">切換中…</span>{/if}
-		{#if agent.switch}
+		{#if progress}<span role="status">{progress}{waitingForSwitchConnection(id) ? ` ${AGY_SWITCH_RECONNECT_TEXT}` : ''}</span>{/if}
+		{#if agent.switch && !progress}
 			<button
 				bind:this={alertButton}
 				type="button"
@@ -222,7 +255,7 @@
 				<button type="button" class="wide primary" data-action="confirm-switch" onclick={() => run('switch')}>確認切換</button>
 				<button type="button" class="wide" onclick={() => close(true)}>取消</button>
 			</div>
-		{:else if menu === 'status' && agent.switch}
+		{:else if menu === 'status' && agent.switch && !progress}
 			{@const open = agent.switch}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div

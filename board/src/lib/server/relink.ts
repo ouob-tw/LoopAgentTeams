@@ -16,8 +16,9 @@ import { attempt, endedPauseReason, pauseLink } from './agent-control.ts';
 import { modelArgs as choiceArgs, type AgySwitchRun, type ModelChoice, type SwitchState } from '../board/models.ts';
 import { stillRuns } from './untracked-stop.ts';
 import { withLock } from './state-file.ts';
+import { agyPaneSettingsMatch } from './agy-models.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
+import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, checkAgyReplay, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
@@ -162,12 +163,13 @@ const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.re
 export type AgySwitchRestart = {
 	id: string;
 	choice: ModelChoice;
+	models: readonly string[];
 	run?: AgySwitchRun;
 	reserve(run: AgySwitchRun): void;
 	stage(state: SwitchState): void;
 };
 
-export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomName'>, sessionId: string, switching?: AgySwitchRestart): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string }> {
+export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomName'>, sessionId: string, switching?: AgySwitchRestart): Promise<{ route: AgentAction['route']; reason: string | null; pane?: string; text?: string; alreadySet?: true }> {
 	const { config } = board;
 	const refuse = (reason: string) => ({ route: null, reason } as const);
 	const otherBoard = () => board.peerBusy(sessionId, agent.hcomName, true);
@@ -210,6 +212,21 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		return refuse('這段對話的權限已變更，請到終端機確認後再繼續。');
 	const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
 	const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
+	if (switching && !recorded) {
+		const effective = await checkAgyReplay(config, before, [...before.args, ...extraArgs], switching.choice);
+		if (!('refuse' in effective)) {
+			const ready = await agyAtInput(board, sessionId, { expected: old, requireListening: true });
+			if (!('refuse' in ready)) {
+				// A redraw can hide part of the footer for one read.
+				for (let read = 0; read < 2; read++) {
+					const shown = await readScreen(config, ready.pane, 'detection');
+					if (!stillRuns(ready)) break;
+					if ('text' in shown && agyPaneSettingsMatch(config, shown.text, effective, switching.models))
+						return { route: null, reason: null, alreadySet: true };
+				}
+			}
+		}
+	}
 	let announced: ReturnType<typeof markUnderWay>;
 	try {
 		announced = withLock(config.pausedDir, () => {
@@ -352,7 +369,7 @@ async function resumeAfterAgyExit(board: Board, sessionId: string, run: AgySwitc
 
 /** Restart the agent so it links (see the top of this file). */
 export function relinkAgent(board: Board, agentId: string, permissionClient?: 'claude') {
-	return queued(agentId, () =>
+	return queued(agentId, () => board.withRestartActivity(agentId, permissionClient ? 'switch' : 'relink', () =>
 		attempt(board, agentId, 'relink', null, async (agent): Promise<{ route: AgentAction['route']; reason: string | null; text?: string }> => {
 			if (agent.client === 'agy') return (await endedPauseReason(board, agentId, agent.client)) ?? relinkAgy(board, agent, agentId);
 			const { config } = board;
@@ -446,5 +463,5 @@ export function relinkAgent(board: Board, agentId: string, permissionClient?: 'c
 				await board.refresh();
 			}
 		}, permissionClient ? undefined : () => endedPauseReason(board, agentId, 'agy'), permissionClient)
-	);
+	));
 }

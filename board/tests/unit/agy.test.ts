@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { createFolderTrust } from '../../src/lib/server/folder-trust.ts';
 import { AGY_OUTSIDE_HOME_REASON, ensureFolderTrust, scanExtras, TrustConfirmations } from '../../src/lib/server/trust-gate.ts';
-import { agyDisplayNames, agyFamilies, agyModelParts } from '../../src/lib/server/agy-models.ts';
+import { agyDisplayNames, agyFamilies, agyModelParts, agyPaneSettingsMatch } from '../../src/lib/server/agy-models.ts';
 import { DEFAULT_MODEL_OPTIONS, modelArgs, offered } from '../../src/lib/board/models.ts';
 import { clientLabel, isSwitchClient, latCommand, LAUNCH_CLIENTS } from '../../src/lib/board/launch.ts';
 
@@ -116,4 +116,15 @@ test("hcom's stop records name agy `antigravity`; the board reads them as agy", 
 	writeFileSync(script, `process.stdout.write(${JSON.stringify(JSON.stringify(event) + '\n')});`);
 	const stops = await listStops({ hcomCommand: [process.execPath, script], hcomListTimeoutMs: 5_000 } as never, 0);
 	expect(stops.ok && stops.stops[0]).toMatchObject({ sessionId: 's-1', client: 'agy' });
+});
+
+test('the agy footer accepts a new offered family and rejects ambiguous labels', () => {
+	const footer = (label: string) => ['─'.repeat(45), '> ', '─'.repeat(45), label + ' M · /tmp · 5h 100%'].join('\n');
+	const expected = { model: 'gemini-9-krypton', effort: 'medium' };
+	const candidates = [expected.model];
+	expect(agyPaneSettingsMatch({}, footer('Gemini Krypton'), expected, candidates)).toBe(true);
+	expect(agyPaneSettingsMatch({}, footer('Gemini Krypton'), expected, [...candidates, 'gemini-10-krypton'])).toBe(false);
+	expect(agyPaneSettingsMatch({}, footer('Gemini Krypton Plus'), expected, candidates)).toBe(false);
+	expect(agyPaneSettingsMatch({}, footer('Gemini 99 Krypton'), expected, candidates)).toBe(false);
+	expect(agyPaneSettingsMatch({}, footer('Gemini 9 Krypton'), expected, [...candidates, 'gemini-10-krypton'])).toBe(true);
 });

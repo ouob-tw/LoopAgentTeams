@@ -17,6 +17,7 @@ export function appendSwitch(append: SentLog['append'], entry: Omit<SentSwitch, 
 export interface SwitchStep {
 	kind: 'switch-step';
 	switchId: string;
+	requestId?: string;
 	state?: SwitchState;
 	error?: string | null;
 	to?: ModelChoice;
@@ -69,6 +70,7 @@ export function switchesOf(lines: readonly Line[], wakes: WakeView[]): SwitchVie
 			const proven = logged.route === 'inject' || (logged.route === 'in-place' && logged.state === 'done');
 			const view: SwitchView = { ...logged, open: false, wakeId: null, appliedAt: proven ? logged.time : null };
 			for (const step of steps.get(logged.id) ?? []) {
+				if (step.requestId) view.requestId = step.requestId;
 				if (step.state === 'abandoned') view.abandonedAt = step.time;
 				if (step.state === 'resuming') view.resumingAt = step.time;
 				if (step.state === 'done' && logged.client === 'agy') {

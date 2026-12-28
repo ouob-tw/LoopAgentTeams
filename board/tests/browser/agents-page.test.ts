@@ -674,12 +674,107 @@ async function pickSetting(kind: 'model' | 'effort', value: string) {
 		`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find((item) => item.querySelector('small')?.innerText === ${JSON.stringify(value)}).click()`
 	);
 }
-/** Click what the ⚠'s pop-up offers, opening it first. The ⚠ is there from a switch's start: until the
- *  page hears the switch's answer what it offers is off, and a click does nothing. */
+/** Click an action offered by the unfinished switch's ⚠, opening its pop-up first. */
 async function fromStatus(action: string) {
 	if (!(await tab.eval(`!!document.querySelector('.dock [data-action="${action}"]')`))) await click(SWITCH_STATUS);
 	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]:enabled')`, `${action}, on`);
 	await click(`.dock [data-action="${action}"]`);
+}
+
+for (const width of [390, 1280]) {
+	for (const mode of ['slow', 'lost', 'unknown']) {
+		const lost = mode !== 'slow';
+		test.skipIf(!CHROME)(`${width}px: an agy switch ${lost ? `with a lost answer (${mode})` : 'longer than 20 seconds'} settles from its actual result`, async () => {
+			const agy = { ...LINKED, agent: 'agy' };
+			setHerdr([...AGENTS, agy]);
+			fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+			const path = join(fixture.dir, 'board-state/sent-log.jsonl');
+			try {
+				await fixture.refresh(cookie);
+				await visit(width, '?agent=s-link');
+				await tab.eval(`(() => {
+					const fetch = window.fetch;
+					window.switchRequests = 0;
+					window.switchReads = 0;
+					window.fetch = (input, init) => {
+						if (String(input).includes('/api/agents/model?') && String(input).includes('requestId=')) window.switchReads++;
+						if (String(input).includes('/api/agents/model?') && String(input).includes('recovery=1')) {
+							if (window.holdLatestSwitch) return new Promise((_, reject) => {
+								init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+							});
+							// This case fakes the POST transport and controls when the fake server stops working.
+							if (window.fakeSwitchPending) {
+								window.latestSwitchPending = true;
+								return Promise.resolve(Response.json({ state: 'pending', operationId: window.switchBody.requestId }));
+							}
+							return fetch(input, init);
+						}
+						if (String(input) !== '/api/agents/model' || init?.method !== 'POST') return fetch(input, init);
+						const body = JSON.parse(init.body);
+						if (body.session !== 's-link' || body.model !== null || body.effort !== 'medium' ||
+							!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId ?? '')) throw Error('Unexpected model switch payload');
+						window.switchRequests++;
+						window.switchBody = body;
+						window.switchStarted = performance.now();
+						return new Promise((resolve, reject) => {
+							init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+							window.finishSwitch = (body) => ${lost} ? reject(new TypeError('Connection lost')) : resolve(Response.json(body));
+						});
+					};
+				})()`);
+				await tab.until(pickable('effort'), 'agy effort options');
+				await pickSetting('effort', 'medium');
+				await click(APPLY);
+				await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the switch confirmation');
+				await click('.dock [data-action="confirm-switch"]');
+				await tab.until('window.switchRequests === 1', 'the model request');
+				const progress = `document.querySelector('.dock')?.innerText.includes('切換中…')`;
+				if (!lost) await tab.until('performance.now() - window.switchStarted >= 21000', 'after the old request deadline', 26_000);
+				expect(await tab.eval(progress)).toBe(true);
+				await shot(tab, `agy-switch-progress-${width}-${mode}`);
+				const request = await tab.eval<{ requestId?: string }>('window.switchBody');
+				const entry = { kind: 'switch', id: request.requestId ?? 'agy-browser-switch', requestId: request.requestId,
+					time: new Date().toISOString(), controllerId: 's-link', hcomName: 'lino', client: 'agy',
+					from: null, to: { model: null, effort: 'medium' }, route: 'restart', state: 'done', error: null, pane: agy.pane_id };
+				if (mode !== 'unknown') writeFileSync(path, JSON.stringify(lost ? { ...entry, state: 'resuming' } : entry) + '\n');
+				await tab.eval(`window.finishSwitch(${JSON.stringify({ ok: true, reason: null, entry, logError: null })})`);
+				if (lost) await tab.until('window.switchReads >= 2', 'the record was checked again');
+				if (mode === 'unknown') {
+					await tab.until(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`, 'uncertainty after checking the record', 18_000);
+					expect(await tab.eval(`!!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
+					await shot(tab, `agy-switch-unknown-${width}`);
+					await tab.until(pickable('effort'), 'the picker after the lost request');
+					await click(APPLY);
+					await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'explicit retry confirmation');
+					await click('.dock [data-action="confirm-switch"]');
+					await tab.until('window.switchRequests === 2', 'the explicit retry');
+					expect(await tab.eval('window.switchBody.requestId')).not.toBe(request.requestId);
+					const next = await tab.eval<string>('window.switchBody.requestId');
+					writeFileSync(path, JSON.stringify({ ...entry, id: next, requestId: next }) + '\n');
+					await tab.eval('window.finishSwitch(null)');
+					await notice('已切換', 'the new press independently completed', 5_000);
+					return;
+				}
+				if (lost) {
+					await tab.eval('window.fakeSwitchPending = true');
+					expect(await tab.eval(progress)).toBe(true);
+					await tab.until('window.latestSwitchPending', 'the mounted picker has observed pending');
+					await tab.eval('window.holdLatestSwitch = true; window.fakeSwitchPending = false');
+					appendFileSync(path, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
+				}
+				await notice('已切換', 'the confirmed success', 5_000);
+				expect(await tab.eval(progress)).toBe(false);
+				expect(await tab.eval(`!document.querySelector(${JSON.stringify(APPLY)}) && window.switchRequests === 1`)).toBe(true);
+				expect(await tab.eval(`window.noticesShown.some(text => text.includes('不確定有沒有執行'))`)).toBe(false);
+				await shot(tab, `agy-switch-success-${width}-${mode}`);
+			} finally {
+				rmSync(path, { force: true });
+				setHerdr(AGENTS);
+				fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+				await fixture.refresh(cookie);
+			}
+		}, 65_000);
+	}
 }
 
 for (const width of [1280, 390]) {
@@ -758,6 +853,11 @@ for (const width of [1280, 390]) {
 			await click('.detail [data-tab="log"]');
 			await tab.until(`document.querySelector('.detail [data-action="model-switch"][data-state="resume-failed"]')`, 'the switch in the record');
 
+			await click(SWITCH_STATUS);
+			await tab.until(`!!document.querySelector('.dock [data-action="continue"]:enabled') && !!document.querySelector('.dock [data-action="abandon"]:enabled')`, 'both unfinished recovery actions');
+			await tab.eval(`[...document.querySelectorAll('.dock .toast')].find(toast => toast.innerText.includes('resume refused'))?.querySelector('button')?.click()`);
+			await tab.until(`![...document.querySelectorAll('.dock .toast')].some(toast => toast.innerText.includes('resume refused'))`, 'the acknowledged failure notice is out of the way');
+			await shot(tab, `restart-progress-unfinished-${width}`);
 			await fromStatus('abandon');
 			await tab.until(`!!document.querySelector('.dock [data-action="confirm-abandon"]')`, 'the give-up confirmation');
 			expect(await tab.eval(FITS)).toBe(true);
@@ -2003,3 +2103,366 @@ test.skipIf(!CHROME)("390px: a Codex agent that cannot be switched now shows why
 	expect(await tab.eval(`document.querySelector('.dock .toasts')?.innerText ?? ''`)).not.toContain('切換');
 	expect(await tab.eval(FITS)).toBe(true);
 }, TEST_MS);
+
+for (const surface of ['agent', 'controller']) {
+	test.skipIf(!CHROME)(`agy ${surface} page recovers a press on LAN and after a reload`, async () => {
+		const agy = { ...LINKED, agent: 'agy' };
+		const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
+		const controller = fixture.bound('lat', 'lino', { session_id: 's-link', client: 'agy' });
+		fixture.list(surface === 'controller' ? [lead, controller] : [lead]);
+		setHerdr([...AGENTS, agy]);
+		fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+		const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+		const search = `?${surface}=s-link`;
+		const endpoint = surface === 'agent' ? '/api/agents/model' : '/api/model';
+		const field = surface === 'agent' ? 'session' : 'controllerId';
+		let second: Browser | undefined;
+		try {
+			await fixture.refresh(cookie);
+			await visit(390, search);
+			await tab.eval(`(() => {
+				Object.defineProperty(crypto, 'randomUUID', { value: undefined });
+				const send = window.fetch;
+				window.exactRecovery = [];
+				window.fetch = (path, init) => {
+					if (String(path).startsWith(${JSON.stringify(endpoint + '?')}) && String(path).includes('requestId=')) {
+						return send(path, init).then(response => { window.exactRecovery.push([String(path), response.status]); return response; });
+					}
+					if (path !== ${JSON.stringify(endpoint)} || init?.method !== 'POST') return send(path, init);
+					const body = JSON.parse(init.body);
+					if (body[${JSON.stringify(field)}] !== 's-link' || body.model !== null || body.effort !== 'medium' ||
+						!new RegExp('^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$').test(body.requestId ?? '')) throw Error('Unexpected model switch payload');
+					window.press = body;
+					return new Promise((_, reject) => { window.dropSwitch = () => reject(new TypeError('Connection lost')); });
+				};
+			})()`);
+			const picker = surface === 'agent' ? part('effort') : '.dock .picker .part:nth-of-type(2)';
+			await tab.until(`document.querySelector(${JSON.stringify(picker)})?.getAttribute('aria-disabled') === 'false'`, 'effort picker');
+			await click(picker);
+			await tab.until(`!!document.querySelector('.dock .picker [role="menuitemradio"]')`, 'the effort menu');
+			await tab.eval(`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find(item => item.querySelector('small')?.innerText === 'medium').click()`);
+			await click(surface === 'agent' ? APPLY : '.dock button[aria-label^="套用："]');
+			if (surface === 'agent') {
+				await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
+				await click('.dock [data-action="confirm-switch"]');
+			}
+			await tab.until('!!window.press', 'one valid press without randomUUID');
+			const { requestId } = await tab.eval<{ requestId: string }>('window.press');
+			const time = new Date().toISOString();
+			const entry = { kind: 'switch', id: requestId, requestId, time, controllerId: 's-link', hcomName: 'lino', client: 'agy',
+				from: null, to: { model: null, effort: 'medium' }, route: 'restart', state: 'resuming', error: null, pane: agy.pane_id };
+			writeFileSync(log, JSON.stringify(entry) + '\n');
+			await tab.eval('window.dropSwitch()');
+			await tab.until('window.exactRecovery.some(([,code]) => code === 200)', 'the original press reads its real HTTP record');
+			const progress = `document.querySelector('.dock')?.innerText.includes('切換中…')`;
+			expect(await tab.eval(progress)).toBe(true);
+
+			// The test writes a legacy log to mimic the fake server. Latest lookup distinguishes
+			// an active server operation from a log left behind, so emulate live activity until done.
+			const fakeLatest = `(() => {
+				const send = window.fetch;
+				window.fetch = async (path, init) => {
+					const response = await send(path, init);
+					if (String(path).includes('recovery=1') && response.ok && (await response.clone().json()).state === 'missing') {
+						return Response.json({ state: 'pending', operationId: ${JSON.stringify(requestId)} });
+					}
+					return response;
+				};
+			})()`;
+			const fakeLatestScript = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLatest });
+			await tab.eval('window.beforeReload = true');
+			await tab.send('Page.navigate', { url: fixture.url + '/' + search });
+			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the reloaded page' });
+			await tab.until(progress, 'the reloaded page discovers the running switch');
+			second = await launchChrome({ screen: SCREEN });
+			const [name, value] = cookie.split('=');
+			await second.tab.send('Network.setCookie', { name, value, url: fixture.url });
+			await second.tab.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLatest });
+			await second.tab.navigate(fixture.url + '/' + search);
+			await second.tab.boardStarted();
+			await second.tab.until(progress, 'another browser discovers the running switch');
+			appendFileSync(log, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
+			await notice('已切換', 'the reloaded page sees completion', 8_000);
+			await second.tab.until(`document.querySelector('.dock .toast')?.innerText.includes('已切換')`, 'another browser sees completion', 8_000);
+			expect(await tab.eval(progress)).toBe(false);
+			expect(await second.tab.eval(progress)).toBe(false);
+			await tab.send('Page.removeScriptToEvaluateOnNewDocument', fakeLatestScript);
+			await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+				const original = window.fetch;
+				window.fetch = async (path, init) => {
+					const response = await original(path, init);
+					if (String(path).includes('recovery=1') && (await response.clone().json()).state === 'finished') window.reloadedSwitches = (window.reloadedSwitches ?? 0) + 1;
+					return response;
+				};
+			` });
+			await tab.eval('window.beforeReload = true');
+			await tab.send('Page.navigate', { url: fixture.url + '/' + search });
+			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}` });
+			await tab.until(`window.reloadedSwitches >= 2`, 'the same stored result after another reload');
+			expect(await tab.eval('window.noticesShown')).toEqual([]);
+		} finally {
+			await second?.close();
+			rmSync(log, { force: true });
+			fixture.list([lead]);
+			setHerdr(AGENTS);
+			fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+			await fixture.refresh(cookie);
+		}
+	}, 35_000);
+}
+
+
+test.skipIf(!CHROME)('a latest result settles only the matching local agy press, even if other reads are lost', async () => {
+	const agy = { ...LINKED, agent: 'agy' };
+	setHerdr([...AGENTS, agy]);
+	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+	try {
+		await fixture.refresh(cookie);
+		await visit(390, '?agent=s-link');
+		await tab.eval(`(() => {
+			const send = window.fetch;
+			window.fetch = async (path, init) => {
+				if (path === '/api/agents/model' && init?.method === 'POST') {
+					const body = JSON.parse(init.body);
+					if (body.session !== 's-link' || body.model !== null || body.effort !== 'medium' ||
+						!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId)) throw Error('Unexpected switch payload');
+					window.requestId = body.requestId;
+					return new Promise((_, reject) => {
+						window.dropSwitch = () => reject(new TypeError('Connection lost'));
+						init.signal.addEventListener('abort', window.dropSwitch, { once: true });
+					});
+				}
+				if (String(path).includes('requestId=') || (window.offline && String(path).includes('recovery=1'))) throw new TypeError('Connection lost');
+				const response = await send(path, init);
+				if (String(path).includes('recovery=1')) window.latest = await response.clone().json();
+				return response;
+			};
+		})()`);
+		await tab.until(pickable('effort'), 'effort picker');
+		await pickSetting('effort', 'medium');
+		await click(APPLY);
+		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
+		await click('.dock [data-action="confirm-switch"]');
+		await tab.until('!!window.requestId', 'the held POST');
+		const requestId = await tab.eval<string>('window.requestId');
+		const completed = (press: string, effort: string) => {
+			const operationId = crypto.randomUUID();
+			const time = new Date().toISOString();
+			const choice = { model: null, effort };
+			const entry = { kind: 'switch', id: operationId, time, controllerId: 's-link', hcomName: 'lino', client: 'agy',
+				from: null, to: choice, route: 'restart', state: 'done', error: null, pane: agy.pane_id };
+			return { operationId, lines: [
+				{ kind: 'switch-request', id: press, session: 's-link', operationId, choice, time },
+				entry,
+				{ kind: 'switch-request-result', id: operationId, time, result: { status: 200, body: { ok: true, entry, operationId, reason: null, abandon: null, logError: null } } }
+			].map((line) => JSON.stringify(line)).join('\n') + '\n' };
+		};
+		const other = completed(crypto.randomUUID(), 'low');
+		writeFileSync(log, other.lines);
+		await tab.until(`window.latest?.answer?.operationId === ${JSON.stringify(other.operationId)}`, 'another press finished');
+		expect(await tab.eval(`document.querySelector('.dock')?.innerText.includes('切換中…') && !window.noticesShown.length`)).toBe(true);
+
+		const own = completed(requestId, 'medium');
+		appendFileSync(log, own.lines);
+		await tab.until(`window.latest?.answer?.operationId === ${JSON.stringify(own.operationId)}`, 'the actual local press finished');
+		await tab.eval('window.offline = true; window.dropSwitch()');
+		await tab.until(`window.noticesShown.some(text => text.includes('已切換'))`, 'the known success survives the connection loss', 15_000);
+		expect(await tab.eval(`window.noticesShown.length === 1 && !document.querySelector('.dock')?.innerText.includes('切換中…')`)).toBe(true);
+	} finally {
+		rmSync(log, { force: true });
+		setHerdr(AGENTS);
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		await fixture.refresh(cookie);
+	}
+}, 35_000);
+
+
+test.skipIf(!CHROME)('abandoning a switch in another tab preserves a staged choice', async () => {
+	const agy = { ...LINKED, agent: 'agy' };
+	setHerdr([...AGENTS, agy]);
+	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const path = join(fixture.dir, 'board-state/sent-log.jsonl');
+	try {
+		await fixture.refresh(cookie);
+		await visit(390, '?agent=s-link');
+		await tab.until(pickable('effort'), 'the picker');
+		await pickSetting('effort', 'medium');
+		await tab.until(`!!document.querySelector(${JSON.stringify(APPLY)})`, 'the staged choice');
+		const id = crypto.randomUUID();
+		const operationId = crypto.randomUUID();
+		const time = new Date().toISOString();
+		const session = 's-link';
+		const choice = { model: null, effort: 'medium' };
+		const entry = { kind: 'switch', id: operationId, time, controllerId: session, hcomName: 'lino', client: 'agy',
+			from: null, to: choice, route: 'restart', state: 'agy-disconnected', error: 'draft', pane: agy.pane_id };
+		const lines = [
+			{ kind: 'switch-request', id, operationId, time, session, choice },
+			entry,
+			{ kind: 'switch-request-result', id: operationId, time, result: { status: 409, body: { ok: false, operationId, entry, reason: 'draft', abandon: null, logError: null } } },
+			{ kind: 'switch-step', switchId: operationId, state: 'abandoned', time }
+		];
+		writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
+		await notice('已放棄', 'the abandonment notice', 6500);
+		expect(await tab.eval(`!!document.querySelector(${JSON.stringify(APPLY)})`)).toBe(true);
+	} finally {
+		rmSync(path, { force: true });
+		setHerdr(AGENTS);
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		await fixture.refresh(cookie);
+	}
+}, 30_000);
+
+for (const surface of ['agent', 'controller']) {
+	test.skipIf(!CHROME)(`agy ${surface} Continue clears the applied choice and the resolved warning`, async () => {
+		const agy = { ...LINKED, agent: 'agy' };
+		const onController = surface === 'controller';
+		const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
+		if (onController) fixture.list([lead, fixture.bound('lat', 'lino', { session_id: 's-link', client: 'agy' })]);
+		const endpoint = onController ? '/api/model' : '/api/agents/model';
+		const effort = onController ? '.dock .picker .part:nth-of-type(2)' : part('effort');
+		const model = onController ? '.dock .picker .part:nth-of-type(1)' : part('model');
+		const apply = onController ? '.dock button[aria-label^="套用："]' : APPLY;
+		const status = '.dock button[aria-label="模型切換需要處理"]';
+		const selectable = `document.querySelector(${JSON.stringify(effort)})?.getAttribute('aria-disabled') === 'false'`;
+		setHerdr([...AGENTS, agy]);
+		fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+		const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+		const refusal = 'QA: a draft blocked the original exit';
+		try {
+			await fixture.refresh(cookie);
+			await visit(390, `?${surface}=s-link`);
+			await tab.eval(`(() => {
+				const send = window.fetch;
+				window.fetch = (url, init) => {
+					if (url !== ${JSON.stringify(endpoint)} || init?.method !== 'POST') return send(url, init);
+					window.press = JSON.parse(init.body);
+					return new Promise(resolve => { window.answerPress = answer => resolve(Response.json(answer)); });
+				};
+			})()`);
+			const pick = async (selector: string, value: string) => {
+				await click(selector);
+				await tab.until("!!document.querySelector('.dock [role=menuitemradio]')", 'picker options');
+				await tab.eval(`[...document.querySelectorAll('.dock [role=menuitemradio]')].find(item => (item.querySelector('small')?.innerText ?? item.innerText.trim()) === ${JSON.stringify(value)}).click()`);
+			};
+			await tab.until(selectable, 'effort options');
+			await pick(effort, 'medium');
+			// The first press hits an earlier open switch. Its continuation applies only the effort.
+			if (onController) await pick(model, 'gemini-4-carbon');
+			await click(apply);
+			if (!onController) {
+				await tab.until("!!document.querySelector('.dock [data-action=confirm-switch]')", 'confirmation');
+				await click('.dock [data-action=confirm-switch]');
+			}
+			await tab.until("window.press?.effort === 'medium'", 'the first press');
+			const id = await tab.eval<string>('window.press.requestId');
+			const open = { kind: 'switch', id, requestId: id, time: new Date().toISOString(), controllerId: 's-link',
+				hcomName: 'lino', client: 'agy', route: 'restart', state: 'agy-disconnected', error: refusal,
+				from: null, to: { model: null, effort: 'medium' }, pane: agy.pane_id };
+			writeFileSync(log, JSON.stringify(open) + '\n');
+			await tab.eval(`window.answerPress(${JSON.stringify({ ok: false, reason: refusal, operationId: id, entry: { ...open, open: true } })})`);
+			await fixture.refresh(cookie);
+			await notice(refusal, 'the refusal');
+			await tab.until(`!!document.querySelector(${JSON.stringify(status)})`, 'unfinished switch');
+			if (onController) {
+				await click(status);
+				await tab.eval("[...document.querySelectorAll('.dock button')].find(button => button.innerText.trim() === '繼續切換').click()");
+			} else {
+				await fromStatus('continue');
+				await click('.dock [data-action="confirm-continue"]');
+			}
+			await tab.until('window.press?.effort === null', 'the continuation');
+			const continued = await tab.eval<string>('window.press.requestId');
+			const done = { ...open, state: 'done', error: null };
+			writeFileSync(log, JSON.stringify(done) + '\n');
+			await tab.eval(`window.answerPress(${JSON.stringify({ ok: true, reason: null, operationId: continued, entry: { ...done, open: false } })})`);
+			await fixture.refresh(cookie);
+			await notice(onController ? '已切換' : '已繼續切換', 'the successful continuation');
+			await tab.until(`${selectable} && !document.querySelector(${JSON.stringify(status)})`, 'the picker reopened and warning is gone');
+			expect(await tab.eval(`document.querySelector(${JSON.stringify(effort)}).classList.contains('picked')`)).toBe(false);
+			expect(await tab.eval(`!!document.querySelector(${JSON.stringify(apply)})`)).toBe(onController);
+			if (onController) expect(await tab.eval(`document.querySelector(${JSON.stringify(model)}).classList.contains('picked')`)).toBe(true);
+			expect(await tab.eval(`!document.querySelector('.dock .toasts').innerText.includes(${JSON.stringify(refusal)})`)).toBe(true);
+		} finally {
+			rmSync(log, { force: true });
+			if (onController) fixture.list([lead]);
+			setHerdr(AGENTS);
+			fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+			await fixture.refresh(cookie);
+		}
+	}, 35_000);
+}
+
+test.skipIf(!CHROME)('a restored missing agy press gives one notice without blocking the picker', async () => {
+	const agy = { ...LINKED, agent: 'agy' };
+	setHerdr([...AGENTS, agy]);
+	fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+	const text = '無法確認上次切換結果，請查看目前設定。';
+	try {
+		await fixture.refresh(cookie);
+		await visit(390, '?agent=s-link');
+		await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+			window.lookedUpPresses = [];
+			const send = window.fetch;
+			window.fetch = (url, init) => {
+				if (String(url).includes('requestId=')) window.lookedUpPresses.push(new URL(url, location.href).searchParams.get('requestId'));
+				return send(url, init);
+			};
+		` });
+		await tab.eval(`(() => {
+			const send = window.fetch;
+			window.fetch = (url, init) => {
+				if (url !== '/api/agents/model' || init?.method !== 'POST') return send(url, init);
+				window.lostPress = JSON.parse(init.body).requestId;
+				return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+			};
+		})()`);
+		await tab.until(pickable('effort'), 'effort options');
+		await pickSetting('effort', 'medium');
+		await click(APPLY);
+		await tab.until("!!document.querySelector('.dock [data-action=confirm-switch]')", 'confirmation');
+		await click('.dock [data-action=confirm-switch]');
+		await tab.until('!!window.lostPress', 'the press lost before reaching the board');
+		const press = await tab.eval<string>('window.lostPress');
+		const completed = (effort: string) => {
+			const id = crypto.randomUUID();
+			const operationId = crypto.randomUUID();
+			const time = new Date().toISOString();
+			const choice = { model: null, effort };
+			const entry = { kind: 'switch', id: operationId, time, controllerId: 's-link', hcomName: 'lino', client: 'agy',
+				from: null, to: choice, route: 'restart', state: 'done', error: null, pane: agy.pane_id };
+			return [
+				{ kind: 'switch-request', id, session: 's-link', operationId, choice, time },
+				entry,
+				{ kind: 'switch-request-result', id: operationId, time,
+					result: { status: 200, body: { ok: true, reason: null, entry, operationId, abandon: null, logError: null } } }
+			].map((line) => JSON.stringify(line)).join('\n') + '\n';
+		};
+		// Another device applied Low while this page's Medium request never reached the board.
+		writeFileSync(log, completed('low'));
+		await tab.navigate(fixture.url + '/?agent=s-link');
+		await tab.boardStarted();
+		await tab.until(`window.lookedUpPresses?.includes(${JSON.stringify(press)})`, 'the exact lookup after navigation');
+		await tab.until(pickable('effort'), 'an enabled picker during the lookup', 6_000);
+		expect(await tab.eval("document.querySelector('.dock').innerText.includes('切換中…')")).toBe(false);
+		await tab.until(`document.querySelector(${JSON.stringify(part('effort'))})?.title.includes('low')`, 'the other result updates the shown setting');
+		await notice(text, 'one plain result notice', 18_000);
+		expect(await tab.eval("window.noticesShown.some(text => text.includes('已切換'))")).toBe(false);
+		expect(await tab.eval(`document.querySelector('.dock [data-kind=info]')?.innerText.includes(${JSON.stringify(text)})`)).toBe(true);
+		await shot(tab, 'agy-restored-press-unconfirmed');
+		appendFileSync(log, completed('high'));
+		await notice('已切換為 H', 'a later watched completion identifies its applied setting');
+		rmSync(log, { force: true });
+		await tab.navigate(fixture.url + '/?agent=s-link');
+		await tab.boardStarted();
+		await tab.until(pickable('effort'), 'the picker after a second navigation');
+		expect(await tab.eval('window.lookedUpPresses')).toEqual([]);
+		expect(await tab.eval('window.noticesShown')).toEqual([]);
+	} finally {
+		rmSync(log, { force: true });
+		setHerdr(AGENTS);
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		await fixture.refresh(cookie);
+	}
+}, 35_000);

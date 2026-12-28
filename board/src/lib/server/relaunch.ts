@@ -23,6 +23,7 @@ import { whyRunsAgain } from './wake.ts';
 /** Relaunches whose client is being waited for by this board process. One the board does not
  *  wait for (it restarted meanwhile) is settled by its reads (`settleRelaunches`). */
 const following = new Set<string>();
+export const followsRelaunch = (view: SwitchView): boolean => view.state === 'resuming' && following.has(view.id);
 
 /** The client a relaunch waits for: the one it launched, and for a session relaunch that session. */
 const wantedOf = (view: SwitchView, name: string): Wanted => ({ name, ...(view.relaunch?.session && { sessionId: view.relaunch.session }) });

@@ -78,6 +78,19 @@ export function closePanes(/** @type {any} */ plan, /** @type {string[]} */ ids)
 	if (plan.workspaces) plan.workspaces = plan.workspaces.filter((/** @type {any} */ workspace) => !workspaces.includes(workspace.workspace_id));
 }
 
+// Alternate a fault and a normal listing after the first scripted write.
+export function nativeReadFault(/** @type {string} */ dir, /** @type {any} */ plan, /** @type {string} */ stream) {
+	const fault = plan.nativeReadFault;
+	if (!fault || plan.inputSteps?.[fault.pane]?.length === fault.steps) return null;
+	const source = ['link', 'name', 'hcom listing'].includes(fault.kind) ? 'hcom' : fault.kind === 'process' ? 'process' : 'herdr';
+	if (stream !== source) return null;
+	const file = join(dir, 'native-read-checks.jsonl');
+	const calls = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').length : 0;
+	const active = fault.persistent || (fault.after === undefined ? calls % 2 === 0 : calls === fault.after);
+	appendFileSync(file, JSON.stringify({ active, remaining: plan.inputSteps?.[fault.pane]?.length }) + '\n');
+	return active ? fault : null;
+}
+
 export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} */ args, transport = 'cli') {
 	let stdout = '', stderr = '', code = 0;
 	const command = args.slice(0, 2).join(' ');
@@ -123,6 +136,13 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'workspace list') {
 		stdout += JSON.stringify({ id: 'cli:workspace:list', result: { type: 'workspace_list', workspaces: plan.workspaces ?? [] } });
 	} else if (command === 'agent list') {
+		const fault = nativeReadFault(dir, plan, 'herdr');
+		if (fault?.kind === 'listing') return { stdout: '', stderr: 'test listing temporarily unavailable', code: 1 };
+		const row = plan.agents?.find((/** @type {any} */ agent) => agent.pane_id === fault?.pane);
+		if (row && fault.kind === 'stale roster') row.agent_status = 'working';
+		if (row && fault.kind === 'missing roster') plan.agents = plan.agents.filter((/** @type {any} */ agent) => agent !== row);
+		if (row && fault.kind === 'pane') row.pane_id = 'wA:p-other';
+		if (row && fault.kind === 'session') row.agent_session = { kind: 'id', value: 'different-session' };
 		const busy = plan.workingAfterModelReads;
 		if (busy) {
 			const reads = readFileSync(join(dir, 'external-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -224,11 +244,30 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			code = 1;
 		}
 	} else if (command === 'pane read') {
-		const screens = plan.screens?.[args[2]];
+		let screens = plan.screens?.[args[2]];
+		const fault = plan.nativeReadFault;
+		if (fault?.pane === args[2] && fault.screen) {
+			const file = join(dir, 'native-read-checks.jsonl');
+			const latest = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').at(-1) : null;
+			if (latest && JSON.parse(latest).active) screens = [fault.screen];
+		}
+		const afterRead = Array.isArray(plan.afterRead) ? plan.afterRead[0] : plan.afterRead;
+		if (afterRead && screens?.[0] === afterRead.screen) {
+			plan.screens[args[2]] = [afterRead.next];
+			if (afterRead.agents) plan.agents = afterRead.agents;
+			if (afterRead.processes) plan.processes = afterRead.processes;
+			if (Array.isArray(plan.afterRead)) plan.afterRead.shift();
+			write(planFile, JSON.stringify(plan));
+		}
 		if (plan.observeDraft && screens?.[0]?.includes('typed draft')) writeFileSync(join(dir, 'saw-draft'), '1');
 		const options = args.slice(3);
 		const option = (/** @type {string} */ name) => (options.includes(name) ? options[options.indexOf(name) + 1] : undefined);
 		const source = option('--source');
+		const repaint = plan.detectionRepaint;
+		if (source === 'detection' && repaint?.pane === args[2]) {
+			if (--repaint.after === 0) screens = [repaint.frame];
+			write(planFile, JSON.stringify(plan));
+		}
 		const known = ['--source', '--format', '--lines'];
 		const valid =
 			options.length % 2 === 0 &&
@@ -302,6 +341,9 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			stdout += JSON.stringify({ id: 'cli:pane:scroll', result: { type: 'pane_info' } });
 		}
 	} else if (command === 'pane process-info') {
+		if (args[2] === plan.nativeReadFault?.pane && nativeReadFault(dir, plan, 'process')) {
+			plan.processes[args[2]] = { foreground_processes: [] };
+		}
 		const pane = args.at(-1) ?? '';
 		let info = plan.processes?.[pane];
 		const versions = join(dir, 'legacy-model-processes.json');
