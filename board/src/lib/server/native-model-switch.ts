@@ -8,7 +8,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerFrame, claudePickerOpening, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerFrame, claudePickerOpening, claudePickerWhole, modelUnchanged, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
@@ -298,6 +298,8 @@ export async function switchNative(
 				return index === 0 && neverWrote(opened.result) ? deny(opened.result.reason) : observedResult(false);
 			}
 			const result = await chooseClaude(board, target, opened.before, kind, pair);
+			// The model picker comes first and is closed again: nothing was changed, so the caller restarts.
+			if (result === 'unlisted') return { fallback: true };
 			if (result !== 'applied') return { ...observedResult(false), ...(result === 'refused' && index === 0 && { definite: true }) };
 		}
 		const modelProven = !!entry.to.model || !!choice?.modelProven;
@@ -381,9 +383,22 @@ async function pickerKey(
 	return sent.ok;
 }
 
+/** After Esc: the empty input box is back and no model change was printed. */
+async function closedUnchanged(board: Board, target: Terminal, before: string, previous: string): Promise<boolean> {
+	for (let attempt = 0; attempt < 8; attempt++) {
+		if (attempt) await wait(150);
+		const screen = await readTerminal(board, target, 'confirmation', (text) =>
+			nativeComposerEmpty('claude', text) || claudePickerErasing(text, 'model', previous));
+		if ('reason' in screen) return false;
+		if (nativeComposerEmpty('claude', screen.text)) return modelUnchanged(before, screen.text);
+	}
+	stop(target, 'confirmation', failed('close_frame_limit', PENDING_REASON));
+	return false;
+}
+
 async function chooseClaude(
 	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativeModelPair
-): Promise<'applied' | 'refused' | 'pending'> {
+): Promise<'applied' | 'refused' | 'unlisted' | 'pending'> {
 	let frame = await readPicker(board, target, kind, before);
 	if (!frame) return 'pending';
 	const ownsPicker = (owned: PickerFrame) => async () =>
@@ -391,7 +406,9 @@ async function chooseClaude(
 	const goal = pickerGoal(frame.picker, kind, pair[kind]);
 	if (goal < 0) {
 		const escaped = await pickerKey(board, target, 'picker_key', { key: 'esc' }, ownsPicker(frame));
-		return escaped ? 'refused' : 'pending';
+		if (!escaped) return 'pending';
+		if (kind !== 'model' || !claudePickerWhole(frame.text)) return 'refused';
+		return await closedUnchanged(board, target, before, frame.text) ? 'unlisted' : 'pending';
 	}
 	while (frame.picker.selected !== goal) {
 		const direction = Math.sign(goal - frame.picker.selected);

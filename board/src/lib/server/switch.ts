@@ -235,6 +235,8 @@ export function newEntry(board: Board, controllerId: string, controller: SwitchT
 	};
 }
 
+const UNLISTED_MODEL_TEXT = '終端機選單沒有這個模型，沒有在原地切換，改用重開接回。';
+
 /** Start a switch for a listening client, using its native session-only control when supported. */
 export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, requestedAt = board.config.now(), explicitPress = false): Promise<Result<SwitchResponse>> {
 	const refused = (reason: string) => finish(board, entry, { reason });
@@ -291,7 +293,14 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 				}
 			});
 			if ('unchanged' in native) return respondLogged(board, entry.id, { reason: null }, null);
-			if (!('fallback' in native)) {
+			if ('fallback' in native) {
+				// The picker was opened and lists no such model: that try is over, and the restart is its own entry.
+				if (entry.route === 'in-place') {
+					const error = step(board, entry.id, { state: 'refused', error: UNLISTED_MODEL_TEXT });
+					if (error) return respondLogged(board, entry.id, { reason: `寫不進送出紀錄，沒有重新啟動：${error}`, status: 500 }, error);
+					entry = { ...newEntry(board, controller.id, controller, entry.to), from: entry.from };
+				}
+			} else {
 				if (!native.sent) {
 					if (native.checkInput) {
 						const checked = await findUntracked(board, controller, agent, FIRST_ACT);

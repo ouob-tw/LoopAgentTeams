@@ -230,6 +230,39 @@ test('native model switch: Claude follows the cursor rather than the tick, then 
 	}
 }, 30_000);
 
+test.each(['claude-opus-5-5', 'claude-sonnet-5-5'])('native model switch: %s is not in the Claude picker, so it is closed and the conversation resumed once with the full ID', async (model) => {
+	const child = nativePlan('s-claude', claudeIdle, [
+		{ action: 'agent prompt /model', screen: captured('claude-model-picker.txt') },
+		{ action: 'pane send-keys esc', screen: claudeIdle }
+	]);
+	try {
+		const result = await change('s-claude', model, 'high');
+		expect(result.body.entry).toMatchObject({ route: 'restart', to: { model, effort: 'high' } });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1))).toEqual(['/model', 'esc']);
+		const resumes = hcomCalls().filter((args) => args[0] === 'r');
+		expect(resumes).toHaveLength(1);
+		expect(resumes[0].slice(resumes[0].indexOf('--model'), resumes[0].indexOf('--model') + 2)).toEqual(['--model', model]);
+		expect((await record('s-claude')).switches.map((entry) => [entry.route, entry.state === 'refused'])).toEqual([['restart', false], ['in-place', true]]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test.each(['draft', 'busy'])('native model switch: a 5.5 choice with a %s client is refused without a restart', async (kind) => {
+	const child = nativePlan('s-claude', kind === 'draft' ? claudeIdle.replace('❯', '❯ keep this draft') : claudeIdle, []);
+	if (kind === 'busy') hcomPlan({ agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
+	try {
+		const result = await change('s-claude', 'claude-opus-5-5', null);
+		expect(result.status).toBe(409);
+		expect(herdrActs().filter((args) => args[1] === 'prompt' || args[1].startsWith('send'))).toEqual([]);
+		expect(hcomCalls().filter((args) => ['kill', 'r'].includes(args[0]))).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
 test('native model switch: retained Claude menu above a new draft receives neither s nor Esc', async () => {
 	const menu = captured('claude-effort-picker.txt');
 	const child = nativePlan('s-claude', claudeIdle, [
