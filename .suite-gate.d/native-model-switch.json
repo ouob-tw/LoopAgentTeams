@@ -21,7 +21,20 @@
         "board/tests/server/closed-agents.test.ts",
         "board/tests/server/transcript-disconnect.test.ts",
         "board/tests/browser/model-menus-page.test.ts",
-        "board/tests/unit/sent-log-retention.test.ts"
+        "board/tests/unit/sent-log-retention.test.ts",
+        "board/tests/unit/board-peer-records.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/native-model-screen.ts",
+        "board/src/lib/server/native-model-switch.ts",
+        "board/src/lib/server/switch.ts",
+        "board/src/lib/server/agent-switch.ts",
+        "board/src/lib/server/relink.ts"
+      ],
+      "tests": [
+        "board/tests/server/voice-actions.test.ts"
       ]
     }
   ]

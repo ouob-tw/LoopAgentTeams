@@ -78,16 +78,24 @@ export function closePanes(/** @type {any} */ plan, /** @type {string[]} */ ids)
 	if (plan.workspaces) plan.workspaces = plan.workspaces.filter((/** @type {any} */ workspace) => !workspaces.includes(workspace.workspace_id));
 }
 
-// Alternate a fault and a normal listing after the first scripted write.
+// Inject a fault at a scripted write boundary, by listing count or elapsed time.
 export function nativeReadFault(/** @type {string} */ dir, /** @type {any} */ plan, /** @type {string} */ stream) {
 	const fault = plan.nativeReadFault;
 	if (!fault || plan.inputSteps?.[fault.pane]?.length === fault.steps) return null;
 	const source = ['link', 'name', 'hcom listing'].includes(fault.kind) ? 'hcom' : fault.kind === 'process' ? 'process' : 'herdr';
 	if (stream !== source) return null;
+	const remaining = plan.inputSteps?.[fault.pane]?.length;
+	if (fault.remaining !== undefined && fault.remaining !== remaining) return null;
 	const file = join(dir, 'native-read-checks.jsonl');
-	const calls = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').length : 0;
-	const active = fault.persistent || (fault.after === undefined ? calls % 2 === 0 : calls === fault.after);
-	appendFileSync(file, JSON.stringify({ active, remaining: plan.inputSteps?.[fault.pane]?.length }) + '\n');
+	const history = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
+	const calls = history.length;
+	const now = Date.now();
+	const skipped = fault.skipReads ?? 0;
+	const first = history[skipped] ? JSON.parse(history[skipped]).time : now;
+	const active = fault.durationMs === undefined
+		? fault.persistent || (fault.after === undefined ? calls % 2 === 0 : calls === fault.after)
+		: calls >= skipped && now - first < fault.durationMs;
+	appendFileSync(file, JSON.stringify({ active, remaining, time: now }) + '\n');
 	return active ? fault : null;
 }
 
