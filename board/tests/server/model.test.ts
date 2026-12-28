@@ -1101,13 +1101,13 @@ test("a model of the host's settings is offered and taken for a switch and a wak
 	}
 });
 
-test('native pair on wake: explicit effort keeps a native-only model while plain copy leaves the restore alone', async () => {
+test('native pair on wake: explicit effort keeps a native-only model and copy uses the same pair', async () => {
 	const target = await ended('codex');
 	lastTurn(target.id, { model: 'gpt-6.2-sol', effort: 'medium', time: new Date(Date.now() - 5000).toISOString() });
 	hcomPlan({});
 	const status = await offer(target.id);
-	expect(status.currentSettings).toEqual({ model: 'gpt-6.2-sol', effort: 'medium' });
-	expect(status.resumeCommand).toBe(`hcom r ${target.id} --go`);
+	expect(status.resumeCommand).toContain('gpt-6.2-sol');
+	expect(status.resumeCommand).toContain('medium');
 	expect((await wake(target.id, null, 'high')).status).toBe(200);
 	expect(resumes().at(-1)?.slice(-4)).toEqual(['-c', 'model="gpt-6.2-sol"', '-c', 'model_reasoning_effort="high"']);
 });
@@ -1201,7 +1201,10 @@ for (const client of ['claude', 'codex'] as const) {
 			effort: 'low', time: new Date().toISOString()
 		};
 		lastTurn(target.id, current);
-		expect((await offer(target.id)).resumeCommand).toBe(`hcom r ${target.id} --go`);
+		const command = (await offer(target.id)).resumeCommand;
+		expect(command).toContain(current.model);
+		expect(command).toContain(current.effort);
+		expect(command).not.toContain('high');
 		expect((await wake(target.id, null, null)).status).toBe(200);
 		expect(resumes().at(-1)?.slice(8)).toEqual([]);
 		expect(switchCheck(lastApplied(await sent(target.id)), current)).toBeNull();

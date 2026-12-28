@@ -2,7 +2,7 @@
 import { fixedModel, modelArgs, type CurrentSettings, type ModelChoice } from '../board/models.ts';
 import { wakeSettingsApplied } from '../board/wake.ts';
 import type { BoardConfig } from './config.ts';
-import { readCurrent } from './helper.ts';
+import { readCurrent, readLaunchArgs } from './helper.ts';
 import { listHerdrAgents, readScreen } from './herdr.ts';
 import { nativeComposerEmpty, nativePaneEvidence, type NativeClient, type NativePaneChoice } from './native-model-screen.ts';
 import { appendTo, peerRecords, readLines } from './sent-log.ts';
@@ -28,13 +28,15 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 	const lines = runs ? own : [...own, ...peerRecords(config).lines()]
 		.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
 	const wakes = wakesOf(lines, now, config.launchWaitMs);
-	const receipts: SettingEvent[] = switchesOf(lines, wakes).filter((entry) => {
+	const switches = switchesOf(lines, wakes).filter((entry) => {
 		if (entry.controllerId !== sessionId || entry.client !== client) return false;
 		if (runs && (entry.state !== 'done' || entry.nativeRuns?.length !== runs.length ||
 			!runs.every((run) => entry.nativeRuns!.some((seen) => seen.pid === run.pid && seen.ticks === run.ticks)))) return false;
 		return entry.nativePair ? entry.state === 'sent' || entry.state === 'done' :
 			entry.route === 'in-place' && entry.state === 'done' && !entry.to.model && !!entry.to.effort;
-	}).map((entry) => ({
+	});
+	let boardApplied = switches.some((entry) => entry.state === 'done');
+	const receipts: SettingEvent[] = switches.map((entry) => ({
 		order: entry.nativeAt ?? entry.time,
 		time: receiptTime(entry),
 		pair: entry.nativePair ?? { model: null, effort: entry.to.effort },
@@ -45,10 +47,16 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 	for (const line of lines)
 		if (line.kind === 'native-resume-settings' && line.client === client && line.sessionId === sessionId)
 			receipts.push({ order: line.time, time: line.time, pair: line.pair });
-	for (const wake of wakes)
-		if (wake.controllerId === sessionId && wake.resumeClient === client && wake.nativeSettings &&
-			wakeSettingsApplied(wake))
-			receipts.push({ order: wake.nativeSettings.time, time: wake.nativeSettings.time, pair: wake.nativeSettings.pair });
+	for (const wake of wakes) {
+		if (wake.controllerId !== sessionId || wake.resumeClient !== client || !wakeSettingsApplied(wake)) continue;
+		const choice = wake.choice;
+		if (choice?.model || choice?.effort) boardApplied = true;
+		const applied = wake.nativeSettings ?? (choice && {
+			time: wake.time, pair: { model: choice.model, effort: choice.effort ?? wake.carriedEffort ?? null }
+		});
+		if (applied && (applied.pair.model || applied.pair.effort))
+			receipts.push({ order: applied.time, time: applied.time, pair: applied.pair });
+	}
 	receipts.sort((left, right) => Date.parse(left.order) - Date.parse(right.order));
 	const latest = receipts.at(-1);
 	if (!latest) return null;
@@ -56,7 +64,7 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 		events: receipts.filter((event) => !event.pending || event === latest),
 		pair: latest.pair,
 		time: latest.time, switchId: latest.switchId, pending: !!latest.pending,
-		nativeSwitch: receipts.some((event) => !!event.switchId)
+		boardApplied, nativeSwitch: receipts.some((event) => !!event.switchId)
 	};
 }
 
@@ -127,6 +135,7 @@ export function settingsInArgs(client: NativeClient, args: string[]): CurrentSet
 		if (arg === '--') break;
 		if (arg === '--model' || arg === '-m') fixed = args[++index] ?? null;
 		else if (arg.startsWith('--model=')) fixed = arg.slice('--model='.length);
+		else if (/^-m[^-]/.test(arg)) fixed = arg.slice(2);
 		else if (arg === '--effort') effort = args[++index] ?? null;
 		else if (arg.startsWith('--effort=')) effort = arg.slice('--effort='.length);
 		else if (client === 'codex' && (arg === '-c' || arg === '--config' || arg.startsWith('--config='))) {
@@ -139,45 +148,29 @@ export function settingsInArgs(client: NativeClient, args: string[]): CurrentSet
 	return { model: fixed ?? model, effort, time: null };
 }
 
-export type NativeLaunchBaseline = { args: string[]; at: number | null };
-
-export function resumeOverrides(
-	client: NativeClient, recorded: ReturnType<typeof recordedModelChoice>, baseline: NativeLaunchBaseline | null,
-	current: CurrentSettings | null
-): ModelChoice {
-	const saved = settingsInArgs(client, baseline?.args ?? []);
-	const launchedAt = baseline?.at;
-	const sinceLaunch = recorded && {
-		...recorded,
-		events: launchedAt == null ? recorded.events : recorded.events.filter((event) => Date.parse(event.order) >= launchedAt)
-	};
-	const chosen = resolveModelChoice(sinceLaunch, null);
-	const resolved = resolveModelChoice(sinceLaunch, current);
-	return {
-		model: chosen.model && resolved.model !== saved.model ? resolved.model : null,
-		effort: chosen.effort && resolved.effort !== saved.effort ? resolved.effort : null
-	};
-}
-
-/** Both the dispatched resume and its copy use the same client overrides. */
+/** A plain resume overrides HCOM's restore only after a setting has been applied on the board.
+ *  Copy and explicit wake choices always use every field the resolver knows. */
 export async function planNativeResume(
-	config: BoardConfig, client: string, sessionId: string, baseline: () => Promise<NativeLaunchBaseline | null>,
+	config: BoardConfig, client: string, sessionId: string, stored: () => Promise<string[] | null>,
 	extraArgs: string[] = [], choice?: ModelChoice, live?: readonly NativePaneChoice[] | null
 ) {
 	if (client !== 'claude' && client !== 'codex') return null;
 	const recorded = recordedModelChoice(config, client, sessionId);
-	const explicit = !!(choice?.model || choice?.effort);
 	const snapshot = live !== undefined;
-	if (!recorded && !explicit && !snapshot) return null;
-	const [launch, current] = await Promise.all([
-		baseline(),
-		readCurrent(config, client, sessionId)
-	]);
-	const args = [...(launch?.args ?? []), ...extraArgs];
-	const saved = settingsInArgs(client, args);
-	const pair = explicit ? resolveModelChoice(recorded, current, choice, null, saved) : resumeOverrides(client, recorded, launch, current);
-	const currentSettings = snapshot ? resolveModelChoice(recorded, current, undefined, live, saved) : undefined;
-	return { resolved: { client: client as NativeClient, pair, recorded }, args: nativePairArgs(client, pair, args), currentSettings };
+	if (!recorded?.boardApplied && !choice?.model && !choice?.effort && !snapshot) return null;
+	const [inherited, current] = await Promise.all([stored(), readCurrent(config, client, sessionId)]);
+	const known = inherited ?? [];
+	const pair = resolveModelChoice(recorded, current, choice, live, settingsInArgs(client, known));
+	return { resolved: { client: client as NativeClient, pair, recorded }, args: nativePairArgs(client, pair, [...known, ...extraArgs]) };
+}
+
+/** A permission relaunch preserves in-flight settings as well as applied ones. */
+export async function pairForPermissionRelaunch(config: BoardConfig, client: string, sessionId: string): Promise<ModelChoice | null> {
+	if (client !== 'claude' && client !== 'codex') return null;
+	const recorded = recordedModelChoice(config, client, sessionId);
+	if (!recorded) return null;
+	const pair = resolveModelChoice(recorded, await readCurrent(config, client, sessionId));
+	return pair.model || pair.effort ? pair : null;
 }
 
 export async function observeNativeChoice(config: BoardConfig, sessionId: string): Promise<void> {
@@ -207,13 +200,16 @@ async function liveResumeSettings(config: BoardConfig, client: NativeClient, ses
 }
 
 export async function nativeResumeSnapshot(
-	config: BoardConfig, client: string, sessionId: string, stored: () => Promise<NativeLaunchBaseline | null>, pane?: string | null
+	config: BoardConfig, client: string, sessionId: string, stored: () => Promise<string[] | null>, pane?: string | null
 ): Promise<{ resumeCommand?: string; currentSettings?: ModelChoice }> {
 	try {
 		const live = pane && (client === 'claude' || client === 'codex') ? await liveResumeSettings(config, client, sessionId, pane) : null;
-		const resume = await planNativeResume(config, client, sessionId, stored, [], undefined, live);
-		if (!resume?.currentSettings || (!resume.currentSettings.model && !resume.currentSettings.effort)) return {};
-		return { resumeCommand: ['hcom', 'r', sessionId, '--go', ...resume.args].map(quote).join(' '), currentSettings: resume.currentSettings };
+		const resume = await planNativeResume(config, client, sessionId, async () => {
+			const [saved, active] = await Promise.all([stored(), pane ? readLaunchArgs(config, sessionId) : null]);
+			return [...(saved ?? []), ...(active?.ok ? active.args : [])];
+		}, [], undefined, live);
+		if (!resume?.args.length) return {};
+		return { resumeCommand: ['hcom', 'r', sessionId, '--go', ...resume.args].map(quote).join(' '), currentSettings: resume.resolved.pair };
 	} catch {
 		return {};
 	}

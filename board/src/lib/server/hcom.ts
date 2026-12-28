@@ -5,8 +5,7 @@ import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import { FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
 import { randomUUID } from 'node:crypto';
-import { planNativeResume, recordedModelChoice, settingsInArgs, type NativeLaunchBaseline } from './model-resume.ts';
-import { readLaunchArgs } from './helper.ts';
+import { planNativeResume, recordedModelChoice, settingsInArgs } from './model-resume.ts';
 import { appendStep } from './switch-record.ts';
 import { appendTo } from './sent-log.ts';
 import type { ModelChoice } from '../board/models.ts';
@@ -157,7 +156,7 @@ type NativeResume = NonNullable<Awaited<ReturnType<typeof planNativeResume>>>;
 export async function prepareNativeResume(
 	config: BoardConfig, client: string, sessionId: string, extraArgs: string[], choice?: ModelChoice
 ): Promise<NativeResume | null> {
-	const plan = await planNativeResume(config, client, sessionId, () => nativeLaunchBaseline(config, sessionId, client), extraArgs, choice);
+	const plan = await planNativeResume(config, client, sessionId, () => storedLaunchArgs(config, sessionId, client), extraArgs, choice);
 	return plan?.args.length ? plan : null;
 }
 
@@ -328,20 +327,16 @@ export function stopAgent(config: BoardConfig, name: string): Promise<ExternalRe
  *  of the launch before. An empty list when hcom never stopped it (a session started outside hcom
  *  has none to repeat); null when they cannot be read. */
 export async function storedLaunchArgs(config: BoardConfig, sessionId: string, client?: string): Promise<string[] | null> {
-	return (await stoppedLaunch(config, sessionId, client))?.args ?? null;
-}
-
-async function stoppedLaunch(config: BoardConfig, sessionId: string, client?: string): Promise<NativeLaunchBaseline | null> {
 	// Only the session's own events. The ID goes into hcom's SQL: nothing but letters, digits, underscores and dashes.
 	if (!/^[\w-]+$/.test(sessionId)) return null;
 	const sql = `data like '%${sessionId}%'`;
 	const args = ['events', '--type', 'life', '--action', 'stopped', '--full', '--last', '20', '--sql', sql];
 	const run = await runCommand(config.hcomCommand, args, { timeoutMs: config.hcomListTimeoutMs });
 	if (run.failure) return null;
-	let latest: { id: number; args: string[] | null; at: number | null } | null = null;
+	let latest: { id: number; args: string[] | null } | null = null;
 	for (const line of run.stdout.split('\n')) {
 		if (!line.trim()) continue;
-		let event: { id?: unknown; data?: { snapshot?: { session_id?: unknown; tool?: unknown; launch_args?: unknown; created_at?: unknown } } };
+		let event: { id?: unknown; data?: { snapshot?: { session_id?: unknown; tool?: unknown; launch_args?: unknown } } };
 		try {
 			event = JSON.parse(line);
 		} catch {
@@ -350,27 +345,9 @@ async function stoppedLaunch(config: BoardConfig, sessionId: string, client?: st
 		const snapshot = event?.data?.snapshot;
 		if (typeof event?.id !== 'number' || snapshot?.session_id !== sessionId || (latest && latest.id > event.id)) continue;
 		if (client && latClient(snapshot.tool) !== client) continue;
-		const at = typeof snapshot.created_at === 'number' && Number.isFinite(snapshot.created_at)
-			? Math.round(snapshot.created_at * 1000) : null;
-		latest = { id: event.id, args: launchArgsOf(snapshot.launch_args), at };
+		latest = { id: event.id, args: launchArgsOf(snapshot.launch_args) };
 	}
-	if (!latest) return { args: [], at: null };
-	return latest.args ? { args: latest.args, at: latest.at } : null;
-}
-
-/** While copying from a running session, read the flags that its own stop would preserve. */
-export async function nativeLaunchBaseline(
-	config: BoardConfig, sessionId: string, client: string, pane?: string | null
-): Promise<NativeLaunchBaseline | null> {
-	if (pane) {
-		const roster = await listAgents(config);
-		const active = roster.ok ? findAgent(roster.agents, client, sessionId, []) : undefined;
-		if (active?.pane === pane && active.status !== 'inactive') {
-			const launch = await readLaunchArgs(config, sessionId);
-			if (launch.ok) return { args: launch.args, at: active.createdAt ?? null };
-		}
-	}
-	return stoppedLaunch(config, sessionId, client);
+	return latest ? latest.args : [];
 }
 
 /** hcom keeps the arguments as a JSON list in a string; null when they are in another shape. */

@@ -825,7 +825,7 @@ test('接回 resumes the same conversation in a new tab of its old workspace, mo
 	expect(log.entries[0]).toMatchObject({ action: 'resume', ok: true });
 });
 
-test('接回 overrides the confirmed effort and lets the client restore its last-turn model', async () => {
+test('接回 preserves a confirmed effort with the model from the last turn', async () => {
 	const session = 's-a';
 	record(session);
 	const now = Date.now();
@@ -841,11 +841,47 @@ test('接回 overrides the confirmed effort and lets the client restore its last
 	appendSent(state, { kind: 'switch-step', switchId: 'effort-change', time: new Date(now - 1000).toISOString(), state: 'done' });
 	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
 	expect((await resume(session)).status).toBe(200);
-	expect(resumeCalls().at(-1)?.args.slice(6)).toEqual(['--effort', 'medium']);
+	expect(resumeCalls().at(-1)?.args.slice(-4)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'medium']);
 	expect(sentLog().find((line) => line.kind === 'wake')).toMatchObject({
-		controllerId: session, nativeSettings: { pair: { model: null, effort: 'medium' } }
+		controllerId: session, nativeSettings: { pair: { model: 'claude-sonnet-5-6', effort: 'medium' } }
 	});
 }, 25_000);
+
+for (const client of ['claude', 'codex'] as const) {
+	for (const mode of ['saved model', 'saved effort', 'both saved', 'later launch', 'untouched'] as const) {
+		test(`${client}: plain reopen with ${mode} carries all known settings only after a board change`, async () => {
+			const session = client === 'claude' ? 's-a' : 's-a-codex';
+			const model = client === 'claude' ? 'claude-haiku-5-5' : 'gpt-6.1-terra';
+			const other = client === 'claude' ? 'claude-sonnet-5-6' : 'gpt-6.1-sol';
+			const flags = (name: string, effort: string) => ['--model', name, ...(client === 'claude'
+				? ['--effort', effort] : ['-c', `model_reasoning_effort="${effort}"`])];
+			const savedModel = mode === 'saved model' || mode === 'both saved' ? model : other;
+			const savedEffort = mode === 'saved effort' || mode === 'both saved' ? 'medium' : 'low';
+			const now = Date.now();
+			record(session);
+			writeFileSync(join(fixture.dir, 'transcripts', session + '.current.json'),
+				JSON.stringify({ model, effort: 'medium', time: new Date(now - 1000).toISOString() }));
+			await seeThenGone(session);
+			appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({
+				id: ++eventId, instance: 'aaaa', ts: new Date().toISOString(), type: 'life',
+				data: { action: 'stopped', by: 'pty', reason: 'closed', snapshot: {
+					name: 'aaaa', session_id: session, tool: client, directory: '/projects/' + session,
+					created_at: (now - (mode === 'later launch' ? 2000 : 10000)) / 1000,
+					launch_args: JSON.stringify(flags(savedModel, savedEffort))
+				} }
+			}) + '\n');
+			if (mode !== 'untouched') appendSent(join(fixture.dir, 'board-state'), {
+				kind: 'switch', id: 'board-' + client + '-' + mode, time: new Date(now - 5000).toISOString(),
+				controllerId: session, hcomName: 'aaaa', client, from: null, to: { model, effort: 'medium' },
+				route: 'in-place', state: 'done', error: null, pane: null, nativePair: { model, effort: 'medium' }
+			});
+			fixture.setHcom({ agents: [], resumed: { name: 'aaaa', tool: client, session_id: session,
+				status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+			expect((await resume(session)).status).toBe(200);
+			expect(resumeCalls().at(-1)?.args.slice(6)).toEqual(mode === 'untouched' ? [] : flags(model, 'medium'));
+		}, 25_000);
+	}
+}
 
 test("接回 moves its new tab to the front as soon as hcom lists its pane, while hcom's command still waits for the client, and only once", async () => {
 	record('s-a');

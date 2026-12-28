@@ -58,12 +58,12 @@ import type { SwitchPress } from './agy-switch-request.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
-import { nativeResumeSnapshot, pairForSwitch, nativePairArgs, recordedModelChoice } from './model-resume.ts';
+import { nativeResumeSnapshot, pairForSwitch, pairForPermissionRelaunch, nativePairArgs, recordedModelChoice } from './model-resume.ts';
 import { nativeModelAvailable, switchNative } from './native-model-switch.ts';
 import { nativeComposerEmpty } from './native-model-screen.ts';
 import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
-import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, nativeLaunchBaseline, prepareNativeResume, storedLaunchArgs, type HcomAgent } from './hcom.ts';
+import { findAgent, hasHoldTerminal, holdTerminal, inactiveAgy, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
 import { bypassArgs } from './permission.ts';
 import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
 import { readInputScreen } from './client-exit.ts';
@@ -136,7 +136,7 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	]);
 	const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
 	Object.assign(status, await nativeResumeSnapshot(board.config, client, controller.id,
-		() => nativeLaunchBaseline(board.config, controller.id, client, pane), pane));
+		() => storedLaunchArgs(board.config, controller.id, client), pane));
 	if (offer && isLaunchClient(client)) {
 		status.options = offer.options[client];
 		status.notice = offer.notice;
@@ -427,11 +427,11 @@ async function permissionSwitch(
 	const launched = await readLaunchArgs(board.config, controller.id);
 	if (!launched.ok) return refused(`讀不到${noun(controller)}的啟動參數，沒有切換權限：${launched.reason}`);
 	const current = record.page.current ?? null;
-	const remembered = await prepareNativeResume(board.config, 'codex', controller.id, launched.args);
+	const remembered = await pairForPermissionRelaunch(board.config, 'codex', controller.id);
 	const row = (await board.current()).agents.find((candidate) => candidate.id === controller.id && candidate.inHerdr);
 	entry.from = current;
 	entry.relaunch = {
-		args: permissionRelaunchArgs(board, entry, launched.args, remembered?.resolved.pair),
+		args: permissionRelaunchArgs(board, entry, launched.args, remembered ?? undefined),
 		session: controller.id,
 		...(agent.tag && { tag: agent.tag }),
 		tabLabel: row?.herdr.tabPlace?.label ?? null,
@@ -725,8 +725,8 @@ async function argsToKeep(board: Board, controller: SwitchTarget, view: Pick<Swi
 	if (codex && view.to.model !== null && fixedModel(own)) return { refuse: `${fixedModelReason(controller)}，沒有切換；`, next: '改成只換思考強度' };
 	if (view.relaunch) {
 		if (!view.relaunch.session) return { relaunchArgs: own };
-		const remembered = await prepareNativeResume(board.config, controller.client, controller.id, own);
-		return { relaunchArgs: permissionRelaunchArgs(board, view, own, remembered?.resolved.pair) };
+		const remembered = await pairForPermissionRelaunch(board.config, controller.client, controller.id);
+		return { relaunchArgs: permissionRelaunchArgs(board, view, own, remembered ?? undefined) };
 	}
 	if (!codex && view.to.permission) {
 		const added = bypassArgs(own);
