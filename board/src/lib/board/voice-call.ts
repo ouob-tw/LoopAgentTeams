@@ -6,10 +6,10 @@ export type VoicePhase = 'off' | 'connecting' | 'listening' | 'checking' | 'acti
 
 export const VOICE_PHASE_TEXT: Record<Exclude<VoicePhase, 'off'>, string> = {
 	connecting: '連線中',
-	listening: '請說',
-	checking: '查看中',
-	acting: '處理中',
-	speaking: '說話中'
+	listening: '在聽你說',
+	checking: '在查看板',
+	acting: '在操作',
+	speaking: '助理在說'
 };
 
 /** One line of the conversation. `read` stands while the board is being read; it goes once read,

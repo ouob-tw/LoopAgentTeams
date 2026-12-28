@@ -1,0 +1,18 @@
+// Whether the 語音 tab is what the user is looking at while a call is on (#1136). The page then puts
+// the command line and the controller's cards out of the way, as the call's row takes their place.
+import { untrack } from 'svelte';
+import { voiceCall } from './voice-call.svelte.ts';
+
+class VoiceStage {
+	#shown = $state(0);
+	get on(): boolean {
+		return this.#shown > 0 && voiceCall.live;
+	}
+	/** A 語音 tab is shown until the returned function is called. */
+	show(): () => void {
+		untrack(() => this.#shown++);
+		return () => untrack(() => this.#shown--);
+	}
+}
+
+export const voiceStage = new VoiceStage();

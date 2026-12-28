@@ -28,6 +28,7 @@
 	import { nothingToShow, readLastScreen, sourcesRead, uncover, writeLastScreen } from '#lib/board/last-screen.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
+	import { voiceStage } from '#lib/board/voice-stage.svelte.ts';
 	import { folderName, lastSegment, shortName, workspaceFolders } from '#lib/board/agents.ts';
 	import { launchLink, type LaunchCard } from '#lib/board/launch.ts';
 	import { onLaunchPage, onTaskPage, onWorkspacePage, trustFrom, trustWaits } from '#lib/board/trust-confirm.ts';
@@ -1014,7 +1015,7 @@
 	></div>
 {/snippet}
 
-<div class="page" class:previewing={data.preview !== null} class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
+<div class="page" class:previewing={data.preview !== null} class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} class:voice-open={voiceStage.on} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
 	{#if testDevice.view}
 		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
@@ -1430,7 +1431,7 @@
 					closed={lineClosed}
 					agents={board.snapshot.agents}
 					adopt={agentController?.id}
-					away={lineAway || residentTalking !== undefined}
+					away={lineAway || residentTalking !== undefined || voiceStage.on}
 				/>
 			</DockKeys>
 			{#if residentTalking}<ResidentLine view={residentTalking} away={lineAway} />{/if}
@@ -1891,6 +1892,33 @@
 		flex-direction: column;
 		min-height: 12rem;
 	}
+	/* The 語音 tab with a call on (#1136): only the title and the tabs stay above the conversation,
+	   which takes all the column's height down to the call's row, in the command line's place. */
+	.voice-open .detail {
+		gap: 0.35rem;
+		padding-bottom: 0;
+	}
+	.voice-open .detail > :global(:not(.topbar, .voice-head, .tabbar, .tabpanel, .left-herdr)),
+	.voice-open .left-herdr > :global(:not(.voice-head, .tabbar, .tabpanel)) {
+		display: none;
+	}
+	.voice-open .detail > .left-herdr {
+		display: flex;
+		flex: 1 0 0;
+		min-height: 12rem;
+		gap: 0.35rem;
+	}
+	.voice-open .detail > :global(.tabpanel:not([hidden])),
+	.voice-open .left-herdr > :global(.tabpanel:not([hidden])) {
+		display: flex;
+		flex: 1 0 0;
+		flex-direction: column;
+		min-height: 12rem;
+	}
+	/* The notices stay clear of the call's row. */
+	.voice-open .dock :global(.toasts) {
+		bottom: calc(100% + 6rem);
+	}
 	/* Over the content column only, laid out like it: the card sits where the transcript's
 	   scroll puts the real one, a scroll margin below the column's top. A scrollbar gutter like
 	   the column's keeps the card as wide. */
@@ -2216,6 +2244,29 @@
 		}
 		.screen-open .detail > :global(.tabpanel:not([hidden])) {
 			padding: 0;
+		}
+		/* The 語音 tab with a call on: the page is as tall as what shows above the on-screen keyboard,
+		   and only the conversation scrolls, so the call's row stays at its bottom. */
+		.page.voice-open {
+			display: flex;
+			flex-direction: column;
+			height: calc(100dvh - var(--keyboard, 0px));
+			padding-bottom: 0;
+		}
+		.voice-open .shell {
+			display: flex;
+			flex: 1;
+			flex-direction: column;
+			min-height: 0;
+		}
+		.voice-open .detail {
+			flex: 1;
+			min-height: 0;
+			overflow-y: auto;
+			padding: 0 3px;
+		}
+		.voice-open .topbar {
+			margin-top: 0;
 		}
 		/* Below the bar, which stays on top. */
 		.placeholder {
