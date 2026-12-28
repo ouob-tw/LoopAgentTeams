@@ -1,22 +1,33 @@
-import { modelShort } from '../board/models.ts';
-import { inputBoxEmpty } from '../board/permissions.ts';
+import { effortShort, modelShort } from '../board/models.ts';
+import { claudeComposerEmpty, claudeInputFrame, inputBoxEmpty } from '../board/permissions.ts';
 import { screenLines } from '../board/screen.ts';
 
 export type NativeClient = 'claude' | 'codex';
-export type NativePair = { model: string; effort: string };
+export type NativePair = { model: string | null; effort: string; unprovenModel?: true };
+export type NativePaneChoice = { model: string | null; effort: string | null; unprovenModel?: true; unprovenEffort?: true };
 export type PickerKind = 'model' | 'effort';
-export type Picker = { items: string[]; selected: number; shape: string };
+export type Picker = { items: string[]; selected: number; windowed?: true };
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
+const CODEX_ACK = /^• Model changed to \S+ \S+ for this session only$/;
+const CLAUDE_MODEL_ACK = /^⎿ Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)* for this session only$/;
+const CLAUDE_MODEL_RESULT = /^⎿ Set model to (Opus|Sonnet|Haiku|Fable) (\d+(?:\.\d+)*) (?:for this session only|and saved as your default)\.?$/;
+const CLAUDE_EFFORT_RESULT = /^⎿ Set effort level to (low|medium|high|xhigh|max)(?: \(this session only\)| and saved as your default)(?:: .+|\.?)$/;
 
 export function nativeComposerEmpty(client: NativeClient, screen: string): boolean {
-	if (!inputBoxEmpty(client, screen)) return false;
-	if (client === 'codex') return true;
-	const rows = screen.trimEnd().split('\n');
-	const bottom = rows.findLastIndex((row, index) => /^\s*─{8,}\s*$/.test(row) && rows[index - 1]?.trim() === '❯');
-	const footer = rows.slice(bottom + 1).map((row) => row.trim()).filter(Boolean).join('\n')
-		.replace(/^⚠ Not loaded: a custom \/[\w-]+\. Rename it, then restart\.(?:\s+Claude\s+Code\s+has\s+a\s+built-in\s+command\s+of\s+that\s+name)?(?:\n|$)/gm, '');
-	return bottom >= 0 && footer.split('\n').every((row) => !row ||
-		/^(?:[⏵⏸]+\s+(?:auto mode|manual mode|bypass permissions|plan mode|accept edits) on\b.*|\? for shortcuts)$/.test(row));
+	return client === 'claude' ? claudeComposerEmpty(screen) : inputBoxEmpty(client, screen);
+}
+
+export function nativeComposerHasDraft(client: NativeClient, screen: string): boolean {
+	if (client === 'claude') {
+		const frame = claudeInputFrame(screen);
+		return frame !== null && (frame.bottom > frame.top + 2 || frame.lines[frame.top + 1].trim() !== '❯');
+	}
+	const rows = screenLines(screen);
+	const index = rows.findLastIndex((row) => row[0]?.text.startsWith('›'));
+	if (index < 0) return false;
+	const input = rows[index].map((part) => part.text).join('').slice(1).trim();
+	return !!input && (input !== 'Ask Codex to do anything' ||
+		!rows[index].some((part) => part.text.trim() === input && part.style.split(';').includes('opacity:.65')));
 }
 
 const plainRows = (screen: string) => screenLines(screen).map((row) => row.map((part) => part.text).join(''));
@@ -33,35 +44,86 @@ const PICKER_FOOTER = {
 	effort: /^(?:←\/→ to adjust · )?s to use this session only · enter to save · esc to cancel$/
 };
 
-export function claudePicker(screen: string, kind: PickerKind): Picker | null {
-	const rows = screen.trimEnd().split('\n');
-	const footer = PICKER_FOOTER[kind];
-	const footerRows = footer.test(rows.at(-1)?.trim() ?? '') ? 1 : 2;
-	if (!footer.test(rows.slice(-footerRows).map((row) => row.trim()).join(' '))) return null;
-	const heading = rows.findLastIndex((row) => row.trim() === (kind === 'model' ? 'Select model' : 'Effort'));
-	if (heading < 0) return null;
-	const menu = rows.slice(heading + 1, -footerRows);
-	if (menu.some((row) => row.trimStart().startsWith('❯') && (kind === 'effort' || !/^\s*❯\s*\d+\.\s+/.test(row)))) return null;
-	const shape = menu.map((row) => row.trim().replace(/^❯\s*/, '')
-		.replace(/[─▲]{8,}/, '─').replace(/^[○◐●◉]\s+\w+ effort(?: \([^)]*\))? ←\/→ to adjust$/, '◐ effort')).join('\n');
-	if (kind === 'effort') {
-		const marker = menu.find((row) => /─+▲|▲─+/.test(row));
-		const labels = menu.find((row) => /\blow\s+medium\s+high\s+xhigh\s+max\b/.test(row));
-		if (!marker || !labels) return null;
-		const at = marker.indexOf('▲');
-		const offsets = EFFORT.map((level) => labels.indexOf(level));
-		const selected = offsets.reduce((best, offset, index) => Math.abs(at - offset) < Math.abs(at - offsets[best]) ? index : best, 0);
-		return Math.abs(at - offsets[selected]) <= 4 ? { items: EFFORT, selected, shape } : null;
-	}
-	const options = menu.flatMap((row) => {
-		const option = /^\s*(❯\s*)?(\d+)\.\s+(\S.*?)\s{2,}(.+)$/.exec(row);
-		if (!option) return [];
-		const label = option[4].match(/^(?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)*/)?.[0] ?? option[3].replace(/\s*✔$/, '');
-		return [{ label, ordinal: Number(option[2]), selected: Boolean(option[1]) }];
+const MODEL_HEADING = 'Select model';
+const EFFORT_HEADING = 'Effort';
+const pickerHeading = (kind: PickerKind) => kind === 'model' ? MODEL_HEADING : EFFORT_HEADING;
+function rowsOf(screen: string): string[] {
+	const rows = plainRows(screen).map((row) => row.trimEnd());
+	return rows.slice(0, rows.findLastIndex((row) => row !== '') + 1);
+}
+const claudeRule = /^\s*─{8,}\s*$/;
+const pickerRule = /^\s*▔{8,}\s*$/;
+const ordinal = /^\s*(❯\s*)?(\d+)\.\s+(\S.*)$/;
+const modelFamily = /^(?:Opus|Sonnet|Haiku|Fable)$/;
+const effortRail = /^\s*[─▲]{8,}(?:\s.*)?$/;
+const effortLabels = /^\s*low\s+medium\s+high\s+xhigh\s+max(?:\s.*)?$/;
+const foreignControl = /^\s*(?:[›>]\s|Switch model\?|Do you want to proceed\?|Requesting permission for:)/i;
+
+function panelHasForeignControl(rows: string[], kind: PickerKind): boolean {
+	return rows.some((row) => {
+		const trimmed = row.trim();
+		return foreignControl.test(row) || (trimmed !== pickerHeading(kind) && [MODEL_HEADING, EFFORT_HEADING].includes(trimmed)) ||
+			(trimmed.startsWith('❯') && (kind !== 'model' || !ordinal.test(row)));
 	});
-	if (!options.length || options.some((option, index) => option.ordinal !== index + 1) || options.filter((option) => option.selected).length !== 1)
-		return null;
-	return { items: options.map((option) => option.label), selected: options.findIndex((option) => option.selected), shape };
+}
+
+function modelOption(row: string) {
+	const match = ordinal.exec(row);
+	if (!match) return [];
+	const [name, detail] = match[3].split(/\s{2,}/, 2);
+	const title = name.replace(/\s*✔$/, '');
+	const detailLabel = detail?.split(' · ', 1)[0];
+	const label = modelFamily.test(title) && detailLabel?.startsWith(title + ' ') ? detailLabel : title;
+	return [{ selected: Boolean(match[1]), ordinal: Number(match[2]), label }];
+}
+
+/** Claude can show a whole menu or a window of it with counts above and below. */
+function claudeModelOptions(menu: string[]): Picker | null {
+	const above = menu.filter((row) => /^\s*↑ \d+ more\s*$/.test(row));
+	const below = menu.filter((row) => /^\s*↓ \d+ more\s*$/.test(row));
+	const options = menu.flatMap(modelOption);
+	if (above.length > 1 || below.length > 1 || !options.length || options.filter((option) => option.selected).length !== 1) return null;
+	const before = Number(above[0]?.match(/\d+/)?.[0] ?? 0);
+	const after = Number(below[0]?.match(/\d+/)?.[0] ?? 0);
+	const first = menu.findIndex((row) => ordinal.test(row));
+	const last = menu.findLastIndex((row) => ordinal.test(row));
+	if ((above.length && menu.indexOf(above[0]) >= first) || (below.length && menu.indexOf(below[0]) <= last)) return null;
+	const total = before + options.length + after;
+	if (total > 12 || options.some((option, index) => option.ordinal !== before + index + 1)) return null;
+	const items = Array<string>(total).fill('');
+	for (const option of options) items[option.ordinal - 1] = option.label;
+	return { items, selected: options.find((option) => option.selected)!.ordinal - 1, ...(above.length || below.length ? { windowed: true } : {}) };
+}
+
+function claudeMoreModels(rows: string[], heading: number): Picker | null {
+	if (!/^enter to expand · esc to cancel$/.test(rows.at(-1)?.trim() ?? '')) return null;
+	const panel = rows.slice(heading + 1, -1).map((row) => row.trim()).filter(Boolean);
+	const selected = panel.findIndex((row) => /^❯ ▸\s+More models$/.test(row));
+	if (selected < 1 || panel.some((row, index) => index !== selected && (row.startsWith('❯') || foreignControl.test(row)))) return null;
+	const count = /^↑ (\d+) more$/.exec(panel[selected - 1]);
+	const above = Number(count?.[1]);
+	if (!Number.isInteger(above) || above < 1 || above >= 12) return null;
+	return { items: Array<string>(above + 1).fill(''), selected: above, windowed: true };
+}
+
+export function claudePicker(screen: string, kind: PickerKind): Picker | null {
+	const rows = rowsOf(screen);
+	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
+	if (heading < 0) return null;
+	const footerRows = [1, 2, 3].find((count) => PICKER_FOOTER[kind].test(rows.slice(-count).map((row) => row.trim()).join(' ')));
+	if (!footerRows) return kind === 'model' ? claudeMoreModels(rows, heading) : null;
+	const menu = rows.slice(heading + 1, -footerRows);
+	if (panelHasForeignControl(menu, kind)) return null;
+	if (kind === 'model') return claudeModelOptions(menu);
+	const rails = menu.filter((row) => effortRail.test(row) && row.includes('▲'));
+	const labels = menu.filter((row) => effortLabels.test(row));
+	if (rails.length !== 1 || labels.length !== 1 || rails[0].match(/▲/g)?.length !== 1 ||
+		menu.indexOf(rails[0]) >= menu.indexOf(labels[0])) return null;
+	const marker = rails[0].indexOf('▲');
+	const offsets = EFFORT.map((level) => Math.abs(marker - labels[0].indexOf(level)));
+	const distance = Math.min(...offsets);
+	if (distance > 4 || offsets.filter((offset) => offset === distance).length !== 1) return null;
+	return { items: EFFORT, selected: offsets.indexOf(distance) };
 }
 
 export function pickerGoal(picker: Picker, kind: PickerKind, chosen: string): number {
@@ -70,26 +132,36 @@ export function pickerGoal(picker: Picker, kind: PickerKind, chosen: string): nu
 
 function history(client: NativeClient, screen: string): string[] {
 	const rows = plainRows(screen);
-	const composer = rows.findLastIndex((row) => row.startsWith(client === 'claude' ? '❯' : '›'));
+	const composer = client === 'claude' ? claudeInputFrame(screen)?.top ?? -1 :
+		rows.findLastIndex((row) => row.startsWith('›'));
+	if (composer < 0) return [];
 	const events: string[] = [];
 	for (const line of rows.slice(0, composer)) {
 		const row = line.trim().replace(/\s+/g, ' ');
 		if (!row || /^─{8,}$/.test(row) || /^\s{5,}[○◐●◉]\s+\w+\s+·\s+\/effort\s*$/.test(line)) continue;
+		if ((client === 'codex' && /^\s+• Model changed to /.test(line)) ||
+			(client === 'claude' && /^\s+❯ \/(?:model|effort)\b/.test(line))) {
+			events.push(line.trimEnd());
+			continue;
+		}
 		if (/^\s{3,}\S/.test(line) && /^(?:⎿ Set effort level to |• Model changed to )/.test(events.at(-1) ?? '') && !/^[❯›•■⎿]/.test(row)) {
 			events[events.length - 1] += ' ' + row;
 		} else events.push(row);
 	}
+	// Narrow panes can wrap the result without indenting its continuation.
+	// Only join an exact native result, and never skip a later event.
+	const exact = (row: string) => client === 'codex' ? CODEX_ACK.test(row) :
+		CLAUDE_MODEL_RESULT.test(row) || CLAUDE_EFFORT_RESULT.test(row);
+	for (let i = events.length - 2; i >= 0; i--) {
+		if (!/^(?:• Model changed to |⎿ Set (?:model|effort level) to )/.test(events[i]) || exact(events[i])) continue;
+		for (let count = 2; count <= 4 && i + count <= events.length; count++) {
+			const joined = events.slice(i, i + count).join(' ');
+			if (!exact(joined)) continue;
+			events.splice(i, count, joined);
+			break;
+		}
+	}
 	return events;
-}
-
-function latestResult(client: NativeClient, rows: string[]): string | undefined {
-	const result = client === 'codex' ? /^(?:• Model changed to |■)/ : /^⎿/;
-	const index = rows.findLastIndex((row) => result.test(row));
-	if (index < 0) return undefined;
-	const line = rows[index];
-	// The Codex session-only wording can wrap separately from the result's first row.
-	const joined = line + ' ' + (rows[index + 1] ?? '');
-	return client === 'codex' && /^• Model changed to \S+ \S+ for this session only$/.test(joined) ? joined : line;
 }
 
 const modelAck = (model: string) => `⎿ Set model to ${modelShort(model)} for this session only`;
@@ -97,88 +169,90 @@ const effortAck = (effort: string) => `⎿ Set effort level to ${effort} (this s
 const codexAck = (pair: NativePair) => `• Model changed to ${pair.model} ${pair.effort} for this session only`;
 const isEffortAck = (row: string | undefined, effort: string) => row === effortAck(effort) || row?.startsWith(effortAck(effort) + ': ') === true;
 
-/** The running client's explicit result agrees with its live settings indicator. */
-export function nativePairShown(client: NativeClient, screen: string, pair: NativePair): boolean {
-	const rows = plainRows(screen);
-	const events = history(client, screen);
-	const latest = latestResult(client, events);
+/** The client footer can supply the unrequested half of a new pair on a fresh board. */
+export function liveNativeSettings(client: NativeClient, screen: string): NativePair | null {
+	const frame = client === 'claude' ? claudeInputFrame(screen) : null;
+	const rows = frame?.lines ?? plainRows(screen);
+	const composer = client === 'claude' ? frame?.bottom ?? -1 : rows.findLastIndex((row) => row.startsWith('›'));
+	if (composer < 0) return null;
+	for (const line of rows.slice(composer + 1)) {
+		const head = line.trim().split(' · ')[0].replace(/ ·…$/, '').replace(/ fast$/i, '');
+		const parts = head.match(/^(.+) (low|medium|high|xhigh|max|L|M|H|XH|MX)$/i);
+		if (!parts || !line.trim().includes(' ·')) continue;
+		const effort = EFFORT.find((level) => [level, effortShort(level).toLowerCase()].includes(parts[2].toLowerCase()));
+		const claude = /^(Opus|Sonnet|Haiku|Fable) (\d+(?:\.\d+)*)$/i.exec(parts[1]);
+		const codex = /^gpt[- ](\d+(?:\.\d+)*)(?:[- ]([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*))?$/i.exec(parts[1]);
+		const model = client === 'claude' && claude ? 'claude-' + claude[1].toLowerCase() + '-' + claude[2].replaceAll('.', '-') :
+			client === 'codex' && codex ? 'gpt-' + codex[1].replace(/^(\d+)\.0$/, '$1') +
+				(codex[2] ? '-' + codex[2].toLowerCase().replaceAll(' ', '-') : '') : null;
+		if (model && effort) return { model, effort };
+	}
+	return null;
+}
+
+/** A Claude badge exposes effort even with a custom or disabled status line. Codex's
+ * standalone native result exposes the session pair when the status line is hidden. */
+export function nativePaneEvidence(client: NativeClient, screen: string): NativePaneChoice[] {
+	const footer = liveNativeSettings(client, screen);
+	const rows = history(client, screen);
+	const evidence: NativePaneChoice[] = footer ? [footer] : [];
 	if (client === 'codex') {
-		if (latest !== codexAck(pair)) return false;
-		const composer = rows.findLastIndex((row) => row.startsWith('›'));
-		const settings = `${modelShort(pair.model)} ${pair.effort}`;
-		return composer >= 0 && rows.slice(composer + 1).some((row) => {
-			const shown = row.trim().split(' · ')[0];
-			return shown === settings || shown === settings + ' fast';
-		});
+		const recent = /^• Model changed to (\S+) (\S+) for this session only$/.exec(rows.at(-1) ?? '');
+		if (recent) evidence.push({ model: recent[1], effort: recent[2] });
+		return evidence;
 	}
-	const composer = rows.findLastIndex((row) => row.trim() === '❯');
-	const shown = /^\s*[○◐●◉]\s+(\w+)\s+·\s+\/effort\s*$/.exec(rows[composer - 2] ?? '')?.[1];
-	if (shown !== pair.effort) return false;
-	const model = events.findLast((row) => row.startsWith('⎿ Set model to '));
-	return model === modelAck(pair.model) && (latest === model || isEffortAck(latest, pair.effort));
+	const frame = claudeInputFrame(screen);
+	const badge = frame?.lines.slice(0, frame.top).findLastIndex((line) => line.trim() !== '') ?? -1;
+	const badgeEffort = /^\s{5,}[○◐●◉]\s+(\w+)\s+·\s+\/effort\s*$/.exec(frame?.lines[badge] ?? '')?.[1];
+	if (badgeEffort && EFFORT.includes(badgeEffort)) evidence.push({ model: null, effort: badgeEffort });
+	const actions: NativePaneChoice[] = [];
+	// A result immediately under a real command can arrive before the custom footer redraws.
+	// Walk the consecutive native actions above the composer, keeping the newest result per field.
+	for (let index = rows.length - 1; index >= 1; index -= 2) {
+		const command = rows[index - 1];
+		const result = rows[index];
+		if (/^❯ \/model(?: [\w.-]+)?$/.test(command) && result.startsWith('⎿ Set model to ')) {
+			const name = CLAUDE_MODEL_RESULT.exec(result);
+			if (name) actions.push({ model: 'claude-' + name[1].toLowerCase() + '-' + name[2].replaceAll('.', '-'), effort: null });
+			else actions.push({ model: null, effort: null, unprovenModel: true });
+		} else if (/^❯ \/effort(?: [\w.-]+)?$/.test(command) && result.startsWith('⎿ Set effort level to ')) {
+			const level = CLAUDE_EFFORT_RESULT.exec(result)?.[1];
+			if (level) actions.push({ model: null, effort: level });
+			else if (!badgeEffort) actions.push({ model: null, effort: null, unprovenEffort: true });
+		} else break;
+	}
+	return [...evidence, ...actions.reverse()];
 }
 
-/** The active picker frame starts at its own heading. The conversation above can repaint freely. */
-export function claudePickerFrame(screen: string, kind: PickerKind): string {
-	const rows = screen.trimEnd().split('\n');
-	const title = kind === 'model' ? 'Select model' : 'Effort';
-	return rows.slice(rows.findLastIndex((row) => row.trim() === title)).join('\n');
-}
-
-const claudeRule = /^\s*─{8,}\s*$/;
-const pickerRule = /^\s*▔{8,}\s*$/;
-const pickerHeading = (kind: PickerKind) => kind === 'model' ? 'Select model' : 'Effort';
-
-/** Before keys are allowed, a repaint can contain our submitted command or an incomplete picker. */
-export function claudePickerOpening(screen: string, kind: PickerKind): boolean {
-	const rows = screen.trimEnd().split('\n');
-	const composer = rows.findLastIndex((row, index) => row.startsWith('❯') && claudeRule.test(rows[index - 1] ?? ''));
-	if (composer >= 1 && rows[composer].slice(1).trim() === '/' + kind) {
-		// Autocomplete above the composer is harmless. Below it, keep the normal empty-footer proof.
-		const blank = [...rows];
-		blank[composer] = '❯';
-		if (!claudeRule.test(blank[composer + 1] ?? '')) blank.splice(composer + 1, 0, blank[composer - 1]);
-		if (nativeComposerEmpty('claude', blank.join('\n'))) return true;
-	}
-	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
-	if (heading < 0) return false;
-	const before = rows.slice(0, heading).findLast((row) => row.trim());
-	if (before && !pickerRule.test(before)) return false;
-	const content = rows.slice(heading + 1).map((row) => row.trim()).filter(Boolean);
-	const footer = (kind === 'model' ? '↑/↓ to navigate · ' : '←/→ to adjust · ') +
-		's to use this session only · enter to save · esc to cancel';
-	const footerStart = content.findIndex((row) => row.startsWith(kind === 'model' ? '↑' : '←') || row.startsWith('s to use'));
-	const choices = footerStart < 0 ? content : content.slice(0, footerStart);
-	if (footerStart >= 0) {
-		const drawn = content.slice(footerStart).join(' ');
-		if (!footer.startsWith(drawn) && !footer.split(' · ').slice(1).join(' · ').startsWith(drawn)) return false;
-	}
-	return kind === 'model'
-		? choices.every((row) => /^(?:❯\s*)?\d+\.\s+\S.*\s{2,}\S/.test(row))
-		: choices.every((row) => /^(?:Faster\s+Smarter|[─▲]{4,}(?:\s+Ultracode\s+(?:on|off))?|low\s+medium\s+high\s+xhigh\s+max(?:\s+tab to toggle)?)$/.test(row));
-}
-
-/** After applying, only wait on a fragment of the picker that actually received that key. */
-export function claudePickerErasing(screen: string, kind: PickerKind, previous: string): boolean {
-	const rows = screen.trimEnd().split('\n');
-	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
-	const boundary = heading < 0 ? rows.findLastIndex((row) => pickerRule.test(row)) + 1 : heading;
-	if (heading < 0 && boundary === 0) return false;
-	const fragment = rows.slice(boundary).map((row) => row.trim()).filter(Boolean);
-	const owned = previous.split('\n').map((row) => row.trim()).filter(Boolean);
-	return fragment.length > 0 && fragment.length <= owned.length && owned.some((_, at) =>
-		fragment.every((row, index) => row === owned[at + index] ||
-			(index === fragment.length - 1 && owned[at + index]?.startsWith(row))));
+/** Log redraw structure without retaining terminal text. */
+export function nativeScreenFingerprint(client: NativeClient, screen: string) {
+	const rows = rowsOf(screen);
+	const panel = rows.map((row) => row.trim());
+	const footer = [1, 2, 3].some((count) => {
+		const text = panel.slice(-count).join(' ');
+		return PICKER_FOOTER.model.test(text) || PICKER_FOOTER.effort.test(text) ||
+			/^(?:enter to (?:confirm|expand)) · esc to cancel$/.test(text);
+	});
+	return {
+		rows: rows.length,
+		heading: panel.some((row) => row === EFFORT_HEADING || row === MODEL_HEADING || row === 'Switch model?'),
+		rail: rows.some((row) => effortRail.test(row)),
+		labels: rows.some((row) => effortLabels.test(row) || ordinal.test(row)),
+		footer,
+		input_box: client === 'claude' ? claudeInputFrame(screen) !== null : rows.some((row) => /^›(?:\s|$)/.test(row))
+	};
 }
 
 /** Claude can require a second confirmation when the current model has cached the conversation. */
 export function claudeCachedModelConfirmation(screen: string, model: string): boolean {
-	const rows = screen.trimEnd().split('\n').map((row) => row.trim()).filter(Boolean);
+	const rows = rowsOf(screen).map((row) => row.trim()).filter(Boolean);
 	const heading = rows.lastIndexOf('Switch model?');
 	const label = modelShort(model);
 	const detail = rows.findIndex((row, index) => index > heading && row.startsWith('This conversation is cached '));
 	const selected = rows.findIndex((row, index) => index > detail && row.startsWith('❯ 1. '));
-	return heading >= 1 && /^▔{8,}$/.test(rows[heading - 1]) &&
+	const anchored = pickerRule.test(rows[heading - 1] ?? '') ||
+		(claudeRule.test(rows[heading - 1] ?? '') && rows[heading - 2] === '❯ /model');
+	return heading >= 1 && anchored &&
 		detail > heading && selected > detail &&
 		rows.slice(heading + 1, detail).join(' ') === 'Your next response will be slower and use more tokens' &&
 		rows.slice(detail, selected).join(' ') ===
@@ -193,9 +267,29 @@ export function acknowledgedAfter(client: NativeClient, before: string, after: s
 	const earlier = history(client, before);
 	const later = history(client, after);
 	const last = later.at(-1);
-	const previous = latestResult(client, earlier);
-	if (client === 'codex') return last === codexAck(pair) && previous !== codexAck(pair);
+	if (client === 'codex') {
+		const count = (rows: string[]) => rows.filter((row) => CODEX_ACK.test(row)).length;
+		return last === codexAck(pair) && (count(later) > count(earlier) || appendedAfterScroll(earlier, later));
+	}
 	if (later.at(-2) !== `❯ /${kind}`) return false;
-	return kind === 'model' ? last === modelAck(pair.model) && previous !== modelAck(pair.model)
-		: isEffortAck(last, pair.effort) && !isEffortAck(previous, pair.effort);
+	const count = (rows: string[]) => rows.filter((row, index) =>
+		rows[index - 1] === `❯ /${kind}` && (kind === 'model' ? CLAUDE_MODEL_ACK.test(row) : row.startsWith('⎿ Set effort level to '))).length;
+	return (count(later) > count(earlier) || appendedAfterScroll(earlier, later)) && (kind === 'model' ? pair.model !== null && last === modelAck(pair.model) :
+		isEffortAck(last, pair.effort));
+}
+
+/** A fixed-size recent read can lose an old result at the top as a new one arrives.
+ * Align the existing tail with the new history, ignoring a partially clipped first result. */
+function appendedAfterScroll(before: string[], after: string[]): boolean {
+	let longest = 1;
+	let end = after.length;
+	for (let start = 0; start < Math.min(4, after.length); start++) {
+		for (let length = Math.min(before.length, after.length - start); length >= longest; length--) {
+			if (!before.slice(-length).every((row, index) => row === after[start + index])) continue;
+			end = length > longest ? start + length : Math.max(end, start + length);
+			longest = length;
+			break;
+		}
+	}
+	return end < after.length;
 }

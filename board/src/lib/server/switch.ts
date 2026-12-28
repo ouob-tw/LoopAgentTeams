@@ -58,7 +58,7 @@ import type { SwitchPress } from './agy-switch-request.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
-import { copyResumeCommand, pairForSwitch, pairForResume, nativePairArgs, recordedModelChoice } from './model-resume.ts';
+import { nativeResumeSnapshot, pairForSwitch, pairForPermissionRelaunch, nativePairArgs, recordedModelChoice } from './model-resume.ts';
 import { nativeModelAvailable, switchNative } from './native-model-switch.ts';
 import { nativeComposerEmpty } from './native-model-screen.ts';
 import type { ExternalResult } from './external.ts';
@@ -129,13 +129,14 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 		lock: null,
 		lockReason: null
 	};
-	const [offer, list, lock, command] = await Promise.all([
+	const [offer, list, lock] = await Promise.all([
 		isLaunchClient(client) ? modelOptionsNow(board.config) : null,
 		listAgents(board.config),
-		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null),
-		copyResumeCommand(board.config, client, controller.id, () => storedLaunchArgs(board.config, controller.id, client))
+		client === 'codex' ? modelLock(board.config, controller.id, signal) : Promise.resolve(null)
 	]);
-	if (command) status.resumeCommand = command;
+	const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
+	Object.assign(status, await nativeResumeSnapshot(board.config, client, controller.id,
+		() => storedLaunchArgs(board.config, controller.id, client), pane));
 	if (offer && isLaunchClient(client)) {
 		status.options = offer.options[client];
 		status.notice = offer.notice;
@@ -150,8 +151,8 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	if (lock) {
 		status.lock = lock.lock;
 		status.lockReason = lock.reason;
-		const pane = list.ok ? list.agents.find((candidate) => candidate.sessionId === controller.id)?.pane ?? null : null;
-		if (lock.lock === 'fixed' && (status.running ? await nativeModelAvailable(board, 'codex', pane) : !!recordedModelChoice(board.config, 'codex', controller.id))) {
+		if (lock.lock === 'fixed' && (status.running ? await nativeModelAvailable(board, 'codex', pane) :
+			recordedModelChoice(board.config, 'codex', controller.id)?.nativeSwitch)) {
 			status.lock = 'free';
 			status.lockReason = null;
 		}
@@ -284,13 +285,14 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 			}
 			const native = await switchNative(board, client, entry, agent, {
 				log: record.ok ? record.path : null,
-				pair: (current) => pairForSwitch(board.config, client, controller.id, current, entry.to),
-				start: (pane, pair, alreadyApplied) => {
-					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: alreadyApplied ? 'done' : 'sent', pane, nativePair: pair });
+				pair: (current, live, runs) => pairForSwitch(board.config, client, controller.id, current, entry.to, live, runs),
+				start: (pane, pair, runs) => {
+					const nativePair = pair.model ? { model: pair.model, effort: pair.effort } : undefined;
+					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: 'sent', pane, nativePair,
+						nativeRuns: runs, nativeModelUnproven: pair.unprovenModel });
 					entry.route = 'in-place';
 				}
 			});
-			if ('unchanged' in native) return respondLogged(board, entry.id, { reason: null }, null);
 			if (!('fallback' in native)) {
 				if (!native.sent) {
 					if (native.checkInput) {
@@ -425,11 +427,11 @@ async function permissionSwitch(
 	const launched = await readLaunchArgs(board.config, controller.id);
 	if (!launched.ok) return refused(`讀不到${noun(controller)}的啟動參數，沒有切換權限：${launched.reason}`);
 	const current = record.page.current ?? null;
-	const remembered = await pairForResume(board.config, 'codex', controller.id);
+	const remembered = await pairForPermissionRelaunch(board.config, 'codex', controller.id);
 	const row = (await board.current()).agents.find((candidate) => candidate.id === controller.id && candidate.inHerdr);
 	entry.from = current;
 	entry.relaunch = {
-		args: permissionRelaunchArgs(board, entry, launched.args, remembered?.pair),
+		args: permissionRelaunchArgs(board, entry, launched.args, remembered ?? undefined),
 		session: controller.id,
 		...(agent.tag && { tag: agent.tag }),
 		tabLabel: row?.herdr.tabPlace?.label ?? null,
@@ -439,7 +441,7 @@ async function permissionSwitch(
 }
 
 /** What a Codex permission switch launches with, from the arguments its client was started with. */
-function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controllerId' | 'from' | 'to'>, launched: string[], pair?: import('../board/models.ts').NativeModelPair): string[] {
+function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controllerId' | 'from' | 'to'>, launched: string[], pair?: import('../board/models.ts').ModelChoice): string[] {
 	const kept = withoutPermissionFlags(launched, entry.controllerId);
 	return [
 		'resume',
@@ -723,8 +725,8 @@ async function argsToKeep(board: Board, controller: SwitchTarget, view: Pick<Swi
 	if (codex && view.to.model !== null && fixedModel(own)) return { refuse: `${fixedModelReason(controller)}，沒有切換；`, next: '改成只換思考強度' };
 	if (view.relaunch) {
 		if (!view.relaunch.session) return { relaunchArgs: own };
-		const remembered = await pairForResume(board.config, controller.client, controller.id);
-		return { relaunchArgs: permissionRelaunchArgs(board, view, own, remembered?.pair) };
+		const remembered = await pairForPermissionRelaunch(board.config, controller.client, controller.id);
+		return { relaunchArgs: permissionRelaunchArgs(board, view, own, remembered ?? undefined) };
 	}
 	if (!codex && view.to.permission) {
 		const added = bypassArgs(own);

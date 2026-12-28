@@ -47,7 +47,7 @@ import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel,
 import { moveToFront } from './launch.ts';
 import { forClient, inject, promptPane, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
-import { recordedModelChoice } from './model-resume.ts';
+import { recordedModelChoice, settingsInArgs } from './model-resume.ts';
 import { typing, typingOver } from './relayed.ts';
 import { appendTo, readLines, readPeerLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
@@ -191,12 +191,12 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			return typeThroughHerdr(board, client, running.pane, entry);
 		}
 		if (chose(choice) && isLaunchClient(client)) {
-			if (client === 'codex' && choice.model !== null && !recordedModelChoice(board.config, client, controller.id) &&
+			if (client === 'codex' && choice.model !== null && !recordedModelChoice(board.config, client, controller.id)?.nativeSwitch &&
 				(await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
 			}
-			// A new model with the effort kept takes the effort the latest turn used.
-			const sent = carriesEffort(choice) ? resumeChoice(choice, await readCurrent(board.config, client, controller.id)) : choice;
+			const sent = client === 'agy' && carriesEffort(choice)
+				? resumeChoice(choice, await readCurrent(board.config, client, controller.id)) : choice;
 			entry.carriedEffort = carriesEffort(choice) ? sent.effort : null;
 			entry.extraArgs = modelArgs(client, sent);
 		}
@@ -378,8 +378,9 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	];
 	const client = controller.client;
 	const carry = (client === 'claude' || client === 'codex') &&
-		(!entry.switchId || recordedModelChoice(board.config, client, entry.controllerId));
+		(!entry.switchId || recordedModelChoice(board.config, client, entry.controllerId)?.nativeSwitch);
 	const native = carry ? await prepareNativeResume(board.config, client, entry.controllerId, kept, entry.choice) : null;
+	if (native && entry.choice && carriesEffort(entry.choice)) entry.carriedEffort = native.resolved.pair.effort;
 	entry.extraArgs = [...kept, ...(native ? [] : entry.extraArgs)];
 	const [before, hcom] = await Promise.all([listHerdrAgents(board.config), ended ? listAgents(board.config) : null]);
 	const again = hcom && whyRunsAgain(entry.controllerId, controller.client, hcom, before);
@@ -435,6 +436,12 @@ async function runResume(
 	}
 	const extraArgs = entry.extraArgs;
 	if (native) entry.extraArgs = [...extraArgs, ...native.args];
+	if (client === 'claude' || client === 'codex') {
+		const pair = native?.resolved.pair ?? settingsInArgs(client, entry.extraArgs);
+		if (pair.model || pair.effort) entry.nativeSettings = {
+			time: new Date(board.config.now()).toISOString(), pair: { model: pair.model, effort: pair.effort }
+		};
+	}
 	// Again with nothing awaited before the record and hcom's run: the other board may have begun since.
 	const busy = board.peerBusy(entry.controllerId, entry.hcomName, client === 'agy');
 	if (busy) {
@@ -456,7 +463,7 @@ async function runResume(
 	const how = { herdrWorkspace: workspace.id, prompt: entry.text, extraArgs, intoPane: entry.holdPane };
 	const resumed = agy
 		? await resumeAgy(board, agy, { ...how, folder: restart?.folder, modelChoice: entry.choice, wakeId: entry.id, switchId: entry.switchId ?? undefined, markId: restart?.markId ?? mark?.id }).finally(mark)
-		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId, native });
+		: await resumeAgent(board.config, { ...how, client, sessionId: entry.controllerId, native, recordedByWake: true });
 	entry.outcome = resumed.outcome;
 	entry.error = resumed.abandon && !restart?.plan ? RESUME_UNCONFIRMED_REASON : resumed.reason;
 	entry.resumedName = resumed.hcomName;

@@ -1148,6 +1148,21 @@ for (const [what, arrange, why] of REFUSALS) {
 	}, 20_000);
 }
 
+for (const client of ['claude', 'codex'] as const) {
+	test(`${client}: a foreground PID now belonging to a different program cannot select a restart`, async () => {
+		await (client === 'claude' ? claude() : codex());
+		setHerdr({ processes: { [PANE]: {
+			pane_id: PANE, shell_pid: SHELL, foreground_process_group_id: running.pty,
+			foreground_processes: [{ pid: running.pty, name: 'vim', argv: ['vim'] }]
+		} } });
+		const switched = await change(null, 'high');
+		expect(hcomCalls()).toEqual([]);
+		expect(switched.status).toBe(409);
+		expect(switched.body.reason).toContain('程序');
+		expectUntouched(switched.body.reason, false);
+	}, 20_000);
+}
+
 test('arguments that cannot be told: a switch and 繼續切換 give the steps only for the pane and processes they found, and first not to end it', async () => {
 	await agent('claude', ['--model', 'claude-sonnet-5-5']);
 	const steps = (orGiveUp = '', thenGiveUp = '') =>

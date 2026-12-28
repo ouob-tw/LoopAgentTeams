@@ -41,7 +41,8 @@
 // `afterTabCreate: { panes, ... }` takes the place of these lists once `tab create` made its tab;
 // `swapLinks: { remove, add: [target, path] }` then also takes one link away and makes another.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
-// `workingAfterModelReads: { pane, count }` makes a pane turn busy after those input screen reads.
+// `workingBeforeModelWrite: { pane, moment }` turns the pane busy after the input
+// or picker has first been read, before the separate last check at the write.
 // `barriers: { <command>: { ready, release } }` signals when it captures its plan and waits to answer.
 // `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
 // socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
@@ -151,13 +152,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		if (row && fault.kind === 'missing roster') plan.agents = plan.agents.filter((/** @type {any} */ agent) => agent !== row);
 		if (row && fault.kind === 'pane') row.pane_id = 'wA:p-other';
 		if (row && fault.kind === 'session') row.agent_session = { kind: 'id', value: 'different-session' };
-		const busy = plan.workingAfterModelReads;
-		if (busy) {
-			const reads = readFileSync(join(dir, 'external-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-			const count = reads.filter(([program, noun, action, pane, source, value]) => program === 'herdr' && noun === 'pane' &&
-				action === 'read' && pane === busy.pane && source === '--source' && (value === 'detection' || value === 'recent')).length;
+		const busy = plan.workingBeforeModelWrite;
+		if (busy && existsSync(join(dir, 'model-write-ready'))) {
 			const agent = plan.agents?.find((/** @type {any} */ row) => row.pane_id === busy.pane);
-			if (agent && count >= busy.count) {
+			if (agent) {
 				agent.agent_status = 'working';
 				appendFileSync(join(dir, 'herdr-model-busy.jsonl'), JSON.stringify(busy.pane) + '\n');
 			}
@@ -254,10 +252,12 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'pane read') {
 		let screens = plan.screens?.[args[2]];
 		const fault = plan.nativeReadFault;
-		if (fault?.pane === args[2] && fault.screen) {
+		if (fault?.pane === args[2] && (fault.screen || fault.frames?.length)) {
 			const file = join(dir, 'native-read-checks.jsonl');
-			const latest = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').at(-1) : null;
-			if (latest && JSON.parse(latest).active) screens = [fault.screen];
+			const reads = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
+			const latest = reads.at(-1);
+			if (latest && JSON.parse(latest).active)
+				screens = [fault.frames?.[Math.floor((reads.length - 1) / 2) % fault.frames.length] ?? fault.screen];
 		}
 		const afterRead = Array.isArray(plan.afterRead) ? plan.afterRead[0] : plan.afterRead;
 		if (afterRead && screens?.[0] === afterRead.screen) {
@@ -310,6 +310,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		}
 		if (valid && option('--format') === 'ansi' && !plan.recent?.[args[2]] && (legacyClient === 'codex' || plan.nativeCodexStyle))
 			stdout = stdout.replace(/^› Ask Codex to do anything$/m, '› \x1b[2mAsk Codex to do anything\x1b[0m');
+		const busy = plan.workingBeforeModelWrite;
+		if (code === 0 && busy?.pane === args[2] && source === 'recent' && option('--lines') === '120' &&
+			(busy.moment === 'prompt' || (busy.moment === 'picker' && /^\s*Effort\s*$/m.test(stdout))))
+			writeFileSync(join(dir, 'model-write-ready'), '');
 	} else if (command === 'pane get') {
 		const scroll = plan.paneScroll?.[args[2]];
 		if (args.length !== 3) {

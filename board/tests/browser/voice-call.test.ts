@@ -41,10 +41,22 @@ const FAKE_CALL = `(() => {
 	// Levels as set in \`micLevel\` and \`voiceLevel\`: the microphone is listened to first.
 	let analysers = 0;
 	window.AudioContext = class {
+		sampleRate = 48000;
 		resume = async () => {};
 		close = async () => {};
 		createMediaStreamSource() { return { connect() {} }; }
-		createAnalyser() { const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel'; return { fftSize: 0, getFloatTimeDomainData: (samples) => samples.fill(window[which] ?? 0) }; }
+		createAnalyser() {
+			const which = analysers++ % 2 ? 'voiceLevel' : 'micLevel';
+			const contextRate = this.sampleRate;
+			return { fftSize: 0, getFloatTimeDomainData(samples) {
+				for (let i = 0; i < samples.length; i++) {
+					const phase = 2 * Math.PI * 180 * i / contextRate;
+					samples[i] = which === 'micLevel' && window.clicking
+						? (i >= samples.length - contextRate * 0.003 ? 0.8 * Math.sin(i * i) : 0)
+						: (window[which] ?? 0) * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.35 * Math.sin(3 * phase));
+				}
+			} };
+		}
 	};
 	window.Audio = class { muted = false; play = async () => {}; pause() {} constructor() { window.speaker = this; } };
 	window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable?.({ data: new Blob(['x']) }); this.onstop?.(); } };
@@ -106,7 +118,7 @@ const openVoice = async (tab: Tab) => {
 const talk = async (tab: Tab) => {
 	await tab.until(`!!${button('start')}`, 'the start button');
 	await tab.eval(`${button('start')}.click()`);
-	await tab.until(status('請說'), 'the call');
+	await tab.until(status('在聽你說'), 'the call');
 };
 /** Nothing cut off or under its neighbour, controls big enough for a finger, no dialog. */
 const sound = async (tab: Tab, width: number) => {
@@ -186,7 +198,7 @@ test('a call goes on over tabs, controllers and agents; mute and a recording sto
 	expect(await tab.eval(wave)).toBe(false);
 	await tab.eval(`${button('mute')}.click()`);
 	expect(await tab.eval(`tracks[0].enabled`)).toBe(true);
-	await tab.until(status('請說'), 'heard again');
+	await tab.until(status('在聽你說'), 'heard again');
 
 	const mic = `document.querySelector('.cmd .voice-slot button.mic')`;
 	await tab.until(`${mic} && !${mic}.disabled`, "the command line's mic");
@@ -195,7 +207,7 @@ test('a call goes on over tabs, controllers and agents; mute and a recording sto
 	expect(await tab.eval(`tracks[0].enabled`)).toBe(false);
 	await tab.eval(`${mic}.click()`);
 	await tab.until(`tracks[0].enabled && !tracks[1].live`, 'the call hearing again');
-	expect(await tab.eval(status('請說'))).toBe(true);
+	expect(await tab.eval(status('在聽你說'))).toBe(true);
 
 	await tab.eval(`${button('end')}.click()`);
 	expect(await tab.eval(`!tracks[0].live && peer.connectionState`)).toBe('closed');
@@ -230,11 +242,11 @@ test('a question for the microphone nobody answers ends after the time to connec
 	await tab.eval(`${button('start')}.click()`);
 	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('沒有等到麥克風權限') && !!${button('start')}`, 'the reason and another try');
 	await tab.eval(`window.slowMic = false; ${button('start')}.click()`);
-	await tab.until(status('請說'), 'the next try');
+	await tab.until(status('在聽你說'), 'the next try');
 	await tab.eval(`answerMic()`);
 	await tab.until(`tracks.length === 2`, 'the late microphone');
 	expect(await tab.eval(`tracks.map((track) => track.live)`)).toEqual([true, false]);
-	expect(await tab.eval(status('請說'))).toBe(true);
+	expect(await tab.eval(status('在聽你說'))).toBe(true);
 	await tab.eval(`${button('end')}.click()`);
 	expect(tab.errors).toEqual([]);
 }, 40_000);
@@ -247,7 +259,7 @@ test('a microphone allowed just before the limit leaves the whole limit to conne
 	// Allowed with 0.5 s of the 2 s left; the connection takes 1 s.
 	await tab.eval(`${shortLimit(2000)}; window.slowMic = true; window.connectAfter = 1000`);
 	await tab.eval(`${button('start')}.click(); setTimeout(() => answerMic(), 1500)`);
-	await tab.until(`${status('請說')} || !!${PANEL}.querySelector('[role=alert]')`, 'the call or a reason');
+	await tab.until(`${status('在聽你說')} || !!${PANEL}.querySelector('[role=alert]')`, 'the call or a reason');
 	expect(await tab.eval(`${PANEL}.querySelector('[role=alert]')?.innerText ?? null`)).toBeNull();
 	await tab.eval(`${button('end')}.click()`);
 	expect(await tab.eval(`tracks.map((track) => track.live)`)).toEqual([false]);
@@ -284,9 +296,10 @@ test('speaking over the voice silences it on the page at once, and its next repl
 	await openVoice(tab);
 	await talk(tab);
 	await tab.eval(`window.voiceLevel = 0.1; peer.hearVoice()`);
-	await Bun.sleep(500);
+	await tab.eval(`window.clicking = true`);
+	await Bun.sleep(450);
 	expect(await tab.eval(`speaker.muted`)).toBe(false);
-	await tab.eval(`window.micLevel = 0.1`);
+	await tab.eval(`window.clicking = false; window.micLevel = 0.1`);
 	await tab.until(`speaker.muted`, 'silence', 1_000);
 	await tab.eval(`voiceEvent({ type: 'input_transcript.added' })`);
 	expect(await tab.eval(`speaker.muted`)).toBe(true);
@@ -330,17 +343,17 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
 		await tab.until(status('連線中'), 'connecting');
 		await look(tab, 'connecting');
 		await tab.eval(`window.neverConnects = false; callState('connected')`);
-		await tab.until(status('請說'), 'listening');
+		await tab.until(status('在聽你說'), 'listening');
 		await look(tab, 'listening');
 		step(fixture, { said: 'user', text: '小明現在做到哪裡了？' });
 		await tab.until(`${PANEL}.innerText.includes('讀取失敗：') && ${LINES}.some((line) => line.startsWith('assistant:'))`, 'the failed read', 12_000);
-		await tab.until(status('請說'), 'listening after it');
+		await tab.until(status('在聽你說'), 'listening after it');
 		await look(tab, 'read-failed');
 		step(fixture, { handoff: 'item_1', words: ['有幾題'] }, { said: 'user', text: '看板現在有幾題在等我？順便說一下是哪幾個主控在等。' });
-		await tab.until(status('查看中'), 'checking');
+		await tab.until(status('在查看板'), 'checking');
 		await look(tab, 'checking');
 		step(fixture, { part: 'assistant', text: '現在有三題在等你，兩題是 bure 的，一題是 kilo 的。' });
-		await tab.until(status('說話中'), 'speaking');
+		await tab.until(status('助理在說'), 'speaking');
 		await look(tab, 'speaking');
 		await tab.eval(`${button('mute')}.click()`);
 		await tab.until(status('已靜音'), 'muted');
@@ -349,14 +362,13 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
 		await tab.until(`${button('start')}?.innerText === '重新連線' && ${PANEL}.querySelector('[role=alert]').innerText.includes('已斷線')`, 'the break');
 		await look(tab, 'disconnected');
 		await tab.eval(`${button('start')}.click()`);
-		await tab.until(status('請說'), 'connected again');
+		await tab.until(status('在聽你說'), 'connected again');
 		expect((await tab.eval<string[]>(LINES)).some((line) => line.includes('小明現在做到哪裡了'))).toBe(true);
 
 		// Another device begins: this page lets go, says so, and does not take it back.
 		await begin(fixture, cookie);
-		await tab.until(`${status('請說')} && !!${button('start')} && !${button('end')}`, "the other device's call");
+		await tab.until(`${status('另一台裝置通話中')} && !!${button('start')} && !${button('end')}`, "the other device's call");
 		expect(await tab.eval(`tracks.every((track) => !track.live)`)).toBe(true);
-		await tab.until(`${PANEL}.innerText.includes('已在其他裝置開始通話')`, 'why');
 		await look(tab, 'taken-over');
 
 		await talkOver(tab);
@@ -369,5 +381,5 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
 /** Take the call over from this page. */
 const talkOver = async (tab: Tab) => {
 	await tab.eval(`${button('start')}.click()`);
-	await tab.until(`${status('請說')} && !!${button('end')}`, 'the call taken over');
+	await tab.until(`${status('在聽你說')} && !!${button('end')}`, 'the call taken over');
 };

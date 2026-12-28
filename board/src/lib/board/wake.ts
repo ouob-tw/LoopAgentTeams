@@ -42,9 +42,11 @@ export interface SentWake {
 	extraArgs: string[];
 	/** The model and effort chosen for a resume; missing on wakes logged before there was a choice. */
 	choice?: ModelChoice;
-	/** The effort the latest turn used, passed along because the choice changed the model and kept
+	/** The resolved effort passed along because the choice changed the model and kept
 	 *  the effort; null when it was not known. Missing when nothing was carried. */
 	carriedEffort?: string | null;
+	/** The settings actually passed to the native client, effective once the resume starts. */
+	nativeSettings?: { time: string; pair: ModelChoice };
 	/** The model switch this resume carries out; it has no text then. Null or missing for a wake. */
 	switchId?: string | null;
 	/** The client being resumed, including resumes without a first message. */
@@ -96,6 +98,11 @@ export interface WakeView extends SentWake {
 	tabError?: string | null;
 	/** Open longer than the wait without its session showing up. */
 	overdue: boolean;
+}
+
+/** A started resume can supply settings while it is open or after it was confirmed. */
+export function wakeSettingsApplied(wake: Pick<WakeView, 'outcome' | 'closed'>, pending = false): boolean {
+	return wake.closed === 'succeeded' || (wake.closed == null && (wake.outcome === 'started' || (pending && wake.outcome === 'pending')));
 }
 
 /** What `POST /api/wake` takes. */

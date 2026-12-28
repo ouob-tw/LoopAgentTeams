@@ -11,7 +11,8 @@
         "board/src/lib/server/wake.ts",
         "board/tests/fixtures/claude-effort-picker.txt",
         "board/tests/fixtures/claude-model-picker.txt",
-        "board/tests/fixtures/native-model-captures.json"
+        "board/tests/fixtures/native-model-captures.json",
+        "board/src/lib/board/permissions.ts"
       ],
       "tests": [
         "board/tests/server/agent-switch.test.ts",
@@ -22,7 +23,9 @@
         "board/tests/server/transcript-disconnect.test.ts",
         "board/tests/browser/model-menus-page.test.ts",
         "board/tests/unit/sent-log-retention.test.ts",
-        "board/tests/unit/board-peer-records.test.ts"
+        "board/tests/unit/board-peer-records.test.ts",
+        "board/tests/unit/native-model-screen.test.ts",
+        "board/tests/unit/permissions.test.ts"
       ]
     },
     {
