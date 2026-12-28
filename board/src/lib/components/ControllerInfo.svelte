@@ -46,6 +46,7 @@
 	import SentLog from './SentLog.svelte';
 	import type { SentLook } from '#lib/board/sent-jump.ts';
 	import Transcript from './Transcript.svelte';
+	import VoiceHead from './VoiceHead.svelte';
 	import VoicePanel from './VoicePanel.svelte';
 	import UnattendedShortcut from './UnattendedShortcut.svelte';
 
@@ -200,6 +201,12 @@
 	<UnattendedShortcut controllerId={controller.id} view={controller.unattended} />
 {/snippet}
 
+<VoiceHead
+	title={controller.project}
+	handle="@{lastSegment(controller.hcomName)}"
+	waiting={pendingCount ? `${pendingCount} 題待決` : asks.length ? '等你回答' : null}
+	onopen={() => (pendingCount ? onopen(questions[0]) : (tab = 'transcript'))}
+/>
 {#if folded}
 	<ScreenBar status={controller.restartActivity ? 'working' : terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} text={restartActivityText(controller.restartActivity) ?? agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} {warnings} bind:unfolded />
 {/if}
