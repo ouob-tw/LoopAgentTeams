@@ -92,17 +92,24 @@ rest = args[2:]  # after `1 <client>` or `r <target>`
 values = {'--terminal', '--tag', '--dir', '--name', '--hcom-prompt', '--model', '--effort', '-c'}
 flags = {'--go', '--no-run-here', '--dangerously-skip-permissions', '--yolo'}
 terminal = os.environ.get('HCOM_TERMINAL')
+tag = os.environ.get('HCOM_TAG')
+if args[0] == 'r':
+    saved_tag = json.loads((here / 'event.json').read_text())['data']['snapshot'].get('tag')
+    tag = saved_tag or tag
 while rest:
     word = rest.pop(0)
     if word in values and rest:
         value = rest.pop(0)
         terminal = value if word == '--terminal' else terminal
+        tag = value if word == '--tag' else tag
+    elif word.startswith('--tag='):
+        tag = word[len('--tag='):] or tag  # a child hook can fall back to its inherited tag
     elif word not in flags:
         sys.exit(f'Error: unknown option {word}')
 if terminal == 'herdr' and not os.environ.get('HERDR_WORKSPACE_ID'):
     sys.exit('Launch failed: herdr tab create: no workspace')
 with open(here / 'hcom.txt', 'a') as calls:
-    calls.write(json.dumps({'args': args, 'herdr': {k: v for k, v in os.environ.items()
+    calls.write(json.dumps({'args': args, 'tag': tag, 'herdr': {k: v for k, v in os.environ.items()
                                                     if k.startswith('HERDR_')}}) + '\n')
 workspace = os.environ.get('HERDR_WORKSPACE_ID', 'w1')
 board = Path(os.environ['XDG_STATE_HOME']) / 'lat/board/seen-agents.json'
@@ -294,15 +301,68 @@ class Lead(Case):
 
 
 class Resume(Case):
-    def resume(self, **env):
+    def resume(self, snapshot=None, code=0, **env):
         (self.bin / 'event.json').write_text(json.dumps({'data': {'snapshot': {
             'tool': 'claude', 'name': 'kiwi', 'session_id': 's1', 'directory': str(self.project),
-            'launch_args': ['--model', 'claude-opus-5-6']}}}))
+            'launch_args': ['--model', 'claude-opus-5-6'], **(snapshot or {})}}}))
         done = subprocess.run([sys.executable, str(SCRIPTS / 'spawn.py'), 'resume', 'kiwi',
                               '--name', 'me'], env={**self.env, **env}, capture_output=True, text=True,
                               timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done, json.loads(self.calls('hcom.txt')[0])
+        self.assertEqual(done.returncode, code, done.stderr)
+        return done, json.loads(self.calls('hcom.txt')[0]) if code == 0 else None
+
+    def test_recovers_the_last_claude_model_from_the_stopped_transcript(self):
+        path = self.root / 'claude.jsonl'
+        path.write_text('\n'.join(map(json.dumps, [
+            {'type': 'assistant', 'message': {'model': 'claude-sonnet-5-6'}},
+            {'type': 'assistant', 'message': {'model': 'claude-opus-5-6'}},
+            {'type': 'assistant', 'isSidechain': True, 'message': {'model': 'claude-haiku-5-5'}},
+            {'type': 'assistant', 'message': {'model': '<synthetic>'}},
+            {'type': 'user', 'message': {'model': 'claude-haiku-5-5'}},
+        ])) + '\n{"partial"')
+        _, call = self.resume({'launch_args': '[]', 'transcript_path': str(path)})
+        self.assertEqual(call['args'][-2:], ['--model', 'claude-opus-5-6'])
+
+    def test_sidechain_model_alone_cannot_select_the_main_conversations_model(self):
+        path = self.root / 'claude.jsonl'
+        path.write_text(json.dumps({
+            'type': 'assistant', 'isSidechain': True, 'message': {'model': 'claude-haiku-5-5'},
+        }))
+        done, _ = self.resume({'launch_args': [], 'transcript_path': str(path)}, code=2)
+        self.assertIn('Cannot verify the original model', done.stderr)
+        self.assertFalse(self.calls('hcom.txt'))
+
+    def test_resume_replays_attached_codex_model_once(self):
+        path = self.root / 'codex.jsonl'
+        path.write_text(json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-6.1-terra'}}))
+        for option in ('-mgpt-6.2-sol', '-m=gpt-6.2-sol'):
+            for transcript in (None, str(path)):
+                with self.subTest(option=option, transcript=transcript):
+                    _, call = self.resume({'tool': 'codex', 'launch_args': [option],
+                                           'transcript_path': transcript})
+                    (self.bin / 'hcom.txt').unlink()
+                    self.assertEqual(call['args'], ['r', 'kiwi', '--terminal', 'herdr',
+                                                    '--no-run-here', '--go', '--name', 'me', '--tag='])
+
+    def test_caller_tag_cannot_leak_into_an_untagged_resume_with_or_without_herdr(self):
+        for has_herdr in (True, False):
+            with self.subTest(has_herdr=has_herdr):
+                if not has_herdr:
+                    self.herdr([], broken='socket unavailable', code=1)
+                _, call = self.resume(HCOM_TAG='caller')
+                self.assertFalse(call['tag'])
+                (self.bin / 'hcom.txt').unlink()
+
+    def test_resume_keeps_the_original_tag(self):
+        _, call = self.resume({'tag': 'lead'}, HCOM_TAG='caller')
+        self.assertEqual(call['tag'], 'lead')
+
+    def test_resume_refuses_before_launch_when_the_model_is_unavailable(self):
+        done, _ = self.resume({'launch_args': [], 'transcript_path': str(self.root / 'missing.jsonl')},
+                              code=2)
+        self.assertIn('saved launch arguments or transcript', done.stderr)
+        self.assertIn('manually with --model ID', done.stderr)
+        self.assertFalse(self.calls('hcom.txt'))
 
     def remember(self, tab, where='w1'):
         path = Path(self.env['XDG_STATE_HOME']) / 'lat/board/seen-agents.json'
@@ -316,7 +376,7 @@ class Resume(Case):
     def test_resumed_agent_opens_in_its_project_workspace(self):
         done, call = self.resume()
         self.assertEqual(call['args'], ['r', 'kiwi', '--terminal', 'herdr', '--no-run-here',
-                                        '--go', '--name', 'me'])
+                                        '--go', '--name', 'me', '--tag='])
         self.assertEqual(call['herdr']['HERDR_WORKSPACE_ID'], 'w2')
         self.assertIn('previous tab name is unknown', done.stderr)
 

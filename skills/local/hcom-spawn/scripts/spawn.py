@@ -11,6 +11,7 @@ import sys
 from codex_use import codex_use
 from hcom_events import event_rows
 from launch import launch, resume as resume_placed
+from launch_args import resume_args, saved_launch
 from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route, settings
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('spawn-guard.py'))
@@ -139,21 +140,18 @@ def resume(target, name):
         raise ValueError('No stopped HCOM event found')
     snapshot = event['data']['snapshot']
     snapshot.setdefault('name', event.get('instance'))
-    tool, flags = snapshot['tool'], snapshot['launch_args']
-    if isinstance(flags, str):
-        flags = json.loads(flags)
-    if tool not in PERMISSION or not isinstance(flags, list) or not all(isinstance(x, str) for x in flags):
+    tool = snapshot['tool']
+    if tool not in PERMISSION:
         raise ValueError('No usable launch arguments in the stopped snapshot')
-    saved = guard.read_launch(tool, flags)
+    saved = saved_launch(snapshot)
     if tool == 'antigravity':
         if not saved:
             raise ValueError('Cannot read the saved launch arguments')
         if saved['permission'] and not guard.agy_guarded():
             raise ValueError('hcom would replay --dangerously-skip-permissions. ' + guard.AGY_UNGUARDED)
-    elif not saved or not saved['model']:
-        raise ValueError('Cannot verify the original model. Inspect the stopped session.')
     # hcom r already replays launch_args. Duplicating options breaks Codex.
-    return resume_placed(['hcom', 'r', target, '--go', '--name', name], snapshot)
+    return resume_placed(['hcom', 'r', target, '--go', '--name', name,
+                          *resume_args(snapshot, saved)], snapshot)
 
 
 def main():

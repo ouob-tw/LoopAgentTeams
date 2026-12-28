@@ -19,6 +19,7 @@ def stop(number, name, sid, time=INSIDE, **snapshot):
     return {'id': number, 'instance': name, 'ts': time, 'type': 'life',
             'data': {'action': 'stopped', 'reason': 'exit:other', 'snapshot': {
                 'name': name, 'session_id': sid, 'tool': 'claude', 'tag': None,
+                'launch_args': ['--model', 'claude-opus-5-6'],
                 'parent_name': None, 'parent_session_id': None, **snapshot}}}
 
 
@@ -128,8 +129,15 @@ if tool == 'hcom':
         if fixture['running'] is None:
             sys.exit(1)
         print(json.dumps(fixture['running']))
-    elif args[0] == 'r' and args[2:] in (
-            ['--go'], ['--terminal', 'herdr', '--no-run-here', '--go']):
+    elif args[0] == 'r':
+        options = args[2:]
+        if options[:3] == ['--terminal', 'herdr', '--no-run-here']:
+            options = options[3:]
+        assert options.pop(0) == '--go', args
+        clear_tag = bool(options and options[0] == '--tag=')
+        if clear_tag:
+            options.pop(0)
+        assert not options or len(options) == 2 and options[0] == '--model', args
         if any(row.get('base_name', row['name']) == args[1] for row in fixture['running']):
             print('Agent is still running', file=sys.stderr)
             sys.exit(1)
@@ -144,7 +152,8 @@ if tool == 'hcom':
             print('Agent has no session ID', file=sys.stderr)
             sys.exit(1)
         base = fixture['new_names'].get(args[1], args[1])
-        name = f"{snapshot['tag']}-{base}" if snapshot['tag'] else base
+        tag = snapshot['tag'] or os.environ.get('HCOM_TAG')
+        name = f'{tag}-{base}' if tag else base
         where = fixture['focused_workspace'] or os.environ.get('HERDR_WORKSPACE_ID')
         pane = f"{where or 'new'}:{args[1]}"
         if where:
@@ -289,16 +298,46 @@ else:
 
         commands = [call for call in self.calls() if call[1] in ('r', 'pane')]
         self.assertEqual(commands, [
-            ['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go',
+            ['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go', '--tag=',
              '--name', 'operator'],
             ['herdr', 'pane', 'move', 'new:takolu', '--new-tab', '--workspace', 'work-a', '--no-focus'],
-            ['hcom', 'r', 'unbound', '--terminal', 'herdr', '--no-run-here', '--go',
+            ['hcom', 'r', 'unbound', '--terminal', 'herdr', '--no-run-here', '--go', '--tag=',
              '--name', 'operator'],
         ])
         self.assertIn('takolu: resumed and moved to work-a', result.stdout)
         self.assertIn('already: skipped (already running)', result.stdout)
         self.assertIn('older: skipped (a newer stop exists)', result.stdout)
         self.assertIn('unbound: resumed (original workspace unknown)', result.stdout)
+
+    def test_mass_resume_uses_the_last_codex_model_and_clears_the_caller_tag(self):
+        self.controller('takolu', SID, 'work-a', client='codex')
+        transcript = self.root / 'codex.jsonl'
+        transcript.write_text('\n'.join(map(json.dumps, [
+            {'type': 'turn_context', 'payload': {'model': 'gpt-6.1-terra'}},
+            {'type': 'token_usage_record', 'payload': {'model': 'gpt-6.2-sol'}},
+            {'type': 'event_msg', 'payload': {'model': 'ignored-model'}},
+        ])))
+        self.events = [stop(0, 'takolu', SID, tool='codex', launch_args=[],
+                            transcript_path=str(transcript))]
+        self.env['HCOM_TAG'] = 'caller'
+        result = self.cli('--resume')
+        self.assertIn('takolu: resumed and moved to work-a', result.stdout)
+        self.assertIn(['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here',
+                       '--go', '--tag=', '--model', 'gpt-6.2-sol', '--name', 'operator'], self.calls())
+        running = json.loads((self.root / 'fixture.json').read_text())['running']
+        self.assertEqual(running[0]['name'], 'takolu')
+
+    def test_manual_preview_resolves_models_before_offering_commands(self):
+        transcript = self.root / 'claude.jsonl'
+        transcript.write_text(json.dumps({'type': 'assistant', 'message': {'model': 'claude-opus-5-6'}}))
+        self.events = [
+            stop(1, 'plain', 'plain-sid', launch_args=None, transcript_path=str(transcript)),
+            stop(2, 'unknown', 'unknown-sid', launch_args=[]),
+        ]
+        result = self.cli()
+        self.assertIn('hcom r plain --go --tag= --model claude-opus-5-6', result.stdout)
+        self.assertIn('Cannot verify the original model', result.stdout)
+        self.assertNotIn('hcom r unknown --go', result.stdout)
 
     def saved_bindings(self):
         return json.loads((self.config_dir / 'bindings.json').read_text())['bindings']
@@ -335,7 +374,7 @@ else:
 
         self.cli('--resume')
 
-        self.assertIn(['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go',
+        self.assertIn(['hcom', 'r', 'takolu', '--terminal', 'herdr', '--no-run-here', '--go', '--tag=',
                        '--name', 'operator'], self.calls())
         self.assertIn(['herdr', 'tab', 'rename', 'work-b:t9', 'My tab'], self.calls())
         self.assertFalse(any(call[:3] == ['herdr', 'pane', 'move'] for call in self.calls()))
@@ -552,7 +591,7 @@ else:
                 result = self.cli('--resume', **window)
                 self.assertIn(f'{new}: resumed and moved to work-own', result.stdout)
                 self.assertEqual([call for call in self.calls()[before:] if call[1] in ('r', 'pane')], [
-                    ['hcom', 'r', new, '--terminal', 'herdr', '--no-run-here', '--go',
+                    ['hcom', 'r', new, '--terminal', 'herdr', '--no-run-here', '--go', '--tag=',
                      '--name', 'operator'],
                     ['herdr', 'pane', 'move', f'new:{new}', '--new-tab', '--workspace', 'work-own',
                      '--no-focus']])
@@ -581,9 +620,9 @@ else:
         controllers, others = result.stdout.split('Top-level agents without a matching LAT session record')
         self.assertIn('takolu\twork-a\t2026-12-21T18:45:42.025000Z\texit:other\tpending live check', controllers)
         self.assertEqual(controllers.count('takolu\t'), 1)
-        self.assertRegex(others, r'takolu\t.*\tHCOM_WORKSPACE=current hcom r takolu --go\t\n')
+        self.assertRegex(others, r'takolu\t.*\tHCOM_WORKSPACE=current env -u HCOM_TAG hcom r takolu --go --tag=\t\n')
         self.assertRegex(others, r'reused\t.*\t-\ta newer stop exists')
-        self.assertRegex(others, r'reused\t.*\tHCOM_WORKSPACE=current hcom r reused --go\t\n')
+        self.assertRegex(others, r'reused\t.*\tHCOM_WORKSPACE=current env -u HCOM_TAG hcom r reused --go --tag=\t\n')
         self.assertIn('takolu: skipped (a newer stop exists)', others)
         self.events = self.events[:2]
         self.running = [{'name': 'takolu', 'base_name': 'takolu', 'tool': 'claude', 'session_id': 'other-sid'}]
@@ -680,10 +719,10 @@ else:
                 result = self.cli(*args)
                 controllers, others = result.stdout.split('Top-level agents without a matching LAT session record')
                 self.assertNotIn('plain', controllers)
-                self.assertIn('plain\t2026-12-21T18:45:42.025000Z\texit:other\tHCOM_WORKSPACE=current hcom r plain --go\t', others)
-                self.assertRegex(others, r'again\t.*\tHCOM_WORKSPACE=current hcom r again --go\talready resumed at 2026-12-22T04:14:43')
+                self.assertIn('plain\t2026-12-21T18:45:42.025000Z\texit:other\tHCOM_WORKSPACE=current env -u HCOM_TAG hcom r plain --go --tag=\t', others)
+                self.assertRegex(others, r'again\t.*\tHCOM_WORKSPACE=current env -u HCOM_TAG hcom r again --go --tag=\talready resumed at 2026-12-22T04:14:43')
                 self.assertRegex(others, r'nosid\t.*\tHCOM stop record has no session ID')
-                self.assertRegex(others, r'worker\t.*\tHCOM_WORKSPACE=current hcom r worker --go\tuncertain: tagged takolu-r1-2')
+                self.assertRegex(others, r'worker\t.*\tHCOM_WORKSPACE=current env -u HCOM_TAG hcom r worker --go\tuncertain: tagged takolu-r1-2')
                 self.assertNotIn('worker', controllers)
                 for hidden in ('sub\t', 'script'):
                     self.assertNotIn(hidden, result.stdout)

@@ -169,11 +169,11 @@ def resume(command, snapshot):
     command, env, space, _ = workspace.resume_place(command, snapshot.get('directory'),
                                                     former, former_label, name=old_name)
     if env is None:
-        code = subprocess.call(command)
+        code = subprocess.call(command, env=workspace.resume_env(env))
         if not code:
             workspace.restore_tab(label, None, None)
         return code
-    code, state, _, name, batch = attempt(command, tag, lambda: None, env)
+    code, state, _, name, batch = attempt(command, tag, lambda: None, workspace.resume_env(env))
     if code or state == 'failed':
         return code or 1
     pane = None
