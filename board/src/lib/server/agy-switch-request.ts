@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { ModelChoice, SwitchRecovery, SwitchResponse, SwitchView } from '../board/models.ts';
 import type { Board } from './board.ts';
 import { appendTo, readLines, type Line } from './sent-log.ts';
-import { readSwitches } from './switch-record.ts';
+import { agyOperation, plansOf } from './agy-plan.ts';
+import { checkAgyChoice, reconcileAgyOperation } from './agy-resume.ts';
+import { queued } from './send.ts';
+import { appendStep, readSwitches } from './switch-record.ts';
 
 type Result = { status: number; body: SwitchResponse };
 type Accepted = { kind: 'switch-request'; id: string; session: string; operationId: string; choice: ModelChoice; time: string };
@@ -63,7 +66,6 @@ function recovery(board: Board, session: string, lines: readonly Line[], accepte
 			}
 			return { state: 'finished', answer: body, time, ...(!settled && { requestIds }) };
 		}
-		if (!latest && board.config.now() - Date.parse(time) < 300_000) return { state: 'pending', operationId };
 	}
 	// The operation is no longer running in this board. The open switch can still be inspected or continued.
 	return { state: 'missing' };
@@ -84,10 +86,55 @@ export function modelSwitchRecovery(board: Board, session: string, requestId?: s
 	const views = readSwitches(lines, session, at, launchWaitMs);
 	const view = requestId ? legacySwitch(views, lines, requestId) : views.find((entry) => entry.client === 'agy' && Boolean(entry.requestId));
 	if (!view) return { state: 'missing' };
-	if (PENDING_STATES.has(view.state)) return requestId && at - Date.parse(view.resumingAt ?? view.time) < 300_000 ? { state: 'pending', operationId: view.id } : { state: 'missing' };
+	if (PENDING_STATES.has(view.state)) return { state: 'missing' };
 	const time = view.agyFinishedAt ?? view.time;
 	if (!requestId && at - Date.parse(time) > RECENT_MS) return { state: 'missing' };
 	return { state: 'finished', answer: fromSwitch(view, view.id).body, time };
+}
+
+/** Before offering recovery of an interrupted press, check whether its own dispatched client arrived. */
+export async function readSwitchRecovery(board: Board, session: string, requestId?: string): Promise<SwitchRecovery> {
+	const absent = modelSwitchRecovery(board, session, requestId);
+	if (absent.state !== 'missing') return absent;
+	const config = board.config;
+	const interrupted = () => {
+		const now = config.now();
+		const lines = readLines(config.stateDir, now);
+		const accepted = lines.findLast((line): line is Accepted =>
+			line.kind === 'switch-request' && line.session === session && (!requestId || line.id === requestId));
+		const views = readSwitches(lines, session, now, config.launchWaitMs);
+		const binding = accepted && bindingOf(lines, accepted.operationId);
+		const view = binding ? views.find((entry) => entry.id === binding.switchId)
+			: requestId ? legacySwitch(views, lines, requestId) : views.find((entry) => entry.requestId);
+		if (!view?.open || view.client !== 'agy' || !view.agyRun || !view.wakeId ||
+			(view.state !== 'resuming' && view.state !== 'agy-arrived')) return null;
+		if (views.find((entry) => entry.open)?.id !== view.id) return null;
+		if (binding && binding.index >= 0 && !lines.slice(binding.index + 1).some((line) =>
+			line.kind === 'switch-step' && line.switchId === view.id && line.state !== undefined)) return null;
+		const { last, dispatching } = plansOf(config, session);
+		const pair = last?.wakeId === view.wakeId ? dispatching.get(last.id) : undefined;
+		return last && pair ? { view, plan: last, pair, folder: view.agyRun.folder } : null;
+	};
+	const candidate = interrupted();
+	if (!candidate) return absent;
+	return queued(session, async () => {
+		const current = modelSwitchRecovery(board, session, requestId);
+		if (current.state !== 'missing') return current;
+		const attempt = interrupted();
+		if (!attempt || attempt.view.id !== candidate.view.id ||
+			agyOperation(config, session, { switchId: attempt.view.id })?.active) return current;
+		try {
+			if (await checkAgyChoice(board, attempt.plan, attempt.pair, attempt.folder)) return current;
+			const blocked = await reconcileAgyOperation(board, session, undefined, attempt.view.id);
+			if (blocked?.active || blocked?.pending || blocked?.wake) return current;
+			appendStep(appendTo(config.stateDir), attempt.view.id, { state: 'done', error: null }, config.now());
+			void board.refresh();
+			board.agentActed(session);
+			return modelSwitchRecovery(board, session, requestId);
+		} catch {
+			return current;
+		}
+	});
 }
 
 function legacySwitch(views: SwitchView[], lines: readonly Line[], requestId: string) {

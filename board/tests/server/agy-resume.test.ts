@@ -2927,3 +2927,33 @@ for (const [scenario, effort, folder] of [
 		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
 	}, 40_000);
 }
+
+test('after a board restart an orphaned agy press is recoverable without claiming it is running', async () => {
+	const requestId = randomUUID();
+	const operationId = randomUUID();
+	const time = new Date().toISOString();
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+	writeFileSync(log, [
+		{ kind: 'switch-request', id: requestId, session, operationId, choice: agyChoice, time },
+		{ kind: 'switch', id: operationId, controllerId: session, client: 'agy', hcomName: 'lead', from: null, to: agyChoice,
+			route: 'restart', state: 'resuming', pane, time, error: null }
+	].map((line) => JSON.stringify(line)).join('\n') + '\n');
+	const read = (query: string) => fixture.fetch('/api/agents/model?session=' + session + '&' + query, { cookie }).then((res) => res.json());
+	expect(await read('recovery=1')).toEqual({ state: 'missing' });
+	expect(await read('requestId=' + requestId)).toEqual({ state: 'missing' });
+	appendFileSync(log, JSON.stringify({ kind: 'switch-step', switchId: operationId, state: 'done', time }) + '\n');
+	for (const query of ['recovery=1', 'requestId=' + requestId]) {
+		expect(await read(query)).toMatchObject({ state: 'finished', answer: { ok: true, entry: { state: 'done' } } });
+	}
+});
+
+test('the original agy press can confirm its arrived client after the board dies before logging success', async () => {
+	await switchableAgy();
+	const requestId = randomUUID();
+	const endpoint = '/api/agents/model';
+	await crashAt('arrival before confirmation', () => r8Request(fixture, cookie, endpoint, { session, ...agyChoice, requestId }));
+	const read = (query: string) => fixture.fetch(endpoint + '?session=' + session + '&' + query, { cookie }).then((res) => res.json());
+	expect(await read('requestId=' + requestId)).toMatchObject({ state: 'finished', answer: { ok: true, entry: { state: 'done' } } });
+	expect(await read('recovery=1')).toMatchObject({ state: 'finished', answer: { ok: true, entry: { state: 'done' } } });
+	expect(calls('r')).toHaveLength(1);
+}, 30_000);

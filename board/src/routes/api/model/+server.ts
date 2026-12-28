@@ -11,7 +11,7 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	const controllerId = url.searchParams.get('controller') ?? (url.searchParams.has('requestId') ? url.searchParams.get('controllerId') : null);
 	if (!controllerId) return json({ error: 'missing_controller' }, { status: 400 });
 	const board = getBoard();
-	const recovery = readModelSwitch(url, controllerId);
+	const recovery = await readModelSwitch(url, controllerId);
 	if (recovery) return recovery;
 	const controller = await findController(board, controllerId);
 	if (!controller) return json({ error: 'unknown_controller' }, { status: 404 });

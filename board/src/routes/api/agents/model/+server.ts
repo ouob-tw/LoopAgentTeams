@@ -9,7 +9,7 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = async ({ url, request }) => {
 	const sessionId = url.searchParams.get('session');
 	if (!sessionId) return json({ error: 'missing_session' }, { status: 400 });
-	const recovery = readModelSwitch(url, sessionId);
+	const recovery = await readModelSwitch(url, sessionId);
 	if (recovery) return recovery;
 	const status = await agentModelStatus(getBoard(), sessionId, request.signal);
 	if (!status) return json({ error: 'unknown_agent' }, { status: 404 });

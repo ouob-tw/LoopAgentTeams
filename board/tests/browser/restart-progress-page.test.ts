@@ -10,8 +10,13 @@ const BOX = '.dock textarea';
 const WRONG = /切換未完成|切換尚未完成|繼續切換|放棄切換/;
 const screen = ['─'.repeat(45), '> ', '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
 
-for (const { width, offline } of [{ width: 390, offline: true }, { width: 390, offline: false }, { width: 1280, offline: false }]) {
-	test.skipIf(!CHROME)(`${width}px: ${offline ? 'an agy switch survives a one-minute phone outage' : 'a slow agy switch stays in progress while hcom is still resuming'}`, async () => {
+for (const { width, offline, reopen } of [
+	{ width: 390, offline: true, reopen: true },
+	{ width: 390, offline: true, reopen: false },
+	{ width: 390, offline: false, reopen: false },
+	{ width: 1280, offline: false, reopen: false }
+]) {
+	test.skipIf(!CHROME)(`${width}px: ${reopen ? 'an agy switch is found by its original ID after replacing the offline document' : offline ? 'an agy switch survives a one-minute phone outage' : 'a slow agy switch stays in progress while hcom is still resuming'}`, async () => {
 		const fixture = await startFixture({ env: { LAT_BOARD_LAUNCH_WAIT_SECONDS: '45' } });
 		const browsers: Browser[] = [];
 		const session = randomUUID();
@@ -55,6 +60,7 @@ for (const { width, offline } of [{ width: 390, offline: true }, { width: 390, o
 			const detail = await open((offline ? '?controller=' : '?agent=') + session);
 			if (offline) {
 				await detail.eval(`(() => {
+					if (!${reopen}) Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Unavailable', 'SecurityError'); } });
 					const send = window.fetch;
 					window.switchReads = [];
 					window.switchNotices = [];
@@ -99,8 +105,12 @@ for (const { width, offline } of [{ width: 390, offline: true }, { width: 390, o
 				await detail.send('Network.enable');
 				await detail.send('Network.emulateNetworkConditions', { ...connection, offline: true });
 				await detail.eval('window.dropAnswer(); window.wentOffline = performance.now();');
-				writeFileSync(barrier.release, '');
 				const press = await detail.eval<string>('window.press');
+				if (reopen) {
+					await detail.send('Page.navigate', { url: 'about:blank' });
+					await detail.until(`location.href === 'about:blank'`, 'the original document is gone');
+				}
+				writeFileSync(barrier.release, '');
 				const query = new URLSearchParams({ session, requestId: press });
 				let done = false;
 				const deadline = Date.now() + 20_000;
@@ -110,6 +120,34 @@ for (const { width, offline } of [{ width: 390, offline: true }, { width: 390, o
 					if (!done) await Bun.sleep(250);
 				}
 				expect(done).toBe(true);
+				if (reopen) {
+					fixture.setClock(Date.now() + 40_000);
+					const latest = await fixture.fetch('/api/model?controller=' + session + '&recovery=1', { cookie });
+					expect(await latest.json()).toEqual({ state: 'missing' });
+					await detail.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+						window.exactPresses = [];
+						window.successes = new Set();
+						const send = window.fetch;
+						window.fetch = (url, init) => {
+							if (String(url).includes('requestId=')) window.exactPresses.push(new URL(url, location.href).searchParams.get('requestId'));
+							return send(url, init);
+						};
+						new MutationObserver(() => {
+							for (const toast of document.querySelectorAll('.dock .toast')) if (toast.innerText.includes('已切換')) window.successes.add(toast);
+						}).observe(document, { subtree: true, childList: true });
+					` });
+					await detail.send('Network.emulateNetworkConditions', { ...connection, offline: false });
+					await detail.navigate(fixture.url + '/?controller=' + session);
+					await detail.boardStarted();
+					await detail.until(`window.exactPresses.includes(${JSON.stringify(press)})`, 'the reopened page reads the original press', 5_000);
+					await detail.until('window.successes.size === 1', 'one recovered success');
+					await detail.navigate(fixture.url + '/?controller=' + session + '&reopened=1');
+					await detail.boardStarted();
+					await detail.until("document.querySelector('.dock .picker .part') !== null", 'the reopened picker');
+					expect(await detail.eval('window.successes.size')).toBe(0);
+					expect(await detail.eval('window.exactPresses')).toEqual([]);
+					return;
+				}
 				await detail.until("document.querySelector('.dock')?.innerText.includes('連線中斷，恢復後會查詢結果')", 'recovery kept visible offline');
 				await shot(detail, 'restart-progress-offline-390');
 				// A backgrounded phone page can also stop running its timers until it wakes.

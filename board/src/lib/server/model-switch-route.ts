@@ -1,13 +1,13 @@
 import { json } from '@sveltejs/kit';
 import type { ModelChoice, SwitchResponse } from '../board/models.ts';
-import { modelSwitchRecovery, trackModelSwitch, validSwitchRequest, type SwitchPress } from './agy-switch-request.ts';
+import { readSwitchRecovery, trackModelSwitch, validSwitchRequest, type SwitchPress } from './agy-switch-request.ts';
 import { getBoard, type Board } from './board.ts';
 
-export function readModelSwitch(url: URL, session: string): Response | undefined {
+export async function readModelSwitch(url: URL, session: string): Promise<Response | undefined> {
 	const requestId = url.searchParams.get('requestId');
 	if (requestId === null && url.searchParams.get('recovery') !== '1') return;
 	if (requestId !== null && !validSwitchRequest(requestId)) return json({ error: 'invalid_switch' }, { status: 400 });
-	return json(modelSwitchRecovery(getBoard(), session, requestId ?? undefined), { headers: { 'cache-control': 'no-store' } });
+	return json(await readSwitchRecovery(getBoard(), session, requestId ?? undefined), { headers: { 'cache-control': 'no-store' } });
 }
 
 export async function postModelSwitch(

@@ -2312,3 +2312,83 @@ test.skipIf(!CHROME)('abandoning a switch in another tab preserves a staged choi
 		await fixture.refresh(cookie);
 	}
 }, 30_000);
+
+for (const surface of ['agent', 'controller']) {
+	test.skipIf(!CHROME)(`agy ${surface} Continue clears the applied choice and the resolved warning`, async () => {
+		const agy = { ...LINKED, agent: 'agy' };
+		const onController = surface === 'controller';
+		const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
+		if (onController) fixture.list([lead, fixture.bound('lat', 'lino', { session_id: 's-link', client: 'agy' })]);
+		const endpoint = onController ? '/api/model' : '/api/agents/model';
+		const effort = onController ? '.dock .picker .part:nth-of-type(2)' : part('effort');
+		const model = onController ? '.dock .picker .part:nth-of-type(1)' : part('model');
+		const apply = onController ? '.dock button[aria-label^="套用："]' : APPLY;
+		const status = '.dock button[aria-label="模型切換需要處理"]';
+		const selectable = `document.querySelector(${JSON.stringify(effort)})?.getAttribute('aria-disabled') === 'false'`;
+		setHerdr([...AGENTS, agy]);
+		fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+		const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+		const refusal = 'QA: a draft blocked the original exit';
+		try {
+			await fixture.refresh(cookie);
+			await visit(390, `?${surface}=s-link`);
+			await tab.eval(`(() => {
+				const send = window.fetch;
+				window.fetch = (url, init) => {
+					if (url !== ${JSON.stringify(endpoint)} || init?.method !== 'POST') return send(url, init);
+					window.press = JSON.parse(init.body);
+					return new Promise(resolve => { window.answerPress = answer => resolve(Response.json(answer)); });
+				};
+			})()`);
+			const pick = async (selector: string, value: string) => {
+				await click(selector);
+				await tab.until("!!document.querySelector('.dock [role=menuitemradio]')", 'picker options');
+				await tab.eval(`[...document.querySelectorAll('.dock [role=menuitemradio]')].find(item => (item.querySelector('small')?.innerText ?? item.innerText.trim()) === ${JSON.stringify(value)}).click()`);
+			};
+			await tab.until(selectable, 'effort options');
+			await pick(effort, 'medium');
+			// The first press hits an earlier open switch. Its continuation applies only the effort.
+			if (onController) await pick(model, 'gemini-4-carbon');
+			await click(apply);
+			if (!onController) {
+				await tab.until("!!document.querySelector('.dock [data-action=confirm-switch]')", 'confirmation');
+				await click('.dock [data-action=confirm-switch]');
+			}
+			await tab.until("window.press?.effort === 'medium'", 'the first press');
+			const id = await tab.eval<string>('window.press.requestId');
+			const open = { kind: 'switch', id, requestId: id, time: new Date().toISOString(), controllerId: 's-link',
+				hcomName: 'lino', client: 'agy', route: 'restart', state: 'agy-disconnected', error: refusal,
+				from: null, to: { model: null, effort: 'medium' }, pane: agy.pane_id };
+			writeFileSync(log, JSON.stringify(open) + '\n');
+			await tab.eval(`window.answerPress(${JSON.stringify({ ok: false, reason: refusal, operationId: id, entry: { ...open, open: true } })})`);
+			await fixture.refresh(cookie);
+			await notice(refusal, 'the refusal');
+			await tab.until(`!!document.querySelector(${JSON.stringify(status)})`, 'unfinished switch');
+			if (onController) {
+				await click(status);
+				await tab.eval("[...document.querySelectorAll('.dock button')].find(button => button.innerText.trim() === '繼續切換').click()");
+			} else {
+				await fromStatus('continue');
+				await click('.dock [data-action="confirm-continue"]');
+			}
+			await tab.until('window.press?.effort === null', 'the continuation');
+			const continued = await tab.eval<string>('window.press.requestId');
+			const done = { ...open, state: 'done', error: null };
+			writeFileSync(log, JSON.stringify(done) + '\n');
+			await tab.eval(`window.answerPress(${JSON.stringify({ ok: true, reason: null, operationId: continued, entry: { ...done, open: false } })})`);
+			await fixture.refresh(cookie);
+			await notice(onController ? '已切換' : '已繼續切換', 'the successful continuation');
+			await tab.until(`${selectable} && !document.querySelector(${JSON.stringify(status)})`, 'the picker reopened and warning is gone');
+			expect(await tab.eval(`document.querySelector(${JSON.stringify(effort)}).classList.contains('picked')`)).toBe(false);
+			expect(await tab.eval(`!!document.querySelector(${JSON.stringify(apply)})`)).toBe(onController);
+			if (onController) expect(await tab.eval(`document.querySelector(${JSON.stringify(model)}).classList.contains('picked')`)).toBe(true);
+			expect(await tab.eval(`!document.querySelector('.dock .toasts').innerText.includes(${JSON.stringify(refusal)})`)).toBe(true);
+		} finally {
+			rmSync(log, { force: true });
+			if (onController) fixture.list([lead]);
+			setHerdr(AGENTS);
+			fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+			await fixture.refresh(cookie);
+		}
+	}, 35_000);
+}

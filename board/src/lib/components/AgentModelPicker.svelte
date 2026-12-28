@@ -40,7 +40,7 @@
 		restartActivityText,
 		type ModelChoice
 	} from '#lib/board/models.ts';
-	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, clearAppliedAgyChoice, waitingForSwitchConnection, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, completeAgySwitch, waitingForSwitchConnection, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
 	import { switching as feeds } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -61,11 +61,7 @@
 		const target = id;
 		const abort = new AbortController();
 		void watchAgySwitch('/api/agents/model', target, abort.signal, (active) => { recovering = active; }, (answer) => {
-			const applied = appliedAgyChoice(answer);
-			if (applied && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], applied);
-			void agentControl.load(target);
-			void agentControl.loadModel(target);
-			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? (answer.reason ?? `已切換 ${agent.name}。`) : (answer.reason ?? '切換失敗'));
+			finishAgy(target, answer.ok, appliedAgyChoice(answer), answer.reason ?? (answer.ok ? `已切換 ${agent.name}。` : '切換失敗'));
 		});
 		return () => abort.abort();
 	});
@@ -157,6 +153,13 @@
 		staged[id] = next;
 	}
 
+	function finishAgy(target: string, ok: boolean, applied: ModelChoice | undefined, text: string) {
+		const remaining = completeAgySwitch(target, staged[target], { ok, applied }, text);
+		if (remaining) staged[target] = remaining;
+		void agentControl.load(target);
+		void agentControl.loadModel(target);
+	}
+
 	/** Send the staged settings (`switch`), continue the open switch with its own, or give it up;
 	 *  each once the user confirmed it. */
 	async function run(kind: 'switch' | 'continue' | 'abandon') {
@@ -168,16 +171,17 @@
 		const result = await (kind === 'abandon' ? agentControl.abandonSwitch(target)
 			: agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agy))
 			.finally(() => { switching[target] = false; });
-		if (kind === 'switch' && (agy ? result.agyApplied : result.ok)) {
-			if (agy && result.agyApplied && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], result.agyApplied);
-			else delete staged[target];
+		if (kind === 'switch' && result.ok && !agy) {
+			delete staged[target];
 			void agentControl.loadModel(target);
 		}
 		const applied = result.nativeSwitch
 			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
 			: agy ? `已切換 ${name}。` : `已切換 ${name}，等它在新分頁出現。`;
 		const done = { switch: applied, continue: `已繼續切換 ${name}。`, abandon: `已放棄 ${name} 的這次切換。` }[kind];
-		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${result.alreadySet ? result.reason : done + (result.reason ?? '')}` : (result.reason ?? '切換失敗'));
+		const text = result.ok ? (result.alreadySet ? result.reason ?? done : done + (result.reason ?? '')) : result.reason ?? '切換失敗';
+		if (agy) finishAgy(target, result.ok, result.agyApplied, text);
+		else toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', text);
 	}
 
 	const applyText = $derived(`切換為 ${choiceText(choice)}`);
