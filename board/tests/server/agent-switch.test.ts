@@ -1630,3 +1630,33 @@ test.each(['shortcuts', 'wrapped title after applying', 'foreign footer'])(
 			await child.exited;
 		}
 	}, 25_000);
+
+test.each(['working before the slash command', 'working after the slash command'])(
+	'native model switch: prompt work refusal is bounded, %s', async (scenario) => {
+		const opened = scenario === 'working after the slash command';
+		const child = nativePlan('s-claude', nativeCaptures.claudeEffortBefore, [
+			{ action: 'agent prompt /effort', screen: nativeCaptures.claudeNarrowEffortLow }
+		]);
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		if (opened) {
+			plan.nativeReadFault = { kind: 'stale roster', pane: pane('s-claude'), steps: 1, persistent: true };
+		} else {
+			writeFileSync(join(fixture.dir, 'external-calls.jsonl'), '');
+			plan.workingAfterModelReads = { pane: pane('s-claude'), count: 2 };
+		}
+		writeFileSync(file, JSON.stringify(plan));
+		try {
+			const started = performance.now();
+			const { body } = await change('s-claude', null, 'medium');
+			// Budget for the initial fixture/API checks in addition to the short working-status grace.
+			expect(performance.now() - started).toBeLessThan(5_000);
+			expect(body.entry).toMatchObject({ state: opened ? 'sent' : 'refused' });
+			if (!opened) expect(body.reason).toContain('它正在工作');
+			expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+				.toEqual(opened ? ['/effort'] : []);
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 25_000);

@@ -21,6 +21,7 @@ const STATUS_REASON = '無法確認它現在的工作狀態，請到 Herdr 查�
 const CHANGED_REASON = '無法確認原本的程序與終端機都還在，請到 Herdr 查看。';
 const SAFE_TOKEN = /^[a-z0-9][a-z0-9._-]*$/i;
 const SWITCH_DEADLINE_MS = 15_000;
+const WORKING_GRACE_MS = 1_800;
 const sameRun = (a: ProcessRun, b: ProcessRun) => a.pid === b.pid && a.ticks === b.ticks;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -35,11 +36,15 @@ export type NativeSwitch = { fallback: true } | { unchanged: true } | { reason: 
 
 type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number };
 type TerminalFailure = { reason: string; predicate: string; process?: { pid: number; parentPid: number } };
-type Screen = { text: string; notReady?: string } | TerminalFailure;
+type Screen = { text: string; notReady?: string; workingUntil?: number } | TerminalFailure;
 type Stage = 'prompt' | 'picker_key' | 'picker_open' | 'picker_move' | 'picker_owned' | 'confirmation' | 'cached_confirmation';
 
 const failed = (predicate: string, reason = CHANGED_REASON): TerminalFailure => ({ predicate, reason });
 const deadline = () => failed('deadline', PENDING_REASON);
+const working = (predicate: string) => failed(predicate, WORKING_REASON);
+const readDeadline = (target: Terminal, workingUntil?: number) => Math.min(target.deadline, workingUntil ?? Infinity);
+const expired = (target: Terminal, workingUntil?: number) =>
+	workingUntil !== undefined && workingUntil <= target.deadline ? working('working_grace_expired') : deadline();
 
 function stop(target: Terminal, stage: Stage, failure: TerminalFailure, last?: string): TerminalFailure {
 	log('WARNING', 'board.native-model-switch', 'native_switch_stopped', {
@@ -68,9 +73,11 @@ function pinnedInPane(run: ProcessRun, pane: PaneProcess): boolean {
 	} catch { return false; }
 }
 
-async function terminalNow(board: Board, target: Terminal, acceptsBlocked?: (text: string) => boolean): Promise<Screen> {
-	const remaining = Math.ceil(target.deadline - performance.now());
-	if (remaining <= 0) return deadline();
+async function terminalNow(
+	board: Board, target: Terminal, workingUntil: number | undefined, acceptsBlocked?: (text: string) => boolean
+): Promise<Screen> {
+	const remaining = Math.ceil(readDeadline(target, workingUntil) - performance.now());
+	if (remaining <= 0) return expired(target, workingUntil);
 	if (isOwnPane(board.config, target.pane)) return failed('own_pane', OWN_PANE_REASON);
 	const config = { ...board.config,
 		herdrTimeoutMs: Math.min(remaining, board.config.herdrTimeoutMs),
@@ -79,7 +86,7 @@ async function terminalNow(board: Board, target: Terminal, acceptsBlocked?: (tex
 	const [links, herdr, pane] = await Promise.all([
 		listAgents(config), listHerdrAgents(config), paneProcess(config, target.pane)
 	]);
-	if (performance.now() >= target.deadline) return deadline();
+	if (performance.now() >= readDeadline(target, workingUntil)) return expired(target, workingUntil);
 	const linkRows = links.ok ? links.agents : [];
 	const roster = herdr.ok ? herdr.agents : [];
 	const entries = linkRows.filter((candidate) => candidate.sessionId === target.session);
@@ -108,6 +115,13 @@ async function terminalNow(board: Board, target: Terminal, acceptsBlocked?: (tex
 	// belongs to an original client. An unrelated or replaced client still ends the switch.
 	const unrelated = extra.find((client) => !processUnder(client.parentPid, (pid) => target.runs.some((run) => run.pid === pid)));
 	if (unrelated) return { ...failed('independent_client_process'), process: { pid: unrelated.pid, parentPid: unrelated.parentPid } };
+	const status = row?.status;
+	if (status === 'working' && link?.status === 'active') return working('active_turn');
+	// A single source can lag after a picker closes. Give it a short chance to settle;
+	// other inconclusive reads still have the original switch deadline.
+	if (status === 'working' || link?.status === 'active') workingUntil ??= performance.now() + WORKING_GRACE_MS;
+	else if (link && row) workingUntil = undefined;
+
 	if (target.client === 'claude' && target.log) {
 		try {
 			if (await pendingBackgroundAgents(target.log, startedAt(target.runs[0].pid)) > 0)
@@ -115,10 +129,10 @@ async function terminalNow(board: Board, target: Terminal, acceptsBlocked?: (tex
 		} catch { return failed('background_log_unavailable', '讀不到它的對話紀錄，無法確認背景 Agent 的狀態。'); }
 	}
 	// Read the frame last, even with a stale listing: a foreign dialog or draft ends the operation.
-	const screenBudget = Math.ceil(target.deadline - performance.now());
-	if (screenBudget <= 0) return deadline();
-	const shown = await readInputScreen({ ...config, herdrTimeoutMs: Math.min(screenBudget, config.herdrTimeoutMs) }, target.client, target.pane);
-	if (performance.now() >= target.deadline) return deadline();
+	const screenBudget = Math.ceil(readDeadline(target, workingUntil) - performance.now());
+	if (screenBudget <= 0) return expired(target, workingUntil);
+	const shown = await readInputScreen({ ...config, herdrTimeoutMs: Math.min(screenBudget, board.config.herdrTimeoutMs) }, target.client, target.pane);
+	if (performance.now() >= readDeadline(target, workingUntil)) return expired(target, workingUntil);
 	try {
 		if (!target.runs.every((run) => {
 			const now = startTicks(run.pid);
@@ -126,7 +140,6 @@ async function terminalNow(board: Board, target: Terminal, acceptsBlocked?: (tex
 		})) return failed('process_identity_changed_after_screen');
 	} catch { return failed('process_unavailable_after_screen'); }
 	if ('reason' in shown) return failed('screen_unavailable', shown.reason);
-	const status = row?.status;
 	const notReady = missing.length ? 'process_tree_incomplete'
 		: extra.length ? 'client_subprocess_present'
 		: !links.ok ? 'hcom_listing_unavailable'
@@ -138,7 +151,7 @@ async function terminalNow(board: Board, target: Terminal, acceptsBlocked?: (tex
 		: status === 'blocked' && !acceptsBlocked?.(shown.text) ? 'herdr_blocked'
 		: status !== 'idle' && status !== 'done' && status !== 'blocked' ? 'herdr_status_unknown'
 		: undefined;
-	return { text: shown.text, notReady };
+	return { text: shown.text, notReady, workingUntil };
 }
 
 function unexpectedScreen(client: NativeClient, text: string): TerminalFailure {
@@ -151,14 +164,16 @@ async function readTerminal(
 	acceptsBlocked?: (text: string) => boolean
 ): Promise<{ text: string } | TerminalFailure> {
 	let last: string | undefined;
+	let workingUntil: number | undefined;
 	while (true) {
-		const shown = await terminalNow(board, target, acceptsBlocked);
+		const shown = await terminalNow(board, target, workingUntil, acceptsBlocked);
 		if ('reason' in shown) return stop(target, stage, shown, last);
 		if (!accepts(shown.text)) return stop(target, stage, unexpectedScreen(target.client, shown.text), last);
 		if (!shown.notReady) return shown;
 		last = shown.notReady;
-		const remaining = target.deadline - performance.now();
-		if (remaining <= 0) return stop(target, stage, deadline(), last);
+		workingUntil = shown.workingUntil;
+		const remaining = readDeadline(target, workingUntil) - performance.now();
+		if (remaining <= 0) return stop(target, stage, expired(target, workingUntil), last);
 		await wait(Math.min(120, remaining));
 	}
 }
