@@ -64,6 +64,17 @@ for (const state of ['idle', 'closed'] as const) {
 		expect(card.session_status).toBeUndefined();
 
 		const tab = await open(fixture, cookie, id);
+		if (state === 'closed') {
+			await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+			await tab.eval(`(() => {
+				const fetchBoard = window.fetch.bind(window);
+				window.fetch = async (...args) => {
+					const response = await fetchBoard(...args);
+					if (response.url.endsWith('/api/agents/close')) window.closeResult = await response.clone().json();
+					return response;
+				};
+			})()`);
+		}
 		await tab.until(`document.querySelector('${CLOSE}')?.textContent.trim() === '關閉'`, 'its close');
 		expect(await tab.eval(`document.querySelector('.detail').innerText.includes('無法從這裡關閉')`)).toBe(false);
 		await shot(tab, `unbound-${state}`);
@@ -71,6 +82,11 @@ for (const state of ['idle', 'closed'] as const) {
 		await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the confirmation');
 		await tab.eval(`document.querySelector('.detail [data-action="confirm-close"]').click()`);
 		await tab.until(`!document.querySelector('.people [data-controller="mimi"]')`, 'its card to leave');
+		if (state === 'closed') {
+			expect(await tab.eval('({ ok: window.closeResult.ok, reason: window.closeResult.reason })')).toEqual({ ok: true, reason: null });
+			await tab.until(`document.querySelector('.toast[data-kind="ok"]')?.innerText.includes('已關閉 mimi。')`, 'the success notice');
+			await shot(tab, 'close-success-390');
+		}
 		const calls = join(fixture.dir, 'herdr-calls.jsonl');
 		const closes = (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : []).filter((line) => line.includes('"close"'));
 		expect(closes).toEqual(state === 'idle' ? ['["pane","close","wB:p2"]'] : []);

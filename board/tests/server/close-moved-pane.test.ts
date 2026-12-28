@@ -7,13 +7,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import { WAKE_RUNNING_CHOICE_REASON } from '../../src/lib/board/models.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import { agySaid } from '../agy-fixture.ts';
-import { NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { BOARD_DIR, BUILD_DIR, NODE, startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
 type Client = 'claude' | 'codex' | 'agy';
@@ -28,9 +29,37 @@ let fixture: Fixture;
 let cookie: string;
 let controller: HelperController;
 let ptys: ChildProcess[] = [];
+let helperDir: string;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN_PANE, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2' } });
+	helperDir = mkdtempSync(join(tmpdir(), 'lat-close-helper-'));
+	const arm = join(helperDir, 'changed-ticks');
+	const helper = join(helperDir, 'changed-ticks.py');
+	const uv = Bun.which('uv')!;
+	writeFileSync(join(helperDir, 'uv'), `#!/bin/sh
+if [ "$#" = 12 ] && [ "$7" = -c ] && [ -f "${arm}" ] && [ "$9" = "$(cat "${arm}")" ]; then
+	shift 7
+	exec /usr/bin/python3 "${helper}" "$@"
+fi
+exec "${uv}" "$@"
+`, { mode: 0o700 });
+	// Use the real pidfd helper, changing only the target's observed start time at its final /proc read.
+	writeFileSync(helper, `import builtins, io, sys
+source, pid, ticks, board, wait_ms = sys.argv[1:]
+sys.argv = ['-c', pid, ticks, board, wait_ms]
+real_open = builtins.open
+def read_stat(path, *args, **kwargs):
+    if path != f'/proc/{pid}/stat':
+        return real_open(path, *args, **kwargs)
+    with real_open(path, *args, **kwargs) as file:
+        prefix, stat = file.read().rsplit(')', 1)
+    fields = stat.split()
+    fields[19] = str(int(fields[19]) + 1)
+    return io.StringIO(prefix + ') ' + ' '.join(fields))
+builtins.open = read_stat
+exec(source)
+`);
+	fixture = await startFixture({ env: { PATH: `${helperDir}:${process.env.PATH ?? ''}`, HERDR_PANE_ID: OWN_PANE, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2' } });
 	cookie = await fixture.login();
 	mkdirSync(join(fixture.dir, 'bin'));
 	// Named as the real programs; each keeps the files in HOLD open, when given.
@@ -60,11 +89,14 @@ beforeAll(async () => {
 		process.on('SIGTERM', () => child.kill());`
 	);
 });
-afterAll(() => fixture.cleanup());
+afterAll(async () => {
+	await fixture?.cleanup();
+	if (helperDir) rmSync(helperDir, { recursive: true, force: true });
+});
 beforeEach(() => {
 	rmSync(processes(), { recursive: true, force: true });
 	mkdirSync(processes());
-	for (const file of ['herdr.json', 'hcom.json', 'herdr-calls.jsonl', 'hcom-calls.jsonl', 'hcom-events.jsonl', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
+	for (const file of ['herdr.json', 'hcom.json', 'herdr-calls.jsonl', 'hcom-calls.jsonl', 'hcom-events.jsonl', 'board-state/sent-log.jsonl', 'swap-holder-reads']) rmSync(join(fixture.dir, file), { force: true });
 	rmSync(fixture.reportsDir, { recursive: true, force: true });
 	mkdirSync(fixture.reportsDir);
 });
@@ -96,11 +128,12 @@ function claudeRecord(pid: number, fields: object) {
 	mkdirSync(sessions, { recursive: true });
 	writeFileSync(join(sessions, `${pid}.json`), JSON.stringify({ pid, ...fields }));
 }
-/** A client under `hcom pty`, started with `args` and running `conversation` (null: nothing tells
- *  which), with `files` open too; `hidden`: the board does not see it yet. */
-async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false, exitDelayMs = 0 } = {}): Promise<{ pty: number; client: number }> {
+/** A client started with `args` and running `conversation` (null: nothing tells which), with
+ *  `files` open too; `hidden`: the board does not see it yet. */
+async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false, exitDelayMs = 0, wrapped = true } = {}): Promise<{ pty: number; client: number }> {
 	const held = [conversation && heldFile(client, conversation), ...files].filter(Boolean).join(':');
-	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held, EXIT_DELAY_MS: String(exitDelayMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
+	const command = wrapped ? [join(fixture.dir, 'bin', 'hcom'), 'pty', client] : [join(fixture.dir, 'bin', client)];
+	const pty = spawn(...withOwner([NODE, ...command, ...args], wrapped ? 'TERM' : 'KILL'), { env: { PATH: process.env.PATH ?? '', HOLD: held, EXIT_DELAY_MS: String(exitDelayMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
 	ptys.push(pty);
 	let printed = '';
 	pty.stdout!.on('data', (chunk) => (printed += chunk));
@@ -155,7 +188,7 @@ async function expectRefused(result: Awaited<ReturnType<typeof close>>, ...pids:
 	expect(result.body.ok).toBe(false);
 	expect(result.body.reason).toContain('沒有關閉');
 	// Whatever stops it, the user is told how to get the card closed, and never to end something by PID.
-	expect(result.body.reason).toMatch(/再按一次關閉|再關閉一次/);
+	expect(result.body.reason).toMatch(/再(?:回看板)?按一次關閉|再關閉一次/);
 	expect(result.body.reason).not.toMatch(/kill|分不出來就都留著/);
 	expect(closes()).toEqual([]);
 	expect(lines('hcom-calls.jsonl')).toEqual([]);
@@ -193,13 +226,34 @@ for (const client of CLIENTS) {
 		expect(await onRoster()).toBe(false);
 	});
 
-	test(`a ${client} controller whose process runs in no pane Herdr lists is not closed`, async () => {
+	for (const linked of [false, true]) test(`a ${client} controller outside Herdr ${linked ? 'with' : 'without'} HCOM ${client === 'agy' ? 'is kept when its input cannot be checked' : 'closes and leaves the roster'}`, async () => {
 		await delivered(client);
-		const own = await startClient(client, resuming(client, controller.session_id), controller.session_id);
-		setHerdr([]);
-		const refused = await close();
-		await expectRefused(refused, own.client);
-		expect(refused.body.reason).toContain(String(own.client));
+		const own = await startClient(client, resuming(client, controller.session_id), controller.session_id, { wrapped: linked });
+		const otherId = randomUUID();
+		const other = await startClient(client, resuming(client, otherId), otherId);
+		setHerdr([], { processes: { 'wB:p9': { shell_pid: other.pty, foreground_processes: [] } } });
+		if (linked) {
+			const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+			fixture.setHcom({ agents: [{
+				name: 'vabo', session_id: controller.session_id, tool: client === 'agy' ? 'antigravity' : client, status: 'listening',
+				process_bound: true, launch_context: { pid_identity: `linux:${boot}:${ticksOf(own.client)}` }
+			}] });
+		}
+		const result = await close();
+		expect(alive(other.pty)).toBe(true);
+		expect(alive(other.client)).toBe(true);
+		if (client === 'agy') {
+			await expectRefused(result, own.client);
+			expect(result.body.reason).toContain('等工作完成後自己結束它，再回看板按一次關閉');
+		} else {
+			expect(result.body.reason).toBeNull();
+			expect(result.status).toBe(200);
+			expect(alive(own.client)).toBe(false);
+			if (linked) await until(() => !alive(own.pty), 2_000, 'the client wrapper exited with its child');
+			expect(closes()).toEqual([]);
+			expect(lines('hcom-calls.jsonl')).toEqual([]);
+			expect(await onRoster()).toBe(false);
+		}
 	});
 
 	test(`a ${client} process started for the conversation but running another one now is left alone: the controller's client is gone`, async () => {
@@ -213,6 +267,131 @@ for (const client of CLIENTS) {
 		expect(await onRoster()).toBe(false);
 	});
 }
+
+test('an unreadable plain terminal pane prevents closing a client outside Herdr', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id);
+	setHerdr([]);
+	const result = await close();
+	await expectRefused(result, own.client, own.pty);
+	expect(result.body.reason).toContain('有窗格讀不到');
+});
+
+test('a client in a plain terminal pane is not closed by the outside-Herdr path', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id);
+	setHerdr([], { processes: { 'wB:p9': { shell_pid: own.pty, foreground_processes: [] } } });
+	const result = await close();
+	await expectRefused(result, own.client, own.pty);
+	expect(result.body.reason).toContain('它還在 Herdr 的窗格裡');
+});
+
+test('a different holder appears during the first pane check: neither holder is signalled', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id);
+	const next = await startClient('claude', [], controller.session_id, { hidden: true });
+	setHerdr([], {
+		processes: { 'wB:p9': { foreground_processes: [] } },
+		swapHolderOnProcessInfo: { pane: 'wB:p9', remove: join(processes(), String(own.client)), add: [`/proc/${next.client}`, join(processes(), String(next.client))] }
+	});
+	const result = await close();
+	await expectRefused(result, own.client, next.client);
+	expect(result.body.reason).toContain('它的程序或所在位置剛剛變了');
+});
+
+test('a duplicate holder appears during the second pane check: the close is refused before either holder is signalled', async () => {
+	await delivered('codex');
+	const own = await startClient('codex', [], controller.session_id);
+	const duplicate = await startClient('codex', [], controller.session_id, { hidden: true });
+	const link = join(processes(), String(duplicate.client));
+	setHerdr([], {
+		processes: { 'wB:p9': { foreground_processes: [] } },
+		swapHolderOnProcessInfo: { pane: 'wB:p9', read: 2, add: [`/proc/${duplicate.client}`, link] }
+	});
+	const result = await close();
+	expect(existsSync(link)).toBe(true);
+	expect(alive(own.client)).toBe(true);
+	await expectRefused(result, own.client, duplicate.client);
+	expect(result.body.reason).toContain('這段對話同時有 2 個程序在跑');
+});
+
+test('outside-Herdr close refuses a Codex background daemon that holds the conversation', async () => {
+	await delivered('codex');
+	const daemon = await startClient('codex', ['app-server', '--listen', 'unix://'], controller.session_id, { wrapped: false });
+	setHerdr([], { panes: [] });
+	const result = await close();
+	expect(alive(daemon.client)).toBe(true);
+	await expectRefused(result, daemon.client);
+	expect(result.body.reason).toContain('Codex 的背景服務');
+});
+
+test('outside-Herdr close refuses when the same PID reports different start ticks at signal time', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id, { wrapped: false });
+	setHerdr([], { panes: [] });
+	const arm = join(helperDir, 'changed-ticks');
+	writeFileSync(arm, String(own.client));
+	try {
+		const result = await close();
+		expect(alive(own.client)).toBe(true);
+		await expectRefused(result, own.client);
+		expect(result.body.reason).toContain('程序或所在位置剛剛變了');
+	} finally {
+		rmSync(arm, { force: true });
+	}
+});
+
+test('outside-Herdr close refuses when the real board runs under the holder', async () => {
+	await delivered('claude');
+	setHerdr([], { panes: [] });
+	const host = join(fixture.dir, 'bin', 'claude');
+	const setup = join(fixture.dir, 'bin', 'claude-board');
+	const term = join(fixture.dir, 'board-parent-signalled');
+	writeFileSync(setup, `
+		const fs = require('node:fs');
+		const path = require('node:path');
+		const pid = process.pid;
+		const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+		const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+		const records = path.join(process.env.HOME, '.claude', 'sessions');
+		fs.mkdirSync(records, { recursive: true });
+		fs.writeFileSync(path.join(records, pid + '.json'), JSON.stringify({ sessionId: ${JSON.stringify(controller.session_id)}, procStart }));
+		fs.symlinkSync('/proc/' + pid, path.join(process.env.LAT_BOARD_PROCESSES_DIR, String(pid)));
+		process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(term)}, 'signal'));
+		const board = require('node:child_process').spawn('/usr/bin/setpriv', ['--pdeathsig', 'KILL', process.execPath, ${JSON.stringify(join(BOARD_DIR, BUILD_DIR, 'index.js'))}], { stdio: 'inherit' });
+		board.once('exit', (code) => process.exit(code ?? 1));
+	`);
+	// Keep the usual client program for later cases. Node identifies the board's ancestor by argv.
+	const original = readFileSync(host, 'utf8');
+	await fixture.stop();
+	writeFileSync(host, `require(${JSON.stringify(setup)});`);
+	try {
+		await fixture.start({ build: host });
+		const result = await close();
+		expect(existsSync(term)).toBe(false);
+		expect(result.body.ok).toBe(false);
+		expect(result.body.reason).toContain('看板是在這個程序底下啟動的');
+		expect(closes()).toEqual([]);
+		expect(await onRoster()).toBe(true);
+	} finally {
+		await fixture.stop();
+		writeFileSync(host, original);
+		await fixture.start();
+	}
+}, 30_000);
+
+test('a client outside Herdr still running at the deadline is reported by PID and stays on the roster', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id, { exitDelayMs: 60_000 });
+	setHerdr([], { panes: [] });
+	const pending = close();
+	expect(await onRoster()).toBe(true);
+	const { body } = await pending;
+	expect(body.ok).toBe(false);
+	expect(body.reason).toContain(`程序仍在執行（PID ${own.client}）`);
+	expect(alive(own.client)).toBe(true);
+	expect(await onRoster()).toBe(true);
+}, 30_000);
 
 test('one started without naming its conversation is found by what it holds, off hcom\'s list', async () => {
 	await delivered('agy');
@@ -288,24 +467,6 @@ test('a moved agy closes successfully when it takes three seconds to leave its c
 	expect(fixture.listed().some((binding) => binding.session_id === controller.session_id)).toBe(false);
 }, 25_000);
 
-test('once closed, the conversation is on the 已關閉 list and can be brought back', async () => {
-	await delivered('agy');
-	const own = await startClient('agy', [], controller.session_id);
-	setHerdr([{ pane: PANE, client: 'agy', pty: own.pty }]);
-	listedElsewhere();
-	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), JSON.stringify({ kind: 'user', text: 'hi', time: '2026-12-22T00:00:00Z' }) + '\n');
-	expect((await close()).body.reason).toBeNull();
-	// As hcom does once the pane is closed: off its list, with a stop of its own.
-	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'vabo', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-back' } } });
-	agySaid(fixture.dir, controller.session_id);
-	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'vabo', session_id: controller.session_id, tool: 'antigravity', directory: controller.workspace } };
-	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'vabo', ts: new Date().toISOString(), type: 'life' }) + '\n');
-	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toContain(controller.session_id);
-	const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: controller.session_id }), cookie });
-	expect((await response.json()).reason).toBeNull();
-	expect(lines('hcom-calls.jsonl').map((call) => call.args.slice(0, 2))).toContainEqual(['r', controller.session_id]);
-});
 
 // What the review of #1008 asked for: whatever cannot be shown is refused, and nothing is closed.
 test('one Codex with this conversation and another one open: its pane is not closed', async () => {
@@ -678,4 +839,23 @@ test('R5 preserves a draft that appears after the CMD tab opens', async () => {
 	expect(panesNow()).toContain(PANE);
 	expect(panesNow()).not.toContain('wC:p-new3');
 	expect(alive(own.client)).toBe(true);
+});
+
+test('once closed outside Herdr, the conversation is on the 已關閉 list and can be brought back', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id);
+	setHerdr([], { panes: [] });
+	fixture.setHcom({ agents: [{ name: 'vabo', session_id: controller.session_id, tool: 'claude', status: 'listening' }] });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), JSON.stringify({ kind: 'user', text: 'hi', time: '2026-12-22T00:00:00Z' }) + '\n');
+	expect((await close()).body.reason).toBeNull();
+	expect(alive(own.client)).toBe(false);
+	// As hcom does once its client exits: off its list, with a stop of its own.
+	fixture.setHcom({ agents: [], resumed: { name: 'vabo', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-back' } } });
+	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'vabo', session_id: controller.session_id, tool: 'claude', directory: controller.workspace } };
+	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'vabo', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toContain(controller.session_id);
+	const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: controller.session_id }), cookie });
+	expect((await response.json()).reason).toBeNull();
+	expect(lines('hcom-calls.jsonl').map((call) => call.args.slice(0, 2))).toContainEqual(['r', controller.session_id]);
 });

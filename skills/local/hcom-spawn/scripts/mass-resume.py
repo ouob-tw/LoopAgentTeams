@@ -10,9 +10,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
+
+import workspace
+from hcom_events import event_rows
+from launch_args import resume_args, saved_launch
 
 CLIENTS = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'agy'}
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
@@ -37,8 +42,9 @@ class Stop:
     command: str = '-'
 
 
-def cli(*args, timeout=30):
-    result = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=True)
+def cli(*args, timeout=30, env=None):
+    result = subprocess.run(args, text=True, capture_output=True, timeout=timeout, check=True,
+                            env=env)
     return result.stdout
 
 
@@ -147,9 +153,9 @@ def session_starts(name, stops):
             f"AND json_extract(data, '$.context') = 'start' "
             f"AND json_extract(data, '$.session') = '{stop.session_id}'"
             for stop in stops[index:index + 100])
-        lines = query_hcom(name, 'events', '--type', 'status', '--sql', f'id IN ({first})',
-                           '--last', '100', '--full').splitlines()
-        found += [json.loads(line) for line in lines]
+        output = query_hcom(name, 'events', '--type', 'status', '--sql', f'id IN ({first})',
+                            '--last', '100', '--full')
+        found.extend(event_rows(output))
     return found
 
 
@@ -181,15 +187,15 @@ def window_stops(name, start, end):
     # apply the exact UTC bounds to parsed timestamps (including microseconds).
     after = start.replace(tzinfo=None).isoformat(timespec='seconds')
     before = (end + timedelta(seconds=1)).replace(tzinfo=None).isoformat(timespec='seconds')
-    lines = query_hcom(name, *STOP_EVENTS, '--after', after, '--before', before,
-                       '--last', str(EVENT_LIMIT)).splitlines()
-    if len(lines) >= EVENT_LIMIT:
+    output = query_hcom(name, *STOP_EVENTS, '--after', after, '--before', before,
+                        '--last', str(EVENT_LIMIT))
+    events = list(event_rows(output))
+    if len(events) >= EVENT_LIMIT:
         raise ValueError('HCOM reached the event limit. Use a shorter window.')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     bindings = panel_bindings()
     stops, others = {}, {}
-    for line in lines:
-        event = json.loads(line)
+    for event in events:
         time = utc(event['ts'])
         if not start <= time < end:
             continue
@@ -221,9 +227,9 @@ def window_stops(name, start, end):
 def latest_stop(operator, name):
     """HCOM resumes the newest stop by name, including children and stops outside the window."""
     output = query_hcom(operator, *STOP_EVENTS, '--sql', f"instance = '{name}'", '--last', '1')
-    if not output.strip():
+    event = next(event_rows(output), None)
+    if event is None:
         return None
-    event = json.loads(output)
     if (event['instance'] != name or not isinstance(event['id'], int)
             or event['data']['action'] != 'stopped' or not isinstance(event['data'].get('snapshot'), dict)):
         raise ValueError('Unexpected stop record')
@@ -277,8 +283,15 @@ def manual_commands(stops, operator):
         elif conflict := live_conflict(stop, rows):
             note = conflict[1]
         else:
-            listed.append(replace(stop, command=f'HCOM_WORKSPACE=current hcom r {stop.name} --go'))
-            continue
+            snapshot = latest[stop.name]['data']['snapshot']
+            try:
+                extra = resume_args(snapshot, saved_launch(snapshot))
+            except ValueError as error:
+                note = str(error)
+            else:
+                command = shlex.join(['env', '-u', 'HCOM_TAG', 'hcom', 'r', stop.name, '--go', *extra])
+                listed.append(replace(stop, command=f'HCOM_WORKSPACE=current {command}'))
+                continue
         listed.append(replace(stop, skip='; '.join(filter(None, [stop.skip, note]))))
     return listed
 
@@ -319,34 +332,55 @@ def recover(stop, operator):
         return True, f'skipped (resumed later as {stop.later_name})'
 
     # A controller can start while the event lookup is in flight.
-    conflict = stop_conflict(stop, latest_stop(operator, stop.name)) or live_conflict(stop, instances(operator))
+    event = latest_stop(operator, stop.name)
+    conflict = stop_conflict(stop, event) or live_conflict(stop, instances(operator))
     if conflict:
         success, note = conflict
         return success, f'skipped ({note})' if success else f'not resumed ({note})'
+    snapshot = event['data']['snapshot']
+    former, former_label, label = workspace.former_place(stop.session_id, snapshot['tool'],
+                                                        stop.name, snapshot.get('tag'))
+    command = ['hcom', 'r', stop.name, '--go', *resume_args(snapshot, saved_launch(snapshot))]
+    if operator:
+        command.extend(('--name', operator))
+    command, env, destination, move_to = workspace.resume_place(
+        command, snapshot.get('directory'), former, former_label, bound=stop.workspace)
     try:
-        query_hcom(operator, 'r', stop.name, '--go')
+        cli(*command, env=workspace.resume_env(env))
     except (OSError, subprocess.SubprocessError) as error:
         return False, f'resume failed ({error})'
-    if not stop.workspace:
-        return True, 'resumed (original workspace unknown)'
+
+    pane = None
+    if move_to or (env is not None and (label or destination)):
+        try:
+            pane = find_pane(stop, operator)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            workspace.say(f'could not locate {stop.name} in Herdr ({error})')
+    if not move_to:
+        if destination:
+            pane = workspace.restore_workspace(pane, destination['workspace_id'], env)
+        workspace.restore_tab(label, pane, env)
+        return True, 'resumed' if former or destination else 'resumed (original workspace unknown)'
 
     try:
-        pane = find_pane(stop, operator)
+        if not pane:
+            raise ValueError('new Herdr pane could not be verified')
         try:
             before = panel().resolve_session_binding(stop.session_id)
         except (ImportError, ValueError):
             before = None
-        output = cli('herdr', 'pane', 'move', pane, '--workspace', stop.workspace, '--new-tab')
-        result = json.loads(output)['result']['move_result']
+        result = workspace.move_pane(pane, move_to, env)
         moved = result['pane']
         session = (moved.get('agent_session') or {}).get('value')
         if (result['previous_pane_id'] != pane or session not in (None, stop.session_id)
                 or moved.get('agent') not in (None, stop.client)):
             raise ValueError('Herdr answered for another pane or session')
-        if moved['workspace_id'] != stop.workspace:
+        if moved['workspace_id'] != move_to:
             raise ValueError(f"Herdr left the pane in {moved['workspace_id']}")
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, KeyError, TypeError) as error:
-        return False, f'resumed, but could not move to {stop.workspace} ({error})'
+        workspace.restore_tab(label, moved['pane_id'], env, tab=moved.get('tab_id'))
+    except (workspace.Unreadable, ValueError, AttributeError, KeyError, TypeError) as error:
+        workspace.restore_tab(label, pane, env)
+        return True, f'resumed, but could not move to {move_to} ({error})'
     try:
         # The pane has a new ID now. The next recovery reads it from the binding.
         outcome = panel().record_pane(stop.session_id, moved, expected=before, source=pane)

@@ -2285,7 +2285,9 @@
 			overflow-y: auto;
 			padding: 0 3px;
 		}
-		.voice-open .topbar {
+		/* Its column is its own scroller and already starts below the banners: no offset for them. */
+		.page.voice-open .topbar {
+			top: 0;
 			margin-top: 0;
 		}
 		/* Below the bar, which stays on top. */

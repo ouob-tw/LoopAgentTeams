@@ -13,6 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from hcom_events import event_rows
+from launch_args import HCOM_VALUE_OPTIONS, read_launch
 from routing import ROUTES, check_reason, client, route, settings
 _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-broadcast.py')
 shell = importlib.util.module_from_spec(_spec)
@@ -22,8 +24,6 @@ import workspace
 # Words hcom takes for a client -> the tool name it records.
 CLIENTS = {'claude': 'claude', 'codex': 'codex', 'agy': 'antigravity',
            'antigravity': 'antigravity'}
-HCOM_VALUE_OPTIONS = {'--tag', '--terminal', '--dir', '--hcom-prompt', '--hcom-system-prompt',
-                      '--device', '--name'}
 # Every word after `hcom` that opens an agent in a terminal: the clients, resume and fork.
 OPENERS = set(CLIENTS) | {'gemini', 'opencode', 'kilo', 'pi', 'omp', 'hermes', 'cursor', 'kimi',
                           'copilot', 'qoder', 'grok', 'r', 'f'}
@@ -45,61 +45,6 @@ def examples():
                   "-c 'model_reasoning_effort=\"medium\"' --yolo"),
         'antigravity': f'hcom 1 agy {start}--dangerously-skip-permissions',
     }
-
-
-def option_value(words, index, names):
-    """Value of `--opt value` or `--opt=value` at index, or None when words[index] is not one.
-
-    A following word that is itself an option is not taken as the value: the value is ''.
-    """
-    word = words[index]
-    for name in names:
-        if word == name:
-            value = words[index + 1] if index + 1 < len(words) else ''
-            return '' if value.startswith('-') else value
-        if word.startswith(name + '=') and name.startswith('--'):
-            return word[len(name) + 1:]
-    return None
-
-
-def read_launch(client, args):
-    """What the launch arguments set: permission flag, model, effort, plus hcom's --name,
-    --tag and --go.
-
-    None when the arguments ask for help instead of launching.
-    """
-    found = {'client': client, 'permission': False, 'model': '', 'effort': '', 'name': '',
-             'tag': '', 'go': False}
-    index = 0
-    while index < len(args):
-        word = args[index]
-        if word in ('--help', '-h'):
-            return None
-        for option in ('name', 'tag'):
-            value = option_value(args, index, ['--' + option])
-            if value is not None:
-                found[option] = value
-        found['go'] |= word == '--go'
-        if word.split('=', 1)[0] in HCOM_VALUE_OPTIONS:
-            index += 1 if '=' in word else 2
-            continue
-        model = option_value(args, index, ['--model', '-m'] if client == 'codex' else ['--model'])
-        if model is not None:
-            found['model'] = model
-        if client != 'codex':
-            found['permission'] |= word == '--dangerously-skip-permissions' or (
-                client == 'antigravity'  # agy also takes one dash, and =true
-                and bool(re.match(r'--?dangerously-skip-permissions(=|$)', word)))
-            effort = option_value(args, index, ['--effort'])
-            if effort is not None:
-                found['effort'] = effort
-        else:
-            found['permission'] |= word in ('--yolo', '--dangerously-bypass-approvals-and-sandbox')
-            config = option_value(args, index, ['-c', '--config'])
-            if config is not None and config.startswith('model_reasoning_effort='):
-                found['effort'] = config.split('=', 1)[1].strip('"\'')
-        index += 1
-    return found
 
 
 def agy_guarded():
@@ -251,7 +196,7 @@ def session_folder(target):
                 return row['directory']
         out = subprocess.run(['hcom', 'events', '--sql', lookup, '--type', 'life', '--full',
                               '--last', '1'], capture_output=True, text=True, timeout=10).stdout
-        return json.loads(out.strip().splitlines()[-1])['data']['snapshot']['directory']
+        return next(event_rows(out), {})['data']['snapshot']['directory']
     except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
         return None
 
@@ -389,7 +334,7 @@ def latest_event_id():
     try:
         out = subprocess.run(['hcom', 'events', '--last', '1'], capture_output=True,
                              text=True, timeout=10).stdout
-        return int(json.loads(out.strip().splitlines()[-1])['id'])
+        return int(next(event_rows(out), {})['id'])
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
         return None
 
