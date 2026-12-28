@@ -128,6 +128,22 @@ test('an old echo estimate clears after sustained audible playback without echo'
 	expect(off[1][0]).toBeLessThan(7_600);
 });
 
+test('only audible playback clears a mistaken echo estimate, even while typing', () => {
+	const voice = voiceIn([0, 3_720], [5_000, 5_600], [7_000, 10_000]);
+	const off = play(10_000, {
+		voice,
+		mic(at, silent) {
+			if (at < 480 && !silent) return 0.09;
+			if (within(at, [[5_000, 5_300], [7_900, 8_900]])) return 0.06;
+			return at >= 450 ? { rms: 0.06, voiced: 0 } : 0;
+		}
+	});
+	expect(off).toHaveLength(2);
+	expect(off[0][0]).toBeLessThan(450);
+	expect(off[1][0]).toBeGreaterThanOrEqual(7_900);
+	expect(off[1][0]).toBeLessThan(9_400);
+});
+
 test('keyboard noise during a mute does not erase the echo measured before the mute', () => {
 	const off = play(7_000, {
 		voice: () => 0.1,

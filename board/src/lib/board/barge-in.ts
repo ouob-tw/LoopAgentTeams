@@ -17,7 +17,7 @@ const SPEECH = 0.02;
 const ABOVE_ROOM = 2;
 const MOST_ECHO = 0.06;
 const ECHO_PROBE_MS = 150;
-const ECHO_CLEAR_MS = 1_500;
+const ECHO_CLEAR_MS = 1_100;
 /** A level at which the voice is heard, and how long after it a pause is still the same speech. */
 const VOICE = 0.005;
 const VOICE_HELD_MS = 300;
@@ -157,8 +157,9 @@ export class BargeIn {
 			return this.#silence(false);
 		}
 		if (playing && this.#room > 0) {
-			// Count only audible playback without the old echo. Gaps in playback tell us nothing.
-			const clear = mic.rms < Math.max(SPEECH, this.#room / 2);
+			// Even a quiet voiced frame can be the remaining echo. Unvoiced typing
+			// does not reset the clock, and pauses do not advance it.
+			const clear = mic.voiced < SPEECH;
 			this.#clearPlaybackMs = clear ? this.#clearPlaybackMs + POLL_MS : 0;
 			if (this.#clearPlaybackMs >= ECHO_CLEAR_MS) this.#room = 0;
 		}
