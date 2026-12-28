@@ -97,15 +97,15 @@ const paneEfforts: Readonly<Record<string, string>> = { L: 'low', M: 'medium', H
 
 /** Accept only the complete status row attached to the current input frame, never a row in history. */
 export function agyPaneSettingsMatch(config: object, screen: string, expected: { model: string | null; effort: string | null }): boolean {
-	if (!expected.model || !expected.effort) return false;
+	if (!expected.effort) return false;
 	const frame = agyInputFrame(screen);
 	if (!frame) return false;
 	const footer = screen.trimEnd().split('\n')[frame.end + 1];
-	if (/[⋯…]|\.\.\./.test(footer)) return false;
 	const match = /^(.+?) ([A-Z]+) · [^·]+ · (?:5h|7d) \d+%(?: · (?:5h|7d) \d+%)?$/.exec(footer);
 	if (!match) return false;
 	const [ , label, effort] = match;
+	if (/[⋯…]|\.\.\./.test(label)) return false;
 	const names = agyFamilyNames(config);
-	const model = Object.hasOwn(names, label) ? names[label] : paneFamilies[label];
-	return model === expected.model && paneEfforts[effort] === expected.effort;
+	const model = Object.hasOwn(names, label) ? names[label] : Object.hasOwn(paneFamilies, label) ? paneFamilies[label] : undefined;
+	return !!model && (expected.model === null || model === expected.model) && paneEfforts[effort] === expected.effort;
 }

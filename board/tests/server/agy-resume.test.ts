@@ -2772,6 +2772,35 @@ for (const [name, footer, carriedEffort, applied] of [
 	}, 35_000);
 }
 
+for (const [scenario, folder] of [
+	['default model', '/tmp'],
+	['shortened folder', '~/…/project'],
+	['literal folder dots', '~/proj...old'],
+	['one-frame repaint', '/tmp']
+] as const) {
+	test(`agy avoids a redundant restart with ${scenario}`, async () => {
+		const model = scenario === 'default model' ? null : 'gemini-4-hydrogen';
+		const effort = 'medium';
+		await switchableAgy({}, [...(model ? ['--model', model] : []), '--effort', effort]);
+		if (!model) {
+			const events = join(fixture.dir, 'hcom-events.jsonl');
+			const rows = jsonLines(events);
+			for (const row of rows) if (row.data?.snapshot) row.data.snapshot.launch_args = JSON.stringify(['--mode', 'plan', '--effort', effort]);
+			writeFileSync(events, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+		}
+		const screen = agyScreen().replace('Gemini Helium L', 'Gemini Hydrogen M').replace('/tmp', folder);
+		herdrChanges({ screens: { [pane]: [screen] }, ...(scenario === 'one-frame repaint' && {
+			// The comparison read follows the two idle checks, each of which twice reads the pane.
+			detectionRepaint: { pane, after: 5, frame: screen.slice(0, screen.lastIndexOf('\n')) }
+		}) });
+		const choice = { model, effort };
+		const answer = await r8Request(fixture, cookie, '/api/agents/model', { session, ...choice, requestId: randomUUID() });
+		expect(calls('r')).toHaveLength(0);
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(0);
+		expect(answer).toMatchObject({ ok: true, alreadySet: choice });
+	}, 25_000);
+}
+
 test('agy pane matching needs a complete footer and compares exact known labels', () => {
 	const names = [
 		['Gemini Hydrogen', 'gemini-4-hydrogen'], ['Gemini Neon', 'gemini-4-neon'],
@@ -2788,8 +2817,13 @@ test('agy pane matching needs a complete footer and compares exact known labels'
 		'agy said Gemini Helium L · /tmp · 5h 100% · 7d 26%',
 		agyScreen() + '\nSelect model',
 		agyScreen().replace('L · /tmp', 'L\n · /tmp'),
-		agyScreen().replace('/tmp', '/tmp…')
-	]) expect(agyPaneSettingsMatch({}, screen, expected)).toBe(false);
+		agyScreen().replace('Helium', 'Heli…'),
+		agyScreen().replace('Helium', 'Mystery'),
+		agyScreen().replace('Gemini Helium', 'constructor')
+	]) {
+		expect(agyPaneSettingsMatch({}, screen, expected)).toBe(false);
+		expect(agyPaneSettingsMatch({}, screen, { model: null, effort: 'low' })).toBe(false);
+	}
 });
 
 for (const action of ['abandon', 'continue']) {

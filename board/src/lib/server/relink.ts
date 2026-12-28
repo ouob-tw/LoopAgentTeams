@@ -213,12 +213,16 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 	const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
 	if (switching && !recorded) {
 		const effective = await checkAgyReplay(config, before, [...before.args, ...extraArgs], switching.choice);
-		if (!('refuse' in effective) && effective.model && effective.effort) {
+		if (!('refuse' in effective) && effective.effort) {
 			const ready = await agyAtInput(board, sessionId, { expected: old, requireListening: true });
 			if (!('refuse' in ready)) {
-				const shown = await readScreen(config, ready.pane, 'detection');
-				if ('text' in shown && agyPaneSettingsMatch(config, shown.text, effective) && stillRuns(ready))
-					return { route: null, reason: null, alreadySet: true };
+				// A redraw can hide part of the footer for one read.
+				for (let read = 0; read < 2; read++) {
+					const shown = await readScreen(config, ready.pane, 'detection');
+					if (!stillRuns(ready)) break;
+					if ('text' in shown && agyPaneSettingsMatch(config, shown.text, effective))
+						return { route: null, reason: null, alreadySet: true };
+				}
 			}
 		}
 	}

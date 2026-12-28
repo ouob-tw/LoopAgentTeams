@@ -224,7 +224,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			code = 1;
 		}
 	} else if (command === 'pane read') {
-		const screens = plan.screens?.[args[2]];
+		let screens = plan.screens?.[args[2]];
 		const afterRead = plan.afterRead;
 		if (afterRead && screens?.[0] === afterRead.screen) {
 			plan.screens[args[2]] = [afterRead.next];
@@ -234,6 +234,11 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		const options = args.slice(3);
 		const option = (/** @type {string} */ name) => (options.includes(name) ? options[options.indexOf(name) + 1] : undefined);
 		const source = option('--source');
+		const repaint = plan.detectionRepaint;
+		if (source === 'detection' && repaint?.pane === args[2]) {
+			if (--repaint.after === 0) screens = [repaint.frame];
+			write(planFile, JSON.stringify(plan));
+		}
 		const known = ['--source', '--format', '--lines'];
 		const valid =
 			options.length % 2 === 0 &&
