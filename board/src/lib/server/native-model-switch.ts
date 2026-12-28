@@ -7,7 +7,7 @@ import { pendingBackgroundAgents, readInputScreen, startedAt, startTicks } from 
 import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
-import { agentCommand, listHerdrAgents, paneProcess, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
+import { agentCommand, listHerdrAgents, paneProcess, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
 import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerFrame, claudePickerOpening, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
@@ -74,6 +74,11 @@ function pinnedInPane(run: ProcessRun, pane: PaneProcess): boolean {
 	} catch { return false; }
 }
 
+function nativeScreen(config: Board['config'], client: NativeClient, pane: string) {
+	// Herdr's detection source can clip the top of a menu on a short terminal.
+	return client === 'claude' ? readScreen(config, pane, 'recent', 40) : readInputScreen(config, client, pane);
+}
+
 async function terminalNow(
 	board: Board, target: Terminal, workingUntil: number | undefined, acceptsBlocked?: (text: string) => boolean
 ): Promise<Screen> {
@@ -134,7 +139,7 @@ async function terminalNow(
 	// Read the frame last, even with a stale listing: a foreign dialog or draft ends the operation.
 	const screenBudget = Math.ceil(readDeadline(target, workingUntil) - performance.now());
 	if (screenBudget <= 0) return expired(target, workingUntil);
-	const shown = await readInputScreen({ ...config, herdrTimeoutMs: Math.min(screenBudget, board.config.herdrTimeoutMs) }, target.client, target.pane);
+	const shown = await nativeScreen({ ...config, herdrTimeoutMs: Math.min(screenBudget, board.config.herdrTimeoutMs) }, target.client, target.pane);
 	if (performance.now() >= readDeadline(target, workingUntil)) return expired(target, workingUntil);
 	try {
 		if (!target.runs.every((run) => {
@@ -241,7 +246,7 @@ export async function switchNative(
 	const pane = agent.pane ?? observed[0]?.pane;
 	if (!pane) return deny(CHANGED_REASON);
 	if (isOwnPane(board.config, pane)) return deny(OWN_PANE_REASON);
-	const screen = await readInputScreen(board.config, client, pane);
+	const screen = await nativeScreen(board.config, client, pane);
 	if ('reason' in screen) return deny(screen.reason, true);
 	const info = await paneProcess(board.config, pane);
 	const runs = 'reason' in info ? [] : clientsIn(info, client);
@@ -340,7 +345,7 @@ async function confirmed(board: Board, target: Terminal, before: string, pair: N
 }
 
 function samePicker(left: Picker, right: Picker): boolean {
-	return left.selected === right.selected && left.shape === right.shape;
+	return left.selected === right.selected && left.windowed === right.windowed && left.shape === right.shape;
 }
 
 type PickerFrame = { picker: Picker; text: string };
@@ -388,19 +393,23 @@ async function chooseClaude(
 	if (!frame) return 'pending';
 	const ownsPicker = (owned: PickerFrame) => async () =>
 		await readPicker(board, target, kind, owned.text, owned.picker) ? null : PENDING_REASON;
-	const goal = pickerGoal(frame.picker, kind, pair[kind]);
-	if (goal < 0) {
-		const escaped = await pickerKey(board, target, 'picker_key', { key: 'esc' }, ownsPicker(frame));
-		return escaped ? 'refused' : 'pending';
-	}
+	let goal = pickerGoal(frame.picker, kind, pair[kind]);
+	let searchDown = true;
 	while (frame.picker.selected !== goal) {
-		const direction = Math.sign(goal - frame.picker.selected);
+		const { picker } = frame;
+		if (goal < 0 && (!picker.windowed || (!searchDown && picker.selected === 0))) {
+			const escaped = await pickerKey(board, target, 'picker_key', { key: 'esc' }, ownsPicker(frame));
+			return escaped ? 'refused' : 'pending';
+		}
+		if (picker.selected === picker.items.length - 1) searchDown = false;
+		const direction = goal >= 0 ? Math.sign(goal - picker.selected) : searchDown ? 1 : -1;
 		const key = kind === 'model' ? (direction > 0 ? 'down' : 'up') : (direction > 0 ? 'right' : 'left');
 		const moved = await pickerKey(board, target, 'picker_key', { key }, ownsPicker(frame));
 		if (!moved) return 'pending';
-		const next = await readPicker(board, target, kind, frame.text, { ...frame.picker, selected: frame.picker.selected + direction }, true);
+		const next = await readPicker(board, target, kind, frame.text, { ...picker, selected: picker.selected + direction }, true);
 		if (!next) return 'pending';
 		frame = next;
+		goal = pickerGoal(frame.picker, kind, pair[kind]);
 	}
 	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(frame));
 	return applied && await confirmed(board, target, before, pair, kind, frame.text) ? 'applied' : 'pending';

@@ -51,11 +51,17 @@ export const SCREEN_NO_MODE_REASON = '輸入框下方讀不到權限模式的提
 
 const RULE = /^\s*─{8,}\s*$/;
 const CODEX_HINT = 'Ask Codex to do anything';
-const CODEX_SHORTCUTS = /^\s*(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/;
+const CODEX_SHORTCUTS = /^\s*(?:(?:← for agents · )?\? for shortcuts|← for agents)(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/;
 const CODEX_STATUS = /^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/;
-const MODE_LINE = /(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|accept edits|plan mode) on\b/;
+const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|accept edits|plan mode) on\b/;
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
+// Claude draws these controls in the terminal itself. The user's status command
+// can add any number of lines without changing the frame or the controls.
+const CLAUDE_OVERLAY = /^\s*(?:[▔]{8,}|[❯›>]\s+\S|\d+\.\s+|Select model\s*$|Effort\s*$|Switch model\?|Do you want to proceed\?|Requesting permission for:|(?:↑\/↓|←\/→).*·.*esc to cancel|enter to confirm · esc to cancel)/i;
+const CODEX_TRUNCATED_STATUS = /^\s*[^·]+ ·\s*…\s*$/;
+const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
+
 
 /** Rows in a complete agy input frame at the bottom of the terminal. A frame still drawing
  *  does not tell whether the box is empty. Input can wrap across several terminal rows. */
@@ -92,6 +98,11 @@ function claudeInputBottom(lines: string[]): number {
 	return -1;
 }
 
+function claudeEmptyFrame(lines: string[], bottom: number): boolean {
+	return bottom >= 0 && lines[bottom - 1].trim() === '❯' && RULE.test(lines[bottom - 2]) &&
+		!lines.slice(bottom + 1).some((line) => CLAUDE_OVERLAY.test(line));
+}
+
 /** Whether the screen shows an empty input box (or exactly the prefix just typed into agy).
  *  A box not recognised, or containing other text, may hold a draft. */
 export function inputBoxEmpty(client: string, screen: string, expectedAgyInput = ''): boolean {
@@ -100,7 +111,7 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	if (client === 'claude') {
 		const bottom = claudeInputBottom(lines);
 		// One line, between its two rules: a `❯` line lower in a longer draft is not the box's first.
-		return bottom >= 0 && lines[bottom - 1].trim() === '❯' && RULE.test(lines[bottom - 2]);
+		return claudeEmptyFrame(lines, bottom);
 	}
 	if (client === 'agy') return agyInputText(screen) === expectedAgyInput;
 	if (client !== 'codex') return false;
@@ -113,7 +124,7 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	const footer = lines.slice(box + 1).filter((line) => line.trim());
 	if (RULE.test(lines[box - 1] ?? '') && RULE.test(footer[0] ?? '')) {
 		if (footer.length === 2 && CODEX_SHORTCUTS.test(footer[1])) return true;
-		if (!CODEX_STATUS.test(footer[1] ?? '')) return false;
+		if (!codexStatus(footer[1] ?? '')) return false;
 		// The status can include the conversation title. Its continuation is below the closed input box.
 		return footer.length === 2 || (CODEX_SHORTCUTS.test(footer.at(-1) ?? '') &&
 			footer.slice(2, -1).every((row) => /^ {2}\S/.test(row)));
@@ -122,10 +133,18 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 	// Without the frame, the status may be followed by Codex's own shortcuts line.
 	const below = lines.slice(box + 1).filter((line) => line.trim());
 	if (below.length === 1) return below[0].includes(' · ');
-	if (!CODEX_STATUS.test(below[0] ?? '') || !CODEX_SHORTCUTS.test(below.at(-1) ?? '')) return false;
+	if (!codexStatus(below[0] ?? '') || !CODEX_SHORTCUTS.test(below.at(-1) ?? '')) return false;
 	const wrappedTitle = below.slice(1, -1);
 	return wrappedTitle.length === 0 || (below[0].split(' · ').length >= 3 &&
 		wrappedTitle.every((row) => /^ {2}[^\s›❯•■⚠]/.test(row) && !CODEX_STATUS.test(row)));
+}
+
+/** An empty framed Claude input with the client footer controls still visible. */
+export function claudeComposerEmpty(screen: string): boolean {
+	const lines = screen.split('\n');
+	const bottom = claudeInputBottom(lines);
+	return claudeEmptyFrame(lines, bottom) &&
+		lines.slice(bottom + 1).some((line) => MODE_LINE.test(line) || /^\s*\? for shortcuts\s*$/.test(line));
 }
 
 /**
@@ -140,7 +159,8 @@ export function readClaudeScreen(screen: string): ScreenRead {
 	const choice = (from: number) => lines.slice(from).some((line) => CHOICE.test(line));
 	const bottom = claudeInputBottom(lines);
 	if (bottom < 0) return { mode: null, reason: choice(0) ? SCREEN_DIALOG_REASON : SCREEN_NO_INPUT_REASON };
-	if (choice(bottom - 2)) return { mode: null, reason: SCREEN_DIALOG_REASON };
+	if (choice(bottom - 2) || lines.slice(bottom + 1).some((line) => CLAUDE_OVERLAY.test(line)))
+		return { mode: null, reason: SCREEN_DIALOG_REASON };
 	for (const line of lines.slice(bottom + 1)) {
 		const words = MODE_LINE.exec(line)?.[1];
 		if (words) return { mode: (Object.keys(SCREEN_WORDS) as ClaudeScreenMode[]).find((mode) => SCREEN_WORDS[mode] === words)! };
