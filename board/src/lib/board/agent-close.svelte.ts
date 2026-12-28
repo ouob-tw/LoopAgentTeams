@@ -3,7 +3,7 @@
 // once) both close through here, so a close under way from either is not started again.
 import { AGENT_HCOM_UNKNOWN_REASON } from './agent-actions.ts';
 import { agentControl } from './agent-control.svelte.ts';
-import { AGENT_SWITCH_UNFINISHED_TEXT } from './models.ts';
+import { AGENT_SWITCH_UNFINISHED_TEXT, restartActivityText } from './models.ts';
 import { testDevice } from './test-device.svelte.ts';
 import { TEST_DEVICE_NOT_OWNED } from './test-device.ts';
 import { toasts } from './toasts.svelte.ts';
@@ -27,6 +27,7 @@ class AgentClosing {
 	blocked(agent: Agent): string | null {
 		if (testDevice.locks(agent.id)) return TEST_DEVICE_NOT_OWNED;
 		if (!agent.inHerdr) return AGENT_NOT_IN_HERDR_CLOSE_REASON;
+		if (agent.restartActivity) return restartActivityText(agent.restartActivity);
 		if (agent.switch) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (!agent.id) return AGENT_NO_SESSION_CLOSE_REASON;
 		if (agent.hcom === 'unknown' && agent.client !== 'agy') return AGENT_HCOM_UNKNOWN_REASON;

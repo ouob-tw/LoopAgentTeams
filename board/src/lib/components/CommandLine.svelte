@@ -49,7 +49,8 @@
 	import { enterMakesNewline, messaging } from '#lib/board/messaging.svelte.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
-	import { AGENT_SWITCH_UNFINISHED_TEXT, NO_CHOICE, wakeChoice } from '#lib/board/models.ts';
+	import { hasPendingAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { AGENT_SWITCH_UNFINISHED_TEXT, NO_CHOICE, SWITCHING_TEXT, restartActivityText, wakeChoice } from '#lib/board/models.ts';
 	import { needsWake, type Agent, type Controller, type KnownAgent } from '#lib/board/types.ts';
 	import { AGY_CONFIRM_LABEL, AGY_CONFIRM_TEXT, AGY_CONFIRM_UNKNOWN_TEXT } from '#lib/board/agy-confirm.ts';
 	import { ABANDON_CONFIRM_TEXT, MESSAGE_TEXT } from '#lib/board/wake.ts';
@@ -194,11 +195,11 @@
 	// Why the open agent cannot be sent to; null when it can. Whether hcom reaches it decides which
 	// command carries the text, so until that is known nothing is sent (the server refuses it too).
 	const agentBlocked = $derived(
-		!agent ? null : !agent.inHerdr || agent.switch ? `${AGENT_SWITCH_UNFINISHED_TEXT}。` : agent.hcom === 'unknown' ? AGENT_HCOM_UNKNOWN_REASON : null
+		!agent ? null : restartActivityText(agent.restartActivity) ?? (hasPendingAgySwitch(agent.id) ? SWITCHING_TEXT : !agent.inHerdr || agent.switch ? `${AGENT_SWITCH_UNFINISHED_TEXT}。` : agent.hcom === 'unknown' ? AGENT_HCOM_UNKNOWN_REASON : null)
 	);
 	// An interrupt presses Esc in its pane through Herdr, whether hcom reaches it or not.
 	const stoppable = $derived(
-		!!agent && agent.inHerdr && !agent.switch && agent.status !== 'idle' && agent.status !== 'done'
+		!!agent && agent.inHerdr && !agent.restartActivity && !agent.switch && agent.status !== 'idle' && agent.status !== 'done'
 	);
 	let interrupting = $state<Record<string, boolean>>({});
 	const command = $derived(parseCommand(draft, controllers, target, true));
@@ -233,13 +234,15 @@
 	const locked = (id: string) => agentBoxes.pending[id] !== undefined && !agentBoxes.pending[id].told;
 	/** The open agent is back, and whether the message in its box brought it is being looked up. */
 	const settling = $derived(toAgent && agent !== undefined && locked(agent.id));
-	const boxDisabled = $derived((toAgent && agentBlocked !== null) || (toClosed && closedBlocked !== null) || settling || testLocked !== null);
+	const lineBlocked = $derived(toAgent ? agentBlocked : restartActivityText(recipient?.restartActivity) ??
+		(recipient && hasPendingAgySwitch(recipient.id) ? SWITCHING_TEXT : null));
+	const boxDisabled = $derived(lineBlocked !== null || (toClosed && closedBlocked !== null) || settling || testLocked !== null);
 	/** Whose turn the stop button interrupts, as the notice names it: the page's own agent or
 	 *  controller, never the one a typed `@name` picks; null when it is not in a turn. */
 	const stopping = $derived(
 		stoppable && agent
 			? { id: agent.id, name: agent.name }
-			: !agent && !closed && target && controllerInterruptible(target, agents)
+			: !agent && !closed && target && !target.restartActivity && controllerInterruptible(target, agents)
 				? { id: target.id, name: `@${lastSegment(target.hcomName)}` }
 				: null
 	);
@@ -250,7 +253,7 @@
 	const eventWaitShown = $derived(!directTyping.on || recipient?.id === directTyping.agentId);
 	/** The line with 直打's unsent text, which is the page's own agent's, at its end; or why not. */
 	const withUnsent = (unsent: string) => {
-		const reason = closed ? closedBlocked : (testLocked ?? (toAgent ? agentBlocked : null));
+		const reason = closed ? closedBlocked : (testLocked ?? lineBlocked);
 		return reason ? { reason } : unsentLine(draft, unsent, { controller: agent ? undefined : target, controllers });
 	};
 	export function adding(unsent: string): { names: string | null } | { reason: string } {
@@ -353,7 +356,7 @@
 		const from = owner;
 		const files = attachOwner;
 		const sentText = draft;
-		if (!filled) return;
+		if (!filled || lineBlocked) return;
 		const attached = attaching.ready(files);
 		if (!attached.ok) return toasts.show('failed', attached.reason);
 		const paths = attached.paths;
@@ -651,8 +654,8 @@
 					label={toAgent && agent ? `指令列：傳話給 ${agentName}` : toClosed && closed ? `指令列：${closedBlocked ? '' : '接回並傳話給 '}@${lastSegment(closed.hcomName)}${closedBlocked ? ' 已關閉' : ''}` : recipient ? `指令列：${waking ? '喚醒' : '傳話給'} @${lastSegment(recipient.hcomName)}` : '指令列'}
 					placeholder={testLocked
 						? testLocked
-						: toAgent && agentBlocked
-						? agentBlocked
+						: lineBlocked
+						? lineBlocked
 						: toClosed && closedBlocked
 							? closedBlocked
 							: `${toClosed && closed ? `傳話給 @${lastSegment(closed.hcomName)}` : agent ? `傳話給 ${agentName}` : '@名稱 指定主控'}・${enterMakesNewline.current ? 'Enter 換行・按鈕送出' : 'Enter 送出・Shift+Enter 換行'}`}

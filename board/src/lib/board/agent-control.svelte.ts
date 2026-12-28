@@ -3,7 +3,7 @@
 // time of sending text, interrupting, closing, pausing or resuming its HCOM link, or switching.
 import type { AgentAction, AgentActionResponse, WorkspaceContents } from './agent-actions.ts';
 import { request } from './api.ts';
-import { appliedAgyChoice, requestAgySwitch } from './agy-switch-request.ts';
+import { appliedAgyChoice, hasPendingAgySwitch, requestAgySwitch } from './agy-switch-request.ts';
 import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
 import { NO_CHOICE, type AgentModelStatus, type ModelChoice, type SwitchResponse, type SwitchView } from './models.ts';
@@ -49,8 +49,10 @@ class AgentControl {
 		const load = (this.#loads[agentId] = (this.#loads[agentId] ?? 0) + 1);
 		let entries: AgentAction[] | undefined;
 		let switches: SwitchView[] = [];
+		const switchPending = hasPendingAgySwitch(agentId);
 		const result = await request<{ entries: AgentAction[]; switches?: SwitchView[] }>(`/api/agents/log?session=${encodeURIComponent(agentId)}`);
 		if (!result.ok && result.unpaired) return;
+		if (!result.ok && result.kind === 'network' && (switchPending || hasPendingAgySwitch(agentId))) return;
 		// Herdr no longer lists it: its page says so, and there is no record to show.
 		const gone = !result.ok && result.status === 404;
 		// Otherwise a failure is reported below, unless a newer load has taken over.

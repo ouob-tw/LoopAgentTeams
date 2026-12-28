@@ -1,3 +1,4 @@
+import { SvelteMap } from 'svelte/reactivity';
 import { request, type ApiResult } from './api.ts';
 import type { ModelChoice, SwitchRecovery, SwitchResponse } from './models.ts';
 import { newId } from './new-id.ts';
@@ -5,9 +6,32 @@ import { newId } from './new-id.ts';
 type SwitchPath = '/api/model' | '/api/agents/model';
 const shown = new Map<string, number>();
 type LocalPress = { session: string; finish: (answer: ApiResult<SwitchResponse>) => void };
-const localRequests = new Map<string, LocalPress>();
+const localRequests = new SvelteMap<string, LocalPress>();
+export const hasPendingAgySwitch = (session: string) => [...localRequests.values()].some((press) => press.session === session);
 const completions = new EventTarget();
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const disconnected = new SvelteMap<string, string>();
+export const AGY_SWITCH_RECONNECT_TEXT = '連線中斷，恢復後會查詢結果';
+export const waitingForSwitchConnection = (session: string) => [...disconnected.values()].includes(session);
+const READ_INTERVAL_MS = 800;
+const MISSING_READ_LIMIT = 16;
+const RECOVERY_LIMIT_MS = 15 * 60_000;
+
+function waitForRead(ms: number, signal: AbortSignal) {
+	if (signal.aborted) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const timer = setTimeout(done, ms);
+		function done() {
+			clearTimeout(timer);
+			window.removeEventListener('online', done);
+			window.removeEventListener('pageshow', done);
+			signal.removeEventListener('abort', done);
+			resolve();
+		}
+		window.addEventListener('online', done);
+		window.addEventListener('pageshow', done);
+		signal.addEventListener('abort', done, { once: true });
+	});
+}
 
 function read(path: SwitchPath, session: string, requestId?: string, signal?: AbortSignal) {
 	const identity = path === '/api/model' ? 'controller' : 'session';
@@ -58,6 +82,8 @@ export function clearAppliedAgyChoice(staged: Partial<Record<'model' | 'effort',
 export async function requestAgySwitch(path: SwitchPath, session: string, choice: object) {
 	const requestId = newId();
 	const stop = new AbortController();
+	const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) stop.abort(); };
+	window.addEventListener('pagehide', onPageHide);
 	const received = new Promise<ApiResult<SwitchResponse>>((finish) => localRequests.set(requestId, { session, finish }));
 	try {
 		const result = await Promise.race([received, sendAndRecover(path, session, requestId, choice, stop.signal)]);
@@ -66,6 +92,8 @@ export async function requestAgySwitch(path: SwitchPath, session: string, choice
 		return result;
 	} finally {
 		stop.abort();
+		window.removeEventListener('pagehide', onPageHide);
+		disconnected.delete(requestId);
 		localRequests.delete(requestId);
 	}
 }
@@ -80,14 +108,22 @@ async function sendAndRecover(path: SwitchPath, session: string, requestId: stri
 	const answer = result.ok ? result.value : result.body as SwitchResponse | undefined;
 	if ((!result.ok && result.unpaired) || typeof answer?.ok === 'boolean') return result;
 
-	let missingSince = Date.now();
-	while (!signal.aborted) {
-		const status = await read(path, session, requestId, signal);
+	// Timeout signals count active time, allowing a suspended phone tab to resume its lookup.
+	const recovery = AbortSignal.any([signal, AbortSignal.timeout(RECOVERY_LIMIT_MS)]);
+	let misses = 0;
+	while (!recovery.aborted) {
+		const status = await read(path, session, requestId, recovery);
 		if (!status.ok && status.unpaired) return status;
-		if (status.ok && status.value?.state === 'finished') return { ok: true as const, value: status.value.answer };
-		if (status.ok && status.value?.state === 'pending') missingSince = Date.now();
-		else if (Date.now() - missingSince >= 12_000) break;
-		await pause(800);
+		if (status.ok) {
+			disconnected.delete(requestId);
+			if (status.value?.state === 'finished') return { ok: true as const, value: status.value.answer };
+			if (status.value?.state === 'pending') misses = 0;
+			if (status.value?.state === 'missing' && ++misses >= MISSING_READ_LIMIT) break;
+		} else if (!recovery.aborted) {
+			// No reply is no evidence about whether the switch ran.
+			disconnected.set(requestId, session);
+		}
+		await waitForRead(status.ok ? READ_INTERVAL_MS : 2_500, recovery);
 	}
 	return result;
 }
@@ -102,7 +138,6 @@ export async function watchAgySwitch(
 ) {
 	let active: string | null = null;
 	let listening: AbortController | null = null;
-	let lastRead = Date.now();
 	function show(id: string | null) {
 		if (id === active) return;
 		listening?.abort();
@@ -116,7 +151,6 @@ export async function watchAgySwitch(
 		const status = await read(path, session, undefined, signal);
 		if (signal.aborted || (!status.ok && status.unpaired)) return;
 		if (status.ok) {
-			lastRead = Date.now();
 			const result = status.value;
 			show(result.state === 'pending' && ![...shown.keys()].some((key) => key.startsWith('agy-switch-notice:' + result.operationId + ':')) ? result.operationId : null);
 			if (result.state === 'finished' && result.answer.operationId) {
@@ -130,9 +164,7 @@ export async function watchAgySwitch(
 					if (![...localRequests.values()].some((local) => local.session === session)) settled(result.answer);
 				}
 			}
-		} else if (active && Date.now() - lastRead >= 12_000) {
-			show(null);
 		}
-		await pause(active ? 800 : 2_500);
+		await waitForRead(active ? READ_INTERVAL_MS : 2_500, signal);
 	}
 }

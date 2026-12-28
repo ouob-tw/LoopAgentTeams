@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { restartActivityText } from '#lib/board/models.ts';
 	// The Herdr tab: every Herdr workspace, with or without agents, and every agent Herdr lists in
 	// it, in Herdr's own order. Each workspace heading has a ＋ that opens a new agent there. Each row
 	// shows its Herdr tab and hcom name, status, client, project folder and whether hcom reaches it; LAT controllers
@@ -759,12 +760,12 @@
 		{#if testDevice.view && !testDevice.locks(agent.id)}
 			<span class="tag mine" title="這台測試裝置建立的，可以操作">自己建立</span>
 		{/if}
-		{#if agent.switch}
+		{#if agent.switch && !agent.restartActivity}
 			<span class="tag unfinished" title={agent.inHerdr ? '模型切換未完成' : '模型切換未完成，已不在 Herdr 的清單上'}>切換未完成</span>
 		{/if}
 	</span>
 	<span class="facts">
-		<span class="status" class:asking={agent.asking}>{agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status]}</span>
+		<span class="status" class:asking={agent.asking}>{restartActivityText(agent.restartActivity) ?? (agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status])}</span>
 		<span>{agent.client}</span>
 		<!-- Linked shows nothing: the badge appears only when hcom does not reach the agent. -->
 		{#if agent.hcom !== 'linked'}<HcomBadge hcom={agent.hcom} />{/if}

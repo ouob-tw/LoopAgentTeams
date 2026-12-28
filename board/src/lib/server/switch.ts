@@ -169,7 +169,7 @@ export function peerAgySwitch(board: Board, sessionId: string): Result<SwitchRes
 
 export function switchModel(board: Board, request: SwitchRequest, press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(request.controllerId, () => attempt(board, request, requestedAt, press));
+	return queued(request.controllerId, () => board.withRestartActivity(request.controllerId, 'switch', () => attempt(board, request, requestedAt, press)));
 }
 
 /** What one step of a switch came to: the response's failure, if any, and an abandon offer. */
@@ -373,11 +373,13 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 			return answer(blocked?.refuse ?? '接回結果不明：找不到這次接回的紀錄。請到 Herdr 查看。', blocked?.pending ?? blocked?.wake);
 		}
 
-		if (!offered((await modelOptionsNow(config)).options.agy, entry.to, 'agy')) return answer(NOT_OFFERED_REASON);
+		const options = (await modelOptionsNow(config)).options.agy;
+		if (!offered(options, entry.to, 'agy')) return answer(NOT_OFFERED_REASON);
 		const agent = (await board.current()).agents.find((row) => row.client === 'agy' && row.id === target.id);
 		const restart = await relinkAgy(board, { hcom: agent?.hcom ?? 'unknown', hcomName: target.hcomName }, target.id, {
 			id: entry.id,
 			choice,
+			models: options.models,
 			run: entry.agyRun,
 			reserve(run) {
 				appendSwitch(appendTo(config.stateDir), { ...entry, route: 'restart', state: 'stopping', pane: run.pane, agyRun: run });

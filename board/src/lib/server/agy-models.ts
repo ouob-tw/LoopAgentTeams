@@ -84,19 +84,28 @@ export function agyOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyCom
 }
 
 
-// The fallback families offered when agy's catalog is unavailable or fixed by configuration.
-const paneFamilies: Readonly<Record<string, string>> = {
-	'Gemini Neon': 'gemini-4-neon',
-	'Gemini Carbon': 'gemini-4-carbon',
-	'Gemini Helium': 'gemini-helium',
-	'Gemini Hydrogen': 'gemini-4-hydrogen',
-	'Claude Opus 5.5': 'claude-opus-5-5',
-	'Claude Sonnet 5.5': 'claude-sonnet-5-5'
-};
+// The footer can omit the generation between the provider and the family. Version
+// components after the family stay part of the name, including dots in display labels.
+const agyLabelKey = (value: string) => value.toLowerCase().trim().replace(/[ .-]+/g, '-');
+
+function agyFooterFamily(config: object, label: string, offered: readonly string[]): string | undefined {
+	const key = agyLabelKey(label);
+	const matches = new Set(offered.filter((id) => {
+		const full = agyLabelKey(id);
+		return full === key || full.replace(/^([a-z]+)-\d+-(?=[a-z])/, '$1-') === key;
+	}));
+	for (const [name, model] of Object.entries(agyFamilyNames(config))) {
+		if (agyLabelKey(name) !== key) continue;
+		if (!model) return undefined;
+		matches.add(model);
+	}
+	return matches.size === 1 ? matches.values().next().value : undefined;
+}
+
 const paneEfforts: Readonly<Record<string, string>> = { L: 'low', M: 'medium', H: 'high', XH: 'xhigh', MAX: 'max' };
 
 /** Accept only the complete status row attached to the current input frame, never a row in history. */
-export function agyPaneSettingsMatch(config: object, screen: string, expected: { model: string | null; effort: string | null }): boolean {
+export function agyPaneSettingsMatch(config: object, screen: string, expected: { model: string | null; effort: string | null }, offered: readonly string[]): boolean {
 	const frame = agyInputFrame(screen);
 	if (!frame) return false;
 	const footer = screen.trimEnd().split('\n')[frame.end + 1];
@@ -106,8 +115,7 @@ export function agyPaneSettingsMatch(config: object, screen: string, expected: {
 	if (!match) return false;
 	const [ , label, effort] = match;
 	if (/[⋯…]|\.\.\./.test(label)) return false;
-	const names = agyFamilyNames(config);
-	const model = Object.hasOwn(names, label) ? names[label] : Object.hasOwn(paneFamilies, label) ? paneFamilies[label] : undefined;
+	const model = agyFooterFamily(config, label, offered);
 	const level = paneEfforts[effort];
 	return !!model && !!level && (expected.model === null || model === expected.model) &&
 		(expected.effort === null || level === expected.effort);

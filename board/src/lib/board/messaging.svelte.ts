@@ -3,6 +3,7 @@
 import { MediaQuery } from 'svelte/reactivity';
 import type { SentEntry } from './answers.ts';
 import { request } from './api.ts';
+import { hasPendingAgySwitch } from './agy-switch-request.ts';
 import { CLOSED_REASON, ENTER_NEWLINE_QUERY, type SendResponse } from './messages.ts';
 import { NO_CHOICE, type ModelChoice } from './models.ts';
 import { CHECK_FIRST_TEXT, MESSAGE_TEXT, RESUME_PENDING_TEXT, wakeText, type AbandonResponse, type WakeResponse, type WakeView } from './wake.ts';
@@ -48,9 +49,12 @@ class Messaging {
 	/** The log as this read had it, also when a newer read has taken over what is shown; null when it
 	 *  could not be read. */
 	async load(controllerId: string): Promise<SentEntry[] | null> {
+		const switchPending = hasPendingAgySwitch(controllerId);
 		const load = (this.#loads[controllerId] = (this.#loads[controllerId] ?? 0) + 1);
 		const result = await request<{ entries?: SentEntry[]; logError?: string | null }>(`/api/messages?controller=${encodeURIComponent(controllerId)}`, { signal: AbortSignal.timeout(LOAD_MS) });
 		if (!result.ok && result.unpaired) return null;
+		// A switch waiting to reconnect will refresh its log after reading its exact result.
+		if (!result.ok && result.kind === 'network' && (switchPending || hasPendingAgySwitch(controllerId))) return null;
 		// A failure is reported below, unless a newer load has taken over.
 		const entries = result.ok ? result.value.entries : undefined;
 		const logError = result.ok ? (result.value.logError ?? null) : null;

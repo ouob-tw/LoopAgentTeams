@@ -128,7 +128,11 @@ export interface EventWaiting {
 	since: string;
 }
 
+export type RestartActivity = 'switch' | 'relink';
+
 export interface Controller {
+	/** Work the board is still doing on this conversation. */
+	restartActivity?: RestartActivity;
 	/** The controller's session ID. */
 	id: string;
 	hcomName: string;
@@ -326,6 +330,8 @@ export const AGENT_HCOM_LABEL: Record<AgentHcom, string> = {
 
 /** One agent Herdr lists, in any of its workspaces. */
 export interface Agent {
+	/** Work the board is still doing on this conversation. */
+	restartActivity?: RestartActivity;
 	/** The client's session ID, as Herdr reports it: the agent's key everywhere on the board. Null
 	 *  while Herdr does not know it yet: such an agent is listed but cannot be opened. */
 	id: string | null;
@@ -364,7 +370,7 @@ export interface Agent {
 	inHerdr: boolean;
 	/** A pause record stands in for an agent Herdr no longer lists. */
 	pausedUnconfirmed?: true;
-	/** Its open model switch, to continue or give up; null when it has none. */
+	/** Its open model switch, including during a restart; null when it has none. */
 	switch: AgentSwitch | null;
 	/** A board ask of its waits for the user: its status shows 等你回答, whatever hcom or Herdr says. */
 	asking: boolean;

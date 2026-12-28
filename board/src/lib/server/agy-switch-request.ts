@@ -63,7 +63,7 @@ function recovery(board: Board, session: string, lines: readonly Line[], accepte
 			}
 			return { state: 'finished', answer: body, time, ...(!settled && { requestIds }) };
 		}
-		if (board.config.now() - Date.parse(time) < 300_000) return { state: 'pending', operationId };
+		if (!latest && board.config.now() - Date.parse(time) < 300_000) return { state: 'pending', operationId };
 	}
 	// The operation is no longer running in this board. The open switch can still be inspected or continued.
 	return { state: 'missing' };
@@ -84,7 +84,7 @@ export function modelSwitchRecovery(board: Board, session: string, requestId?: s
 	const views = readSwitches(lines, session, at, launchWaitMs);
 	const view = requestId ? legacySwitch(views, lines, requestId) : views.find((entry) => entry.client === 'agy' && Boolean(entry.requestId));
 	if (!view) return { state: 'missing' };
-	if (PENDING_STATES.has(view.state)) return at - Date.parse(view.resumingAt ?? view.time) < 300_000 ? { state: 'pending', operationId: view.id } : { state: 'missing' };
+	if (PENDING_STATES.has(view.state)) return requestId && at - Date.parse(view.resumingAt ?? view.time) < 300_000 ? { state: 'pending', operationId: view.id } : { state: 'missing' };
 	const time = view.agyFinishedAt ?? view.time;
 	if (!requestId && at - Date.parse(time) > RECENT_MS) return { state: 'missing' };
 	return { state: 'finished', answer: fromSwitch(view, view.id).body, time };

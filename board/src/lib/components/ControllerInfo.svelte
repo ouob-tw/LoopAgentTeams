@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { restartActivityText } from '#lib/board/models.ts';
 	// A controller's information page, made of blocks: its header, a close for an idle or running one
 	// (its conversation still open in Herdr, as on the Herdr 分頁) with a running one's HCOM pause or
 	// resume beside, a bar for each question waiting for an answer, then its conversation, the voice
@@ -200,7 +201,7 @@
 {/snippet}
 
 {#if folded}
-	<ScreenBar status={terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} text={agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} {warnings} bind:unfolded />
+	<ScreenBar status={controller.restartActivity ? 'working' : terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} text={restartActivityText(controller.restartActivity) ?? agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} {warnings} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
 <ControllerHeader {controller} {tabMoves} usage={shown} {terminal} />
@@ -208,7 +209,9 @@
 <!-- An ended controller (idle, or at work again with LAT off): no pane of LAT's own. Opened from the
      Herdr tab, the agent's own close below stands for this one. A delivered one Herdr does not list
      has its close here: the board looks for its client itself (#1008). -->
-{#if closableHere}
+{#if controller.restartActivity && !agent}
+	<p role="status">{restartActivityText(controller.restartActivity)}</p>
+{:else if closableHere && !controller.restartActivity}
 	<section class="controls" aria-label="操作">
 		{#if confirmInactive === controller.id}
 			<button type="button" class="danger" data-action="confirm-close" aria-busy={controller.client === 'agy' ? closingInactive : undefined} disabled={closingInactive} onclick={closeInactiveController}>{controller.client === 'agy' && closingInactive ? '關閉中…' : '確認關閉'}</button>

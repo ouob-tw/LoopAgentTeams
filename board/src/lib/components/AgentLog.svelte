@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { hasPendingAgySwitch } from '#lib/board/agy-switch-request.ts';
 	// What the user did to this agent from the board, on any logged-in device: text sent to it, key
 	// presses from its 終端分頁 (how many of each kind, never the text), interrupts and closes that did not close it, moves and renames of its Herdr tab, resumes from
 	// the 已關閉 section, each made or refused, and its model switches as they stand now, given up ones included.
@@ -42,7 +43,7 @@
 
 	$effect(() => {
 		const id = agent.id;
-		toasts.standRead(`agent-log:${id}`, agentControl.loadFailed[id] ? `${agent.name} 的操作紀錄讀取失敗。` : null);
+		toasts.standRead(`agent-log:${id}`, agentControl.loadFailed[id] && !hasPendingAgySwitch(id) && agent.restartActivity !== 'switch' ? `${agent.name} 的操作紀錄讀取失敗。` : null);
 		return () => toasts.standRead(`agent-log:${id}`, null);
 	});
 </script>

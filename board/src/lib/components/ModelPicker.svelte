@@ -31,10 +31,12 @@
 		SWITCH_UNSETTLED_REASON,
 		SWITCH_WAITING_TEXT,
 		switchCheck,
+		SWITCHING_TEXT,
+		restartActivityText,
 		type SwitchView
 	} from '#lib/board/models.ts';
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
-	import { appliedAgyChoice, clearAppliedAgyChoice, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, clearAppliedAgyChoice, waitingForSwitchConnection, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import CopyButton from './CopyButton.svelte';
@@ -57,7 +59,7 @@
 	const id = $derived(controller?.id ?? '');
 	const isAgy = $derived(controller?.client === 'agy');
 	let recovering = $state(false);
-	const busySwitch = $derived(switching.sending[id] || recovering);
+	const progress = $derived(restartActivityText(controller?.restartActivity) ?? (switching.sending[id] || recovering ? SWITCHING_TEXT : null));
 
 	$effect(() => {
 		recovering = false;
@@ -129,7 +131,7 @@
 	/** Why neither part can be picked from now; null when both can (the model may still be fixed). */
 	const blocked = $derived.by((): string | null => {
 		if (!controller) return '先指定主控';
-		if (busySwitch) return '切換中…';
+		if (progress) return progress;
 		if (controller.eventWait) return EVENT_WAIT_REASON;
 		if (!status) return switching.loadFailed[id] ? '讀不到能不能切換，請重新整理' : '讀取中…';
 		if (!status.options) return `看板不會切換 ${controller.client} 主控的模型與思考強度`;
@@ -279,8 +281,8 @@
 	onclose={close}
 >
 	{#snippet actions()}
-		{#if controller?.client === 'agy' && busySwitch}<span role="status">切換中…</span>{/if}
-		{#if alerting && !recovering}
+		{#if progress}<span role="status">{progress}{waitingForSwitchConnection(id) ? ` ${AGY_SWITCH_RECONNECT_TEXT}` : ''}</span>{/if}
+		{#if alerting && !progress}
 			<button
 				bind:this={alertButton}
 				type="button"
@@ -312,7 +314,7 @@
 	{/snippet}
 
 	{#snippet dialog()}
-		{#if menu === 'status' && !recovering}
+		{#if menu === 'status' && !progress}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="menu status"

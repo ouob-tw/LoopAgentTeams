@@ -405,6 +405,27 @@ test('a held shell is not used on a retry once hcom no longer has the herdr-reus
 	expect(hcomCalls().at(-1)!.slice(0, 4)).toEqual(['r', 's-claude', '--terminal', 'herdr']);
 });
 
+for (const [session, name] of [['s-claude', 'clio'], ['s-codex', 'coxa']]) {
+	test(`${session}: the agent remains switching while its old pane is gone and hcom is resuming`, async () => {
+		const resumeBarrier = { ready: join(fixture.dir, `${session}.ready`), release: join(fixture.dir, `${session}.release`) };
+		const back = 'wA:p-back';
+		hcomPlan({ resumeBarrier, resumed: hcomAgent(name, session, 'listening', back), resumedHerdr: herdrAgent(session, back) });
+		const switching = change(session, null, 'high');
+		try {
+			await until(() => existsSync(resumeBarrier.ready), 10_000, 'hcom is resuming');
+			await fixture.refresh(cookie);
+			expect(await find(session)).toMatchObject({ inHerdr: false, restartActivity: 'switch', switch: expect.any(Object) });
+		} finally {
+			writeFileSync(resumeBarrier.release, '');
+			expect((await switching).status).toBe(200);
+		}
+		await fixture.refresh(cookie);
+		const settled = await find(session);
+		expect(settled).toMatchObject({ inHerdr: true, switch: null });
+		expect(settled?.restartActivity).toBeUndefined();
+	});
+}
+
 test('a listening agent linked to hcom is stopped and resumed in its own workspace with the new settings', async () => {
 	hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: herdrAgent('s-claude', 'wA:p-new') });
 	const switched = await change('s-claude', 'claude-sonnet-5-6', 'high');

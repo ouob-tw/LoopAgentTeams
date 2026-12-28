@@ -163,6 +163,7 @@ const quoted = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.re
 export type AgySwitchRestart = {
 	id: string;
 	choice: ModelChoice;
+	models: readonly string[];
 	run?: AgySwitchRun;
 	reserve(run: AgySwitchRun): void;
 	stage(state: SwitchState): void;
@@ -220,7 +221,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 				for (let read = 0; read < 2; read++) {
 					const shown = await readScreen(config, ready.pane, 'detection');
 					if (!stillRuns(ready)) break;
-					if ('text' in shown && agyPaneSettingsMatch(config, shown.text, effective))
+					if ('text' in shown && agyPaneSettingsMatch(config, shown.text, effective, switching.models))
 						return { route: null, reason: null, alreadySet: true };
 				}
 			}
@@ -368,7 +369,7 @@ async function resumeAfterAgyExit(board: Board, sessionId: string, run: AgySwitc
 
 /** Restart the agent so it links (see the top of this file). */
 export function relinkAgent(board: Board, agentId: string, permissionClient?: 'claude') {
-	return queued(agentId, () =>
+	return queued(agentId, () => board.withRestartActivity(agentId, permissionClient ? 'switch' : 'relink', () =>
 		attempt(board, agentId, 'relink', null, async (agent): Promise<{ route: AgentAction['route']; reason: string | null; text?: string }> => {
 			if (agent.client === 'agy') return (await endedPauseReason(board, agentId, agent.client)) ?? relinkAgy(board, agent, agentId);
 			const { config } = board;
@@ -462,5 +463,5 @@ export function relinkAgent(board: Board, agentId: string, permissionClient?: 'c
 				await board.refresh();
 			}
 		}, permissionClient ? undefined : () => endedPauseReason(board, agentId, 'agy'), permissionClient)
-	);
+	));
 }

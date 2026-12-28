@@ -674,8 +674,7 @@ async function pickSetting(kind: 'model' | 'effort', value: string) {
 		`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find((item) => item.querySelector('small')?.innerText === ${JSON.stringify(value)}).click()`
 	);
 }
-/** Click what the ⚠'s pop-up offers, opening it first. The ⚠ is there from a switch's start: until the
- *  page hears the switch's answer what it offers is off, and a click does nothing. */
+/** Click an action offered by the unfinished switch's ⚠, opening its pop-up first. */
 async function fromStatus(action: string) {
 	if (!(await tab.eval(`!!document.querySelector('.dock [data-action="${action}"]')`))) await click(SWITCH_STATUS);
 	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]:enabled')`, `${action}, on`);
@@ -703,10 +702,12 @@ for (const width of [390, 1280]) {
 							if (window.holdLatestSwitch) return new Promise((_, reject) => {
 								init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
 							});
-							return fetch(input, init).then(async response => {
-								if ((await response.clone().json()).state === 'pending') window.latestSwitchPending = true;
-								return response;
-							});
+							// This case fakes the POST transport and controls when the fake server stops working.
+							if (window.fakeSwitchPending) {
+								window.latestSwitchPending = true;
+								return Promise.resolve(Response.json({ state: 'pending', operationId: window.switchBody.requestId }));
+							}
+							return fetch(input, init);
 						}
 						if (String(input) !== '/api/agents/model' || init?.method !== 'POST') return fetch(input, init);
 						const body = JSON.parse(init.body);
@@ -755,9 +756,10 @@ for (const width of [390, 1280]) {
 					return;
 				}
 				if (lost) {
+					await tab.eval('window.fakeSwitchPending = true');
 					expect(await tab.eval(progress)).toBe(true);
 					await tab.until('window.latestSwitchPending', 'the mounted picker has observed pending');
-					await tab.eval('window.holdLatestSwitch = true');
+					await tab.eval('window.holdLatestSwitch = true; window.fakeSwitchPending = false');
 					appendFileSync(path, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
 				}
 				await notice('已切換', 'the confirmed success', 5_000);
@@ -851,6 +853,11 @@ for (const width of [1280, 390]) {
 			await click('.detail [data-tab="log"]');
 			await tab.until(`document.querySelector('.detail [data-action="model-switch"][data-state="resume-failed"]')`, 'the switch in the record');
 
+			await click(SWITCH_STATUS);
+			await tab.until(`!!document.querySelector('.dock [data-action="continue"]:enabled') && !!document.querySelector('.dock [data-action="abandon"]:enabled')`, 'both unfinished recovery actions');
+			await tab.eval(`[...document.querySelectorAll('.dock .toast')].find(toast => toast.innerText.includes('resume refused'))?.querySelector('button')?.click()`);
+			await tab.until(`![...document.querySelectorAll('.dock .toast')].some(toast => toast.innerText.includes('resume refused'))`, 'the acknowledged failure notice is out of the way');
+			await shot(tab, `restart-progress-unfinished-${width}`);
 			await fromStatus('abandon');
 			await tab.until(`!!document.querySelector('.dock [data-action="confirm-abandon"]')`, 'the give-up confirmation');
 			expect(await tab.eval(FITS)).toBe(true);
@@ -2150,6 +2157,19 @@ for (const surface of ['agent', 'controller']) {
 			const progress = `document.querySelector('.dock')?.innerText.includes('切換中…')`;
 			expect(await tab.eval(progress)).toBe(true);
 
+			// The test writes a legacy log to mimic the fake server. Latest lookup distinguishes
+			// an active server operation from a log left behind, so emulate live activity until done.
+			const fakeLatest = `(() => {
+				const send = window.fetch;
+				window.fetch = async (path, init) => {
+					const response = await send(path, init);
+					if (String(path).includes('recovery=1') && response.ok && (await response.clone().json()).state === 'missing') {
+						return Response.json({ state: 'pending', operationId: ${JSON.stringify(requestId)} });
+					}
+					return response;
+				};
+			})()`;
+			const fakeLatestScript = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLatest });
 			await tab.eval('window.beforeReload = true');
 			await tab.send('Page.navigate', { url: fixture.url + '/' + search });
 			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the reloaded page' });
@@ -2157,6 +2177,7 @@ for (const surface of ['agent', 'controller']) {
 			second = await launchChrome({ screen: SCREEN });
 			const [name, value] = cookie.split('=');
 			await second.tab.send('Network.setCookie', { name, value, url: fixture.url });
+			await second.tab.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLatest });
 			await second.tab.navigate(fixture.url + '/' + search);
 			await second.tab.boardStarted();
 			await second.tab.until(progress, 'another browser discovers the running switch');
@@ -2165,6 +2186,7 @@ for (const surface of ['agent', 'controller']) {
 			await second.tab.until(`document.querySelector('.dock .toast')?.innerText.includes('已切換')`, 'another browser sees completion', 8_000);
 			expect(await tab.eval(progress)).toBe(false);
 			expect(await second.tab.eval(progress)).toBe(false);
+			await tab.send('Page.removeScriptToEvaluateOnNewDocument', fakeLatestScript);
 			await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
 				const original = window.fetch;
 				window.fetch = async (path, init) => {

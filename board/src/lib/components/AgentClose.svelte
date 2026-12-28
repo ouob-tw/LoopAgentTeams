@@ -10,7 +10,7 @@
 	import { AGENT_ACTION_LABEL, AGENT_HCOM_UNKNOWN_REASON, AGENT_NO_HOOKS_TEXT, AGENT_PAUSE_POINTS, agentCloseConfirmText } from '#lib/board/agent-actions.ts';
 	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { agentControl, AGY_CONTROL_WAIT, type AgyControlWait } from '#lib/board/agent-control.svelte.ts';
-	import { AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
+	import { AGENT_SWITCH_UNFINISHED_TEXT, restartActivityText } from '#lib/board/models.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
 	import Lock from '@lucide/svelte/icons/lock';
@@ -86,7 +86,9 @@
 </script>
 
 <section class="controls" aria-label="操作">
-	{#if agent.pausedUnconfirmed}
+	{#if agent.restartActivity}
+		<p role="status">{restartActivityText(agent.restartActivity)}</p>
+	{:else if agent.pausedUnconfirmed}
 		<p class="note">{agent.client === 'agy'
 			? '通訊仍暫停。請到 Herdr 確認 agy 的程序，或等正在進行的操作完成後再查看。'
 			: '通訊仍暫停。看板目前無法確認原程序是否已結束，請到 Herdr 查看。'}</p>

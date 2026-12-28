@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { restartActivityText } from '#lib/board/models.ts';
 	// One controller as the roster shows it: project, status and name with its marks (wrapping onto
 	// a second row rather than cut), its current phase, or 等：<task> for the event task it waits for,
 	// and the duty it recorded; the phase and the duty take up to two lines each, then end in an
@@ -41,7 +42,7 @@
 >
 	<strong class="project">{controller.project}</strong>
 	<span class="who">
-		<StatusMark status={controller.status} />
+		{#if controller.restartActivity}{restartActivityText(controller.restartActivity)}{:else}<StatusMark status={controller.status} />{/if}
 		<span class="handle" title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
 		{#if controller.paused}
 			<HcomBadge hcom="paused" />

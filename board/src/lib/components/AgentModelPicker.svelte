@@ -36,9 +36,11 @@
 		shownSettings,
 		switchStateText,
 		SWITCH_WAITING_TEXT,
+		SWITCHING_TEXT,
+		restartActivityText,
 		type ModelChoice
 	} from '#lib/board/models.ts';
-	import { appliedAgyChoice, clearAppliedAgyChoice, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
+	import { AGY_SWITCH_RECONNECT_TEXT, appliedAgyChoice, clearAppliedAgyChoice, waitingForSwitchConnection, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
 	import { switching as feeds } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -51,7 +53,7 @@
 	const modelStatus = $derived(agentControl.model[id]);
 	const isAgy = $derived(agent.client === 'agy');
 	let recovering = $state(false);
-	const busySwitch = $derived(switching[id] || recovering);
+	const progress = $derived(restartActivityText(agent.restartActivity) ?? (switching[id] || recovering ? SWITCHING_TEXT : null));
 
 	$effect(() => {
 		recovering = false;
@@ -79,7 +81,7 @@
 
 	/** Why neither part can be picked now; null when both can (the model may still be fixed). */
 	const blocked = $derived.by((): string | null => {
-		if (busySwitch) return '切換中…';
+		if (progress) return progress;
 		if (agent.switch || !agent.inHerdr) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (agent.hcom === 'none') return AGENT_NOT_LINKED_SWITCH_REASON;
 		if (agent.hcom === 'paused') return agent.noHooks ? AGENT_NO_HOOKS_SWITCH_REASON : AGENT_PAUSED_SWITCH_REASON;
@@ -193,8 +195,8 @@
 	onclose={close}
 >
 	{#snippet actions()}
-		{#if agent.client === 'agy' && busySwitch}<span role="status">切換中…</span>{/if}
-		{#if agent.switch && !recovering}
+		{#if progress}<span role="status">{progress}{waitingForSwitchConnection(id) ? ` ${AGY_SWITCH_RECONNECT_TEXT}` : ''}</span>{/if}
+		{#if agent.switch && !progress}
 			<button
 				bind:this={alertButton}
 				type="button"
@@ -245,7 +247,7 @@
 				<button type="button" class="wide primary" data-action="confirm-switch" onclick={() => run('switch')}>確認切換</button>
 				<button type="button" class="wide" onclick={() => close(true)}>取消</button>
 			</div>
-		{:else if menu === 'status' && agent.switch && !recovering}
+		{:else if menu === 'status' && agent.switch && !progress}
 			{@const open = agent.switch}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div

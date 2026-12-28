@@ -112,12 +112,14 @@ for (const [width, label] of [[1280, 'desktop'], [390, 'phone']] as const) {
 		// Long enough to see the page while the old process is gone and the new one not there yet.
 		fixture.setHcom(hcomPlan({ resumeDelayMs: 2_500 }));
 		await press();
-		await tab.until(`document.querySelector('.detail button[data-action="relink"]')?.innerText === '處理中…'`, 'the press to show');
+		await tab.until(`document.querySelector('.detail')?.innerText.includes('重新啟動中…')`, 'the press to show');
 		await shot(`${label}-2-pressed`);
 		// Off Herdr's list now; a read tells the page, which says why rather than that it is gone.
 		await sleep(1_000);
 		await fixture.refresh(cookie);
-		await tab.until(`document.querySelector('.detail')?.innerText.includes('正在重新啟動並接回 HCOM')`, 'the page to say it is restarting');
+		await tab.until(`document.querySelector('.detail')?.innerText.includes('重新啟動中…')`, 'the page to say it is restarting');
+		expect(await tab.eval(`document.querySelector('.dock textarea')?.placeholder`)).toBe('重新啟動中…');
+		expect(await tab.eval(`document.querySelector('.detail')?.innerText`)).not.toContain('切換未完成');
 		await shot(`${label}-2b-restarting`);
 		await tab.until(`(${NOTICE}).includes('已重新啟動並接回 HCOM')`, 'the notice');
 		await tab.until(has('pause'), 'the pause of a linked agent');

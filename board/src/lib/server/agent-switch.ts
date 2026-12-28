@@ -76,7 +76,13 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
  */
 export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt, permissionClient, press)));
+	return queued(agentId, async () => {
+		const peer = peerAgySwitch(board, agentId);
+		if (peer) return peer;
+		const answer = await board.withRestartActivity(agentId, 'switch', () => attempt(board, agentId, choice, requestedAt, permissionClient, press));
+		board.agentActed(agentId);
+		return answer;
+	});
 }
 
 /** Give up the agent's open switch as a whole, once the user confirmed it: a line in the sent log,

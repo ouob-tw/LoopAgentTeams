@@ -78,7 +78,7 @@ class Switching {
 		this.outcomes[controllerId] = result;
 		const status = result.nativeSwitch
 			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
-			: result.alreadySet ? '' : '已送出切換';
+			: result.alreadySet ? '' : agy && result.agyApplied ? '已切換' : '已送出切換';
 		toasts.show(result.ok ? (result.nativeSwitch === 'pending' ? 'info' : 'ok') : 'failed', result.ok ? `${status}${result.reason ?? ''}` : (result.reason ?? '切換失敗'));
 		return result;
 	}

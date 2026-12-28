@@ -3,7 +3,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArchivePage } from '../board/archive.ts';
-import { everyController, type Agent, type BoardSnapshot, type DemoShareRequest, type HelperController, type InboxQuestion } from '../board/types.ts';
+import { everyController, type Agent, type BoardSnapshot, type DemoShareRequest, type HelperController, type InboxQuestion, type RestartActivity } from '../board/types.ts';
 import { loadConfig, READ_SLACK_MS, type BoardConfig, viewedStateDir } from './config.ts';
 import { outsideRequest } from './acting.ts';
 import { DEVICES_FILE, findDevice, findDeviceById } from './devices.ts';
@@ -20,13 +20,13 @@ import { openLog, peerRecords, readLines, type Line, type SentLog } from './sent
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
 import { launchLinesOf, readLaunches, settleLaunches, withLaunch } from './launch-record.ts';
-import { resumeRuns } from './resume-record.ts';
+import { openResumes, resumeRuns } from './resume-record.ts';
 import { settleWakes } from './wake-record.ts';
 import { launchCards, type PendingLaunch, type SentLaunch } from '../board/launch.ts';
 import type { SwitchView } from '../board/models.ts';
 import { listHerdrAgents, paneExists, tabToFront } from './herdr.ts';
 import { settleAnswers } from './answer.ts';
-import { settleRelaunches } from './relaunch.ts';
+import { followsRelaunch, settleRelaunches } from './relaunch.ts';
 import { resumeActions } from './wake.ts';
 import { createAgentRoster, createDepartures, LAG_CONFIRM_MS, type HerdrAgentList } from './agents.ts';
 import { awaitsRecord } from './launched-by.ts';
@@ -103,6 +103,8 @@ export interface Board {
 	agyHcomBehind(sessionId: string, pane: string, name: string): boolean;
 	/** Re-read every source now; resolves with a snapshot read after the call. */
 	refresh(): Promise<BoardSnapshot>;
+	/** Publish running restart work separately from its durable recovery record. */
+	withRestartActivity<T>(id: string, kind: RestartActivity, run: () => Promise<T>): Promise<T>;
 	/** The board's own record of an agent it saw in Herdr (`seen-agents.json`, kept 7×24 hours after
 	 *  its stop); null for one it never saw or no longer keeps. */
 	seenAgent(sessionId: string): { client: string; tab: string | null } | null;
@@ -284,6 +286,7 @@ function createBoard(): Board {
 	/** Whether a Herdr list has been read yet: until then no agent is known to be closed. */
 	let herdrRead = false;
 	let snapshot: BoardSnapshot | null = null;
+	const restartActivity = new Map<string, { kind: RestartActivity; agent?: Agent }>();
 	/** The last snapshot's revision; see `BoardSnapshot.revision`. */
 	let revision = Date.now();
 	let lastActive: HelperController[] = [];
@@ -315,6 +318,7 @@ function createBoard(): Board {
 	let translateMode: TranslateModeState | null = null;
 	/** The open model switches as last read from the sent log. */
 	let lastSwitches: SwitchView[] = [];
+	let pendingSwitchResumes = new Set<string>();
 	const peer = peerRecords(config);
 	/** The other board's sends waited on here, by their line's ID; true once its resume's message is told. */
 	const peerWaited = new Map<string, boolean>();
@@ -875,6 +879,8 @@ function createBoard(): Board {
 		try {
 			if (log instanceof Error) throw log;
 			lastSwitches = openSwitches(log.lines, config.now(), config.launchWaitMs);
+			pendingSwitchResumes = new Set(openResumes(log.lines, config.now(), config.launchWaitMs)
+				.flatMap((wake) => wake.switchId && !wake.overdue ? [wake.switchId] : []));
 			// With the bindings this read settled: the log keeps the lines appended to it.
 			launchLines = launchLinesOf(log.lines);
 			// Cards go newest first, whichever board started them.
@@ -918,7 +924,7 @@ function createBoard(): Board {
 			endedPauses: allAgents.pauseView.ended,
 			clientPauses: allAgents.pauseView.clientPauses,
 			// One being restarted is off Herdr's list for a moment, and not closed.
-			switching: new Set([...[...lastSwitches, ...switchingThere].map((view) => view.controllerId), ...relinking]),
+			switching: new Set([...[...lastSwitches, ...switchingThere].map((view) => view.controllerId), ...relinking, ...restartActivity.keys()]),
 			now: config.now()
 		});
 		// A pause can complete during settlement or the closed roster read. Use the current
@@ -1060,12 +1066,22 @@ function createBoard(): Board {
 			problem = [problem, `代決看過的紀錄讀不出來，沿用上次讀到的：${(error as Error).message}`].filter(Boolean).join('；');
 		}
 		const asking = new Set(lastAsks.filter((ask) => ask.state === 'waiting').map((ask) => ask.sessionId));
+		// A relink has no switch record to retain its row when the old process leaves Herdr.
+		const pendingRows = [...restartActivity].flatMap(([id, { agent }]) =>
+			agent && !built.agents.some((row) => row.id === id) ? [{ ...agent, inHerdr: false }] : []);
+		const followingSwitches = new Set(lastSwitches
+			.filter((view) => followsRelaunch(view) || (view.client !== 'agy' && pendingSwitchResumes.has(view.id)))
+			.map((view) => view.controllerId));
+		const activityFor = (id: string | null) => {
+			const activity = id === null ? undefined : restartActivity.get(id)?.kind ?? (followingSwitches.has(id) ? 'switch' : undefined);
+			return activity ? { restartActivity: activity } : {};
+		};
 		const next: BoardSnapshot = {
 			...built,
-			controllers: built.controllers.map((controller) => withSeen(controller, lastSeen)),
-			offRoster: built.offRoster.map((controller) => withSeen(controller, lastSeen)),
-			agents: built.agents.map((agent) => ({
-				...agent, asking: agent.id !== null && asking.has(agent.id),
+			controllers: built.controllers.map((controller) => ({ ...withSeen(controller, lastSeen), ...activityFor(controller.id) })),
+			offRoster: built.offRoster.map((controller) => ({ ...withSeen(controller, lastSeen), ...activityFor(controller.id) })),
+			agents: [...built.agents, ...pendingRows].map((agent) => ({
+				...agent, ...activityFor(agent.id), asking: agent.id !== null && asking.has(agent.id),
 				...(agent.client === 'agy' && agent.inHerdr && { agyTerminal: agyTerminalOf(agent) })
 			})),
 			// At every publish, not only at a read: a starting launch turns overdue on the clock.
@@ -1394,6 +1410,23 @@ function createBoard(): Board {
 		current: async () => snapshot ?? (await (running ?? refresh())),
 		agyHcomBehind: agentRoster.agyHcomBehind,
 		refresh,
+		async withRestartActivity(id, kind, run) {
+			const agent = sources?.agents.find((row) => row.id === id && row.inHerdr);
+			restartActivity.set(id, { kind, agent });
+			if (sources && !closed) publish(sources);
+			try {
+				return await run();
+			} finally {
+				try {
+					// Read the final record before publishing the end, so an already successful
+					// switch cannot appear unfinished from a stale roster.
+					if (!closed) await refresh();
+				} finally {
+					restartActivity.delete(id);
+					if (sources && !closed) publish(sources);
+				}
+			}
+		},
 		seenAgent: (sessionId) => closedRoster.seen(sessionId),
 		sentLogError: () => sentLogError,
 		sources: readSources,

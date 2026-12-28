@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VOICE_TOOLS, type VoiceReadTool, type VoiceToolContext } from '../../src/lib/server/voice-tools.ts';
 import { eventNoticeText } from '../../src/lib/server/automation.ts';
+import { DEFAULT_MODEL_OPTIONS } from '../../src/lib/board/models.ts';
 import { agyPaneSettingsMatch } from '../../src/lib/server/agy-models.ts';
 import { AGY_UNGUARDED_RESUME_REASON } from '../../src/lib/server/agy-resume.ts';
 import { eventually } from '../event-task-fixture.ts';
@@ -2801,6 +2802,8 @@ for (const [scenario, folder] of [
 	}, 25_000);
 }
 
+const observedAgyFamilies = [...DEFAULT_MODEL_OPTIONS.agy.models, 'gemini-helium'];
+
 test('agy pane matching needs a complete footer and compares exact known labels', () => {
 	const names = [
 		['Gemini Hydrogen', 'gemini-4-hydrogen'], ['Gemini Neon', 'gemini-4-neon'],
@@ -2809,8 +2812,8 @@ test('agy pane matching needs a complete footer and compares exact known labels'
 	];
 	for (const [label, model] of names) {
 		const screen = agyScreen().replace('Gemini Helium L', label + ' M');
-		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'medium' })).toBe(true);
-		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'low' })).toBe(false);
+		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'medium' }, observedAgyFamilies)).toBe(true);
+		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'low' }, observedAgyFamilies)).toBe(false);
 	}
 	const expected = { model: 'gemini-helium', effort: 'low' };
 	for (const screen of [
@@ -2821,8 +2824,8 @@ test('agy pane matching needs a complete footer and compares exact known labels'
 		agyScreen().replace('Helium', 'Mystery'),
 		agyScreen().replace('Gemini Helium', 'constructor')
 	]) {
-		expect(agyPaneSettingsMatch({}, screen, expected)).toBe(false);
-		expect(agyPaneSettingsMatch({}, screen, { model: null, effort: 'low' })).toBe(false);
+		expect(agyPaneSettingsMatch({}, screen, expected, observedAgyFamilies)).toBe(false);
+		expect(agyPaneSettingsMatch({}, screen, { model: null, effort: 'low' }, observedAgyFamilies)).toBe(false);
 	}
 });
 
@@ -2834,14 +2837,14 @@ test('agy compares only known launch fields for every folder spelling', () => {
 		const screen = agyScreen().replace('/tmp', () => folder);
 		for (const [model, modelMatches] of models) {
 			for (const [effort, effortMatches] of efforts) {
-				expect({ folder, model, effort, matches: agyPaneSettingsMatch({}, screen, { model, effort }) })
+				expect({ folder, model, effort, matches: agyPaneSettingsMatch({}, screen, { model, effort }, observedAgyFamilies) })
 					.toEqual({ folder, model, effort, matches: modelMatches && effortMatches });
 			}
 		}
 	}
 	for (const prefix of ['Gemini Unknown L', 'Gemini Helium Z', 'Gemini Heli… L']) {
 		const screen = agyScreen().replace('Gemini Helium L', prefix).replace('/tmp', 'Gemini Helium L');
-		expect(agyPaneSettingsMatch({}, screen, { model: null, effort: null })).toBe(false);
+		expect(agyPaneSettingsMatch({}, screen, { model: null, effort: null }, observedAgyFamilies)).toBe(false);
 	}
 });
 

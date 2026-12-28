@@ -2,7 +2,7 @@
 	// The command line's permission menu for an agent or controller.
 	// The server reads Claude's screen, Codex's transcript and agy's status-line record.
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
-	import { AGENT_BUSY_REASON, AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
+	import { AGENT_BUSY_REASON, AGENT_SWITCH_UNFINISHED_TEXT, restartActivityText } from '#lib/board/models.ts';
 	import {
 		AGY_MODE_LABEL,
 		permissionKey,
@@ -52,6 +52,7 @@
 
 	/** Why nothing can be picked now; null when the modes can. */
 	const blocked = $derived.by((): string | null => {
+		if (agent.restartActivity) return restartActivityText(agent.restartActivity);
 		if (agent.switch) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (!agent.inHerdr) return 'Herdr 的清單上已經沒有這個 Agent，不能切換權限';
 		if (client === 'codex') {

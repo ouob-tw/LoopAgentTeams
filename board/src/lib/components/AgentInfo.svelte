@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { restartActivityText } from '#lib/board/models.ts';
 	// An agent's page on the Herdr 分頁, laid out like a controller's information page: one line
 	// of who and where it stands, the details of where it runs, its close, then its conversation, the voice assistant, its
 	// Herdr pane's screen and what was done to it, one tab at a time. Text, an interrupt and a model switch are sent to it
@@ -66,7 +67,8 @@
 	$effect(() => {
 		if (!folded) unfolded = false;
 	});
-	const statusText = $derived(agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status]);
+	const statusMark = $derived(agent.restartActivity ? 'working' : AGENT_MARK[agent.status]);
+	const statusText = $derived(restartActivityText(agent.restartActivity) ?? (agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status]));
 
 	function tabKeys(event: KeyboardEvent) {
 		const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
@@ -119,12 +121,12 @@
 </script>
 
 {#if folded}
-	<ScreenBar status={AGENT_MARK[agent.status]} text={statusText} name={shortName(agent)} warnings={agentWarnings(agent)} bind:unfolded />
+	<ScreenBar status={statusMark} text={statusText} name={shortName(agent)} warnings={agentWarnings(agent)} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
 <article class="profile" data-agent={agent.id}>
 	<header>
-		<span class="status"><StatusMark status={AGENT_MARK[agent.status]} decorative />{statusText}</span>
+		<span class="status"><StatusMark status={statusMark} decorative />{statusText}</span>
 		<h2 title={agent.name}>{shortName(agent)}</h2>
 		{#if tabShown(agent)}<span class="handle"><span class="dot" aria-hidden="true">·</span>{tabShown(agent)}</span>{/if}
 		<!-- Linked shows no badge, as on the list. -->
