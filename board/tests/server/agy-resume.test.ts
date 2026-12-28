@@ -2826,6 +2826,26 @@ test('agy pane matching needs a complete footer and compares exact known labels'
 	}
 });
 
+test('agy compares only known launch fields for every folder spelling', () => {
+	const folders = ['my project', '工作·專案', '工作 · 專案', '~/parent/child', 'proj...old', '~/…/project', '工作專案', 'Gemini Neon H', ''];
+	const models = [[null, true], ['gemini-helium', true], ['gemini-4-neon', false]] as const;
+	const efforts = [[null, true], ['low', true], ['medium', false]] as const;
+	for (const folder of folders) {
+		const screen = agyScreen().replace('/tmp', () => folder);
+		for (const [model, modelMatches] of models) {
+			for (const [effort, effortMatches] of efforts) {
+				expect({ folder, model, effort, matches: agyPaneSettingsMatch({}, screen, { model, effort }) })
+					.toEqual({ folder, model, effort, matches: modelMatches && effortMatches });
+			}
+		}
+	}
+	for (const prefix of ['Gemini Unknown L', 'Gemini Helium Z', 'Gemini Heli… L']) {
+		const screen = agyScreen().replace('Gemini Helium L', prefix).replace('/tmp', 'Gemini Helium L');
+		expect(agyPaneSettingsMatch({}, screen, { model: null, effort: null })).toBe(false);
+	}
+});
+
+
 for (const action of ['abandon', 'continue']) {
 	test(`latest agy recovery follows ${action} and keeps the exact failed press`, async () => {
 		await switchableAgy();
@@ -2869,3 +2889,38 @@ test('agy late continuation recognizes a matching live footer on the next press'
 		late.kill();
 	}
 }, 40_000);
+
+for (const [scenario, effort, folder] of [
+	['model only with no effort to carry', null, '~/project'],
+	['middle dot in the folder', 'medium', '~/工作·專案'],
+	['ordinary folder', 'medium', '~/project']
+] as const) {
+	test(`agy distinct presses keep the matching client (${scenario})`, async () => {
+		const model = 'gemini-4-hydrogen';
+		const choice = { model, effort };
+		const launchArgs = ['--model', 'gemini-4-neon', ...(effort === null ? [] : ['--effort', 'low'])];
+		const old = await switchableAgy({}, launchArgs);
+		const events = join(fixture.dir, 'hcom-events.jsonl');
+		const rows = jsonLines(events);
+		for (const row of rows) if (row.data?.snapshot) row.data.snapshot.launch_args = JSON.stringify(['--mode', 'plan', ...launchArgs]);
+		writeFileSync(events, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+		const firstPane = 'wA:p-first';
+		const secondPane = 'wA:p-second';
+		const footer = agyScreen().replace('Gemini Helium L', 'Gemini Hydrogen M').replace('/tmp', folder);
+		fixture.setHcom({ agents: [], mustBeGone: [old.pid], agyClient: { staysUnlinked: true },
+			resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: firstPane } } });
+		herdrChanges({ screens: { [pane]: [agyScreen().replace('Helium', 'Neon')], [firstPane]: [footer] },
+			exitOnPrompt: { [pane]: { ends: old.pid, foreground: [] } } });
+		const press = () => r8Request(fixture, cookie, '/api/agents/model', { session, ...choice, requestId: randomUUID() });
+		expect(await press()).toMatchObject({ ok: true, entry: { state: 'done' } });
+		const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+		const pid = herdr.processes[firstPane].foreground_processes[0].pid;
+		fixture.setHcom({ agents: [], mustBeGone: [pid], agyClient: {},
+			resumed: { name: 'lead', session_id: session, status: 'listening', launch_context: { pane_id: secondPane } } });
+		herdrChanges({ screens: { [firstPane]: [footer], [secondPane]: [footer] },
+			exitOnPrompt: { [firstPane]: { ends: pid, foreground: [] } } });
+		expect(await press()).toMatchObject({ ok: true, alreadySet: choice });
+		expect(calls('r')).toHaveLength(1);
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+	}, 40_000);
+}

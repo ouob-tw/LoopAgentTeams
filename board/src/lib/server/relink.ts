@@ -213,7 +213,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 	const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
 	if (switching && !recorded) {
 		const effective = await checkAgyReplay(config, before, [...before.args, ...extraArgs], switching.choice);
-		if (!('refuse' in effective) && effective.effort) {
+		if (!('refuse' in effective)) {
 			const ready = await agyAtInput(board, sessionId, { expected: old, requireListening: true });
 			if (!('refuse' in ready)) {
 				// A redraw can hide part of the footer for one read.

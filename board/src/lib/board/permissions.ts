@@ -62,7 +62,7 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	const lines = screen.trimEnd().split('\n').map((line) => line.trimEnd());
 	const end = lines.length - 2;
 	const bottom = lines[end];
-	if (end >= 2 && /^─{8,}$/.test(bottom) && / · .+ · (?:5h|7d) /.test(lines[end + 1])) {
+	if (end >= 2 && /^─{8,}$/.test(bottom) && / · .* · (?:5h|7d) /.test(lines[end + 1])) {
 		const first = lines.lastIndexOf(bottom, end - 1) + 1;
 		const input = lines[first];
 		const continuation = lines.slice(first + 1, end);
