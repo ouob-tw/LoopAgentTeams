@@ -15,7 +15,7 @@ const browsers: Browser[] = [];
 
 /** A microphone and a WebRTC connection that connect to nothing. `callState(state)` changes the
  *  connection's, `voiceEvent(event)` is the voice's own message, `noMic` refuses the microphone and
- *  `slowMic` never answers. */
+ *  `slowMic` waits for `answerMic()`; `connectAfter` and `neverConnects` slow or stop the connecting. */
 const FAKE_CALL = `(() => {
 	window.tracks = [];
 	Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { addEventListener() {}, enumerateDevices: async () => [], getUserMedia: async (wanted) => {
@@ -35,7 +35,7 @@ const FAKE_CALL = `(() => {
 		createDataChannel() { const channel = {}; window.voiceEvent = (event) => channel.onmessage({ data: JSON.stringify(event) }); return channel; }
 		async createOffer() { return { type: 'offer', sdp: 'v=0\\r\\nfake-offer' }; }
 		async setLocalDescription(description) { this.localDescription = description; }
-		async setRemoteDescription(description) { this.answer = description.sdp; if (!window.neverConnects) setTimeout(() => callState('connected'), 20); }
+		async setRemoteDescription(description) { this.answer = description.sdp; if (!window.neverConnects) setTimeout(() => callState('connected'), window.connectAfter ?? 20); }
 		close() { this.connectionState = 'closed'; }
 	};
 	// Levels as set in \`micLevel\` and \`voiceLevel\`: the microphone is listened to first.
@@ -77,6 +77,9 @@ afterEach(async () => {
 afterAll(async () => {
 	await fixture?.cleanup();
 });
+
+/** The page's 20 s limit passes in `ms`. */
+const shortLimit = (ms: number) => `(() => { const later = window.setTimeout; window.setTimeout = (run, wait, ...rest) => later(run, wait === 20000 ? ${ms} : wait, ...rest); })()`;
 
 type Theme = 'light' | 'dark';
 async function open(place: string, width = 1280, theme: Theme = 'light', login = cookie): Promise<Tab> {
@@ -223,8 +226,7 @@ test('a question for the microphone nobody answers ends after the time to connec
 	const tab = await open('controller=s-poster');
 	await openVoice(tab);
 	await tab.until(`!!${button('start')}`, 'the start button');
-	// The page's 20 s pass in one.
-	await tab.eval(`(() => { const later = window.setTimeout; window.setTimeout = (run, ms, ...rest) => later(run, ms === 20000 ? 1000 : ms, ...rest); window.slowMic = true; })()`);
+	await tab.eval(`${shortLimit(1000)}; window.slowMic = true`);
 	await tab.eval(`${button('start')}.click()`);
 	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('沒有等到麥克風權限') && !!${button('start')}`, 'the reason and another try');
 	await tab.eval(`window.slowMic = false; ${button('start')}.click()`);
@@ -235,6 +237,34 @@ test('a question for the microphone nobody answers ends after the time to connec
 	expect(await tab.eval(status('請說'))).toBe(true);
 	await tab.eval(`${button('end')}.click()`);
 	expect(tab.errors).toEqual([]);
+}, 40_000);
+
+test('a microphone allowed just before the limit leaves the whole limit to connect in', async () => {
+	setVoice(fixture, {});
+	const tab = await open('controller=s-poster');
+	await openVoice(tab);
+	await tab.until(`!!${button('start')}`, 'the start button');
+	// Allowed with 0.5 s of the 2 s left; the connection takes 1 s.
+	await tab.eval(`${shortLimit(2000)}; window.slowMic = true; window.connectAfter = 1000`);
+	await tab.eval(`${button('start')}.click(); setTimeout(() => answerMic(), 1500)`);
+	await tab.until(`${status('請說')} || !!${PANEL}.querySelector('[role=alert]')`, 'the call or a reason');
+	expect(await tab.eval(`${PANEL}.querySelector('[role=alert]')?.innerText ?? null`)).toBeNull();
+	await tab.eval(`${button('end')}.click()`);
+	expect(await tab.eval(`tracks.map((track) => track.live)`)).toEqual([false]);
+	expect(tab.errors).toEqual([]);
+}, 40_000);
+
+test('allowed but never connected ends within its own limit, says so, and lets go of the microphone', async () => {
+	setVoice(fixture, {});
+	const tab = await open('controller=s-poster');
+	await openVoice(tab);
+	await tab.until(`!!${button('start')}`, 'the start button');
+	await tab.eval(`${shortLimit(1000)}; window.slowMic = true; window.neverConnects = true`);
+	await tab.eval(`${button('start')}.click(); setTimeout(() => answerMic(), 500)`);
+	await tab.until(`${PANEL}.querySelector('[role=alert]')?.innerText.includes('語音一直沒有接通') && !!${button('start')}`, 'the reason and another try');
+	expect(await tab.eval(`tracks.map((track) => track.live)`)).toEqual([false]);
+	expect(tab.errors).toEqual([]);
+	await allGone(fixture);
 }, 40_000);
 
 test('opened by plain http on a network address: the press says why, and the tab does not hang', async () => {

@@ -79,7 +79,7 @@ export interface VoicePageNews {
 }
 
 export const VOICE_BEAT_MS = 5_000;
-/** The longest from 開始說話 to a standing connection. */
+/** The longest to wait for the microphone, and then again for a standing connection. */
 export const VOICE_CONNECT_MS = 20_000;
 
 export const VOICE_TAKEN_TEXT = '已在其他裝置開始通話';
