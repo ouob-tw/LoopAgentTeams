@@ -20,7 +20,9 @@ export function recordedModelChoice(config: BoardConfig, client: NativeClient, s
 }
 
 export function effectiveModelPair(
-	recorded: ReturnType<typeof recordedModelChoice>, current: CurrentSettings | null, choice?: ModelChoice
+	recorded: ReturnType<typeof recordedModelChoice>,
+	current: (Pick<CurrentSettings, 'model' | 'effort'> & { time?: CurrentSettings['time'] }) | null,
+	choice?: ModelChoice
 ): NativeModelPair | null {
 	const newer = current?.model && current.effort && (!recorded || Date.parse(current.time ?? '') > Date.parse(recorded.time));
 	const preferred = newer ? current : recorded?.pair ?? current;
@@ -34,19 +36,35 @@ export function nativePairArgs(client: NativeClient, pair: NativeModelPair, oldA
 	return modelArgs(client, pair);
 }
 
-export async function pairForSwitch(config: BoardConfig, client: NativeClient, sessionId: string, current: CurrentSettings | null, choice: ModelChoice) {
-	const recorded = recordedModelChoice(config, client, sessionId);
-	const observed = effectiveModelPair(recorded, current, choice);
-	if (observed) return {
-		pair: observed,
-		modelProven: current?.model === observed.model || (recorded?.pending === false && recorded.pair.model === observed.model)
+export async function pairForSwitch(
+	config: BoardConfig, client: NativeClient, sessionId: string, current: CurrentSettings | null, choice: ModelChoice,
+	live: NativeModelPair | null, runs: { pid: number; ticks: number }[]
+) {
+	const now = config.now();
+	const lines = readLines(config.stateDir, now);
+	const latest = switchesOf(lines, wakesOf(lines, now, config.launchWaitMs))
+		.filter((entry) => entry.controllerId === sessionId && entry.client === client && entry.nativePair &&
+			(entry.state === 'done' || entry.state === 'sent'))
+		.sort((left, right) => Date.parse(left.nativeAt ?? left.time) - Date.parse(right.nativeAt ?? right.time)).at(-1);
+	const proved = latest?.state === 'done' && latest.nativeRuns?.length === runs.length &&
+		runs.every((run) => latest.nativeRuns!.some((seen) => seen.pid === run.pid && seen.ticks === run.ticks))
+		? latest.nativePair ?? null : null;
+	const newerTurn = !!(current?.model && current.effort && latest &&
+		Date.parse(current.time ?? '') > Date.parse(latest.nativeAt ?? latest.time));
+	const observed = (newerTurn ? current : live ?? proved) ?? current;
+	const pair = effectiveModelPair(null, observed, choice);
+	if (pair) return {
+		pair,
+		modelProven: observed?.model === pair.model,
+		unchanged: !newerTurn && proved?.model === pair.model && proved.effort === pair.effort &&
+			(!live || (live.model === pair.model && live.effort === pair.effort))
 	};
 	const launch = await readLaunchArgs(config, sessionId);
-	const pair = effectiveModelPair(null, launch.ok ? settingsInArgs(client, launch.args) : null, {
-		model: choice.model ?? current?.model ?? null,
-		effort: choice.effort ?? current?.effort ?? null
+	const fallback = effectiveModelPair(null, launch.ok ? settingsInArgs(client, launch.args) : null, {
+		model: choice.model ?? observed?.model ?? null,
+		effort: choice.effort ?? observed?.effort ?? null
 	});
-	return pair && { pair, modelProven: current?.model === pair.model };
+	return fallback && { pair: fallback, modelProven: observed?.model === fallback.model, unchanged: false };
 }
 
 function settingsInArgs(client: NativeClient, args: string[]): CurrentSettings {

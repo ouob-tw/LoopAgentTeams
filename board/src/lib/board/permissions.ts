@@ -56,9 +56,6 @@ const CODEX_STATUS = /^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|accept edits|plan mode) on\b/;
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
-// Claude draws these controls in the terminal itself. The user's status command
-// can add any number of lines without changing the frame or the controls.
-const CLAUDE_OVERLAY = /^\s*(?:[▔]{8,}|[❯›>]\s+\S|\d+\.\s+|Select model\s*$|Effort\s*$|Switch model\?|Do you want to proceed\?|Requesting permission for:|(?:↑\/↓|←\/→).*·.*esc to cancel|enter to confirm · esc to cancel)/i;
 const CODEX_TRUNCATED_STATUS = /^\s*[^·]+ ·\s*…\s*$/;
 const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
 
@@ -90,17 +87,43 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 
 export const agyInputText = (screen: string): string | null => agyInputFrame(screen)?.text ?? null;
 
-/** The line of the input box's bottom rule: the last rule with the `❯` line just above it, after a rule; -1 when none. */
-function claudeInputBottom(lines: string[]): number {
-	for (let at = lines.length - 1; at >= 2; at--) {
-		if (RULE.test(lines[at]) && lines[at - 1].trimStart().startsWith('❯')) return lines.slice(0, at - 1).some((line) => RULE.test(line)) ? at : -1;
+/** Match the actual full-width frame, not a marker and shorter rules quoted inside it. */
+export function claudeInputFrame(screen: string): { lines: string[]; top: number; bottom: number } | null {
+	const runs = screenLines(screen);
+	const lines = runs.map((row) => row.map((part) => part.text).join(''));
+	const rules = lines.flatMap((line, index) => {
+		if (!line.startsWith('─') || !RULE.test(line)) return [];
+		const style = runs[index].find((part) => part.text.startsWith('─'))?.style ?? '';
+		return [{ index, width: line.trimEnd().length, style }];
+	});
+	const styled = rules.some((rule) => rule.style !== '');
+	const width = Math.max(...rules.filter((rule) => !styled || rule.style).map((rule) => rule.width));
+	const borders = rules.filter((rule) => rule.width === width && (!styled || rule.style));
+	for (let index = borders.length - 1; index >= 1; index--) {
+		const top = borders[index - 1];
+		const bottom = borders[index];
+		if (top.style !== bottom.style || !/^❯(?:\s|$)/.test(lines[top.index + 1] ?? '')) continue;
+		// Two adjacent candidate frames cannot prove an empty composer in plain output.
+		const prior = borders[index - 2];
+		if (!styled && prior && /^❯\s+\S/.test(lines[prior.index + 1] ?? '') &&
+			(top.index - prior.index <= 3 || bottom.index - top.index === 2)) return null;
+		return { lines, top: top.index, bottom: bottom.index };
 	}
-	return -1;
+	return null;
 }
 
-function claudeEmptyFrame(lines: string[], bottom: number): boolean {
-	return bottom >= 0 && lines[bottom - 1].trim() === '❯' && RULE.test(lines[bottom - 2]) &&
-		!lines.slice(bottom + 1).some((line) => CLAUDE_OVERLAY.test(line));
+function claudeOverlay(footer: string[]): boolean {
+	const joined = footer.map((row) => row.trim()).join(' ');
+	const option = footer.some((row) => /^\s*❯\s+(?:\d+\.|\/\w+\s{2,})/.test(row));
+	return (option && /(?:Do you want to proceed|Requesting permission for:|Switch model\?|Select model|\b(?:Yes|No),?\b)/i.test(joined)) ||
+		(option && footer.some((row) => /^\s*❯ \/\w+\s{2,}/.test(row))) ||
+		(/(?:^| )Effort(?: |$)/.test(joined) && /─+▲|▲─+/.test(joined) && /low\s+medium\s+high\s+xhigh\s+max/.test(joined)) ||
+		(/(?:Select model|Switch model\?)/.test(joined) && /esc to cancel/.test(joined));
+}
+
+function claudeEmptyFrame(frame: ReturnType<typeof claudeInputFrame>): boolean {
+	return frame !== null && frame.bottom === frame.top + 2 && frame.lines[frame.top + 1].trim() === '❯' &&
+		!claudeOverlay(frame.lines.slice(frame.bottom + 1));
 }
 
 /** Whether the screen shows an empty input box (or exactly the prefix just typed into agy).
@@ -108,11 +131,7 @@ function claudeEmptyFrame(lines: string[], bottom: number): boolean {
 export function inputBoxEmpty(client: string, screen: string, expectedAgyInput = ''): boolean {
 	const runs = client === 'codex' ? screenLines(screen) : null;
 	const lines = runs ? runs.map((row) => row.map((part) => part.text).join('')) : screen.split('\n');
-	if (client === 'claude') {
-		const bottom = claudeInputBottom(lines);
-		// One line, between its two rules: a `❯` line lower in a longer draft is not the box's first.
-		return claudeEmptyFrame(lines, bottom);
-	}
+	if (client === 'claude') return claudeEmptyFrame(claudeInputFrame(screen));
 	if (client === 'agy') return agyInputText(screen) === expectedAgyInput;
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.
@@ -141,10 +160,9 @@ export function inputBoxEmpty(client: string, screen: string, expectedAgyInput =
 
 /** An empty framed Claude input with the client footer controls still visible. */
 export function claudeComposerEmpty(screen: string): boolean {
-	const lines = screen.split('\n');
-	const bottom = claudeInputBottom(lines);
-	return claudeEmptyFrame(lines, bottom) &&
-		lines.slice(bottom + 1).some((line) => MODE_LINE.test(line) || /^\s*\? for shortcuts\s*$/.test(line));
+	const frame = claudeInputFrame(screen);
+	return claudeEmptyFrame(frame) && frame!.lines.slice(frame!.bottom + 1)
+		.some((line) => MODE_LINE.test(line) || /^\s*\? for shortcuts\s*$/.test(line));
 }
 
 /**
@@ -155,13 +173,11 @@ export function claudeComposerEmpty(screen: string): boolean {
  * up is the conversation's.
  */
 export function readClaudeScreen(screen: string): ScreenRead {
-	const lines = screen.split('\n');
-	const choice = (from: number) => lines.slice(from).some((line) => CHOICE.test(line));
-	const bottom = claudeInputBottom(lines);
-	if (bottom < 0) return { mode: null, reason: choice(0) ? SCREEN_DIALOG_REASON : SCREEN_NO_INPUT_REASON };
-	if (choice(bottom - 2) || lines.slice(bottom + 1).some((line) => CLAUDE_OVERLAY.test(line)))
-		return { mode: null, reason: SCREEN_DIALOG_REASON };
-	for (const line of lines.slice(bottom + 1)) {
+	const frame = claudeInputFrame(screen);
+	if (!frame) return { mode: null, reason: screen.split('\n').some((line) => CHOICE.test(line)) ? SCREEN_DIALOG_REASON : SCREEN_NO_INPUT_REASON };
+	const footer = frame.lines.slice(frame.bottom + 1);
+	if (claudeOverlay(footer)) return { mode: null, reason: SCREEN_DIALOG_REASON };
+	for (const line of footer.toReversed()) {
 		const words = MODE_LINE.exec(line)?.[1];
 		if (words) return { mode: (Object.keys(SCREEN_WORDS) as ClaudeScreenMode[]).find((mode) => SCREEN_WORDS[mode] === words)! };
 	}

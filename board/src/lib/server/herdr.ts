@@ -584,8 +584,8 @@ export async function agentCommand(config: BoardConfig, args: string[], beforeIn
 export type ScreenSource = 'visible' | 'detection';
 
 /** The pane as plain text (`herdr pane read <pane> --source <source>`), or why it cannot be read. */
-export async function readScreen(config: BoardConfig, pane: string, source: ScreenSource | 'recent', lines?: number): Promise<{ text: string } | { reason: string }> {
-	const run = await runCommand(config.herdrCommand, ['pane', 'read', pane, '--source', source, ...(lines === undefined ? [] : ['--lines', String(lines)])], { timeoutMs: config.herdrTimeoutMs });
+export async function readScreen(config: BoardConfig, pane: string, source: ScreenSource | 'recent', lines?: number, format?: 'ansi'): Promise<{ text: string } | { reason: string }> {
+	const run = await runCommand(config.herdrCommand, ['pane', 'read', pane, '--source', source, ...(lines === undefined ? [] : ['--lines', String(lines)]), ...(format ? ['--format', format] : [])], { timeoutMs: config.herdrTimeoutMs });
 	return run.failure ? { reason: `讀不到它的 Herdr 畫面：${run.failure}` } : { text: run.stdout };
 }
 

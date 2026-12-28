@@ -8,7 +8,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerFrame, claudePickerOpening, nativeComposerEmpty, nativePairShown, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerErasing, claudePickerOpening, liveNativeSettings, nativeComposerEmpty, pickerGoal, supportsNativeModel, type NativeClient, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
@@ -28,9 +28,10 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Actions {
 	log: string | null;
-	pair(current: CurrentSettings | null): Promise<{ pair: NativeModelPair; modelProven: boolean } | null>;
+	pair(current: CurrentSettings | null, live: NativeModelPair | null, runs: ProcessRun[]):
+		Promise<{ pair: NativeModelPair; modelProven: boolean; unchanged: boolean } | null>;
 	/** Must write the request to the existing switch log before the first terminal write. */
-	start(pane: string, pair: NativeModelPair, alreadyApplied?: true): void;
+	start(pane: string, pair: NativeModelPair, runs: ProcessRun[], alreadyApplied?: true): void;
 }
 
 export type NativeSwitch = { fallback: true } | { unchanged: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
@@ -76,7 +77,7 @@ function pinnedInPane(run: ProcessRun, pane: PaneProcess): boolean {
 
 function nativeScreen(config: Board['config'], client: NativeClient, pane: string) {
 	// Herdr's detection source can clip the top of a menu on a short terminal.
-	return client === 'claude' ? readScreen(config, pane, 'recent', 40) : readInputScreen(config, client, pane);
+	return client === 'claude' ? readScreen(config, pane, 'recent', 40, 'ansi') : readInputScreen(config, client, pane);
 }
 
 async function terminalNow(
@@ -266,10 +267,6 @@ export async function switchNative(
 	}
 	if (!runs.length) return deny('無法確認原本的程序還在，請到 Herdr 查看。', true);
 	if (!version) return deny('無法確認這個程序支援原地切換，請到 Herdr 查看。');
-	const choice = await actions.pair(entry.from);
-	const pair = choice?.pair;
-	if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
-		return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
 	// A failed release append cannot leave the peer blocked beyond this bounded input sequence.
 	const claim = reserveTerminalInput(board.config, entry.controllerId, client, SWITCH_DEADLINE_MS + 2 * board.config.herdrTimeoutMs);
 	if ('reason' in claim) return deny(claim.reason);
@@ -280,11 +277,16 @@ export async function switchNative(
 	try {
 		const before = await readyForPrompt(board, target);
 		if ('reason' in before || !nativeComposerEmpty(client, before.text)) return deny('reason' in before ? before.reason : INPUT_REASON);
-		if (nativePairShown(client, before.text, pair)) {
-			actions.start(pane, pair, true);
+		const identity = runs.map(({ pid, ticks }) => ({ pid, ticks }));
+		const choice = await actions.pair(entry.from, liveNativeSettings(client, before.text), identity);
+		const pair = choice?.pair;
+		if (!pair || !SAFE_TOKEN.test(pair.model) || !SAFE_TOKEN.test(pair.effort))
+			return deny('無法確認模型與思考強度的完整設定，請先明確選好兩項。');
+		if (choice.unchanged) {
+			actions.start(pane, pair, identity, true);
 			return { unchanged: true };
 		}
-		const start = () => actions.start(pane, pair);
+		const start = () => actions.start(pane, pair, identity);
 		if (client === 'codex') {
 			const sent = await promptNative(board, target, `/model ${pair.model} --reasoning=${pair.effort}`, start);
 			if (!sent.result.ok) {
@@ -315,7 +317,7 @@ export async function switchNative(
 
 const observedResult = (applied: boolean) => ({ reason: applied ? null : PENDING_REASON, sent: true, applied });
 
-async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind, previous = before): Promise<boolean> {
+async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind, previous?: Picker): Promise<boolean> {
 	let confirmedCachedModel = false;
 	let composerSeen = false;
 	const cached = (text: string) => target.client === 'claude' && kind === 'model' &&
@@ -327,7 +329,11 @@ async function confirmed(board: Board, target: Terminal, before: string, pair: N
 				composerSeen = true;
 				return true;
 			}
-			return cached(text) || (target.client === 'claude' && claudePickerErasing(text, kind, previous));
+			if (cached(text)) return true;
+			if (!previous || composerSeen) return false;
+			const picker = claudePicker(text, kind);
+			return picker ? samePickerLayout(picker, previous) && picker.selected === previous.selected :
+				claudePickerErasing(text, kind);
 		}, cached);
 		if ('reason' in screen) return false;
 		if (nativeComposerEmpty(target.client, screen.text) &&
@@ -344,26 +350,27 @@ async function confirmed(board: Board, target: Terminal, before: string, pair: N
 	return false;
 }
 
-function samePicker(left: Picker, right: Picker): boolean {
-	return left.selected === right.selected && left.windowed === right.windowed && left.shape === right.shape;
+function samePickerLayout(left: Picker, right: Picker): boolean {
+	return left.items.length === right.items.length && left.windowed === right.windowed &&
+		left.items.every((item, index) => !item || !right.items[index] || item === right.items[index]);
 }
 
-type PickerFrame = { picker: Picker; text: string };
-
-async function readPicker(board: Board, target: Terminal, kind: PickerKind, previous: string, expected?: Picker, moved = false): Promise<PickerFrame | null> {
-	const stage = !expected ? 'picker_open' : moved ? 'picker_move' : 'picker_owned';
-	for (let attempt = 0; attempt < (expected ? 4 : 10); attempt++) {
+async function readPicker(board: Board, target: Terminal, kind: PickerKind, previous?: Picker, selected = previous?.selected): Promise<Picker | null> {
+	const moved = previous !== undefined && selected !== previous.selected;
+	const stage = !previous ? 'picker_open' : moved ? 'picker_move' : 'picker_owned';
+	for (let attempt = 0; attempt < (previous ? 4 : 10); attempt++) {
 		if (attempt) await wait(120);
-		let accepted: PickerFrame | null = null;
+		let accepted: Picker | null = null;
 		const screen = await readTerminal(board, target, stage, (text) => {
 			const current = claudePicker(text, kind);
-			const frame = current ? claudePickerFrame(text, kind) : '';
-			accepted = current && (!expected || (samePicker(current, expected) && (moved || frame === previous)))
-				? { picker: current, text: frame } : null;
-			// An opening can repaint before any key is sent. After identifying the picker,
-			// the only other safe frame is the exact previous selection while movement paints.
-			return accepted !== null || (expected ? frame === previous :
-				claudePickerOpening(text, kind) || nativeComposerEmpty('claude', text));
+			if (!previous) {
+				accepted = current;
+				return !!current || claudePickerOpening(text, kind) || nativeComposerEmpty('claude', text);
+			}
+			if (!current || !samePickerLayout(current, previous)) return false;
+			if (current.selected === selected && (moved || current.items[current.selected] === previous.items[previous.selected]))
+				accepted = current;
+			return !!accepted || (moved && current.selected === previous.selected);
 		});
 		if ('reason' in screen) return null;
 		if (accepted) return accepted;
@@ -389,28 +396,27 @@ async function pickerKey(
 async function chooseClaude(
 	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativeModelPair
 ): Promise<'applied' | 'refused' | 'pending'> {
-	let frame = await readPicker(board, target, kind, before);
-	if (!frame) return 'pending';
-	const ownsPicker = (owned: PickerFrame) => async () =>
-		await readPicker(board, target, kind, owned.text, owned.picker) ? null : PENDING_REASON;
-	let goal = pickerGoal(frame.picker, kind, pair[kind]);
+	let picker = await readPicker(board, target, kind);
+	if (!picker) return 'pending';
+	const ownsPicker = (owned: Picker) => async () =>
+		await readPicker(board, target, kind, owned) ? null : PENDING_REASON;
+	let goal = pickerGoal(picker, kind, pair[kind]);
 	let searchDown = true;
-	while (frame.picker.selected !== goal) {
-		const { picker } = frame;
+	while (picker.selected !== goal) {
 		if (goal < 0 && (!picker.windowed || (!searchDown && picker.selected === 0))) {
-			const escaped = await pickerKey(board, target, 'picker_key', { key: 'esc' }, ownsPicker(frame));
+			const escaped = await pickerKey(board, target, 'picker_key', { key: 'esc' }, ownsPicker(picker));
 			return escaped ? 'refused' : 'pending';
 		}
 		if (picker.selected === picker.items.length - 1) searchDown = false;
 		const direction = goal >= 0 ? Math.sign(goal - picker.selected) : searchDown ? 1 : -1;
 		const key = kind === 'model' ? (direction > 0 ? 'down' : 'up') : (direction > 0 ? 'right' : 'left');
-		const moved = await pickerKey(board, target, 'picker_key', { key }, ownsPicker(frame));
+		const moved = await pickerKey(board, target, 'picker_key', { key }, ownsPicker(picker));
 		if (!moved) return 'pending';
-		const next = await readPicker(board, target, kind, frame.text, { ...picker, selected: picker.selected + direction }, true);
+		const next = await readPicker(board, target, kind, picker, picker.selected + direction);
 		if (!next) return 'pending';
-		frame = next;
-		goal = pickerGoal(frame.picker, kind, pair[kind]);
+		picker = next;
+		goal = pickerGoal(picker, kind, pair[kind]);
 	}
-	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(frame));
-	return applied && await confirmed(board, target, before, pair, kind, frame.text) ? 'applied' : 'pending';
+	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(picker));
+	return applied && await confirmed(board, target, before, pair, kind, picker) ? 'applied' : 'pending';
 }

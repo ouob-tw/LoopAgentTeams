@@ -209,6 +209,8 @@ export interface SentSwitch {
 	agyRun?: AgySwitchRun;
 	/** Complete pair requested from a running Claude or Codex. */
 	nativePair?: NativeModelPair;
+	/** Foreground client processes that received an in-place command. */
+	nativeRuns?: { pid: number; ticks: number }[];
 	/** When a later, successful resume supplied a different pair. */
 	nativeAt?: string;
 	time: string;

@@ -1499,6 +1499,26 @@ const nativePairReads = [
 	{ action: 'pane send-text s', screen: nativeCaptures.claudeNarrowEffortAck }
 ];
 
+for (const width of [46, 47, 62, 119]) {
+	test('native model switch: Claude quote is not a previous switch at ' + width + ' columns', async () => {
+		const rule = '─'.repeat(width);
+		const before = ['❯ What does this mean?', '  ⎿ Set model to Sonnet 5.6 for this',
+			'  session only', '     ◐ medium · /effort', rule, '❯', rule,
+			'  Haiku 5.5 M · /project', '  ⏵⏵ auto mode on (shift+tab to cycle)'].join('\n');
+		const child = nativePlan('s-claude', before, [
+			{ action: 'agent prompt /model', screen: 'Do you want to proceed?\n❯ 1. Yes\n  2. No' }
+		]);
+		try {
+			expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry)
+				.toMatchObject({ state: 'sent', appliedAt: null });
+			expect(nativeWrites()).toEqual(['/model']);
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 25_000);
+}
+
 test.each(['listing', 'hcom listing', 'link', 'stale roster', 'missing roster'])(
 	'native model switch: Claude recovers from one %s fault before every read of a pair', async (kind) => {
 		const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, nativePairReads);
@@ -1693,3 +1713,20 @@ test.each(staleWorkCases)(
 			await child.exited;
 		}
 	}, 25_000);
+
+test('native model switch: fresh board carries Codex live model into effort-only after a pair', async () => {
+	const before = ['› Ask Codex to do anything', '', '  GPT 6.1 Sol M ·…', '  ← for agents      ⚠ 2 warnings · f2 to view'].join('\n');
+	const applied = '• Model changed to gpt-6.1-sol low for this\nsession only\n\n' + before.replace('Sol M', 'Sol L');
+	const child = nativePlan('s-codex', before, [
+		{ action: 'agent prompt /model gpt-6.1-sol --reasoning=low', screen: applied }
+	]);
+	const dir = join(fixture.dir, 'transcripts');
+	rmSync(join(dir, 's-codex.current.json'), { force: true });
+	try {
+		expect((await change('s-codex', null, 'low')).body.entry).toMatchObject({ state: 'done', nativePair: { model: 'gpt-6.1-sol', effort: 'low' } });
+		expect(nativeWrites()).toEqual(['/model gpt-6.1-sol --reasoning=low']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);

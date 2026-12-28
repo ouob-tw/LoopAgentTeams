@@ -284,9 +284,9 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 			}
 			const native = await switchNative(board, client, entry, agent, {
 				log: record.ok ? record.path : null,
-				pair: (current) => pairForSwitch(board.config, client, controller.id, current, entry.to),
-				start: (pane, pair, alreadyApplied) => {
-					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: alreadyApplied ? 'done' : 'sent', pane, nativePair: pair });
+				pair: (current, live, runs) => pairForSwitch(board.config, client, controller.id, current, entry.to, live, runs),
+				start: (pane, pair, runs, alreadyApplied) => {
+					appendSwitch(appendTo(board.config.stateDir), { ...entry, route: 'in-place', state: alreadyApplied ? 'done' : 'sent', pane, nativePair: pair, nativeRuns: runs });
 					entry.route = 'in-place';
 				}
 			});
