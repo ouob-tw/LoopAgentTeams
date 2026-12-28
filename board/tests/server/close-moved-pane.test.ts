@@ -7,13 +7,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import { WAKE_RUNNING_CHOICE_REASON } from '../../src/lib/board/models.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import { agySaid } from '../agy-fixture.ts';
-import { NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { BOARD_DIR, BUILD_DIR, NODE, startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
 
 type Client = 'claude' | 'codex' | 'agy';
@@ -28,9 +29,37 @@ let fixture: Fixture;
 let cookie: string;
 let controller: HelperController;
 let ptys: ChildProcess[] = [];
+let helperDir: string;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN_PANE, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2' } });
+	helperDir = mkdtempSync(join(tmpdir(), 'lat-close-helper-'));
+	const arm = join(helperDir, 'changed-ticks');
+	const helper = join(helperDir, 'changed-ticks.py');
+	const uv = Bun.which('uv')!;
+	writeFileSync(join(helperDir, 'uv'), `#!/bin/sh
+if [ "$#" = 12 ] && [ "$7" = -c ] && [ -f "${arm}" ] && [ "$9" = "$(cat "${arm}")" ]; then
+	shift 7
+	exec /usr/bin/python3 "${helper}" "$@"
+fi
+exec "${uv}" "$@"
+`, { mode: 0o700 });
+	// Use the real pidfd helper, changing only the target's observed start time at its final /proc read.
+	writeFileSync(helper, `import builtins, io, sys
+source, pid, ticks, board, wait_ms = sys.argv[1:]
+sys.argv = ['-c', pid, ticks, board, wait_ms]
+real_open = builtins.open
+def read_stat(path, *args, **kwargs):
+    if path != f'/proc/{pid}/stat':
+        return real_open(path, *args, **kwargs)
+    with real_open(path, *args, **kwargs) as file:
+        prefix, stat = file.read().rsplit(')', 1)
+    fields = stat.split()
+    fields[19] = str(int(fields[19]) + 1)
+    return io.StringIO(prefix + ') ' + ' '.join(fields))
+builtins.open = read_stat
+exec(source)
+`);
+	fixture = await startFixture({ env: { PATH: `${helperDir}:${process.env.PATH ?? ''}`, HERDR_PANE_ID: OWN_PANE, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2' } });
 	cookie = await fixture.login();
 	mkdirSync(join(fixture.dir, 'bin'));
 	// Named as the real programs; each keeps the files in HOLD open, when given.
@@ -60,7 +89,10 @@ beforeAll(async () => {
 		process.on('SIGTERM', () => child.kill());`
 	);
 });
-afterAll(() => fixture.cleanup());
+afterAll(async () => {
+	await fixture?.cleanup();
+	if (helperDir) rmSync(helperDir, { recursive: true, force: true });
+});
 beforeEach(() => {
 	rmSync(processes(), { recursive: true, force: true });
 	mkdirSync(processes());
@@ -282,6 +314,71 @@ test('a duplicate holder appears during the second pane check: the close is refu
 	await expectRefused(result, own.client, duplicate.client);
 	expect(result.body.reason).toContain('這段對話同時有 2 個程序在跑');
 });
+
+test('outside-Herdr close refuses a Codex background daemon that holds the conversation', async () => {
+	await delivered('codex');
+	const daemon = await startClient('codex', ['app-server', '--listen', 'unix://'], controller.session_id, { wrapped: false });
+	setHerdr([], { panes: [] });
+	const result = await close();
+	expect(alive(daemon.client)).toBe(true);
+	await expectRefused(result, daemon.client);
+	expect(result.body.reason).toContain('Codex 的背景服務');
+});
+
+test('outside-Herdr close refuses when the same PID reports different start ticks at signal time', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id, { wrapped: false });
+	setHerdr([], { panes: [] });
+	const arm = join(helperDir, 'changed-ticks');
+	writeFileSync(arm, String(own.client));
+	try {
+		const result = await close();
+		expect(alive(own.client)).toBe(true);
+		await expectRefused(result, own.client);
+		expect(result.body.reason).toContain('程序或所在位置剛剛變了');
+	} finally {
+		rmSync(arm, { force: true });
+	}
+});
+
+test('outside-Herdr close refuses when the real board runs under the holder', async () => {
+	await delivered('claude');
+	setHerdr([], { panes: [] });
+	const host = join(fixture.dir, 'bin', 'claude');
+	const setup = join(fixture.dir, 'bin', 'claude-board');
+	const term = join(fixture.dir, 'board-parent-signalled');
+	writeFileSync(setup, `
+		const fs = require('node:fs');
+		const path = require('node:path');
+		const pid = process.pid;
+		const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+		const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+		const records = path.join(process.env.HOME, '.claude', 'sessions');
+		fs.mkdirSync(records, { recursive: true });
+		fs.writeFileSync(path.join(records, pid + '.json'), JSON.stringify({ sessionId: ${JSON.stringify(controller.session_id)}, procStart }));
+		fs.symlinkSync('/proc/' + pid, path.join(process.env.LAT_BOARD_PROCESSES_DIR, String(pid)));
+		process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(term)}, 'signal'));
+		const board = require('node:child_process').spawn('/usr/bin/setpriv', ['--pdeathsig', 'KILL', process.execPath, ${JSON.stringify(join(BOARD_DIR, BUILD_DIR, 'index.js'))}], { stdio: 'inherit' });
+		board.once('exit', (code) => process.exit(code ?? 1));
+	`);
+	// Keep the usual client program for later cases. Node identifies the board's ancestor by argv.
+	const original = readFileSync(host, 'utf8');
+	await fixture.stop();
+	writeFileSync(host, `require(${JSON.stringify(setup)});`);
+	try {
+		await fixture.start({ build: host });
+		const result = await close();
+		expect(existsSync(term)).toBe(false);
+		expect(result.body.ok).toBe(false);
+		expect(result.body.reason).toContain('看板是在這個程序底下啟動的');
+		expect(closes()).toEqual([]);
+		expect(await onRoster()).toBe(true);
+	} finally {
+		await fixture.stop();
+		writeFileSync(host, original);
+		await fixture.start();
+	}
+}, 30_000);
 
 test('a client outside Herdr still running at the deadline is reported by PID and stays on the roster', async () => {
 	await delivered('claude');

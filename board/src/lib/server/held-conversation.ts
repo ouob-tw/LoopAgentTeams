@@ -450,6 +450,8 @@ async function find(board: Board, target: Target, act: Act | null, check?: Runni
 				(info.shellPid !== null && parents.includes(info.shellPid)) ||
 				info.foreground.some((entry) => parents.includes(entry.pid))
 			))) return refuse('它還在 Herdr 的窗格裡，但看板無法確認能安全關閉');
+			if (target.client === 'codex' && isAppServer(holder.argv))
+				return refuse('這段對話由 Codex 的背景服務開著，看板無法確認要結束哪個程序');
 			if (processAncestors(process.pid).includes(pid)) return refuse('看板是在這個程序底下啟動的');
 			const processes = [{ pid, ticks }];
 			// The PTY wrapper exits when its client does. Track it for confirmation without signalling it.
