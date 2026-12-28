@@ -96,11 +96,12 @@ function claudeRecord(pid: number, fields: object) {
 	mkdirSync(sessions, { recursive: true });
 	writeFileSync(join(sessions, `${pid}.json`), JSON.stringify({ pid, ...fields }));
 }
-/** A client under `hcom pty`, started with `args` and running `conversation` (null: nothing tells
- *  which), with `files` open too; `hidden`: the board does not see it yet. */
-async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false, exitDelayMs = 0 } = {}): Promise<{ pty: number; client: number }> {
+/** A client started with `args` and running `conversation` (null: nothing tells which), with
+ *  `files` open too; `hidden`: the board does not see it yet. */
+async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false, exitDelayMs = 0, wrapped = true } = {}): Promise<{ pty: number; client: number }> {
 	const held = [conversation && heldFile(client, conversation), ...files].filter(Boolean).join(':');
-	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held, EXIT_DELAY_MS: String(exitDelayMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
+	const command = wrapped ? [join(fixture.dir, 'bin', 'hcom'), 'pty', client] : [join(fixture.dir, 'bin', client)];
+	const pty = spawn(...withOwner([NODE, ...command, ...args], wrapped ? 'TERM' : 'KILL'), { env: { PATH: process.env.PATH ?? '', HOLD: held, EXIT_DELAY_MS: String(exitDelayMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
 	ptys.push(pty);
 	let printed = '';
 	pty.stdout!.on('data', (chunk) => (printed += chunk));
@@ -195,7 +196,7 @@ for (const client of CLIENTS) {
 
 	for (const linked of [false, true]) test(`a ${client} controller outside Herdr ${linked ? 'with' : 'without'} HCOM ${client === 'agy' ? 'is kept when its input cannot be checked' : 'closes and leaves the roster'}`, async () => {
 		await delivered(client);
-		const own = await startClient(client, resuming(client, controller.session_id), controller.session_id);
+		const own = await startClient(client, resuming(client, controller.session_id), controller.session_id, { wrapped: linked });
 		const otherId = randomUUID();
 		const other = await startClient(client, resuming(client, otherId), otherId);
 		setHerdr([], { processes: { 'wB:p9': { shell_pid: other.pty, foreground_processes: [] } } });
@@ -216,23 +217,10 @@ for (const client of CLIENTS) {
 			expect(result.body.reason).toBeNull();
 			expect(result.status).toBe(200);
 			expect(alive(own.client)).toBe(false);
-			await until(() => !alive(own.pty), 2_000, 'the client wrapper exited with its child');
+			if (linked) await until(() => !alive(own.pty), 2_000, 'the client wrapper exited with its child');
 			expect(closes()).toEqual([]);
 			expect(lines('hcom-calls.jsonl')).toEqual([]);
 			expect(await onRoster()).toBe(false);
-			if (linked && client === 'claude') {
-				mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-				writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`),
-					JSON.stringify({ kind: 'user', text: 'hi', time: '2026-12-22T00:00:00Z' }) + '\n');
-				// A real HCOM wrapper records its stop after its client exits.
-				const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'vabo', session_id: controller.session_id, tool: client, directory: controller.workspace } };
-				appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'vabo', ts: new Date().toISOString(), type: 'life' }) + '\n');
-				fixture.setHcom({ agents: [], resumed: { name: 'vabo', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-back' } } });
-				expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toContain(controller.session_id);
-				const resumed = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: controller.session_id }), cookie });
-				expect((await resumed.json()).reason).toBeNull();
-				expect(lines('hcom-calls.jsonl').map((call) => call.args.slice(0, 2))).toContainEqual(['r', controller.session_id]);
-			}
 		}
 	});
 
@@ -366,24 +354,6 @@ test('a moved agy closes successfully when it takes three seconds to leave its c
 	expect(fixture.listed().some((binding) => binding.session_id === controller.session_id)).toBe(false);
 }, 25_000);
 
-test('once closed, the conversation is on the 已關閉 list and can be brought back', async () => {
-	await delivered('agy');
-	const own = await startClient('agy', [], controller.session_id);
-	setHerdr([{ pane: PANE, client: 'agy', pty: own.pty }]);
-	listedElsewhere();
-	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), JSON.stringify({ kind: 'user', text: 'hi', time: '2026-12-22T00:00:00Z' }) + '\n');
-	expect((await close()).body.reason).toBeNull();
-	// As hcom does once the pane is closed: off its list, with a stop of its own.
-	fixture.setHcom({ agents: [], agyClient: {}, resumed: { name: 'vabo', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-back' } } });
-	agySaid(fixture.dir, controller.session_id);
-	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'vabo', session_id: controller.session_id, tool: 'antigravity', directory: controller.workspace } };
-	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'vabo', ts: new Date().toISOString(), type: 'life' }) + '\n');
-	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toContain(controller.session_id);
-	const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: controller.session_id }), cookie });
-	expect((await response.json()).reason).toBeNull();
-	expect(lines('hcom-calls.jsonl').map((call) => call.args.slice(0, 2))).toContainEqual(['r', controller.session_id]);
-});
 
 // What the review of #1008 asked for: whatever cannot be shown is refused, and nothing is closed.
 test('one Codex with this conversation and another one open: its pane is not closed', async () => {
@@ -756,4 +726,23 @@ test('R5 preserves a draft that appears after the CMD tab opens', async () => {
 	expect(panesNow()).toContain(PANE);
 	expect(panesNow()).not.toContain('wC:p-new3');
 	expect(alive(own.client)).toBe(true);
+});
+
+test('once closed outside Herdr, the conversation is on the 已關閉 list and can be brought back', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id);
+	setHerdr([], { panes: [] });
+	fixture.setHcom({ agents: [{ name: 'vabo', session_id: controller.session_id, tool: 'claude', status: 'listening' }] });
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), JSON.stringify({ kind: 'user', text: 'hi', time: '2026-12-22T00:00:00Z' }) + '\n');
+	expect((await close()).body.reason).toBeNull();
+	expect(alive(own.client)).toBe(false);
+	// As hcom does once its client exits: off its list, with a stop of its own.
+	fixture.setHcom({ agents: [], resumed: { name: 'vabo', session_id: controller.session_id, status: 'listening', launch_context: { pane_id: 'wB:p-back' } } });
+	const stop = { action: 'stopped', by: 'pty', reason: 'closed', snapshot: { name: 'vabo', session_id: controller.session_id, tool: 'claude', directory: controller.workspace } };
+	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ data: stop, id: 1, instance: 'vabo', ts: new Date().toISOString(), type: 'life' }) + '\n');
+	expect((await fixture.refresh(cookie)).closed.agents.map((agent) => agent.id)).toContain(controller.session_id);
+	const response = await fixture.fetch('/api/agents/closed/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: controller.session_id }), cookie });
+	expect((await response.json()).reason).toBeNull();
+	expect(lines('hcom-calls.jsonl').map((call) => call.args.slice(0, 2))).toContainEqual(['r', controller.session_id]);
 });
