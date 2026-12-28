@@ -34,6 +34,7 @@
 		type SwitchView
 	} from '#lib/board/models.ts';
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
+	import { clearAppliedAgyChoice, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import CopyButton from './CopyButton.svelte';
@@ -54,6 +55,24 @@
 	const UNSETTLED_TEXT = SWITCH_UNSETTLED_REASON.replace(/，沒有送出$/, '');
 
 	const id = $derived(controller?.id ?? '');
+	const isAgy = $derived(controller?.client === 'agy');
+	let recovering = $state(false);
+	const busySwitch = $derived(switching.sending[id] || recovering);
+
+	$effect(() => {
+		recovering = false;
+		if (!isAgy) return;
+		const target = id;
+		const abort = new AbortController();
+		void watchAgySwitch('/api/model', target, abort.signal, (active) => { recovering = active; }, (answer) => {
+			if (answer.ok && answer.entry && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], answer.entry.to);
+			void messaging.load(target);
+			void switching.load(target);
+			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? '已切換' : (answer.reason ?? '切換失敗'));
+		});
+		return () => abort.abort();
+	});
+
 	// An ended controller woken outside LAT runs again, and is switched like a running one.
 	const waking = $derived(!!controller && !controller.running);
 	const status = $derived(controller ? switching.status[id] : undefined);
@@ -109,6 +128,7 @@
 	/** Why neither part can be picked from now; null when both can (the model may still be fixed). */
 	const blocked = $derived.by((): string | null => {
 		if (!controller) return '先指定主控';
+		if (busySwitch) return '切換中…';
 		if (controller.eventWait) return EVENT_WAIT_REASON;
 		if (!status) return switching.loadFailed[id] ? '讀不到能不能切換，請重新整理' : '讀取中…';
 		if (!status.options) return `看板不會切換 ${controller.client} 主控的模型與思考強度`;
@@ -120,7 +140,6 @@
 		if (status.running === false) return NOT_RUNNING_REASON;
 		if (status.running === null) return status.reason ?? '無法確認主控有沒有在跑';
 		if (status.status !== 'listening') return BUSY_REASON;
-		if (switching.sending[id]) return '切換中…';
 		return null;
 	});
 	const reason = (kind: Kind) => blocked ?? (kind === 'model' && status?.lock === 'fixed' ? FIXED_MODEL_REASON : null);
@@ -257,8 +276,8 @@
 	onclose={close}
 >
 	{#snippet actions()}
-		{#if controller?.client === 'agy' && switching.sending[id]}<span role="status">切換中…</span>{/if}
-		{#if alerting}
+		{#if controller?.client === 'agy' && busySwitch}<span role="status">切換中…</span>{/if}
+		{#if alerting && !recovering}
 			<button
 				bind:this={alertButton}
 				type="button"
@@ -290,7 +309,7 @@
 	{/snippet}
 
 	{#snippet dialog()}
-		{#if menu === 'status'}
+		{#if menu === 'status' && !recovering}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="menu status"

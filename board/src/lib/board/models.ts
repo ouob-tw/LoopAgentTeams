@@ -295,11 +295,13 @@ export interface SwitchView extends SentSwitch {
 /** What `POST /api/model` takes. Both null on a switch that is open continues it as it is. */
 export interface SwitchRequest extends ModelChoice {
 	controllerId: string;
-	requestId?: string;
 }
 
 /** What `POST /api/model` answers. */
+export type SwitchRecovery = { state: 'pending' | 'missing' } | { state: 'finished'; answer: SwitchResponse; time: string };
+
 export interface SwitchResponse {
+	operationId?: string;
 	ok: boolean;
 	reason: string | null;
 	entry: SwitchView | null;

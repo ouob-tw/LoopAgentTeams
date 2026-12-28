@@ -15,6 +15,7 @@ import type { AgentAction } from '../board/agent-actions.ts';
 import type { ActingVia, AnswerState, SentAnswer } from '../board/answers.ts';
 import type { SentMessage } from '../board/messages.ts';
 import type { WakeLine } from './wake-record.ts';
+import type { SwitchRequestLine } from './agy-switch-request.ts';
 import type { SwitchLine } from './switch-record.ts';
 import type { LaunchLine } from './launch-record.ts';
 import type { ResumeLine } from './resume-record.ts';
@@ -124,6 +125,7 @@ export type Line =
 	| StoredAnswer
 	| AnswerMark
 	| WakeLine
+	| SwitchRequestLine
 	| SwitchLine
 	| LaunchLine
 	| ResumeLine
@@ -248,6 +250,10 @@ function keysOf(line: Line): string[] {
 		case 'resume-tab':
 		case 'resume-message':
 			return [line.wakeId];
+		case 'switch-request':
+			return [line.operationId];
+		case 'switch-request-binding':
+			return [line.id, line.switchId];
 		case 'switch-step':
 			return [line.switchId];
 		case 'wake':

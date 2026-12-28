@@ -1,50 +1,141 @@
-import type { SwitchResponse } from '../board/models.ts';
+import { randomUUID } from 'node:crypto';
+import type { ModelChoice, SwitchRecovery, SwitchResponse, SwitchView } from '../board/models.ts';
 import type { Board } from './board.ts';
-import { readLines } from './sent-log.ts';
+import { appendTo, readLines, type Line } from './sent-log.ts';
 import { readSwitches } from './switch-record.ts';
 
 type Result = { status: number; body: SwitchResponse };
-type Tracked = { task: Promise<Result>; result?: Result };
-const tracked = new Map<string, Tracked>();
-const keyOf = (session: string, request: string) => JSON.stringify([session, request]);
-const RETAIN_MS = 300_000;
+type Accepted = { kind: 'switch-request'; id: string; session: string; operationId: string; choice: ModelChoice; time: string };
+type Binding = { kind: 'switch-request-binding'; id: string; switchId: string; time: string };
+type Settled = { kind: 'switch-request-result'; id: string; result: Result; time: string };
+export type SwitchRequestLine = Accepted | Binding | Settled;
+export type SwitchPress = { switchId: string; bind: (switchId: string) => void };
+
+type InFlight = { id: string; choice: ModelChoice; task: Promise<Result> };
+const active = new WeakMap<Board, Map<string, InFlight[]>>();
+const RECENT_MS = 30_000;
+const PENDING_STATES = new Set(['stopping', 'stopped', 'resuming', 'agy-disconnecting', 'agy-disconnected', 'agy-arrived']);
 
 export const validSwitchRequest = (value: unknown): value is string =>
 	typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 
-function fromLog(board: Board, session: string, request: string): Result | 'pending' | 'unknown' | null {
-	const { stateDir, now, launchWaitMs } = board.config;
-	const at = now();
-	const entry = readSwitches(readLines(stateDir, at), session, at, launchWaitMs).find((line) => line.requestId === request);
-	if (!entry) return null;
-	if (['stopping', 'stopped', 'resuming', 'agy-disconnecting', 'agy-disconnected', 'agy-arrived'].includes(entry.state)) {
-		return at - Date.parse(entry.time) < RETAIN_MS ? 'pending' : 'unknown';
-	}
+const sameChoice = (a: ModelChoice, b: ModelChoice) => a.model === b.model && a.effort === b.effort;
+
+function rejected(reason: string, status = 409): Result {
+	return { status, body: { ok: false, entry: null, reason, abandon: null, logError: null } };
+}
+
+function fromSwitch(entry: SwitchView, operationId: string): Result {
 	const ok = entry.state === 'done';
 	return { status: ok ? 200 : 409, body: {
-		ok, entry, reason: ok ? null : entry.error ?? '看板沒有完成這次切換。請查看操作紀錄。', abandon: null, logError: null
+		ok, entry, operationId, reason: ok ? null : entry.error ?? '看板沒有完成這次切換。請查看操作紀錄。', abandon: null, logError: null
 	} };
 }
 
-/** Keep queued actions visible before the first sent-log entry. The log also answers after a board restart. */
-export function modelSwitchRecovery(board: Board, session: string, request: string) {
-	const live = tracked.get(keyOf(session, request));
-	if (live) return live.result ? { state: 'finished', answer: live.result.body } : { state: 'pending' };
-	const saved = fromLog(board, session, request);
-	if (saved === 'pending') return { state: 'pending' };
-	return saved && saved !== 'unknown' ? { state: 'finished', answer: saved.body } : { state: 'missing' };
+function recovery(board: Board, session: string, lines: readonly Line[], accepted: Accepted): SwitchRecovery {
+	const { operationId } = accepted;
+	const settled = lines.findLast((line): line is Settled => line.kind === 'switch-request-result' && line.id === operationId);
+	if (settled) return { state: 'finished', answer: settled.result.body, time: settled.time };
+	if (active.get(board)?.get(session)?.some((operation) => operation.id === operationId)) return { state: 'pending' };
+
+	// A process may exit between recording the switch outcome and recording the result of its press.
+	const bindingIndex = lines.findLastIndex((line) => line.kind === 'switch-request-binding' && line.id === operationId);
+	const binding = lines[bindingIndex] as Binding | undefined;
+	const switchId = binding?.switchId ?? operationId;
+	const view = readSwitches(lines, session, board.config.now(), board.config.launchWaitMs).find((entry) => entry.id === switchId);
+	const step = lines.findLastIndex((line) => line.kind === 'switch-step' && line.switchId === switchId && line.state !== undefined);
+	if (view && (!binding || step > bindingIndex)) {
+		const time = lines[step]?.time ?? view.time;
+		if (!PENDING_STATES.has(view.state)) return { state: 'finished', answer: fromSwitch(view, operationId).body, time };
+		if (board.config.now() - Date.parse(time) < 300_000) return { state: 'pending' };
+	}
+	// The operation is no longer running in this board. The open switch can still be inspected or continued.
+	return { state: 'missing' };
 }
 
-export function trackModelSwitch(board: Board, session: string, request: string, switchModel: () => Promise<Result>): Promise<Result> {
-	const key = keyOf(session, request);
-	const prior = tracked.get(key);
-	if (prior) return prior.task;
-	const saved = fromLog(board, session, request);
-	if (saved === 'pending' || saved === 'unknown') return Promise.resolve({ status: 409, body: { ok: false, reason: '這次切換已有紀錄。請先查看操作紀錄。', entry: null, abandon: null, logError: null } });
-	if (saved) return Promise.resolve(saved);
-	const attempt: Tracked = { task: switchModel() };
-	tracked.set(key, attempt);
-	const expire = () => setTimeout(() => tracked.delete(key), RETAIN_MS).unref();
-	void attempt.task.then((result) => { attempt.result = result; expire(); }, () => { tracked.delete(key); });
-	return attempt.task;
+export function modelSwitchRecovery(board: Board, session: string, requestId?: string): SwitchRecovery {
+	const { now, stateDir, launchWaitMs } = board.config;
+	const at = now();
+	const lines = readLines(stateDir, at);
+	const accepted = lines.findLast((line): line is Accepted =>
+		line.kind === 'switch-request' && line.session === session && (!requestId || line.id === requestId));
+	if (accepted) {
+		const result = recovery(board, session, lines, accepted);
+		return !requestId && result.state === 'finished' && at - Date.parse(result.time) > RECENT_MS ? { state: 'missing' } : result;
+	}
+
+	// Boards upgraded during an older switch can still resolve its original IDs.
+	const views = readSwitches(lines, session, at, launchWaitMs);
+	const view = requestId ? legacySwitch(views, lines, requestId) : views.find((entry) => entry.client === 'agy' && Boolean(entry.requestId));
+	if (!view) return { state: 'missing' };
+	if (PENDING_STATES.has(view.state)) return at - Date.parse(view.resumingAt ?? view.time) < 300_000 ? { state: 'pending' } : { state: 'missing' };
+	const time = view.agyFinishedAt ?? view.time;
+	if (!requestId && at - Date.parse(time) > RECENT_MS) return { state: 'missing' };
+	return { state: 'finished', answer: fromSwitch(view, view.id).body, time };
+}
+
+function legacySwitch(views: SwitchView[], lines: readonly Line[], requestId: string) {
+	const original = lines.find((line) => line.kind === 'switch' && line.requestId === requestId);
+	const step = lines.find((line) => line.kind === 'switch-step' && line.requestId === requestId);
+	return views.find((entry) => (original?.kind === 'switch' && entry.id === original.id) || (step?.kind === 'switch-step' && entry.id === step.switchId));
+}
+
+function stillSwitching(lines: readonly Line[], operationId: string) {
+	const binding = lines.findLast((line): line is Binding => line.kind === 'switch-request-binding' && line.id === operationId);
+	const switchId = binding?.switchId ?? operationId;
+	const after = binding ? lines.indexOf(binding) : -1;
+	return !lines.some((line, index) => index > after &&
+		((line.kind === 'switch-request-result' && line.id === operationId) ||
+		 (line.kind === 'switch' && line.id === switchId && !PENDING_STATES.has(line.state)) ||
+		 (line.kind === 'switch-step' && line.switchId === switchId && line.state !== undefined && !PENDING_STATES.has(line.state))));
+}
+
+export async function trackModelSwitch(board: Board, session: string, requestId: string, choice: ModelChoice, start: (press: SwitchPress) => Promise<Result>): Promise<Result> {
+	const config = board.config;
+	const time = () => new Date(config.now()).toISOString();
+	const append = appendTo(config.stateDir);
+	let sessions = active.get(board);
+	if (!sessions) active.set(board, sessions = new Map());
+	const operations = sessions.get(session) ?? [];
+	let operationId: string;
+	try {
+		const lines = readLines(config.stateDir, config.now());
+		const prior = lines.findLast((line): line is Accepted => line.kind === 'switch-request' && line.session === session && line.id === requestId);
+		if (prior && !sameChoice(prior.choice, choice)) return rejected('這次請求已有不同的切換設定。');
+		if (prior) {
+			const running = operations.find((operation) => operation.id === prior.operationId);
+			if (running) return running.task;
+			const result = recovery(board, session, lines, prior);
+			return result.state === 'finished' ? { status: result.answer.ok ? 200 : 409, body: result.answer }
+				: rejected('這次切換已有紀錄。請先查看操作紀錄。');
+		}
+		const legacy = modelSwitchRecovery(board, session, requestId);
+		if (legacy.state === 'finished') return { status: legacy.answer.ok ? 200 : 409, body: legacy.answer };
+		if (legacy.state === 'pending' || legacySwitch(readSwitches(lines, session, config.now(), config.launchWaitMs), lines, requestId))
+			return rejected('這次切換已有紀錄。請先查看操作紀錄。');
+
+		// An intervening different press is a separate switch; only adjacent requests still in flight can merge.
+		const latest = operations.at(-1);
+		const shared = latest && sameChoice(latest.choice, choice) && stillSwitching(lines, latest.id) ? latest : undefined;
+		operationId = shared?.id ?? randomUUID();
+		append({ kind: 'switch-request', id: requestId, session, operationId, choice, time: time() });
+		if (shared) return shared.task;
+	} catch {
+		return rejected('讀寫切換紀錄失敗，沒有切換。', 500);
+	}
+
+	const press = { switchId: operationId, bind: (switchId: string) => {
+		append({ kind: 'switch-request-binding', id: operationId, switchId, time: time() });
+	} };
+	const task = Promise.resolve().then(() => start(press)).then((answer) => {
+		const result = { ...answer, body: { ...answer.body, operationId } };
+		append({ kind: 'switch-request-result', id: operationId, result, time: time() });
+		return result;
+	}).finally(() => {
+		const remaining = sessions.get(session)?.filter((operation) => operation.id !== operationId);
+		if (remaining?.length) sessions.set(session, remaining);
+		else sessions.delete(session);
+	});
+	sessions.set(session, [...operations, { id: operationId, choice, task }]);
+	return task;
 }

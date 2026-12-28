@@ -21,6 +21,7 @@ import {
 } from '../board/models.ts';
 import type { Agent } from '../board/types.ts';
 import { AGENT_GONE_REASON, listedNow } from './agent-control.ts';
+import type { SwitchPress } from './agy-switch-request.ts';
 import type { Board } from './board.ts';
 import { agyAbsent } from './held-conversation.ts';
 import { stillRuns } from './untracked-stop.ts';
@@ -73,9 +74,9 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
  * in Herdr's list as read now and linked to hcom; continuing one does not, since the switch itself
  * may have taken it out. Queued with everything else done to the same session.
  */
-export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex', requestId?: string): Promise<Result<SwitchResponse>> {
+export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt, permissionClient, requestId)));
+	return queued(agentId, async () => peerAgySwitch(board, agentId) ?? announced(board, agentId, attempt(board, agentId, choice, requestedAt, permissionClient, press)));
 }
 
 /** Give up the agent's open switch as a whole, once the user confirmed it: a line in the sent log,
@@ -93,12 +94,12 @@ async function announced<T>(board: Board, agentId: string, result: Promise<T>): 
 	return answer;
 }
 
-async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: 'claude' | 'codex', requestId?: string): Promise<Result<SwitchResponse>> {
+async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const { config } = board;
 	const listed = await listedNow(board, agentId, permissionClient);
 	// Herdr's list as read now has it; a row kept from an earlier list does not count.
 	const agent = 'reason' in listed ? undefined : (listed.agent as Agent & { id: string });
-	const makeEntry = () => ({ ...newEntry(board, agentId, agent && targetOf(agent), choice), ...(requestId && { requestId }) });
+	const makeEntry = () => newEntry(board, agentId, agent && targetOf(agent), choice, press?.switchId);
 	const busy = board.peerBusy(agentId, agent?.hcomName ?? null);
 	if (busy) return finish(board, makeEntry(), { reason: busy });
 	let open: SwitchView | null;
@@ -123,12 +124,11 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice, reque
 		const refused = (reason: string) => ({ status: 409, body: { ok: false, reason, entry: open, abandon: null, logError: null } });
 		if (!target) return refused(AGENT_GONE_REASON);
 		if (!isLaunchClient(target.client) || !offered((await modelOptionsNow(config)).options[target.client], choice, target.client)) return refused(NOT_OFFERED_REASON);
-		if (requestId && target.client === 'agy' && step(board, open.id, { requestId }))
-			return refused('寫不進送出紀錄，沒有繼續切換。');
+		try { press?.bind(open.id); } catch { return refused('寫不進送出紀錄，沒有繼續切換。'); }
 		return continueSwitch(board, target, open, choice);
 	}
 
-	const duplicate = completedAgySwitch(board, agentId, choice, requestedAt);
+	const duplicate = !press && completedAgySwitch(board, agentId, choice, requestedAt);
 	if (duplicate) return duplicate;
 	const entry = makeEntry();
 	const refused = (reason: string) => finish(board, entry, { reason });
@@ -142,7 +142,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice, reque
 	const client = agent.client;
 	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered((await modelOptionsNow(config)).options[client], choice, client)) return refused(NOT_OFFERED_REASON);
-	return startSwitch(board, targetOf(agent), entry, requestedAt);
+	return startSwitch(board, targetOf(agent), entry, requestedAt, !!press);
 }
 
 async function abandon(board: Board, agentId: string): Promise<Result<SwitchResponse>> {

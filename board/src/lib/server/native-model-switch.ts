@@ -182,24 +182,28 @@ const observedResult = (applied: boolean) => ({ reason: applied ? null : PENDING
 
 async function confirmed(board: Board, target: Terminal, before: string, pair: NativeModelPair, kind: PickerKind, previous = before): Promise<boolean> {
 	let confirmedCachedModel = false;
+	let composerSeen = false;
 	for (let attempt = 0; attempt < 8; attempt++) {
 		if (attempt) await wait(150);
 		const screen = await terminalNow(board, target, true);
 		if ('reason' in screen) return false;
-		if (nativeComposerEmpty(target.client, screen.text) && acknowledgedAfter(target.client, before, screen.text, pair, kind))
-			return true;
+		const empty = nativeComposerEmpty(target.client, screen.text);
+		if (empty) {
+			composerSeen = true;
+			if (acknowledgedAfter(target.client, before, screen.text, pair, kind)) return true;
+		}
 		if (target.client === 'claude' && kind === 'model' && claudeCachedModelConfirmation(screen.text, pair.model)) {
-			if (!confirmedCachedModel) {
-				const sent = await sendPaneInput(board.config, target.pane, { key: 'enter' }, async () => {
-					const current = await terminalNow(board, target, true);
-					return 'text' in current && claudeCachedModelConfirmation(current.text, pair.model) ? null : PENDING_REASON;
-				});
-				if (!sent.ok) return false;
-				confirmedCachedModel = true;
-			}
+			if (composerSeen) return false;
+			if (confirmedCachedModel) continue;
+			confirmedCachedModel = true;
+			const sent = await sendPaneInput(board.config, target.pane, { key: 'enter' }, async () => {
+				const current = await terminalNow(board, target, true);
+				return 'text' in current && claudeCachedModelConfirmation(current.text, pair.model) ? null : PENDING_REASON;
+			});
+			if (!sent.ok) return false;
 			continue;
 		}
-		if (!nativeComposerEmpty(target.client, screen.text) && (target.client !== 'claude' ||
+		if (!empty && (target.client !== 'claude' ||
 			!claudePicker(screen.text, kind) || claudePickerFrame(screen.text, kind) !== previous)) return false;
 	}
 	return false;

@@ -53,6 +53,7 @@ import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
 import { checkAgyChoice, reconcileAgyOperation } from './agy-resume.ts';
 import { plansOf, retireUndispatchedSwitchResume } from './agy-plan.ts';
 import { relinkAgy, type AgySwitchRestart } from './relink.ts';
+import type { SwitchPress } from './agy-switch-request.ts';
 import type { Board } from './board.ts';
 import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
@@ -165,9 +166,9 @@ export function peerAgySwitch(board: Board, sessionId: string): Result<SwitchRes
 		: null;
 }
 
-export function switchModel(board: Board, request: SwitchRequest): Promise<Result<SwitchResponse>> {
+export function switchModel(board: Board, request: SwitchRequest, press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
-	return queued(request.controllerId, () => attempt(board, request, requestedAt));
+	return queued(request.controllerId, () => attempt(board, request, requestedAt, press));
 }
 
 /** What one step of a switch came to: the response's failure, if any, and an abandon offer. */
@@ -177,7 +178,7 @@ interface Outcome {
 	status?: number;
 }
 
-async function attempt(board: Board, request: SwitchRequest, requestedAt: number): Promise<Result<SwitchResponse>> {
+async function attempt(board: Board, request: SwitchRequest, requestedAt: number, press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const peer = peerAgySwitch(board, request.controllerId);
 	if (peer) return peer;
 	const config = board.config;
@@ -188,8 +189,7 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	);
 	const controller: SwitchTarget | undefined = found && (row ? { ...found, agent: switchPlace(row) } : found);
 	const choice: ModelChoice = { model: request.model, effort: request.effort };
-	const entry = newEntry(board, request.controllerId, controller, choice);
-	if (request.requestId) entry.requestId = request.requestId;
+	const entry = newEntry(board, request.controllerId, controller, choice, press?.switchId);
 	const refused = (reason: string) => finish(board, entry, { reason });
 
 	if (!controller) return refused(UNKNOWN_CONTROLLER_REASON);
@@ -206,20 +206,19 @@ async function attempt(board: Board, request: SwitchRequest, requestedAt: number
 	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered((await modelOptionsNow(config)).options[client], choice)) return refused(NOT_OFFERED_REASON);
 	if (open) {
-		if (request.requestId && client === 'agy' && step(board, open.id, { requestId: request.requestId }))
-			return refused('寫不進送出紀錄，沒有繼續切換。');
+		try { press?.bind(open.id); } catch { return refused('寫不進送出紀錄，沒有繼續切換。'); }
 		return continueSwitch(board, controller, open, choice);
 	}
-	if (client === 'agy' && !chose(choice)) {
+	if (!press && client === 'agy' && !chose(choice)) {
 		const done = completedAgySwitch(board, controller.id, choice, requestedAt);
 		if (done) return done;
 	}
-	return startSwitch(board, controller, entry, requestedAt);
+	return startSwitch(board, controller, entry, requestedAt, !!press);
 }
 
-export function newEntry(board: Board, controllerId: string, controller: SwitchTarget | undefined, choice: ModelChoice): SentSwitch {
+export function newEntry(board: Board, controllerId: string, controller: SwitchTarget | undefined, choice: ModelChoice, id: string = randomUUID()): SentSwitch {
 	return {
-		id: randomUUID(),
+		id,
 		kind: SWITCH,
 		time: new Date(board.config.now()).toISOString(),
 		controllerId,
@@ -236,12 +235,12 @@ export function newEntry(board: Board, controllerId: string, controller: SwitchT
 }
 
 /** Start a switch for a listening client, using its native session-only control when supported. */
-export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, requestedAt = board.config.now()): Promise<Result<SwitchResponse>> {
+export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, requestedAt = board.config.now(), explicitPress = false): Promise<Result<SwitchResponse>> {
 	const refused = (reason: string) => finish(board, entry, { reason });
 	if (!chose(entry.to)) return refused('沒有選要改的模型或思考強度。');
 	if (await eventWaitNow(board, controller.id)) return refused(EVENT_WAIT_REASON);
 	if (controller.client === 'agy') {
-		const duplicate = completedAgySwitch(board, controller.id, entry.to, requestedAt);
+		const duplicate = !explicitPress && completedAgySwitch(board, controller.id, entry.to, requestedAt);
 		if (duplicate) return duplicate;
 		entry.from = await readCurrent(board.config, 'agy', controller.id);
 		return switchAgy(board, controller, entry);

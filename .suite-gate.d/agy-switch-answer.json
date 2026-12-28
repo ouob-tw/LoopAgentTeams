@@ -3,7 +3,8 @@
     {
       "paths": [
         "board/src/lib/board/agy-switch-request.ts",
-        "board/src/lib/server/agy-switch-request.ts"
+        "board/src/lib/server/agy-switch-request.ts",
+        "board/src/lib/server/model-switch-route.ts"
       ],
       "tests": [
         "board/tests/browser/agents-page.test.ts",

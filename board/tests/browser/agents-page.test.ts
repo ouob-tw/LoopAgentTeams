@@ -700,8 +700,11 @@ for (const width of [390, 1280]) {
 					window.fetch = (input, init) => {
 						if (String(input).includes('/api/agents/model?') && String(input).includes('requestId=')) window.switchReads++;
 						if (String(input) !== '/api/agents/model' || init?.method !== 'POST') return fetch(input, init);
+						const body = JSON.parse(init.body);
+						if (body.session !== 's-link' || body.model !== null || body.effort !== 'medium' ||
+							!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.requestId ?? '')) throw Error('Unexpected model switch payload');
 						window.switchRequests++;
-						window.switchBody = JSON.parse(init.body);
+						window.switchBody = body;
 						window.switchStarted = performance.now();
 						return new Promise((resolve, reject) => {
 							init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
@@ -736,10 +739,11 @@ for (const width of [390, 1280]) {
 					await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'explicit retry confirmation');
 					await click('.dock [data-action="confirm-switch"]');
 					await tab.until('window.switchRequests === 2', 'the explicit retry');
-					expect(await tab.eval('window.switchBody.requestId')).toBe(request.requestId);
-					writeFileSync(path, JSON.stringify(entry) + '\n');
+					expect(await tab.eval('window.switchBody.requestId')).not.toBe(request.requestId);
+					const next = await tab.eval<string>('window.switchBody.requestId');
+					writeFileSync(path, JSON.stringify({ ...entry, id: next, requestId: next }) + '\n');
 					await tab.eval('window.finishSwitch(null)');
-					await notice('已切換', 'the original result after retry', 5_000);
+					await notice('已切換', 'the new press independently completed', 5_000);
 					return;
 				}
 				if (lost) {
@@ -2081,3 +2085,82 @@ test.skipIf(!CHROME)("390px: a Codex agent that cannot be switched now shows why
 	expect(await tab.eval(`document.querySelector('.dock .toasts')?.innerText ?? ''`)).not.toContain('切換');
 	expect(await tab.eval(FITS)).toBe(true);
 }, TEST_MS);
+
+for (const surface of ['agent', 'controller']) {
+	test.skipIf(!CHROME)(`agy ${surface} page recovers a press on LAN and after a reload`, async () => {
+		const agy = { ...LINKED, agent: 'agy' };
+		const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
+		const controller = fixture.bound('lat', 'lino', { session_id: 's-link', client: 'agy' });
+		fixture.list(surface === 'controller' ? [lead, controller] : [lead]);
+		setHerdr([...AGENTS, agy]);
+		fixture.setHcom({ agents: [{ name: 'lino', tool: 'antigravity', session_id: 's-link', status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+		const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+		const search = `?${surface}=s-link`;
+		const endpoint = surface === 'agent' ? '/api/agents/model' : '/api/model';
+		const field = surface === 'agent' ? 'session' : 'controllerId';
+		let second: Browser | undefined;
+		try {
+			await fixture.refresh(cookie);
+			await visit(390, search);
+			await tab.eval(`(() => {
+				Object.defineProperty(crypto, 'randomUUID', { value: undefined });
+				const send = window.fetch;
+				window.exactRecovery = [];
+				window.fetch = (path, init) => {
+					if (String(path).startsWith(${JSON.stringify(endpoint + '?')}) && String(path).includes('requestId=')) {
+						return send(path, init).then(response => { window.exactRecovery.push([String(path), response.status]); return response; });
+					}
+					if (path !== ${JSON.stringify(endpoint)} || init?.method !== 'POST') return send(path, init);
+					const body = JSON.parse(init.body);
+					if (body[${JSON.stringify(field)}] !== 's-link' || body.model !== null || body.effort !== 'medium' ||
+						!new RegExp('^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$').test(body.requestId ?? '')) throw Error('Unexpected model switch payload');
+					window.press = body;
+					return new Promise((_, reject) => { window.dropSwitch = () => reject(new TypeError('Connection lost')); });
+				};
+			})()`);
+			const picker = surface === 'agent' ? part('effort') : '.dock .picker .part:nth-of-type(2)';
+			await tab.until(`document.querySelector(${JSON.stringify(picker)})?.getAttribute('aria-disabled') === 'false'`, 'effort picker');
+			await click(picker);
+			await tab.until(`!!document.querySelector('.dock .picker [role="menuitemradio"]')`, 'the effort menu');
+			await tab.eval(`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find(item => item.querySelector('small')?.innerText === 'medium').click()`);
+			await click(surface === 'agent' ? APPLY : '.dock button[aria-label^="套用："]');
+			if (surface === 'agent') {
+				await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
+				await click('.dock [data-action="confirm-switch"]');
+			}
+			await tab.until('!!window.press', 'one valid press without randomUUID');
+			const { requestId } = await tab.eval<{ requestId: string }>('window.press');
+			const time = new Date().toISOString();
+			const entry = { kind: 'switch', id: requestId, requestId, time, controllerId: 's-link', hcomName: 'lino', client: 'agy',
+				from: null, to: { model: null, effort: 'medium' }, route: 'restart', state: 'resuming', error: null, pane: agy.pane_id };
+			writeFileSync(log, JSON.stringify(entry) + '\n');
+			await tab.eval('window.dropSwitch()');
+			await tab.until('window.exactRecovery.some(([,code]) => code === 200)', 'the original press reads its real HTTP record');
+			const progress = `document.querySelector('.dock')?.innerText.includes('切換中…')`;
+			expect(await tab.eval(progress)).toBe(true);
+
+			await tab.eval('window.beforeReload = true');
+			await tab.send('Page.navigate', { url: fixture.url + '/' + search });
+			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the reloaded page' });
+			await tab.until(progress, 'the reloaded page discovers the running switch');
+			second = await launchChrome({ screen: SCREEN });
+			const [name, value] = cookie.split('=');
+			await second.tab.send('Network.setCookie', { name, value, url: fixture.url });
+			await second.tab.navigate(fixture.url + '/' + search);
+			await second.tab.boardStarted();
+			await second.tab.until(progress, 'another browser discovers the running switch');
+			appendFileSync(log, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
+			await notice('已切換', 'the reloaded page sees completion', 8_000);
+			await second.tab.until(`document.querySelector('.dock .toast')?.innerText.includes('已切換')`, 'another browser sees completion', 8_000);
+			expect(await tab.eval(progress)).toBe(false);
+			expect(await second.tab.eval(progress)).toBe(false);
+		} finally {
+			await second?.close();
+			rmSync(log, { force: true });
+			fixture.list([lead]);
+			setHerdr(AGENTS);
+			fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+			await fixture.refresh(cookie);
+		}
+	}, 35_000);
+}

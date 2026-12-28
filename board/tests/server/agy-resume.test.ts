@@ -1467,7 +1467,7 @@ test('a lost agy switch answer can be retrieved by its request, and repeating th
 	await untilTold(async () => (await status(requestId)).state === 'pending', 8_000, 'the exact request to be pending');
 	expect(await status(randomUUID())).toEqual({ state: 'missing' });
 	const completed = await running;
-	expect(completed).toMatchObject({ ok: true, entry: { state: 'done', requestId } });
+	expect(completed).toMatchObject({ ok: true, entry: { state: 'done' }, operationId: expect.any(String) });
 	expect(await status(requestId)).toMatchObject({ state: 'finished', answer: { ok: true, entry: { id: completed.entry.id, state: 'done' } } });
 	const launches = calls('r').length;
 	expect(launches).toBe(1);
@@ -2714,3 +2714,35 @@ test('unreadable agy permission evidence prevents event resume and preserves the
 test('an online handoff timeout notice asks the user to verify delivery before retry', () => {
 	expect(eventNoticeText('handoff-unknown')).toMatch(/確認.*再重試/);
 });
+
+test('agy switch aliases accepted from both pages survive a board restart', async () => {
+	await switchableAgy({ exitDelayMs: 2_000 });
+	const first = randomUUID();
+	const second = randomUUID();
+	const read = async (path: string, identity: object, requestId?: string) => {
+		const query = new URLSearchParams({ ...identity, ...(requestId ? { requestId } : { recovery: '1' }) });
+		const response = await fixture.fetch(path + '?' + query, { cookie });
+		expect(response.status).toBe(200);
+		return response.json();
+	};
+	const one = r8Request(fixture, cookie, '/api/agents/model', { session, ...agyChoice, requestId: first });
+	await untilTold(async () => (await read('/api/model', { controller: session }, first)).state === 'pending', 8_000, 'controller sees the agent press');
+	const two = r8Request(fixture, cookie, '/api/model', { controllerId: session, ...agyChoice, requestId: second });
+	await untilTold(async () => (await read('/api/agents/model', { session }, second)).state === 'pending', 8_000, 'agent sees the controller press');
+	expect(await read('/api/model', { controller: session })).toMatchObject({ state: 'pending' });
+	const [a, b] = await Promise.all([one, two]);
+	expect(a).toMatchObject({ ok: true, entry: { state: 'done' } });
+	expect(b).toMatchObject({ ok: true, operationId: a.operationId, entry: { id: a.entry.id } });
+	expect(calls('r')).toHaveLength(1);
+
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+	const completed = { state: 'finished', answer: { ok: true, operationId: a.operationId, entry: { id: a.entry.id, state: 'done' } } };
+	expect(await read('/api/model', { controller: session }, first)).toMatchObject(completed);
+	expect(await read('/api/agents/model', { session }, second)).toMatchObject(completed);
+	expect(await read('/api/model', { controller: session })).toMatchObject(completed);
+	expect(await r8Request(fixture, cookie, '/api/agents/model', { session, ...agyChoice, requestId: second })).toMatchObject(completed.answer);
+	expect(await r8Request(fixture, cookie, '/api/agents/model', { session, ...agyChoice, effort: 'high', requestId: second })).toMatchObject({ ok: false });
+	expect(calls('r')).toHaveLength(1);
+}, 35_000);

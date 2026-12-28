@@ -74,8 +74,7 @@ class Switching {
 		if (this.sending[controllerId]) return null;
 		this.sending[controllerId] = true;
 		delete this.outcomes[controllerId];
-		const result = await this.switch(controllerId, choice, agy);
-		this.sending[controllerId] = false;
+		const result = await this.switch(controllerId, choice, agy).finally(() => { this.sending[controllerId] = false; });
 		this.outcomes[controllerId] = result;
 		const status = result.nativeSwitch
 			? switchStateText({ route: 'in-place', state: result.nativeSwitch === 'applied' ? 'done' : 'sent' })
@@ -127,7 +126,7 @@ class Switching {
 		});
 		if (!result.ok && result.kind === 'network') {
 			void messaging.load(controllerId);
-			return { ok: false, reason: UNKNOWN_OUTCOME };
+			return { ok: false, reason: UNKNOWN_OUTCOME, unknown: true };
 		}
 		if (!result.ok && result.unpaired) return { ok: false, reason: '這台裝置已不是登入狀態，沒有送出。' };
 		if (!result.ok && result.status === 400) return { ok: false, reason: '看板伺服器不接受這次切換，沒有送出。' };

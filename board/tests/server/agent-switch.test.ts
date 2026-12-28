@@ -1300,3 +1300,24 @@ test('native model switch: Claude never presses Enter when the cached model dial
 		await child.exited;
 	}
 }, 30_000);
+
+test('native model switch: Claude does not confirm a dialog after seeing the empty composer', async () => {
+	const idle = claudeIdle + '\n  ';
+	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
+		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
+		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
+		{ action: 'pane send-text s', screen: idle }
+	]);
+	try {
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.afterClosed = { idle, dialog: captured('claude-switch-cached-model.txt') };
+		writeFileSync(file, JSON.stringify(plan));
+		expect((await change('s-claude', 'claude-sonnet-5-6', 'medium')).body.entry).toMatchObject({ state: 'sent' });
+		expect(herdrActs().filter((args) => args[0] === 'agent' || args[1].startsWith('send')).map((args) => args.at(-1)))
+			.toEqual(['/model', 'up', 's']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);

@@ -129,12 +129,14 @@ export function claudeCachedModelConfirmation(screen: string, model: string): bo
 	const rows = screen.trimEnd().split('\n').map((row) => row.trim()).filter(Boolean);
 	const heading = rows.lastIndexOf('Switch model?');
 	const label = modelShort(model);
+	const detail = rows.findIndex((row, index) => index > heading && row.startsWith('This conversation is cached '));
+	const selected = rows.findIndex((row, index) => index > detail && row.startsWith('❯ 1. '));
 	return heading >= 1 && /^▔{8,}$/.test(rows[heading - 1]) &&
-		rows[heading + 1] === 'Your next response will be slower and use more tokens' &&
-		rows.length >= heading + 6 &&
-		rows.slice(heading + 2, -3).join(' ') ===
+		detail > heading && selected > detail &&
+		rows.slice(heading + 1, detail).join(' ') === 'Your next response will be slower and use more tokens' &&
+		rows.slice(detail, selected).join(' ') ===
 			`This conversation is cached for the current model. Switching to ${label} means the full history gets re-read.` &&
-		rows.at(-3) === `❯ 1. Yes, switch to ${label}` &&
+		rows.slice(selected, -2).join(' ') === `❯ 1. Yes, switch to ${label}` &&
 		rows.at(-2) === '2. No, go back' &&
 		rows.at(-1) === 'enter to confirm · esc to cancel';
 }

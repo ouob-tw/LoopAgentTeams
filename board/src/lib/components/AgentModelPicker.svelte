@@ -38,6 +38,7 @@
 		SWITCH_WAITING_TEXT,
 		type ModelChoice
 	} from '#lib/board/models.ts';
+	import { clearAppliedAgyChoice, watchAgySwitch } from '#lib/board/agy-switch-request.ts';
 	import { switching as feeds } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
@@ -48,6 +49,24 @@
 
 	const id = $derived(agent.id);
 	const modelStatus = $derived(agentControl.model[id]);
+	const isAgy = $derived(agent.client === 'agy');
+	let recovering = $state(false);
+	const busySwitch = $derived(switching[id] || recovering);
+
+	$effect(() => {
+		recovering = false;
+		if (!isAgy) return;
+		const target = id;
+		const abort = new AbortController();
+		void watchAgySwitch('/api/agents/model', target, abort.signal, (active) => { recovering = active; }, (answer) => {
+			if (answer.ok && answer.entry && staged[target]) staged[target] = clearAppliedAgyChoice(staged[target], answer.entry.to);
+			void agentControl.load(target);
+			void agentControl.loadModel(target);
+			toasts.show(answer.ok ? 'ok' : 'failed', answer.ok ? `已切換 ${agent.name}。` : (answer.reason ?? '切換失敗'));
+		});
+		return () => abort.abort();
+	});
+
 
 	// What a switch may offer: read again for another agent, or once hcom reaches it.
 	$effect(() => {
@@ -59,6 +78,7 @@
 
 	/** Why neither part can be picked now; null when both can (the model may still be fixed). */
 	const blocked = $derived.by((): string | null => {
+		if (busySwitch) return '切換中…';
 		if (agent.switch || !agent.inHerdr) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (agent.hcom === 'none') return AGENT_NOT_LINKED_SWITCH_REASON;
 		if (agent.hcom === 'paused') return agent.noHooks ? AGENT_NO_HOOKS_SWITCH_REASON : AGENT_PAUSED_SWITCH_REASON;
@@ -66,7 +86,6 @@
 		if (!modelStatus) return '讀取中…';
 		if (!modelStatus.options) return `看板不會切換 ${agent.client} 的模型與思考強度`;
 		if (agent.status !== 'idle') return AGENT_BUSY_REASON;
-		if (switching[id]) return '切換中…';
 		return null;
 	});
 	const reason = (kind: Kind) => blocked ?? (kind === 'model' && modelStatus?.lock === 'fixed' ? AGENT_FIXED_MODEL_REASON : null);
@@ -142,8 +161,10 @@
 		const sent = choice;
 		close();
 		switching[target] = true;
-		const result = kind === 'abandon' ? await agentControl.abandonSwitch(target) : await agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agent.client === 'agy');
-		switching[target] = false;
+		const agy = agent.client === 'agy';
+		const result = await (kind === 'abandon' ? agentControl.abandonSwitch(target)
+			: agentControl.switchModel(target, kind === 'switch' ? sent : { model: null, effort: null }, agy))
+			.finally(() => { switching[target] = false; });
 		if (kind === 'switch' && (result.ok || (agent.client === 'agy' && result.unknown))) {
 			delete staged[target];
 			void agentControl.loadModel(target);
@@ -170,8 +191,8 @@
 	onclose={close}
 >
 	{#snippet actions()}
-		{#if agent.client === 'agy' && switching[id]}<span role="status">切換中…</span>{/if}
-		{#if agent.switch}
+		{#if agent.client === 'agy' && busySwitch}<span role="status">切換中…</span>{/if}
+		{#if agent.switch && !recovering}
 			<button
 				bind:this={alertButton}
 				type="button"
@@ -222,7 +243,7 @@
 				<button type="button" class="wide primary" data-action="confirm-switch" onclick={() => run('switch')}>確認切換</button>
 				<button type="button" class="wide" onclick={() => close(true)}>取消</button>
 			</div>
-		{:else if menu === 'status' && agent.switch}
+		{:else if menu === 'status' && agent.switch && !recovering}
 			{@const open = agent.switch}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
