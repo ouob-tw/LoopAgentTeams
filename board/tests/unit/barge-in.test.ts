@@ -1,7 +1,7 @@
 // Speaking over the voice assistant (#1119): the page's own silence, when it begins and that it
 // always ends. The times are those of the real calls of 2026-12-27.
 import { expect, test } from 'bun:test';
-import { BargeIn, MOST_MS, POLL_MS } from '../../src/lib/board/barge-in.ts';
+import { BargeIn, MOST_MS, POLL_MS, voicedLevel } from '../../src/lib/board/barge-in.ts';
 
 /** Levels over time, the microphone's also by whether the sound is off; `words`: when a word of the
  *  user came. Returns when the sound was off. */
@@ -27,6 +27,21 @@ const voiceIn = (...spans: [number, number][]) => (at: number) => (within(at, sp
 /** Speech: syllables with short gaps, over the room's own level. */
 const speech = (spans: [number, number][], level = 0.1, room = QUIET) => (at: number) => (within(at, spans) && at % 250 < 180 ? level : room);
 const heard = (off: [number, number][], from: number, to: number) => off.every(([start, end]) => end <= from || start >= to);
+
+test('repeated loud clicks leave playback audible, and quiet speech over them still interrupts', () => {
+	for (const rate of [44_100, 48_000]) {
+		const size = 2048;
+		const click = (i: number) => i < rate * 0.002 ? 0.6 * Math.sin(i * i) : 0;
+		const vowel = (i: number) => 0.033 * Math.sin(2 * Math.PI * 130 * i / rate);
+		const clicks = Float32Array.from({ length: size }, (_, i) => click(i));
+		const speaking = Float32Array.from({ length: size }, (_, i) => click(i) + vowel(i));
+		const mic = (at: number) => voicedLevel(at < 600 ? clicks : speaking, rate);
+		const off = play(1_500, { mic, voice: () => 0.1 });
+		expect(off).toHaveLength(1);
+		expect(off[0][0]).toBeGreaterThanOrEqual(600);
+		expect(off[0][0]).toBeLessThan(900);
+	}
+});
 
 test('speaking over an answer silences it at once; the next reply is heard from its start', () => {
 	// Began at 1000, first word at 2300, the voice's sound over at 3300, its reply at 4000.

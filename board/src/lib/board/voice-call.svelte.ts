@@ -3,7 +3,7 @@
 // The page talks to OpenAI over its own WebRTC connection; the server only passes the two sides'
 // connection data, and shows the conversation (`view`, by the board's event stream).
 import { request } from './api.ts';
-import { BargeIn, POLL_MS } from './barge-in.ts';
+import { BargeIn, POLL_MS, voicedLevel } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
@@ -212,13 +212,14 @@ class VoiceCall {
 		else if (state === 'disconnected') line.dropped = setTimeout(() => this.#lose(line, '語音連線中斷'), DROPPED_MS);
 	}
 
-	/** Tell the levels of the microphone and the voice, for speaking over it. Without them (a browser
-	 *  that refuses) the voice still stops by itself, only later. */
+	/** Measure voiced microphone sound and playback level. If the browser refuses, the assistant
+	 *  still stops by itself, only later. */
 	#overhear(line: Line, voice: MediaStream): void {
 		const { ears, stream } = line;
 		if (!ears || !stream || line.listening) return;
 		try {
-			const [mic, other] = [stream, voice].map((source) => levelOf(ears, source));
+			const mic = levelOf(ears, stream, voicedLevel);
+			const other = levelOf(ears, voice);
 			line.listening = setInterval(() => line.barge.levels(performance.now(), mic(), other()), POLL_MS);
 		} catch {
 			// As without them.
@@ -341,14 +342,16 @@ function ears(): AudioContext | null {
 	}
 }
 
-/** The level (RMS) of a stream at the time asked. */
-function levelOf(context: AudioContext, stream: MediaStream): () => number {
+/** The level of a stream at the time asked, optionally limited to voiced sound. */
+function levelOf(context: AudioContext, stream: MediaStream, measure?: typeof voicedLevel): () => number {
 	const analyser = context.createAnalyser();
-	analyser.fftSize = 1024;
+	// About 40 ms for pitch detection even when the device uses a different sample rate.
+	analyser.fftSize = measure ? 2 ** Math.round(Math.log2(context.sampleRate * 0.043)) : 1024;
 	context.createMediaStreamSource(stream).connect(analyser);
 	const samples = new Float32Array(analyser.fftSize);
 	return () => {
 		analyser.getFloatTimeDomainData(samples);
+		if (measure) return measure(samples, context.sampleRate);
 		return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
 	};
 }

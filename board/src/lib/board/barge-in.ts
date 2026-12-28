@@ -1,18 +1,18 @@
 // Speaking over the voice assistant (#1119: it stops within 1.5 s). The voice notices by itself, but
 // its first word of the user comes 1.2 to 1.6 s after they began, and its own sound stops up to 2.5 s
-// after (measured 2026-12-27). So the page silences the playback as soon as the microphone hears
-// someone while the voice is heard, and lets the sound through again for the next reply.
+// after (measured 2026-12-27). So the page silences playback when it hears sustained, voiced
+// microphone sound over the assistant, and lets the sound through again for the next reply.
 //
-// What the microphone hears may as well be the phone's own speaker or a noise. So the silence is
-// short, and the level it ends at is the room's from then on: only something clearly louder begins
-// another.
+// Brief clicks and knocks lack that sustained periodic sound (#1135). The microphone can still
+// hear the assistant's voice as an echo. Silence is brief, and a repeat then needs to be clearly
+// louder than that echo.
 
 export const POLL_MS = 30;
-/** Loud for this many of the last polls is someone speaking. */
+/** Voiced and above the room for this many of the last polls is someone speaking. */
 const LOUD_POLLS = 5;
 const LAST_POLLS = 8;
 /** The least level (RMS) of speech, and how far it is above the room's own. */
-const SPEECH = 0.02;
+const SPEECH = 0.014;
 const ABOVE_ROOM = 2;
 /** A level at which the voice is heard, and how long after it a pause is still the same speech. */
 const VOICE = 0.005;
@@ -22,6 +22,55 @@ const VOICE_HELD_MS = 300;
 const PAUSE_MS = 500;
 /** The longest the sound is off: by then the voice has stopped its old answer by itself. */
 export const MOST_MS = 3_000;
+
+/** The level of a voiced microphone frame. A voice repeats at its pitch across the frame; a
+ *  click can be louder, but its energy dies away quickly and does not repeat across the frame. */
+export function voicedLevel(samples: Float32Array, sampleRate: number): number {
+	const stride = Math.max(1, Math.floor(sampleRate / 8_000));
+	const length = Math.floor(samples.length / stride);
+	const rate = sampleRate / stride;
+	const signal = new Float32Array(length);
+	let sum = 0;
+	for (let i = 0; i < length; i++) {
+		let value = 0;
+		for (let j = 0; j < stride; j++) value += samples[i * stride + j];
+		signal[i] = value / stride;
+		sum += signal[i];
+	}
+	const mean = sum / length;
+	const power = [0, 0, 0];
+	for (let i = 0; i < length; i++) {
+		signal[i] -= mean;
+		power[Math.floor(3 * i / length)] += signal[i] ** 2;
+	}
+	const quietest = Math.sqrt(Math.min(...power) * 3 / length);
+	if (quietest < SPEECH / 2) return 0;
+	// Limit peaks relative to the quietest third so a click over a vowel cannot drown out its pitch.
+	const peak = 3 * quietest;
+	let energy = 0;
+	for (let i = 0; i < length; i++) {
+		signal[i] = Math.max(-peak, Math.min(peak, signal[i]));
+		energy += signal[i] ** 2;
+	}
+	const rms = Math.sqrt(energy / length);
+	if (rms < SPEECH) return 0;
+
+	// Search the pitch range of ordinary voices, including low-pitched voices.
+	for (let lag = Math.floor(rate / 400); lag <= Math.ceil(rate / 70); lag++) {
+		let cross = 0;
+		let early = 0;
+		let late = 0;
+		for (let i = lag; i < length; i++) {
+			const a = signal[i - lag];
+			const b = signal[i];
+			cross += a * b;
+			early += a * a;
+			late += b * b;
+		}
+		if (cross > 0.73 * Math.sqrt(early * late)) return rms;
+	}
+	return 0;
+}
 
 export class BargeIn {
 	#silence: (silent: boolean) => void;
@@ -37,7 +86,7 @@ export class BargeIn {
 		this.#silence = silence;
 	}
 
-	/** The levels now of the microphone and of what the voice sends, heard or not. */
+	/** The voiced microphone level and the level of what the assistant sends, heard or not. */
 	levels(now: number, mic: number, voice: number): void {
 		if (voice > VOICE) this.#voiceAt = now;
 		this.#last = [...this.#last.slice(1 - LAST_POLLS), mic];
