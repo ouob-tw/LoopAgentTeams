@@ -24,9 +24,12 @@ const SOON = Date.now() + 2 * DAY;
 const LATE = Date.now() + 20 * DAY;
 const taipei = (time: number) => {
 	const part = Object.fromEntries(
-		new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(time).map(({ type, value }) => [type, value])
+		new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Taipei', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(time).map(({ type, value }) => [type, value])
 	);
-	return `${part.month}/${part.day} ${part.hour}:${part.minute} 到期`;
+	// As the page writes it: the year only when it is not the current one in Taiwan.
+	const thisYear = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Taipei', year: 'numeric' }).format(Date.now());
+	const year = part.year === thisYear ? '' : `${part.year}/`;
+	return `${year}${part.month}/${part.day} ${part.hour}:${part.minute} 到期`;
 };
 
 const account = (authIndex: string, email: string, resets: FakeCpaAccount['resets']): FakeCpaAccount => ({
