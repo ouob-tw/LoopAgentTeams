@@ -381,7 +381,8 @@ async function readPicker(
 	const screen = await readTerminal(board, target, stage, (text) => {
 		const current = claudePicker(text, kind, previous);
 		return current !== null && (!previous || (samePickerLayout(current, previous) &&
-			current.selected === selected && (moved || current.items[current.selected] === previous.items[previous.selected])));
+			current.selected === selected && (moved || (current.items[current.selected] === previous.items[previous.selected] &&
+				current.sessionOnlyEnter === previous.sessionOnlyEnter && current.ultracodeOn === previous.ultracodeOn))));
 	});
 	if ('reason' in screen) return screen;
 	seen?.(screen.text);
@@ -435,6 +436,7 @@ async function chooseClaude(
 			((visible.selected === owned.selected && visible.items[visible.selected] === owned.items[owned.selected]) ||
 				visible.selected === movedTo);
 	});
+	if (picker.ultracodeOn) return cancelPicker(picker);
 	let recoveryAllowed = false;
 	const ownsPicker = (owned: Picker) => async () => {
 		recoveryAllowed = false;
@@ -461,10 +463,11 @@ async function chooseClaude(
 		if (!moved) return recoveryAllowed ? cancelPicker(picker) : 'pending';
 		const next = await readPicker(board, target, kind, picker, picker.selected + direction);
 		if ('reason' in next) return next.predicate === 'screen_wait_expired' ? cancelPicker(picker, picker.selected + direction) : 'pending';
+		if (next.ultracodeOn) return cancelPicker(next);
 		picker = next;
 		goal = pickerGoal(picker, kind, chosen);
 	}
-	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(picker));
+	const applied = await pickerKey(board, target, 'picker_key', picker.sessionOnlyEnter ? { key: 'enter' } : { text: 's' }, ownsPicker(picker));
 	if (!applied && recoveryAllowed) return cancelPicker(picker);
 	return applied && await confirmed(board, target, before, pair, kind) ? 'applied' : 'pending';
 }

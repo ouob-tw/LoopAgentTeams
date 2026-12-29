@@ -1,0 +1,13 @@
+────────────────────────────────────────────
+  Effort
+
+                     low ›
+
+  ~0.7x the estimated cost of medium (the
+  default)
+
+               Ultracode  off
+               tab to toggle
+
+  ←/→ to adjust · s to use this session
+  only · enter to save · esc to cancel

@@ -1,0 +1,14 @@
+────────────────────────────────────────────
+  Effort
+
+                   ‹ max
+
+  May use excessive tokens resulting in
+  long response times or overthinking. Use
+  sparingly for the hardest tasks.
+
+               Ultracode  off
+               tab to toggle
+
+  ←/→ to adjust · enter to use this
+  session only · esc to cancel

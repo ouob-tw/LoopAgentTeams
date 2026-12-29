@@ -6,7 +6,7 @@ export type NativeClient = 'claude' | 'codex';
 export type NativePair = { model: string | null; effort: string; unprovenModel?: true };
 export type NativePaneChoice = { model: string | null; effort: string | null; unprovenModel?: true; unprovenEffort?: true };
 export type PickerKind = 'model' | 'effort';
-export type Picker = { items: string[]; selected: number; windowed?: true };
+export type Picker = { items: string[]; selected: number; windowed?: true; sessionOnlyEnter?: true; ultracodeOn?: true };
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CODEX_ACK = /^• Model changed to \S+ \S+ for this session only$/;
 const CLAUDE_MODEL_ACK = /^⎿ Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)* for this session only$/;
@@ -69,7 +69,7 @@ const ordinal = /^\s*(❯\s*)?(\d+)\.\s+(\S.*)$/;
 const modelFamily = /^(?:Opus|Sonnet|Haiku|Fable)$/;
 const effortRail = /^\s*[─▲]{8,}(?:\s.*)?$/;
 const effortLabels = /^\s*low\s+medium\s+high\s+xhigh\s+max(?:\s.*)?$/;
-const compactEffort = /^\s*‹\s+(low|medium|high|xhigh|max)\s+›\s*$/;
+const compactEffort = /^\s*(?:‹\s+(low|medium|high|xhigh|max)\s+›|(low)\s+›|‹\s+(max))\s*$/;
 const foreignControl = /^\s*(?:[›>]\s|Switch model\?|Do you want to proceed\?|Requesting permission for:)/i;
 const MODEL_PICKER_PREAMBLE = 'Your pick is the default for new sessions. For other models, use --model.';
 
@@ -117,7 +117,10 @@ function compactModelCounts(row: string) {
 
 /** Claude can show a whole menu or a window of it with counts above and below. */
 function claudeModelOptions(menu: string[], group: number, selectedGroup: boolean, previous?: Picker): Picker | null {
-	const above = menu.filter((row) => /^\s*↑ \d+ more\s*$/.test(row));
+	const above = menu.flatMap((row, index) => {
+		const count = /^\s*↑ (\d+) more\s*$/.exec(row);
+		return count ? [{ count: Number(count[1]), index }] : [];
+	});
 	const below = menu.filter((row) => /^\s*↓ \d+ more\s*$/.test(row));
 	const options = menu.flatMap((row, index) => index === group
 		? [{ selected: selectedGroup, ordinal: null, label: '' }] : modelOption(row));
@@ -128,12 +131,17 @@ function claudeModelOptions(menu: string[], group: number, selectedGroup: boolea
 	});
 	const first = menu.findIndex((row, index) => index === group || ordinal.test(row));
 	const last = menu.findLastIndex((row, index) => index === group || ordinal.test(row));
-	const compactGroup = selectedGroup && options.length === 1 && above.length === 1 && menu.indexOf(above[0]) > group;
-	if ((!compactGroup && menu.findLastIndex((row) => /^\s*↑ \d+ more\s*$/.test(row)) >= first) ||
+	const afterGroup = selectedGroup && options.length === 1 ? above.filter((count) => count.index > group) : [];
+	const compactGroup = afterGroup.length === 1;
+	if (afterGroup.length > 1 || above.some((count) => count.index >= first && !(compactGroup && count.index > group)) ||
 		(below.length && menu.indexOf(below[0]) <= last)) return null;
 	// A compact redraw can leave the previous standalone count above the current choice.
 	if (compact.length > 1 || (compact.length && (options.length !== 1 || compact[0].index <= last))) return null;
-	let before = compact[0]?.before ?? Number(above.at(-1)?.match(/\d+/)?.[0] ?? 0);
+	// The footer identifies a collapsed group at the end of a menu already seen during this move.
+	// If the current count is absent, a count above the group may belong to the last frame.
+	const knownGroup = selectedGroup && options.length === 1 && !compactGroup && !compact.length && !below.length && previous?.windowed
+		? previous.items.length - 1 : undefined;
+	let before = compact[0]?.before ?? knownGroup ?? above.at(-1)?.count ?? 0;
 	const after = compact[0]?.after ?? Number(below[0]?.match(/\d+/)?.[0] ?? 0);
 	// When moving an already identified menu, its numbered choice and the other count
 	// can confirm the layout even if the number of rows above was not repainted.
@@ -145,7 +153,7 @@ function claudeModelOptions(menu: string[], group: number, selectedGroup: boolea
 	if (total < 2 || total > 12 || options.some((option, index) => option.ordinal !== null && option.ordinal !== before + index + 1)) return null;
 	const items = Array<string>(total).fill('');
 	for (const [index, option] of options.entries()) items[before + index] = option.label;
-	return { items, selected: before + options.findIndex((option) => option.selected), ...(above.length || below.length || compact.length ? { windowed: true } : {}) };
+	return { items, selected: before + options.findIndex((option) => option.selected), ...(above.length || below.length || compact.length || knownGroup ? { windowed: true } : {}) };
 }
 
 function claudeMoreModels(rows: string[], heading: number, previous?: Picker): Picker | null {
@@ -161,19 +169,36 @@ export function claudePicker(screen: string, kind: PickerKind, previous?: Picker
 	const rows = rowsOf(screen);
 	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
 	if (heading < 0) return null;
+	if (kind === 'effort') return claudeEffortPicker(rows, heading);
 	const footer = pickerFooter(rows, PICKER_FOOTER[kind]);
-	if (!footer) return kind === 'model' ? claudeMoreModels(rows, heading, previous) : null;
+	if (!footer) return claudeMoreModels(rows, heading, previous);
 	const menu = rows.slice(heading + 1, -footer.length);
 	if (panelHasForeignControl(menu, kind)) return null;
-	if (kind === 'effort') return claudeEffortOptions(menu);
 	const group = menu.findIndex((row) => /^\s*▸\s+More models\s*$/.test(row));
 	return claudeModelOptions(menu, group, false, previous);
+}
+
+function claudeEffortPicker(rows: string[], heading: number): Picker | null {
+	const standard = pickerFooter(rows, PICKER_FOOTER.effort);
+	const footer = standard ?? pickerFooter(rows, SESSION_ONLY_EFFORT_FOOTER);
+	if (!footer) return null;
+	const menu = rows.slice(heading + 1, -footer.length);
+	if (panelHasForeignControl(menu, 'effort')) return null;
+	const picker = claudeEffortOptions(menu);
+	if (!picker) return null;
+	if (menu.some((row) => /^\s*Ultracode\s+on\s*$/.test(row))) return { ...picker, ultracodeOn: true };
+	if (!standard && picker.items[picker.selected] !== 'max') return null;
+	if (!standard) picker.sessionOnlyEnter = true;
+	return picker;
 }
 
 function claudeEffortOptions(menu: string[]): Picker | null {
 	const rails = menu.filter((row) => effortRail.test(row) && row.includes('▲'));
 	const labels = menu.filter((row) => effortLabels.test(row));
-	const compact = menu.flatMap((row) => compactEffort.exec(row)?.[1] ?? []);
+	const compact = menu.flatMap((row) => {
+		const match = compactEffort.exec(row);
+		return match ? [match[1] ?? match[2] ?? match[3]] : [];
+	});
 	if (compact.length) return compact.length === 1 && !rails.length && !labels.length
 		? { items: EFFORT, selected: EFFORT.indexOf(compact[0]) } : null;
 	if (rails.length !== 1 || labels.length !== 1 || rails[0].match(/▲/g)?.length !== 1 ||
@@ -190,15 +215,7 @@ export function claudePickerOpen(screen: string): boolean {
 	if (cachedModelDialog(rows)) return true;
 	const heading = rows.findLastIndex((row) => [MODEL_HEADING, EFFORT_HEADING].includes(row.trim()));
 	if (heading < 0) return false;
-	if (rows[heading].trim() === EFFORT_HEADING) {
-		const standard = pickerFooter(rows, PICKER_FOOTER.effort);
-		const footer = standard ?? pickerFooter(rows, SESSION_ONLY_EFFORT_FOOTER);
-		if (!footer) return false;
-		const menu = rows.slice(heading + 1, -footer.length);
-		if (panelHasForeignControl(menu, 'effort')) return false;
-		const picker = claudeEffortOptions(menu);
-		return picker !== null && (standard !== null || picker.items[picker.selected] === 'max');
-	}
+	if (rows[heading].trim() === EFFORT_HEADING) return claudeEffortPicker(rows, heading) !== null;
 	const choices = pickerFooter(rows, PICKER_FOOTER.model);
 	if (choices) {
 		// Expanded menus can be longer than the switcher's navigation limit.
@@ -344,7 +361,7 @@ export function nativePaneEvidence(client: NativeClient, screen: string): Native
 export function nativeScreenFingerprint(client: NativeClient, screen: string) {
 	const rows = rowsOf(screen);
 	const panel = rows.map((row) => row.trim());
-	const footer = [PICKER_FOOTER.model, PICKER_FOOTER.effort, MORE_MODELS_FOOTER, CACHED_MODEL_FOOTER]
+	const footer = [PICKER_FOOTER.model, PICKER_FOOTER.effort, SESSION_ONLY_EFFORT_FOOTER, MORE_MODELS_FOOTER, CACHED_MODEL_FOOTER]
 		.some((pattern) => pickerFooter(rows, pattern) !== null);
 	return {
 		rows: rows.length,

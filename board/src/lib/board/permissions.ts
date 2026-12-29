@@ -87,7 +87,7 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 
 export const agyInputText = (screen: string): string | null => agyInputFrame(screen)?.text ?? null;
 
-const CLAUDE_PICKER_RESULT_AFTER_RULE = /^❯ \/(?:model ⎿\s+Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)* for this session only|effort ⎿\s+Set effort level to (?:low|medium|high|xhigh|max) \(this session only\))(?::|$)/;
+const CLAUDE_PICKER_RESULT_AFTER_RULE = /^❯ \/(?:model ⎿\s+Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)* for this session only|effort ⎿\s+Set effort level to (?:low|medium|high|xhigh|max) \(this session only\)(?:: .*)?)$/;
 
 /** Match the actual full-width frame, not a marker and shorter rules quoted inside it. */
 export function claudeInputFrame(screen: string, finishedNativePicker = false): { lines: string[]; top: number; bottom: number } | null {
@@ -108,10 +108,11 @@ export function claudeInputFrame(screen: string, finishedNativePicker = false): 
 		const prior = borders[index - 2];
 		if (!styled && prior && /^❯\s+\S/.test(lines[prior.index + 1] ?? '') &&
 			(top.index - prior.index <= 3 || bottom.index - top.index === 2)) {
-			// The old picker rule can precede a completed slash command, rather than a competing draft.
-			const history = lines.slice(prior.index + 1, top.index).map((line) => line.trim()).filter(Boolean).join(' ');
+			// The retained picker rule may precede several completed native commands.
+			const history = lines.slice(prior.index + 1, top.index).map((line) => line.trim()).filter(Boolean).join('\n');
+			const receipts = history.split(/\n(?=❯ )/);
 			if (!finishedNativePicker || bottom.index - top.index !== 2 || lines[top.index + 1].trim() !== '❯' ||
-				!CLAUDE_PICKER_RESULT_AFTER_RULE.test(history)) return null;
+				!receipts.every((receipt) => CLAUDE_PICKER_RESULT_AFTER_RULE.test(receipt.replaceAll('\n', ' ')))) return null;
 		}
 		return { lines, top: top.index, bottom: bottom.index };
 	}

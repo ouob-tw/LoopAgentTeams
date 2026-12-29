@@ -210,12 +210,6 @@ test('Claude refuses sends in expanded model menus without extending navigation'
 	}
 });
 
-test('Claude refuses sends when the max effort menu has its session-only footer', async () => {
-	const screen = await Bun.file(new URL('../fixtures/claude-effort-picker-max-47.txt', import.meta.url)).text();
-	expect(claudePickerOpen(screen)).toBe(true);
-	expect(claudePicker(screen, 'effort')).toBeNull();
-});
-
 test('Claude recognizes the cached dialog after the retained top of its model picker', async () => {
 	const frame = await Bun.file(new URL('../fixtures/claude-switch-cached-recent-53.txt', import.meta.url)).text();
 	const rejected = frame.replace('❯ 1.', '  1.').replace('2. No', '❯ 2. No');
@@ -290,4 +284,58 @@ test('Claude confirms a new effort receipt when older redraw rows precede the la
 	const pair = { model: 'claude-sonnet-5-6', effort: 'high' };
 	expect(acknowledgedAfter('claude', before, after, pair, 'effort')).toBe(true);
 	expect(acknowledgedAfter('claude', after, after, pair, 'effort')).toBe(false);
+});
+
+test('Claude recognizes the one-arrow low endpoint of the compact effort chooser', async () => {
+	const screen = await Bun.file(new URL('../fixtures/claude-effort-picker-compact-low-44.txt', import.meta.url)).text();
+	expect(claudePicker(screen, 'effort')?.selected).toBe(0);
+	expect(claudePickerOpen(screen)).toBe(true);
+	expect(claudePicker(screen.replace('low ›', '‹ low'), 'effort')).toBeNull();
+	expect(claudePicker(screen.replace('low ›', 'medium ›'), 'effort')).toBeNull();
+});
+
+test('Claude reserves the session-only Enter footer for the selected max endpoint', async () => {
+	const screen = await Bun.file(new URL('../fixtures/claude-effort-picker-max-47.txt', import.meta.url)).text();
+	expect(claudePicker(screen, 'effort')).toMatchObject({ selected: 4, sessionOnlyEnter: true });
+	expect(claudePickerOpen(screen)).toBe(true);
+	expect(claudePicker(screen.replace('enter to use this session', 'enter to save for this session'), 'effort')).toBeNull();
+});
+
+test('Claude uses the current count below More models despite a retained count above it', async () => {
+	const screen = await Bun.file(new URL('../fixtures/claude-model-picker-group-compact-redraw-53.txt', import.meta.url)).text();
+	expect(claudePicker(screen, 'model')).toEqual({ items: ['', '', '', '', '', ''], selected: 5, windowed: true });
+});
+
+test('Claude needs an established list to locate a collapsed group with no visible count', async () => {
+	const screen = await Bun.file(new URL('../fixtures/claude-model-picker-group-no-count-44.txt', import.meta.url)).text();
+	const previous = { items: ['', '', '', '', 'Haiku 5.5', ''], selected: 4, windowed: true as const };
+	expect(claudePicker(screen, 'model')).toBeNull();
+	expect(claudePicker(screen, 'model', previous)).toEqual({ items: ['', '', '', '', '', ''], selected: 5, windowed: true });
+	expect(claudePickerOpen(screen)).toBe(true);
+});
+
+test('Claude recognizes an empty composer after consecutive native setting receipts', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-result-wrapped-44.txt', import.meta.url)).text();
+	expect(nativeComposerEmpty('claude', frame)).toBe(true);
+	expect(liveNativeSettings('claude', frame)?.model).toBe('claude-haiku-5-5');
+	expect(nativeComposerEmpty('claude', frame.replace('❯ /effort', '❯ unfinished draft'))).toBe(false);
+});
+
+test('Claude keeps the known collapsed list size when only an old count remains above the group', async () => {
+	const screen = await Bun.file(new URL('../fixtures/claude-model-picker-group-retained-count-58.txt', import.meta.url)).text();
+	const previous = { items: ['Default (recommended)', '', '', '', '', ''], selected: 0, windowed: true as const };
+	expect(claudePicker(screen, 'model', previous)).toEqual({ items: ['', '', '', '', '', ''], selected: 5, windowed: true });
+});
+
+test.each([
+	['compact-low-44', 'low'],
+	['compact-medium-44', 'medium'],
+	['rail-max-53', 'max']
+])('Claude recognizes Ultracode for send refusal in %s', async (name, effort) => {
+	const frame = await Bun.file(new URL(`../fixtures/claude-effort-picker-ultracode-${name}.txt`, import.meta.url)).text();
+	const picker = claudePicker(frame, 'effort');
+	expect(picker?.items[picker.selected]).toBe(effort);
+	expect(picker?.ultracodeOn).toBe(true);
+	expect(picker?.sessionOnlyEnter).toBeUndefined();
+	expect(claudePickerOpen(frame)).toBe(true);
 });
