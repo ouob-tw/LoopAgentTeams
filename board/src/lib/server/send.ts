@@ -13,8 +13,9 @@ import type { BoardConfig } from './config.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
-import { findAgent, inactiveAgy } from './hcom.ts';
-import { agentCommand, listHerdrAgents, type HerdrAct } from './herdr.ts';
+import { findAgent, inactiveAgy, listAgents } from './hcom.ts';
+import { agentCommand, listHerdrAgents, readScreen, type HerdrAct } from './herdr.ts';
+import { claudePickerOpen } from './native-model-screen.ts';
 import { isPaused } from './model.ts';
 import { pausedInputRefusal, pausedLinkRefusal, readPauses } from './paused.ts';
 import { reserveTerminalInput } from './peer-records.ts';
@@ -75,6 +76,23 @@ async function runInject(config: BoardConfig, hcomName: string, args: string[]):
 	return { reason: `輸入到 @${hcomName} 的分頁失敗：${run.failure}`, unsure: false };
 }
 
+const CLAUDE_MENU_REASON = 'Claude 的模型或思考強度選單仍開著，沒有送出。請先到 Herdr 關閉選單再試。';
+
+async function claudeMenuRefusal(config: BoardConfig, pane: string): Promise<string | null> {
+	const screen = await readScreen(config, pane, 'recent', 120, 'ansi');
+	return 'text' in screen && claudePickerOpen(screen.text)
+		? CLAUDE_MENU_REASON : null;
+}
+
+async function claudeLinkedMenuRefusal(config: BoardConfig, sessionId: string, hcomName: string): Promise<string | null> {
+	const [links, herdr] = await Promise.all([listAgents(config), listHerdrAgents(config)]);
+	const link = links.ok ? findAgent(links.agents, 'claude', sessionId, [hcomName]) : undefined;
+	const panes = herdr.ok ? herdr.agents.filter((agent) => agent.client === 'claude' && agent.sessionId === sessionId) : [];
+	// Refuse only when the menu is positively tied to this recipient.
+	if (!link || link.name !== hcomName || panes.length !== 1 || (link.pane && link.pane !== panes[0].pane)) return null;
+	return claudeMenuRefusal(config, panes[0].pane);
+}
+
 /** Types the text into the controller's input box and submits it. One attempt per call, and no
  *  call after one that failed. Resolves with why it failed, or null when it succeeded. */
 /*
@@ -85,8 +103,9 @@ export async function inject(board: Board, sessionId: string, client: string, hc
 	const claim = reserveTerminalInput(board.config, sessionId, client);
 	if ('reason' in claim) return claim.reason;
 	try {
+		const beforeInput = client === 'claude' ? () => claudeLinkedMenuRefusal(board.config, sessionId, hcomName) : undefined;
 		return (await agyHeld(board, sessionId)) ?? (await pausedLinkRefusal(board.config, sessionId, hcomName)) ??
-			(await tryInject(board.config, hcomName, text))?.reason ?? null;
+			(await tryInject(board.config, hcomName, text, { beforeInput }))?.reason ?? null;
 	} finally { claim.release(); }
 }
 
@@ -102,19 +121,26 @@ export async function promptPane(
 	const claim = reserveTerminalInput(board.config, sessionId, client);
 	if ('reason' in claim) return { ok: false, timedOut: false, code: 'terminal_reserved', reason: claim.reason };
 	try {
-		const final = beforeTyping ? await beforeTyping() : null;
-		return final ? { ok: false, timedOut: false, code: 'agy_held', reason: final } : await agentCommand(board.config, ['prompt', pane, text]);
+		const final = await beforeTyping?.();
+		if (final) return { ok: false, timedOut: false, code: 'agy_held', reason: final };
+		const beforeInput = client === 'claude' ? () => claudeMenuRefusal(board.config, pane) : undefined;
+		return await agentCommand(board.config, ['prompt', pane, text], beforeInput);
 	} finally { claim.release(); }
 }
 
-/** The same, telling a definite failure from one that is not known. */
-export async function tryInject(config: BoardConfig, hcomName: string, text: string, beforeRemainder?: (prefix: string) => Promise<string | null>): Promise<InputFailure | null> {
+/** The same, with the final input check after the voice guard. */
+export async function tryInject(
+	config: BoardConfig, hcomName: string, text: string,
+	checks?: { beforeInput?: () => Promise<string | null>; beforeRemainder?: (prefix: string) => Promise<string | null> }
+): Promise<InputFailure | null> {
 	const held = await spokenInjectRefusal(config, hcomName);
 	if (held) return { reason: held, unsure: false };
 	const [first, remainder] = injectCalls(text);
+	const refused = await checks?.beforeInput?.();
+	if (refused) return { reason: refused, unsure: false };
 	const failure = await runInject(config, hcomName, first);
 	if (failure || !remainder) return failure;
-	const reason = beforeRemainder ? await beforeRemainder(first[0]) : null;
+	const reason = (await checks?.beforeRemainder?.(first[0])) ?? (await checks?.beforeInput?.());
 	return reason ? { reason, unsure: false } : runInject(config, hcomName, remainder);
 }
 

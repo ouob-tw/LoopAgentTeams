@@ -2110,3 +2110,112 @@ test('native model switch: fresh board carries Codex live model into effort-only
 		await child.exited;
 	}
 }, 25_000);
+
+test('Claude closes its owned effort menu after a stalled move, without changing settings', async () => {
+	const menu = captured('claude-effort-picker.txt');
+	const before = claudeIdle + '\n  Sonnet 5.6 low · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: menu },
+		{ action: 'pane send-keys right', screen: menu },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	try {
+		const result = await change('s-claude', null, 'medium');
+		expect(nativeWrites()).toEqual(['/effort', 'right', 'esc']);
+		expect(result).toMatchObject({ status: 409, body: { ok: false, reason: expect.stringContaining('設定未變更'), entry: { state: 'failed' } } });
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test.each([
+	['collapsed model', 'claude-model-picker-more-57.txt'],
+	['expanded model', 'claude-model-picker-expanded-47.txt'],
+	['effort', 'claude-effort-picker.txt'],
+	['max effort', 'claude-effort-picker-max-47.txt']
+])('Claude refuses a page message while its %s menu is open', async (_kind, frame) => {
+	const child = nativePlan('s-claude', captured(frame), []);
+	try {
+		const result = await post('/api/agents/send', { session: 's-claude', text: 'Keep this draft' });
+		expect(result.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
+		expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+		expect(nativeWrites()).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+});
+
+test('Claude turns back from the collapsed model group in the recorded 57-column picker', async () => {
+	const model = 'claude-opus-5-6';
+	const menu = (name: string) => captured('claude-model-picker-57-' + name + '.txt');
+	const before = claudeIdle + '\n  Sonnet 5.6 low · /project';
+	const after = acknowledged(claudeIdle, '❯ /model\n  ⎿  Set model to Opus 5.6 for this session only') + '\n  Opus 5.6 low · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /model', screen: menu('open') },
+		{ action: 'pane send-keys down', screen: menu('down1') },
+		{ action: 'pane send-keys down', screen: captured('claude-model-picker-more-57.txt') },
+		{ action: 'pane send-keys up', screen: menu('down1') },
+		{ action: 'pane send-keys up', screen: menu('open') },
+		{ action: 'pane send-keys up', screen: menu('up7') },
+		{ action: 'pane send-keys up', screen: menu('up8') },
+		{ action: 'pane send-text s', screen: after },
+		{ action: 'agent prompt /effort', screen: captured('claude-effort-picker.txt') },
+		{ action: 'pane send-text s', screen: acknowledged(after, '❯ /effort\n  ⎿ Set effort level to low (this session only)') }
+	]);
+	try {
+		const result = await change('s-claude', model, null);
+		expect(nativeWrites()).toEqual(['/model', 'down', 'down', 'up', 'up', 'up', 'up', 's', '/effort', 's']);
+		expect(result.body.entry).toMatchObject({ route: 'in-place', state: 'done', nativePair: { model, effort: 'low' } });
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);
+
+test('Claude refuses controller and unlinked Agent messages when the terminal picker is open', async () => {
+	const child = nativePlan('s-claude', captured('claude-model-picker-expanded-47.txt'), []);
+	try {
+		fixture.list([fixture.bound('ctl', 'clio', { session_id: 's-claude' })]);
+		await fixture.refresh(cookie);
+		const controller = await post('/api/messages', { controllerId: 's-claude', text: 'Keep this draft' });
+		expect(controller.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
+		hcomPlan({ agents: [hcomAgent('coxa', 's-codex')] });
+		await fixture.refresh(cookie);
+		const agent = await post('/api/agents/send', { session: 's-claude', text: 'Keep this draft' });
+		expect(agent.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
+		expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+		expect(nativeWrites()).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+});
+
+test('Claude proves an unlisted model after traversing the recorded narrow picker to both ends', async () => {
+	const model = 'claude-opus-5-5';
+	const menu = (name: string) => captured('claude-model-picker-57-' + name + '.txt');
+	const before = claudeIdle + '\n  Sonnet 5.6 low · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /model', screen: menu('open') },
+		{ action: 'pane send-keys down', screen: menu('down1') },
+		{ action: 'pane send-keys down', screen: captured('claude-model-picker-more-57.txt') },
+		{ action: 'pane send-keys up', screen: menu('down1') },
+		{ action: 'pane send-keys up', screen: menu('open') },
+		{ action: 'pane send-keys up', screen: menu('up7') },
+		{ action: 'pane send-keys up', screen: menu('up8') },
+		{ action: 'pane send-keys up', screen: menu('up9') },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	try {
+		hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-back'), resumedHerdr: herdrAgent('s-claude', 'wA:p-back') });
+		const result = await change('s-claude', model, null);
+		expect(nativeWrites()).toEqual(['/model', 'down', 'down', 'up', 'up', 'up', 'up', 'up', 'esc']);
+		expect(result.body.entry).toMatchObject({ route: 'restart' });
+		expect(hcomCalls().find((args) => args[0] === 'r')?.join(' ')).toContain('--model claude-opus-5-5 --effort low');
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 30_000);

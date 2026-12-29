@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, modelUnchanged, nativeComposerEmpty, liveNativeSettings, nativePaneEvidence } from '../../src/lib/server/native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerOpen, modelUnchanged, nativeComposerEmpty, liveNativeSettings, nativePaneEvidence } from '../../src/lib/server/native-model-screen.ts';
 import { resolveModelChoice } from '../../src/lib/server/model-resume.ts';
 
 import { inputBoxEmpty, readClaudeScreen } from '../../src/lib/board/permissions.ts';
@@ -180,4 +180,38 @@ test('a closed model picker changed nothing although a redraw repeated an earlie
 	const after = [...set, ...set, '❯ /model', '  ⎿  Kept model as Opus 5.5', '', ...composer].join('\n');
 	expect(modelUnchanged(before, after)).toBe(true);
 	expect(modelUnchanged(before, [...set, ...set, ...composer].join('\n'))).toBe(false);
+});
+
+test('Claude recognizes the collapsed More models row with the recorded navigation footer and its wrapped form', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-picker-more-57.txt', import.meta.url)).text();
+	for (const screen of [frame, frame.replace('expand · esc', 'expand ·\n  esc')]) {
+		expect(claudePicker(screen, 'model')).toMatchObject({ selected: 5, windowed: true });
+	}
+	const expanded = frame.replace('▸', '▾').replace('enter to expand', 'enter to collapse');
+	expect(claudePicker(expanded, 'model')).toBeNull();
+	expect(claudePickerOpen(expanded)).toBe(true);
+	const wide = expanded.replace('    ↑ 5 more', '    5. Haiku 5.5');
+	expect(claudePickerOpen(wide)).toBe(true);
+	expect(claudePickerOpen(wide.replace('5. Haiku 5.5', '❯ unrelated draft'))).toBe(false);
+});
+
+test('Claude refuses sends in expanded model menus without extending navigation', async () => {
+	const numbered = await Bun.file(new URL('../fixtures/claude-model-picker-expanded-47.txt', import.meta.url)).text();
+	const collapsed = await Bun.file(new URL('../fixtures/claude-model-picker-more-57.txt', import.meta.url)).text();
+	const group = collapsed.replace('▸', '▾').replace('enter to expand', 'enter to\n  collapse');
+	for (const screen of [numbered, group]) {
+		expect(claudePickerOpen(screen)).toBe(true);
+		expect(claudePicker(screen, 'model')).toBeNull();
+	}
+	const rule = '─'.repeat(47);
+	const composer = [rule, '❯', rule, '  Opus 5.6 M · ~/target'].join('\n');
+	for (const ending of [composer, composer.replace('❯', '❯ a draft'), 'Do you want to proceed?\n❯ 1. Yes\n  2. No']) {
+		expect(claudePickerOpen(numbered + '\n' + ending)).toBe(false);
+	}
+});
+
+test('Claude refuses sends when the max effort menu has its session-only footer', async () => {
+	const screen = await Bun.file(new URL('../fixtures/claude-effort-picker-max-47.txt', import.meta.url)).text();
+	expect(claudePickerOpen(screen)).toBe(true);
+	expect(claudePicker(screen, 'effort')).toBeNull();
 });

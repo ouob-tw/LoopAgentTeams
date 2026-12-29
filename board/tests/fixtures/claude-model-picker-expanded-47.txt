@@ -1,0 +1,18 @@
+───────────────────────────────────────────────
+  Select model
+  Your pick is the default for new sessions.
+  For other models, use --model.
+    ↑ 6 more
+  ❯ 6.  Opus 5.5               For complex
+                               work and
+                               everyday tasks
+    ↓ 9 more
+
+
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  s to use this session only · enter to save
+  · esc to cancel

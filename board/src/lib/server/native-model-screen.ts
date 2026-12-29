@@ -44,6 +44,16 @@ const PICKER_FOOTER = {
 	effort: /^(?:←\/→ to adjust · )?s to use this session only · enter to save · esc to cancel$/
 };
 
+const MORE_MODELS_FOOTER = /^(?:↑\/↓ to navigate · )?enter to (expand|collapse) · esc to cancel$/;
+const SESSION_ONLY_EFFORT_FOOTER = /^(?:←\/→ to adjust · )?enter to use this session only · esc to cancel$/;
+function pickerFooter(rows: string[], pattern: RegExp) {
+	for (let length = 1; length <= Math.min(3, rows.length); length++) {
+		const match = pattern.exec(rows.slice(-length).map((row) => row.trim()).join(' '));
+		if (match) return { length, match };
+	}
+	return null;
+}
+
 const MODEL_HEADING = 'Select model';
 const EFFORT_HEADING = 'Effort';
 const pickerHeading = (kind: PickerKind) => kind === 'model' ? MODEL_HEADING : EFFORT_HEADING;
@@ -59,11 +69,11 @@ const effortRail = /^\s*[─▲]{8,}(?:\s.*)?$/;
 const effortLabels = /^\s*low\s+medium\s+high\s+xhigh\s+max(?:\s.*)?$/;
 const foreignControl = /^\s*(?:[›>]\s|Switch model\?|Do you want to proceed\?|Requesting permission for:)/i;
 
-function panelHasForeignControl(rows: string[], kind: PickerKind): boolean {
+function panelHasForeignControl(rows: string[], kind: PickerKind, selection = kind === 'model' ? ordinal : null): boolean {
 	return rows.some((row) => {
 		const trimmed = row.trim();
 		return foreignControl.test(row) || (trimmed !== pickerHeading(kind) && [MODEL_HEADING, EFFORT_HEADING].includes(trimmed)) ||
-			(trimmed.startsWith('❯') && (kind !== 'model' || !ordinal.test(row)));
+			(trimmed.startsWith('❯') && !selection?.test(row));
 	});
 }
 
@@ -96,8 +106,9 @@ function claudeModelOptions(menu: string[]): Picker | null {
 }
 
 function claudeMoreModels(rows: string[], heading: number): Picker | null {
-	if (!/^enter to expand · esc to cancel$/.test(rows.at(-1)?.trim() ?? '')) return null;
-	const panel = rows.slice(heading + 1, -1).map((row) => row.trim()).filter(Boolean);
+	const footer = pickerFooter(rows, MORE_MODELS_FOOTER);
+	if (footer?.match[1] !== 'expand') return null;
+	const panel = rows.slice(heading + 1, -footer.length).map((row) => row.trim()).filter(Boolean);
 	const selected = panel.findIndex((row) => /^❯ ▸\s+More models$/.test(row));
 	if (selected < 1 || panel.some((row, index) => index !== selected && (row.startsWith('❯') || foreignControl.test(row)))) return null;
 	const count = /^↑ (\d+) more$/.exec(panel[selected - 1]);
@@ -110,11 +121,14 @@ export function claudePicker(screen: string, kind: PickerKind): Picker | null {
 	const rows = rowsOf(screen);
 	const heading = rows.findLastIndex((row) => row.trim() === pickerHeading(kind));
 	if (heading < 0) return null;
-	const footerRows = [1, 2, 3].find((count) => PICKER_FOOTER[kind].test(rows.slice(-count).map((row) => row.trim()).join(' ')));
-	if (!footerRows) return kind === 'model' ? claudeMoreModels(rows, heading) : null;
-	const menu = rows.slice(heading + 1, -footerRows);
+	const footer = pickerFooter(rows, PICKER_FOOTER[kind]);
+	if (!footer) return kind === 'model' ? claudeMoreModels(rows, heading) : null;
+	const menu = rows.slice(heading + 1, -footer.length);
 	if (panelHasForeignControl(menu, kind)) return null;
-	if (kind === 'model') return claudeModelOptions(menu);
+	return kind === 'model' ? claudeModelOptions(menu) : claudeEffortOptions(menu);
+}
+
+function claudeEffortOptions(menu: string[]): Picker | null {
 	const rails = menu.filter((row) => effortRail.test(row) && row.includes('▲'));
 	const labels = menu.filter((row) => effortLabels.test(row));
 	if (rails.length !== 1 || labels.length !== 1 || rails[0].match(/▲/g)?.length !== 1 ||
@@ -124,6 +138,33 @@ export function claudePicker(screen: string, kind: PickerKind): Picker | null {
 	const distance = Math.min(...offsets);
 	if (distance > 4 || offsets.filter((offset) => offset === distance).length !== 1) return null;
 	return { items: EFFORT, selected: offsets.indexOf(distance) };
+}
+
+export function claudePickerOpen(screen: string): boolean {
+	const rows = rowsOf(screen);
+	const heading = rows.findLastIndex((row) => [MODEL_HEADING, EFFORT_HEADING].includes(row.trim()));
+	if (heading < 0) return false;
+	if (rows[heading].trim() === EFFORT_HEADING) {
+		const standard = pickerFooter(rows, PICKER_FOOTER.effort);
+		const footer = standard ?? pickerFooter(rows, SESSION_ONLY_EFFORT_FOOTER);
+		if (!footer) return false;
+		const menu = rows.slice(heading + 1, -footer.length);
+		if (panelHasForeignControl(menu, 'effort')) return false;
+		const picker = claudeEffortOptions(menu);
+		return picker !== null && (standard !== null || picker.items[picker.selected] === 'max');
+	}
+	const choices = pickerFooter(rows, PICKER_FOOTER.model);
+	if (choices) {
+		// Expanded menus can be longer than the switcher's navigation limit.
+		const menu = rows.slice(heading + 1, -choices.length);
+		return !panelHasForeignControl(menu, 'model') && menu.filter((row) => ordinal.exec(row)?.[1]).length === 1;
+	}
+	const group = pickerFooter(rows, MORE_MODELS_FOOTER);
+	if (!group) return false;
+	const menu = rows.slice(heading + 1, -group.length);
+	const groupRow = group.match[1] === 'collapse' ? /^❯ ▾\s+More models$/ : /^❯ ▸\s+More models$/;
+	const selected = menu.findIndex((row) => groupRow.test(row.trim()));
+	return selected >= 0 && !panelHasForeignControl(menu.filter((_, index) => index !== selected), 'model', null);
 }
 
 /** No row says the menu goes on above or below what is drawn, so a model not in it is not offered. */
@@ -234,11 +275,8 @@ export function nativePaneEvidence(client: NativeClient, screen: string): Native
 export function nativeScreenFingerprint(client: NativeClient, screen: string) {
 	const rows = rowsOf(screen);
 	const panel = rows.map((row) => row.trim());
-	const footer = [1, 2, 3].some((count) => {
-		const text = panel.slice(-count).join(' ');
-		return PICKER_FOOTER.model.test(text) || PICKER_FOOTER.effort.test(text) ||
-			/^(?:enter to (?:confirm|expand)) · esc to cancel$/.test(text);
-	});
+	const footer = [PICKER_FOOTER.model, PICKER_FOOTER.effort, MORE_MODELS_FOOTER, /^enter to confirm · esc to cancel$/]
+		.some((pattern) => pickerFooter(rows, pattern) !== null);
 	return {
 		rows: rows.length,
 		heading: panel.some((row) => row === EFFORT_HEADING || row === MODEL_HEADING || row === 'Switch model?'),
@@ -311,4 +349,17 @@ function appendedAfterScroll(before: string[], after: string[]): boolean {
 		}
 	}
 	return end < after.length;
+}
+
+/** Confirm that dismissing a picker restored the same observable settings. */
+export function claudeSettingsUnchanged(before: string, after: string): boolean {
+	const previous = liveNativeSettings('claude', before);
+	const current = liveNativeSettings('claude', after);
+	if (!previous || current?.model !== previous.model || current.effort !== previous.effort) return false;
+	const changes = (screen: string) => history('claude', screen)
+		.filter((line) => CLAUDE_MODEL_RESULT.test(line) || CLAUDE_EFFORT_RESULT.test(line));
+	const earlier = changes(before);
+	const later = changes(after);
+	return modelUnchanged(before, after) && later.length <= earlier.length &&
+		(!later.length || later.at(-1) === earlier.at(-1));
 }

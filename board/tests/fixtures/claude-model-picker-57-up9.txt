@@ -1,0 +1,15 @@
+  Select model
+  Your pick is the default for new sessions. For other
+  models, use --model.
+
+  ❯ 1.  Default (recommended)  Opus 5.6
+    ↓ 5 more
+
+  For complex work and everyday tasks
+
+  ○ Low effort ←/→ to adjust
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  s to use this session only · enter to save · esc to
+  cancel

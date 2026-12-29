@@ -351,6 +351,48 @@ test('an action the board does not answer in time is 結果不明 and is not don
 const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
 const AGY_DIALOG = ['Requesting permission for:', '  rm -r build', '', '> 1. Yes', '  2. Yes, always', '  3. No, cancel', '', '↑/↓ Navigate · tab Amend'].join('\n');
 
+test.each(['linked', 'direct'] as const)('voice sends to Claude read the picker after the voice guard on the %s route', async (route) => {
+	const { fixture, cookie } = await board({ LAT_BOARD_HERDR_TIMEOUT_SECONDS: '12' });
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	const session = route === 'linked' ? 's-an' : 's-le';
+	const pane = `wA:p-${session}`;
+	const roster = { agents: [{ name: 'an', session_id: 's-an', tool: 'claude', status: 'listening', launch_context: { pane_id: 'wA:p-s-an' } }] };
+	const barrier = { ready: join(fixture.dir, 'picker-ready'), release: join(fixture.dir, 'picker-release') };
+	const rule = '─'.repeat(47);
+	const commandLog = () => jsonLines(join(fixture.dir, 'external-calls.jsonl')) as string[][];
+	writeFileSync(file, JSON.stringify({ ...plan, screens: { [pane]: [[rule, '❯', rule].join('\n')] } }));
+	fixture.setHcom(roster);
+	await fixture.refresh(cookie);
+	await begin(fixture, cookie);
+	const composer = JSON.parse(readFileSync(file, 'utf8'));
+	writeFileSync(file, JSON.stringify({ ...composer, barriers: { 'pane read': barrier } }));
+	const message = '請繼續';
+	const written = route === 'linked' ? ['inject', 'an', message, '--enter'] : ['herdr', 'agent', 'prompt', pane, message];
+	const writes = (calls: string[][]) => calls.filter((call) => call.at(-1) === message || call.at(-2) === message);
+	const spoken = speak(fixture, '傳話給 Agent', [send(session, message)], 20_000);
+	try {
+		await until(() => existsSync(barrier.ready), 8_000, 'the menu read to capture the composer');
+		const beforePoll = commandLog();
+		expect(beforePoll).toContainEqual(['herdr', 'pane', 'read', pane, '--source', 'recent', '--lines', '120', '--format', 'ansi']);
+		// Put the same roster reads as a background poll between the menu read and the write.
+		await fixture.refresh(cookie);
+		const polled = commandLog().slice(beforePoll.length);
+		expect(polled).toContainEqual(['hcom', 'list', '--json']);
+		expect(polled).toContainEqual(['herdr', 'agent', 'list']);
+		expect(writes(commandLog())).toEqual([]);
+		// The read has already captured the composer. A voice guard that runs after it will see
+		// a failed roster read and refuse instead of typing. Polls can observe the same failure.
+		if (route === 'linked') fixture.setHcom({ ...roster, listFail: { stderr: 'hcom unavailable' } });
+		else writeFileSync(file, JSON.stringify({ ...composer, fail: { 'agent list': { exit: 1 } }, screens: { [pane]: [AGY_DIALOG] } }));
+	} finally {
+		writeFileSync(barrier.release, '');
+	}
+	const [result] = await spoken;
+	expect(result).toMatchObject({ state: 'done' });
+	expect(writes(commandLog())).toEqual([written]);
+}, 30_000);
+
 test('nothing is typed or pressed into an agy by voice unless its terminal shows the input box now, whatever the lists say of it', async () => {
 	const { fixture, cookie, heard } = await board();
 	const file = join(fixture.dir, 'herdr.json');

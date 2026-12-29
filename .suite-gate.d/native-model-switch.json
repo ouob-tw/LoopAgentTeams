@@ -10,7 +10,7 @@
         "board/src/lib/server/send.ts",
         "board/src/lib/server/wake.ts",
         "board/tests/fixtures/claude-effort-picker.txt",
-        "board/tests/fixtures/claude-model-picker.txt",
+        "board/tests/fixtures/claude-model-picker*.txt",
         "board/tests/fixtures/native-model-captures.json",
         "board/src/lib/board/permissions.ts"
       ],

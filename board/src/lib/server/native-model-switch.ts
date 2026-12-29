@@ -7,13 +7,14 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerWhole, modelUnchanged, nativeComposerEmpty, nativeComposerHasDraft, nativePaneEvidence, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerWhole, claudeSettingsUnchanged, liveNativeSettings, modelUnchanged, nativeComposerEmpty, nativeComposerHasDraft, nativePaneEvidence, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
 
 const INPUT_REASON = '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；請到 Herdr 查看。';
 const PENDING_REASON = '請到 Herdr 查看設定是否生效。看板不會重按或重新啟動。';
+const CANCELLED_REASON = '切換失敗，設定未變更；已關閉終端機選單。';
 const WORKING_REASON = '它正在工作，等它停下後再試。';
 const BLOCKED_REASON = '它停在需要核准的確認畫面，請到 Herdr 查看。';
 const STATUS_REASON = '無法確認它現在的工作狀態，請到 Herdr 查看。';
@@ -35,7 +36,7 @@ interface Actions {
 	start(pane: string, pair: NativePair, runs: ProcessRun[]): void;
 }
 
-export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; checkInput?: boolean };
+export type NativeSwitch = { fallback: true } | { reason: string | null; sent: boolean; applied: boolean; definite?: boolean; cancelled?: true; checkInput?: boolean };
 
 type Terminal = { client: NativeClient; session: string; name: string; pane: string; runs: ProcessRun[]; log: string | null; deadline: number; dispatched: boolean };
 type TerminalFailure = { reason: string; predicate: string; process?: { pid: number; parentPid: number } };
@@ -334,6 +335,7 @@ export async function switchNative(
 			const result = pair ? await chooseClaude(board, target, opened.before, kind, pair) : 'pending';
 			// The model picker comes first and is closed again: nothing was changed, so the caller restarts.
 			if (result === 'unlisted') return { fallback: true };
+			if (result === 'cancelled' && index === 0) return { ...observedResult(false), reason: CANCELLED_REASON, definite: true, cancelled: true };
 			if (result !== 'applied') return { ...observedResult(false), ...(result === 'refused' && index === 0 && { definite: true }) };
 		}
 		return observedResult(true);
@@ -373,7 +375,7 @@ function samePickerLayout(left: Picker, right: Picker): boolean {
 
 async function readPicker(
 	board: Board, target: Terminal, kind: PickerKind, previous?: Picker, selected = previous?.selected, seen?: (text: string) => void
-): Promise<Picker | null> {
+): Promise<Picker | TerminalFailure> {
 	const moved = previous !== undefined && selected !== previous.selected;
 	const stage = !previous ? 'picker_open' : moved ? 'picker_move' : 'picker_owned';
 	const screen = await readTerminal(board, target, stage, (text) => {
@@ -381,9 +383,9 @@ async function readPicker(
 		return current !== null && (!previous || (samePickerLayout(current, previous) &&
 			current.selected === selected && (moved || current.items[current.selected] === previous.items[previous.selected])));
 	});
-	if ('reason' in screen) return null;
+	if ('reason' in screen) return screen;
 	seen?.(screen.text);
-	return claudePicker(screen.text, kind);
+	return claudePicker(screen.text, kind)!;
 }
 
 async function pickerKey(
@@ -408,14 +410,36 @@ async function closedUnchanged(board: Board, target: Terminal, before: string): 
 
 async function chooseClaude(
 	board: Board, target: Terminal, before: string, kind: PickerKind, pair: NativePair
-): Promise<'applied' | 'refused' | 'unlisted' | 'pending'> {
+): Promise<'applied' | 'refused' | 'unlisted' | 'cancelled' | 'pending'> {
 	const chosen = pair[kind];
 	if (!chosen) return 'refused';
 	let shown = '';
 	let picker = await readPicker(board, target, kind, undefined, undefined, (text) => { shown = text; });
-	if (!picker) return 'pending';
-	const ownsPicker = (owned: Picker) => async () =>
-		await readPicker(board, target, kind, owned) ? null : PENDING_REASON;
+	if ('reason' in picker) return 'pending';
+	let recoveryAllowed = false;
+	const ownsPicker = (owned: Picker) => async () => {
+		recoveryAllowed = false;
+		const current = await readPicker(board, target, kind, owned);
+		if (!('reason' in current)) return null;
+		recoveryAllowed = current.predicate === 'screen_wait_expired';
+		return current.reason;
+	};
+	const cancel = async (owned: Picker, movedTo?: number) => {
+		if (!liveNativeSettings('claude', before)) return 'pending';
+		// Keep the claim while allowing a short, separate check after a navigation timeout.
+		const cleanup = { ...target, deadline: Math.min(target.deadline, performance.now() + 2_000) };
+		const escaped = await pickerKey(board, cleanup, 'picker_key', { key: 'esc' }, async () => {
+			const current = await terminalNow(board, cleanup, undefined, Infinity);
+			if ('reason' in current || current.notReady) return PENDING_REASON;
+			const visible = claudePicker(current.text, kind);
+			return visible && samePickerLayout(visible, owned) &&
+				((visible.selected === owned.selected && visible.items[visible.selected] === owned.items[owned.selected]) ||
+					visible.selected === movedTo) ? null : PENDING_REASON;
+		});
+		if (!escaped) return 'pending';
+		const closed = await readTerminal(board, cleanup, 'confirmation', (text) => nativeComposerEmpty('claude', text));
+		return !('reason' in closed) && claudeSettingsUnchanged(before, closed.text) ? 'cancelled' : 'pending';
+	};
 	let goal = pickerGoal(picker, kind, chosen);
 	let searchDown = true;
 	while (picker.selected !== goal) {
@@ -431,12 +455,13 @@ async function chooseClaude(
 		const direction = goal >= 0 ? Math.sign(goal - picker.selected) : searchDown ? 1 : -1;
 		const key = kind === 'model' ? (direction > 0 ? 'down' : 'up') : (direction > 0 ? 'right' : 'left');
 		const moved = await pickerKey(board, target, 'picker_key', { key }, ownsPicker(picker));
-		if (!moved) return 'pending';
+		if (!moved) return recoveryAllowed ? cancel(picker) : 'pending';
 		const next = await readPicker(board, target, kind, picker, picker.selected + direction);
-		if (!next) return 'pending';
+		if ('reason' in next) return next.predicate === 'screen_wait_expired' ? cancel(picker, picker.selected + direction) : 'pending';
 		picker = next;
 		goal = pickerGoal(picker, kind, chosen);
 	}
 	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(picker));
+	if (!applied && recoveryAllowed) return cancel(picker);
 	return applied && await confirmed(board, target, before, pair, kind) ? 'applied' : 'pending';
 }

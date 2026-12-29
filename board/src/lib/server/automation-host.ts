@@ -207,7 +207,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 					input.release();
 					return late ?? '無法留下送出紀錄，沒有送出';
 				}
-				const sent = await tryInject(config, holder.name, text, ready);
+				const sent = await tryInject(config, holder.name, text, { beforeRemainder: ready });
 				if (sent?.unsure) input.unknown();
 				else input.release();
 				return sent?.reason ?? null;
@@ -308,7 +308,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 						input.release();
 						return fail('事件任務已變更，沒有送出。');
 					}
-					const delivered = await tryInject(config, live.name, prompt, check);
+					const delivered = await tryInject(config, live.name, prompt, { beforeRemainder: check });
 					if (delivered?.unsure) input.unknown();
 					else input.release();
 					if (delivered && !delivered.unsure) return fail(delivered.reason);
