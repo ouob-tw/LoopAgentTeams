@@ -215,3 +215,79 @@ test('Claude refuses sends when the max effort menu has its session-only footer'
 	expect(claudePickerOpen(screen)).toBe(true);
 	expect(claudePicker(screen, 'effort')).toBeNull();
 });
+
+test('Claude recognizes the cached dialog after the retained top of its model picker', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-switch-cached-recent-53.txt', import.meta.url)).text();
+	const rejected = frame.replace('❯ 1.', '  1.').replace('2. No', '❯ 2. No');
+	expect(claudeCachedModelConfirmation(frame, 'claude-sonnet-5-6')).toBe(true);
+	const retained = frame.replace('Select model', 'Select model\n  Your pick is the default for new sessions. For\n  other models, use --model.\n    ↑ 1 more');
+	expect(claudeCachedModelConfirmation(retained, 'claude-sonnet-5-6')).toBe(true);
+	expect(claudeCachedModelConfirmation(rejected, 'claude-sonnet-5-6')).toBe(false);
+	expect(claudeCachedModelConfirmation(frame, 'claude-haiku-5-5')).toBe(false);
+	expect(claudePickerOpen(frame)).toBe(true);
+	expect(claudePickerOpen(rejected)).toBe(true);
+	expect(claudePickerOpen(frame.replace('❯ /model', '❯ quote this menu'))).toBe(false);
+	expect(claudePickerOpen(frame.replace('  Select model', '  Select model\n  ❯ do not type here'))).toBe(false);
+	expect(claudePickerOpen(frame + '\nDo you want to proceed?\n❯ 1. Yes\n  2. No')).toBe(false);
+});
+
+test('Claude confirms the fresh cached-model result across retained picker rows', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-switch-cached-ack-53.txt', import.meta.url)).text();
+	const before = frame.slice(frame.indexOf('──', frame.indexOf('Set model'))).replace('Sonnet 5.6 M', 'Opus 5.6 M');
+	const pair = { model: 'claude-sonnet-5-6', effort: 'medium' };
+	expect(acknowledgedAfter('claude', before, frame, pair, 'model')).toBe(true);
+	expect(acknowledgedAfter('claude', frame, frame, pair, 'model')).toBe(false);
+	expect(acknowledgedAfter('claude', before, frame.replace('Select model', 'Select model\n  unrelated output'), pair, 'model')).toBe(false);
+});
+
+test('Claude can move back from More models beside a visible numbered model', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-picker-more-two-53.txt', import.meta.url)).text();
+	const picker = claudePicker(frame, 'model');
+	expect(picker).toEqual({ items: ['', '', '', '', 'Haiku 5.5', ''], selected: 5, windowed: true });
+	expect(claudePicker(frame.replace('↑ 4 more', '↑ 3 more'), 'model')).toBeNull();
+	expect(claudePicker(frame.replace('enter to expand', 'enter to collapse'), 'model')).toBeNull();
+});
+
+test('Claude navigates the compact one-row menu with both hidden counts below it', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-picker-compact-47.txt', import.meta.url)).text();
+	expect(claudePicker(frame, 'model')).toMatchObject({ items: ['', 'Opus 5.6', '', '', '', ''], selected: 1, windowed: true });
+	expect(claudePicker(frame.replace('↑ 1 more', '↑ 2 more'), 'model')).toBeNull();
+});
+
+test('Claude recognizes the current composer after a wide redraw retained an older rule and native result', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-result-wide-120.txt', import.meta.url)).text();
+	expect(nativeComposerEmpty('claude', frame)).toBe(true);
+	expect(liveNativeSettings('claude', frame)?.model).toBe('claude-sonnet-5-6');
+	expect(nativeComposerEmpty('claude', frame.replace('❯ /effort', '❯ still typing'))).toBe(false);
+});
+
+test('Claude recognizes the compact effort chooser when the rail does not fit', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-effort-picker-compact-40.txt', import.meta.url)).text();
+	expect(claudePicker(frame, 'effort')?.selected).toBe(2);
+	expect(claudePickerOpen(frame)).toBe(true);
+	expect(claudePicker(frame.replace('‹ high ›', '‹ random ›'), 'effort')).toBeNull();
+});
+
+test('Claude uses a fresh model ordinal only when a stale count preserves the established list', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-picker-stale-count-53.txt', import.meta.url)).text();
+	expect(claudePicker(frame, 'model')).toBeNull();
+	expect(claudePicker(frame, 'model', { items: ['', 'Opus 5.6', '', '', '', ''], selected: 1, windowed: true }))
+		.toEqual({ items: ['', '', 'Fable 5.2', '', '', ''], selected: 2, windowed: true });
+	expect(claudePicker(frame, 'model', { items: ['', 'Opus 5.6', '', '', ''], selected: 1, windowed: true })).toBeNull();
+});
+
+test('Claude counts a visible unselected More models row in the model window', async () => {
+	const frame = await Bun.file(new URL('../fixtures/claude-model-picker-group-visible-62.txt', import.meta.url)).text();
+	expect(claudePicker(frame, 'model')).toEqual({ items: ['', '', '', 'Sonnet 5.6', 'Haiku 5.5', ''], selected: 4, windowed: true });
+});
+
+test('Claude confirms a new effort receipt when older redraw rows precede the last model receipt', () => {
+	const composer = ['─'.repeat(53), '❯', '─'.repeat(53), '  Sonnet 5.6 H · /project', '  ⏵⏵ bypass permissions on'].join('\n');
+	const model = '❯ /model\n  ⎿ Set model to Sonnet 5.6 for this session only';
+	const effort = '❯ /effort\n  ⎿ Set effort level to high (this session only): Comprehensive testing';
+	const before = [effort, '❯ Reply once', '● Done', model, composer].join('\n');
+	const after = ['older redraw', 'part of a turn', 'which wrapped', 'more lines', 'one more', '● Done', model, effort, composer].join('\n');
+	const pair = { model: 'claude-sonnet-5-6', effort: 'high' };
+	expect(acknowledgedAfter('claude', before, after, pair, 'effort')).toBe(true);
+	expect(acknowledgedAfter('claude', after, after, pair, 'effort')).toBe(false);
+});

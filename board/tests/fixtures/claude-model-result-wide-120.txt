@@ -1,0 +1,12 @@
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /effort
+  ⎿  Set effort level to medium (this session only): Balanced approach with standard implementation and testing
+
+❯ /model
+  ⎿  Set model to Sonnet 5.6 for this session only
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Sonnet 5.6 M · /project · 7d 26% · C46%·57m
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

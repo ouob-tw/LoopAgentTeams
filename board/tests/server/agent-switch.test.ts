@@ -1407,7 +1407,7 @@ test('native model switch: captured narrow Claude model and both effort actions'
 }, 30_000);
 
 test('native model switch: Claude confirms the cached model change before changing effort', async () => {
-	const dialog = captured('claude-switch-cached-model.txt');
+	const dialog = captured('claude-switch-cached-recent-53.txt');
 	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
 		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
 		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
@@ -2131,6 +2131,7 @@ test('Claude closes its owned effort menu after a stalled move, without changing
 
 test.each([
 	['collapsed model', 'claude-model-picker-more-57.txt'],
+	['cached-model confirmation', 'claude-switch-cached-recent-53.txt'],
 	['expanded model', 'claude-model-picker-expanded-47.txt'],
 	['effort', 'claude-effort-picker.txt'],
 	['max effort', 'claude-effort-picker-max-47.txt']
@@ -2219,3 +2220,20 @@ test('Claude proves an unlisted model after traversing the recorded narrow picke
 		await child.exited;
 	}
 }, 30_000);
+
+test('Claude closes the just-opened model picker when the short pane omits its model list', async () => {
+	const menu = captured('claude-model-picker-clipped-53.txt');
+	const before = claudeIdle + '\n  Sonnet 5.6 medium · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /model', screen: menu },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	try {
+		const result = await change('s-claude', 'claude-opus-5-6', null);
+		expect(nativeWrites()).toEqual(['/model', 'esc']);
+		expect(result).toMatchObject({ status: 409, body: { ok: false, reason: expect.stringContaining('設定未變更'), entry: { state: 'failed' } } });
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);

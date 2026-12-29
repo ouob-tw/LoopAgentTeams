@@ -1,0 +1,17 @@
+────────────────────────────────────────────────────
+  Select model
+  Your pick is the default for new sessions. For
+  other models, use --model.
+    ↑ 4 more
+    5.  Haiku 5.5              Fastest for quick
+                               answers
+  ❯ ▸   More models
+
+
+
+
+
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  enter to expand · esc to cancel
