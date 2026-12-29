@@ -351,6 +351,34 @@ test('an action the board does not answer in time is 結果不明 and is not don
 const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
 const AGY_DIALOG = ['Requesting permission for:', '  rm -r build', '', '> 1. Yes', '  2. Yes, always', '  3. No, cancel', '', '↑/↓ Navigate · tab Amend'].join('\n');
 
+test('voice sends to Claude read the picker after the voice guard on linked and direct routes', async () => {
+	const { fixture, cookie } = await board();
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	const linked = 'wA:p-s-an';
+	const direct = 'wA:p-s-le';
+	const rule = '─'.repeat(47);
+	const composer = [rule, '❯', rule].join('\n');
+	writeFileSync(file, JSON.stringify({ ...plan, screens: { [linked]: [composer], [direct]: [composer] } }));
+	fixture.setHcom({ agents: [{ name: 'an', session_id: 's-an', tool: 'claude', status: 'listening', launch_context: { pane_id: linked } }] });
+	await fixture.refresh(cookie);
+	await begin(fixture, cookie);
+	const results = await speak(fixture, '通知兩個 Agent', [send('s-an', '第一則'), send('s-le', '第二則')]);
+	expect(results.map((result) => result.state)).toEqual(['done', 'done']);
+	const calls = jsonLines(join(fixture.dir, 'external-calls.jsonl')) as string[][];
+	const writes = [
+		calls.findIndex((call) => call[0] === 'inject' && call.includes('第一則')),
+		calls.findIndex((call) => call.slice(0, 3).join(' ') === 'herdr agent prompt' && call.includes('第二則'))
+	];
+	for (const [index, pane] of [linked, direct].entries()) {
+		expect(writes[index]).toBeGreaterThan(0);
+		const guard = calls.slice(0, writes[index]).findLast((call) =>
+			(call[0] === 'hcom' && call[1] === 'list') ||
+			(call[0] === 'herdr' && (call[1] === 'agent' && call[2] === 'list' || call[1] === 'pane' && call[2] === 'read' && call[3] === pane)));
+		expect(guard?.slice(0, 4)).toEqual(['herdr', 'pane', 'read', pane]);
+	}
+}, 30_000);
+
 test('nothing is typed or pressed into an agy by voice unless its terminal shows the input box now, whatever the lists say of it', async () => {
 	const { fixture, cookie, heard } = await board();
 	const file = join(fixture.dir, 'herdr.json');

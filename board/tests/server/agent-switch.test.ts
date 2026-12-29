@@ -2129,8 +2129,13 @@ test('Claude closes its owned effort menu after a stalled move, without changing
 	}
 }, 30_000);
 
-test.each(['model', 'effort'])('Claude refuses a page message while its %s menu is open', async (kind) => {
-	const child = nativePlan('s-claude', captured(kind === 'model' ? 'claude-model-picker-more-57.txt' : 'claude-effort-picker.txt'), []);
+test.each([
+	['collapsed model', 'claude-model-picker-more-57.txt'],
+	['expanded model', 'claude-model-picker-expanded-47.txt'],
+	['effort', 'claude-effort-picker.txt'],
+	['max effort', 'claude-effort-picker-max-47.txt']
+])('Claude refuses a page message while its %s menu is open', async (_kind, frame) => {
+	const child = nativePlan('s-claude', captured(frame), []);
 	try {
 		const result = await post('/api/agents/send', { session: 's-claude', text: 'Keep this draft' });
 		expect(result.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
@@ -2170,7 +2175,7 @@ test('Claude turns back from the collapsed model group in the recorded 57-column
 }, 30_000);
 
 test('Claude refuses controller and unlinked Agent messages when the terminal picker is open', async () => {
-	const child = nativePlan('s-claude', captured('claude-model-picker-more-57.txt'), []);
+	const child = nativePlan('s-claude', captured('claude-model-picker-expanded-47.txt'), []);
 	try {
 		fixture.list([fixture.bound('ctl', 'clio', { session_id: 's-claude' })]);
 		await fixture.refresh(cookie);

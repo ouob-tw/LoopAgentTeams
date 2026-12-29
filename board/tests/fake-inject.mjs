@@ -11,6 +11,7 @@ import { join } from 'node:path';
 
 const [dir, ...args] = process.argv.slice(2);
 appendFileSync(join(dir, 'inject-calls.jsonl'), JSON.stringify(args) + '\n');
+appendFileSync(join(dir, 'external-calls.jsonl'), JSON.stringify(['inject', ...args]) + '\n');
 const planFile = join(dir, 'inject.json');
 const plan = (existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {})[args[0]] ?? {};
 // `failFrom: n` makes the n-th call so far (counted from the log) and every later one fail.
