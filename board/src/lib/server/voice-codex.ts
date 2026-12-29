@@ -79,6 +79,8 @@ export interface VoiceCodex {
 	/** Put this into the backend's conversation as the result of a call it made of `tool`: something
 	 *  it reads, which nobody said. It starts no turn. */
 	give(tool: string, output: string): Promise<void>;
+	/** Let the voice know this. It says nothing to it. */
+	tell(text: string): Promise<void>;
 	/** Empty the backend's conversation; only between turns. */
 	empty(): Promise<void>;
 	interrupt(turnId: string): void;
@@ -308,6 +310,7 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 			});
 		},
 		interrupt: (turnId) => void request('turn/interrupt', { threadId, turnId }).catch(() => undefined),
+		tell: async (text) => void (await request('thread/realtime/appendText', { threadId, text, role: 'developer' })),
 		say: async (text) => void (await request('thread/realtime/appendSpeech', { threadId, text })),
 		async stop(now = false) {
 			if (!over && !now && threadId) {

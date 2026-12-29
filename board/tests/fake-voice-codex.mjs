@@ -150,6 +150,10 @@ createInterface({ input: process.stdin })
 			ok({});
 			if (silenced++ < (plan().silentSays ?? 0)) return;
 			setTimeout(() => said('assistant', params.text.replace(/^\[要念出來\] /, '')), 50);
+		} else if (method === 'thread/realtime/appendText') {
+			if (!live) return no('conversation is not running');
+			if (!['user', 'developer', 'assistant'].includes(params.role) || !params.text) return no('invalid text');
+			ok({});
 		} else if (method === 'thread/realtime/stop') {
 			if (!live) return no('conversation is not running');
 			live = false;

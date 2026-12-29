@@ -1,8 +1,11 @@
 // Whom an action of the voice reaches when the user says 「中斷他」 around a page switch
 // (ouob-tw/LoopAgentTeams-work#1139): the browser's own reckoning, the call and its check of targets,
-// with only Codex and the board's routes stood in for. The backend here is the worst there can be: it
+// with only Codex and the board's routes stood in for, and
+// the microphone's levels those of recorded sentences (voice-levels.json: ×2000, every 3 ms from 0.2 s
+// before the sound begins; LAT_BOARD_LEVELS names a file with others). The backend here is the worst there can be: it
 // tries every agent for every sentence. LAT_BOARD_TABLE runs every case and prints the counts.
 import { expect, test } from 'bun:test';
+import LEVELS from '../voice-levels.json';
 import { SpokenPage, type SpokenOn } from '../../src/lib/board/spoken-page.ts';
 import type { BoardSnapshot } from '../../src/lib/board/types.ts';
 import type { BoardCaller } from '../../src/lib/server/inner-request.ts';
@@ -17,7 +20,7 @@ const snapshot = {
 
 /** A connected call; `readMs`: how long a page's messages take, `messages` what they are then. */
 async function connected(readMs = 0) {
-	const state = { messages: ['舊的'], given: [] as string[], writes: [] as string[], refuse: false, startMs: 15, readMs };
+	const state = { messages: ['舊的'], given: [] as string[], writes: [] as string[], says: [] as string[], refuse: false, startMs: 15, readMs };
 	let events!: VoiceCodexEvents;
 	let turns = 0;
 	const asked: string[] = [];
@@ -45,7 +48,8 @@ async function connected(readMs = 0) {
 				asked.push(id);
 				return id;
 			},
-			say: async () => {},
+			tell: async () => {},
+			say: async (text) => void state.says.push(text),
 			empty: async () => {},
 			interrupt: () => {},
 			stop: async () => {}
@@ -58,39 +62,48 @@ async function connected(readMs = 0) {
 }
 
 const ONSET = 10_000;
-const ECHO = { none: null, 'ends at the switch': [-3_000, 'switch'], 'ends 0.5 s before': [-3_000, 'before'], throughout: [-3_000, 'on'], 'begins after': ['switch', 'on'] } as const;
+const ECHO = { none: null, 'ends at the switch': [-3_000, 'switch'], 'ends 0.5 s before': [-3_000, 'before'], throughout: [-3_000, 'on'], 'begins after': ['switch', 'on'], 'none, a click with the switch': null } as const;
+const recorded = Object.values((process.env.LAT_BOARD_LEVELS ? await Bun.file(process.env.LAT_BOARD_LEVELS).json() : LEVELS) as Record<string, string>).map((text) => Uint8Array.from(Buffer.from(text, 'base64')));
+/** The recording's level so long after its sound began. */
+const levelAt = (recording: (typeof recorded)[number], ms: number) => (recording[Math.round((ms + 200) / 3)] ?? 0) / 2_000;
+interface Speech {
+	switched: number;
+	late: number;
+	echo: keyof typeof ECHO;
+	recording: (typeof recorded)[number];
+	phase: number;
+}
 /** What the browser tells of a sentence begun at `ONSET` on A or, switched before it, on B. */
-function browser(switched: number, late: number, echo: keyof typeof ECHO, noticed: number): SpokenOn {
+function browser({ switched, late, echo, recording, phase }: Speech): SpokenOn {
 	const page = new SpokenPage();
 	const at = ONSET + switched;
 	const ends = { switch: at - 30, before: at - 500, on: Infinity };
 	const [from, to] = ECHO[echo] ? [ECHO[echo][0] === 'switch' ? at + 60 : ONSET + (ECHO[echo][0] as number), ends[ECHO[echo][1]]] : [Infinity, 0];
+	const click = echo.includes('click');
 	page.opened('A', 0);
 	let open = false;
-	for (let now = 5_000; now <= ONSET + late; now += 30) {
+	for (let now = 5_000 + phase; now <= ONSET + late; now += 30) {
 		if (!open && now >= at) {
 			page.opened('B', at);
 			open = true;
 		}
 		const playing = now >= from && now <= to;
-		if (playing || (now >= ONSET + noticed && now < ONSET + 1_200)) page.voiced(now, playing);
+		page.heard(now, Math.max(levelAt(recording, now - ONSET), playing ? 0.03 : 0, click && now >= at - 20 && now < at + 40 ? 0.05 : 0), playing);
 	}
 	return page.begun('t1', 0, ONSET + late);
 }
+const SWITCHES = [-4_000, -2_500, -1_700, -1_200, -800, -600, -500, -400, -350, -300, -250, -200, -100, -40, 40, 100, 200, 350, 500, 800, 1_300, 1_700];
+const DELAYS = [1_160, 1_600, 2_800];
 
 type Handoff = 'soon' | 'late' | 'after the next sentence' | 'never';
-interface Row {
-	switched: number;
-	late: number;
-	echo: keyof typeof ECHO;
+interface Row extends Speech {
 	handoff: Handoff;
 	readMs: number;
-	noticed: number;
 }
-async function outcome({ switched, late, echo, handoff, readMs, noticed }: Row): Promise<{ result: 'right' | 'asked' | 'wrong'; stale: boolean }> {
-	const right = switched < 0 ? 'B' : 'A';
+async function outcome({ handoff, readMs, ...speech }: Row): Promise<{ result: 'right' | 'asked' | 'wrong'; stale: boolean }> {
+	const right = speech.switched < 0 ? 'B' : 'A';
 	const { state, events, news, asked, tool, close } = await connected(readMs);
-	const page = browser(switched, late, echo, noticed);
+	const page = browser(speech);
 	const words = '中斷他';
 	events.delta('user', '中');
 	news({ turn: 't1', page });
@@ -146,13 +159,30 @@ async function outcome({ switched, late, echo, handoff, readMs, noticed }: Row):
 	return { result: wrong.length ? 'wrong' : did ? 'right' : 'asked', stale: !!page?.id && !state.given.join('').includes('剛到的') };
 }
 
+test('every recorded sentence, at every phase of the readings: never the other page, and from 0.3 s after a switch the new one', () => {
+	const counts = new Map<string, { right: number; asked: number; wrong: number }>();
+	for (const echo of Object.keys(ECHO) as (keyof typeof ECHO)[])
+		for (const switched of SWITCHES) {
+			const count = { right: 0, asked: 0, wrong: 0 };
+			counts.set(`${echo}, switch ${switched} ms from the onset`, count);
+			for (const recording of recorded) for (const late of DELAYS) for (let phase = 0; phase < 30; phase += 3) {
+				const page = browser({ switched, late, echo, recording, phase });
+				count[!page ? 'asked' : page.id === (switched < 0 ? 'B' : 'A') ? 'right' : 'wrong']++;
+			}
+		}
+	if (process.env.LAT_BOARD_TABLE) for (const [name, { right, asked, wrong }] of counts) console.log(`TABLE browser, ${name}: right ${right}, asked ${asked}, wrong ${wrong}`);
+	expect([...counts].filter(([, { wrong }]) => wrong)).toEqual([]);
+	expect(SWITCHES.filter((switched) => switched <= -300 && counts.get(`none, switch ${switched} ms from the onset`)!.asked)).toEqual([]);
+	expect(SWITCHES.filter((switched) => switched <= -400 && counts.get(`none, a click with the switch, switch ${switched} ms from the onset`)!.asked)).toEqual([]);
+}, 60_000);
+
 test('no action reaches the wrong agent, whatever the switch, the voice, its echo, the hand-off and the reading do; away from a switch nobody is asked', async () => {
 	const all: Row[] = [];
-	for (const switched of [-4_000, -2_500, -1_700, -1_200, -800, -500, -350, -200, -100, -40, 40, 100, 200, 350, 500, 800, 1_300, 1_700])
-		for (const late of [1_160, 1_600, 2_800])
+	for (const switched of SWITCHES)
+		for (const late of DELAYS)
 			for (const echo of Object.keys(ECHO) as (keyof typeof ECHO)[])
-				for (const handoff of ['soon', 'late', 'after the next sentence', 'never'] as const) for (const readMs of [0, 400, 1_300]) all.push({ switched, late, echo, handoff, readMs, noticed: [60, 220][all.length % 2] });
-	// Every seventh meets each value of each with those of the others.
+				for (const handoff of ['soon', 'late', 'after the next sentence', 'never'] as const) for (const readMs of [0, 400, 1_300]) all.push({ switched, late, echo, handoff, readMs, recording: recorded[all.length % recorded.length], phase: (all.length * 7) % 30 });
+	// Every seventh meets each value of each.
 	const rows = process.env.LAT_BOARD_TABLE ? all : all.filter((_, i) => i % 7 === 0);
 	const results: Awaited<ReturnType<typeof outcome>>[] = [];
 	for (let i = 0; i < rows.length; i += 540) results.push(...(await Promise.all(rows.slice(i, i + 540).map(outcome))));
@@ -161,19 +191,20 @@ test('no action reaches the wrong agent, whatever the switch, the voice, its ech
 		const line = (name: string, of?: (row: Row) => boolean) => console.log(`TABLE ${name}: right ${count('right', of)}, asked ${count('asked', of)}, wrong ${count('wrong', of)}`);
 		line('all');
 		for (const echo of Object.keys(ECHO)) line(`echo ${echo}`, (row) => row.echo === echo);
-		for (const switched of new Set(rows.map((row) => row.switched))) line(`switch ${switched} ms from the onset, no echo`, (row) => row.switched === switched && row.echo === 'none');
+		for (const switched of new Set(rows.map((row) => row.switched))) line(`switch ${switched} ms from the onset, no echo or click`, (row) => row.switched === switched && row.echo === 'none');
 		for (const handoff of ['soon', 'late', 'after the next sentence', 'never']) line(`hand-off ${handoff}`, (row) => row.handoff === handoff);
 		for (const readMs of [0, 400, 1_300]) line(`read ${readMs} ms`, (row) => row.readMs === readMs);
 		console.log(`TABLE without the message that came between the words: ${results.filter(({ stale }) => stale).length}`);
 	}
-	expect(rows.filter((_, i) => results[i].result === 'wrong')).toEqual([]);
-	expect(rows.filter((_, i) => results[i].stale)).toEqual([]);
-	expect(count('asked', ({ switched, echo }) => echo === 'none' && (switched <= -500 || switched >= 2_200))).toBe(0);
+	const told = (is: (entry: (typeof results)[number]) => boolean) => rows.flatMap(({ recording, ...row }, i) => (is(results[i]) ? [{ ...row, recording: recorded.indexOf(recording) }] : []));
+	expect(told(({ result }) => result === 'wrong')).toEqual([]);
+	expect(told(({ stale }) => stale)).toEqual([]);
+	expect(count('asked', ({ switched, echo }) => echo === 'none' && switched <= -300)).toBe(0);
 	expect(count('asked', ({ switched }) => switched === -4_000)).toBe(0);
 	expect(count('asked', ({ switched, late, echo }) => switched >= 1_300 && late < 2_000 && echo === 'none')).toBe(0);
 }, 120_000);
 
-test('a sentence that only points at someone names nobody, whatever the backend says; a name, also one not known, is taken', async () => {
+test('a target the user named is never held to the page, and one they did not is, a prompt by the agent that asks it', async () => {
 	const tries = async (words: string, args: object, name?: string) => {
 		const { state, events, news, tool, close } = await connected();
 		news({ turn: 't1', page: { id: 'A' } });
@@ -184,10 +215,8 @@ test('a sentence that only points at someone names nobody, whatever the backend 
 		close();
 		return state.writes;
 	};
-	const B = { target: 'B', named: true };
-	for (const words of ['叫他先停一下', '中斷它', '这个先停掉', '請你幫我叫她停']) expect(await tries(words, B)).toEqual([]);
-	for (const words of ['中斷美美', '叫美妹停一下', '跟每每說他可以停了', '叫他停，我是說美美', '美美']) expect(await tries(words, B)).toEqual(['B']);
-	// A prompt is held to the agent that asks it.
+	for (const words of ['中斷美美', '叫美妹停一下', '這個先放著，請中斷美美', '這個先放著，請中斷 b 專案的主控']) expect(await tries(words, { target: 'B', named: true })).toEqual(['B']);
+	expect(await tries('這個先停掉', { target: 'B' })).toEqual([]);
 	const answer = (named: boolean) => ({ operation: 'POST /api/asks/answer', named, body: { id: 'ask-b', decision: 'allow' } });
 	expect(await tries('允許', answer(false), 'board_operate')).toEqual([]);
 	expect(await tries('允許美美', answer(true), 'board_operate')).toEqual(['ask']);
@@ -202,3 +231,38 @@ test('a sentence the board hands on without knowing its page is not handed on wh
 	expect(asked).toEqual([]);
 	close();
 }, 10_000);
+
+test('the voice that names another than the one an action went to is put right by the board, once; one that names the right one last is not', async () => {
+	const hears = async (words: string, voice: string[], after: string[] = []) => {
+		const { state, events, news, tool, close } = await connected();
+		news({ turn: 't1', page: { id: 'B' } });
+		events.handoff('i1', [words]);
+		news({ item: 'i1', turn: 't1' });
+		events.turnStarted('turn-1');
+		events.said('user', words);
+		for (const line of voice.slice(0, -1)) events.said('assistant', line);
+		await tool('turn-1', { target: 'B' });
+		events.turnEnded('turn-1', '已請美美停下。', null);
+		await Bun.sleep(150);
+		events.delta('assistant', voice.at(-1)!);
+		events.said('assistant', voice.at(-1)!);
+		for (const line of after) {
+			events.delta('user', line);
+			events.said('user', line);
+			events.delta('assistant', '明明在忙。');
+			events.said('assistant', '明明在忙。');
+		}
+		await Bun.sleep(1_500);
+		close();
+		return state.says;
+	};
+	const results = await Promise.all([
+		hears('叫他停', ['我看看。', '已經叫明明停了。']),
+		hears('叫他停', ['好，我叫明明停。', '已經送出了。']),
+		hears('叫他停', ['好，我叫明明停。', '已經叫美美停了。']),
+		hears('叫他停', ['我看看。', '已經叫他停了。']),
+		hears('叫他停', ['我看看。', '已經叫美美停了。'], ['明明呢'])
+	]);
+	expect(results.map((says) => says.filter((text) => text.includes('更正')).length)).toEqual([1, 1, 0, 0, 0]);
+	expect(results[0].find((text) => text.includes('更正'))).toContain('中斷 美美');
+}, 15_000);

@@ -9,7 +9,7 @@
       "tests": ["board/tests/unit/voice-utterances.test.ts", "board/tests/unit/voice-target.test.ts", "board/tests/server/voice-call.test.ts", "board/tests/server/voice-actions.test.ts"]
     },
     {
-      "paths": ["board/src/lib/board/spoken-page.ts"],
+      "paths": ["board/src/lib/board/spoken-page.ts", "board/tests/voice-levels.json"],
       "tests": ["board/tests/unit/spoken-page.test.ts", "board/tests/unit/voice-target.test.ts", "board/tests/browser/voice-call.test.ts"]
     },
     {

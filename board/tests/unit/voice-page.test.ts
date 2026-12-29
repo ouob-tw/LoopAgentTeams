@@ -9,6 +9,7 @@ function reader() {
 	const page = new OpenPage({
 		now: () => performance.now(),
 		busy: () => host.busy,
+		tellVoice: () => {},
 		give: async (output) => void given.push(JSON.parse(output)),
 		board: async (_method, path) => {
 			if (path === '/api/board') return { status: 200, body: { controllers: [], offRoster: [], agents: [], errors: [], closed: { agents: [] } } };

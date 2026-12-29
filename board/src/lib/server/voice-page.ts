@@ -89,6 +89,8 @@ interface Sentence {
 	taken: boolean;
 	done: boolean;
 	told: boolean;
+	/** The voice knows of it. */
+	voiced: boolean;
 }
 
 export interface PageHost {
@@ -98,6 +100,8 @@ export interface PageHost {
 	busy(): boolean;
 	/** Put this into the backend's conversation. */
 	give(output: string): Promise<void>;
+	/** Let the voice know whose page the sentence being said was begun on: `name` is null when that is not known. */
+	tellVoice(name: string | null): void;
 }
 
 export class OpenPage {
@@ -130,8 +134,8 @@ export class OpenPage {
 		clearTimeout(this.#expecting);
 		const known = this.#sentences.get(turn);
 		if (known && page) return;
-		if (known) Object.assign(known, { page, told: false });
-		else this.#sentences.set(turn, { page, since: this.#host.now(), heard: this.#host.now(), words: '', taken: false, done: false, told: false });
+		if (known) Object.assign(known, { page, told: false, voiced: false });
+		else this.#sentences.set(turn, { page, since: this.#host.now(), heard: this.#host.now(), words: '', taken: false, done: false, told: false, voiced: false });
 		if (this.#sentences.size > 50) this.#sentences.delete(this.#sentences.keys().next().value!);
 		if (page?.id) this.#read(page.id);
 		this.#tell();
@@ -226,6 +230,7 @@ export class OpenPage {
 	/** Give what the backend does not have yet: the page of the first sentence to come, or amid a turn
 	 *  those it works on. Another's would be taken for theirs. */
 	#tell(late = false): void {
+		this.#tellVoice();
 		if (!this.#host.busy()) {
 			const front = this.#front();
 			if (front) this.#about(front, '使用者接下來說的話', late);
@@ -237,6 +242,16 @@ export class OpenPage {
 			if (sentence.told && (sentence !== running.at(-1) || this.#given?.id !== sentence.page?.id)) continue;
 			this.#about(sentence, sentence.words ? `使用者說的「${sentence.words}」` : '使用者最新的一句話', true);
 		}
+	}
+	/** Before every sentence: the voice cannot see the page, and else says the name it heard last. */
+	#tellVoice(): void {
+		const last = [...this.#sentences.values()].at(-1);
+		if (!last || last.voiced || last.done) return;
+		const name = last.page?.id ? this.nameOf(last.page.id) : null;
+		// Its name is still being read.
+		if (last.page?.id && !name && !this.#reads.get(last.page.id)?.data) return;
+		last.voiced = true;
+		this.#host.tellVoice(name);
 	}
 	#about(sentence: Sentence, about: string, now = sentence.taken): void {
 		const { page } = sentence;

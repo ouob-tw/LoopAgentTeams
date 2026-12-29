@@ -237,9 +237,11 @@ export class UtteranceBook {
 		const mine = causes.some((cause) => 'handoff' in cause && owners.has(cause.handoff));
 		const next = sure && !mine && unheard !== undefined && !other(unheard) && [...known].some((owner) => said(owner) === unheard);
 		const room = this.#room(key, causes);
-		if ((before.length && again === undefined && !next) || !room) {
+		// Never done at all, whatever is not known of its sentence: nothing would be repeated.
+		const first = before[0] ?? this.#done.find((done) => done.key === key);
+		if (first && ((before.length && again === undefined && !next) || !room)) {
 			repeated?.(room);
-			return (before[0] ?? this.#done.find((done) => done.key === key)!).result as Promise<T>;
+			return first.result as Promise<T>;
 		}
 		const result = run();
 		result.catch(() => undefined);

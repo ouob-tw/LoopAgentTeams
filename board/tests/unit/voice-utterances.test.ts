@@ -467,3 +467,15 @@ test('nothing but punctuation is no sentence', () => {
 	wait(5_000);
 	expect(sent).toEqual([]);
 });
+
+test('a change nothing did before is made, also when the transcript of its sentence is long in coming', async () => {
+	let now = 0;
+	const book = new UtteranceBook(() => now);
+	book.handoff('i1', ['叫他停']);
+	book.started('turn-1', { handoff: 'i1' });
+	now = 10_000;
+	book.due();
+	expect(await book.once('turn-1', 'stop', async () => 'done')).toBe('done');
+	// Only once for that sentence.
+	expect(await book.once('turn-1', 'stop', async () => 'again')).toBe('done');
+});

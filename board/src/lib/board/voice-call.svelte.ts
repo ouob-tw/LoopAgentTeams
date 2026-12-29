@@ -255,11 +255,9 @@ class VoiceCall {
 				// The assistant while it is heard, else the user's voiced sound, which falls off over
 				// the unpitched sounds of a word: how loud the microphone is never raises the wave.
 				const now = performance.now();
+				this.#spoken.heard(now, level, played > WAVE_LEAST);
 				// A key's sound can pass for voiced in one reading; a voice does so again at once.
-				if (voiced && before.some(Boolean)) {
-					spoke = { at: now, level: voiced };
-					this.#spoken.voiced(now, played > WAVE_LEAST);
-				}
+				if (voiced && before.some(Boolean)) spoke = { at: now, level: voiced };
 				before = [before[1], voiced];
 				const user = spoke.level * Math.max(0, 1 - (now - spoke.at) / WAVE_HELD_MS);
 				const heard = !this.#sound?.muted && played > WAVE_LEAST ? played : user;

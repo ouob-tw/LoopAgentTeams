@@ -32,8 +32,8 @@ function talker(fixture: Fixture, cookie: string, mine: Mine) {
 	/** The user begins a sentence on the page of `id`. */
 	const starts = async (id: string | null, text: string, unclear = false) => {
 		const sentence = { turn: `voice_turn_${++items}`, item: `page_item_${items}`, text };
-		step(fixture, { part: 'user', text: text.slice(0, 1) });
 		expect((await link({ turn: sentence.turn, page: unclear ? null : { id } })).status).toBe(200);
+		step(fixture, { part: 'user', text: text.slice(0, 1) });
 		return sentence;
 	};
 	type Said = Awaited<ReturnType<typeof starts>>;
@@ -260,6 +260,20 @@ test('however long the call, the backend\'s conversation stays within a limit: e
 	await handsOff(pending);
 	await until(() => emptied() === 2, 6_000, 'emptied after its turn');
 }, 40_000);
+
+test('the voice is told before every sentence whose page it is about, also when nothing on it changed, and when that is not known', async () => {
+	const { fixture, speak, starts, handsOff } = await call();
+	const told = () => sent(fixture, 'thread/realtime/appendText').map(({ role, text }) => [role, /「(kilo|bure)」/.exec(text)?.[1] ?? null]);
+	await speak('s-shop', '跟 bure 說好');
+	await speak('s-shop', '跟他說改用紫色');
+	await speak('s-poster', '叫他停');
+	await handsOff(await starts('s-shop', '叫他等', true));
+	await speak(null, '叫他走');
+	expect(told()).toEqual([['developer', 'kilo'], ['developer', 'kilo'], ['developer', 'bure'], ['developer', null], ['developer', null]]);
+	// Before the hand-off that has the voice answer.
+	const log = voiceLog(fixture);
+	expect(log.findIndex((entry) => entry.method === 'thread/realtime/appendText')).toBeLessThan(log.findIndex((entry) => entry.turn));
+}, 30_000);
 
 test('a call taken over, or connected again, goes by the page open on the device that has it now', async () => {
 	const { fixture, speak, link } = await call();
