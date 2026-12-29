@@ -15,6 +15,7 @@ import { effectOf, perform, remember, type SeenQuestion, type VoiceAction, type 
 import { CHANGED_TEXT, type ActionResult } from './voice-results.ts';
 import { controllerName, snapshotOf, VOICE_TOOLS, type ReadResult, type VoiceReadTool, type VoiceTool, type VoiceToolResult } from './voice-tools.ts';
 import { UtteranceBook } from './voice-utterances.ts';
+import { OpenPage, PAGE_TOOL } from './voice-page.ts';
 
 const TICK_MS = 100;
 /** The conversation kept, more than a real one reaches, and how much of it a new connection is told. */
@@ -34,6 +35,15 @@ const SAY_TRIES = 3;
 /** Said once both sides have been quiet this long. */
 const QUIET_MS = 400;
 const SAY_CHARS = 600;
+/** The backend's conversation is emptied when it has come to so many tokens, and nobody has talked or
+ *  asked anything for a while: long enough for the voice to tell what the last turn found. */
+const EMPTY_TOKENS = 40_000;
+const EMPTY_QUIET_MS = 1_200;
+const EMPTY_ANSWERED_MS = 2_500;
+/** The longest an action waits for the browser's word on which page its sentence was begun. */
+const PAGE_KNOWN_MS = 1_500;
+/** What it is told of the talk then. */
+const TALK_TOOL = 'conversation_so_far';
 
 /** In front of what the voice is to say; its prompt tells it so. Without it the voice left out two of
  *  five replies the backend had already given it as background; with it, none of eight. */
@@ -59,6 +69,8 @@ function voicePrompt(names: string): string {
 		'你是 LAT 看板的語音助理，只說台灣華語，用台灣的說法，一次一兩句。',
 		'你自己看不到看板，也不能操作。使用者只要是問看板、主控、Agent、題目、進度，或要你做事，每一句都必須先委派給後端，不可自己回答、不可只複誦。委派後只簡短說「我看看」，後端回報後才照結果說；回報之前不可說已經完成，也不可猜。',
 		`收到開頭是「${SAY_MARK.trim()}」的訊息時，立刻把後面的內容說給使用者聽，每一則都要說，就算內容已經在背景裡看過；不要念出標記本身。`,
+		'使用者說「他」「這個」「剛剛那段」，或沒說是哪一個主控或 Agent 時，指的是他正開著的頁面；後端看得到那一頁，所以照樣委派，不要自己反問是誰。',
+		'每一句話開始時，背景會寫明那是看著誰的頁面說的。他沒說名稱時只能用那個名稱，不可沿用前面說過的；沒寫明就不要說名稱。後端這一次回報的名稱不同時，以回報為準。',
 		'單純打招呼或閒聊時自己簡短回答。',
 		'「LAT」常被聽成拿鐵、拉提、Latte、Lattice，都是指 LAT。',
 		names
@@ -69,8 +81,11 @@ function voicePrompt(names: string): string {
 function backendInstructions(names: string, history: string): string {
 	return [
 		'你是 LAT 看板語音助理的後端。使用者用講的，語音會有聽錯的字，請對照名單判斷。',
+		`看板會替你呼叫 ${PAGE_TOOL}：它的結果是使用者開著的頁面和那一頁最近的訊息，about 寫明它說的是哪一句話，以離那句話最近的一次為準。同一頁之後只補 new_messages，接在先前給過的後面。使用者說「他」「這個」「剛剛那段」或沒說對象時，指的就是那一頁的主控或 Agent，要用工具時 target 填它的 id、named 填 false，不要反問；明說名稱時照名稱，named 填 true。unclear 表示看不出是哪一頁：沒說對象就反問，什麼都不做。may_be_behind 表示先前給的可能不是最新：要回答最新狀況先用 read_progress 讀。換了頁面，前一頁的訊息就不是目前的內容。你不能自己呼叫 ${PAGE_TOOL}，也不要用 new_context。`,
+		`看板也會替你呼叫 ${TALK_TOOL}：它的結果是到目前為止的對話和你做過的事，只當背景，不可再做一次。`,
+		`${PAGE_TOOL} 已經給的訊息直接拿來回答，不用再讀一次。沒有 messages 或寫著 messages_unread 時，用 read_progress 再讀，仍讀不到就照實說讀不到和原因。使用者要更早的內容而這裡沒有時，再用 read_progress 讀；仍沒有就說只看得到最近的訊息，不可編造。page 是 null 時沒有開著任何主控或 Agent：沒說對象就反問是哪一個，不可沿用前面的頁面。`,
 		'用工具查看看板、替使用者做事。對象明確就直接做，不要請使用者確認，也不要問「要不要」。一句話交代幾件事就每件都做，各呼叫一次工具，不可漏掉。',
-		'只有分不出是哪一個主控、Agent 或哪一題時，才反問一句，問清楚之前什麼都不做：名稱像兩個以上、只說了名稱裡的一個字（名單上有「明明」而使用者只說「明」），或同一個主控有好幾題卻沒說是哪一題，都算分不出來。說的是完整名稱、只是字寫成同音或相近的音，而且名單上只有一個像的，就是那一個。使用者回答你的反問後，照答案把原本那件事做完。',
+		'說了名稱卻分不出是哪一個主控、Agent，或分不出哪一題時，才反問一句，問清楚之前什麼都不做：名稱像兩個以上、只說了名稱裡的一個字（名單上有「明明」而使用者只說「明」），或同一個主控有好幾題卻沒說是哪一題，都算分不出來。說的是完整名稱、只是字寫成同音或相近的音，而且名單上只有一個像的，就是那一個。使用者回答你的反問後，照答案把原本那件事做完。',
 		'傳話和交代的內容照使用者的話寫，只改正明顯聽錯的字，不加自己的話。使用者再說一次同樣的話，就是要再做一次，照樣呼叫工具。',
 		'只依工具結果回報，照 tell_user 的意思說，不可說得比它好或比它壞：部分完成要說清楚哪一步沒成，不是失敗，不要重做；結果不明時先讀看板查現況，再照實說，不可重做；沒做成就說沒做成和原因。工具失敗就照實說，不可猜測。',
 		'題目在通話中改過就不能用語音回答：使用者要回答時照樣呼叫 answer_question，再照結果用一句話告訴他，不要反問他要怎麼選。',
@@ -89,12 +104,26 @@ function namesOf(board: BoardSnapshot): string {
 	return [`目前的主控：${controllers.slice(0, MAX_NAMES).join('、') || '沒有'}`, `其他 Agent：${agents.slice(0, MAX_NAMES).join('、') || '沒有'}`].join('\n');
 }
 
+const listedNames = (board: BoardSnapshot): string[] => [...everyController(board).map(controllerName), ...board.agents.map((agent) => shortName(agent))].filter((name) => name.length > 1);
+/** Whether this names them: a name in Latin letters only as a word of its own. */
+const names = (text: string, name: string): boolean =>
+	/^[\x20-\x7e]+$/.test(name) ? new RegExp(`(?<![a-z0-9])${name.replace(/[^\w\s]/g, '\\$&')}(?![a-z0-9])`, 'i').test(text) : plain(text).includes(plain(name));
+
+/** What the voice is told of a sentence's page. It counts as an instruction, and the name may be a
+ *  tab's free text: only one that is plainly a name is put in. */
+export const voiceNote = (name: string | null): string =>
+	name && /^[\p{L}\p{M}\p{N} ._-]{1,40}$/u.test(name)
+		? `（背景，不要念出來）使用者現在這句話是看著「${name}」的頁面說的；他沒說名稱時，指的就是這一個。`
+		: '（背景，不要念出來）看不出使用者現在這句話是看著誰的頁面說的；他沒說名稱時，不要說出任何名稱。';
+
 /** What an action came to, in the words the user is to hear. */
 const tellUser = (title: string, content: string, { state, reason }: ActionResult) => `${title}${content ? `「${cut(content, 80)}」` : ''}：${VOICE_ACTION_TEXT[state]}${reason ? `，${reason}` : ''}`;
 const cut = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
 
 interface Result {
 	text: string;
+	/** What the board says it did, and to whom. */
+	about: string;
 	/** The last line of the conversation when it came to be. */
 	after: number;
 }
@@ -114,6 +143,9 @@ interface Turn {
 	tools: number;
 	/** When it last had anything to wait for. */
 	since: number;
+	/** The last line of the conversation when it began, and when it ended. */
+	from: number;
+	until: number;
 }
 
 interface Call {
@@ -125,6 +157,12 @@ interface Call {
 	codex: VoiceCodex;
 	board: BoardCaller;
 	book: UtteranceBook;
+	/** The page the user has open, as the backend is told of it. */
+	page: OpenPage;
+	/** The controllers and agents there are. */
+	names: string[];
+	/** The hand-offs since the backend was last free. */
+	handoffs: string[];
 	/** The questions met in this conversation, before it broke off too. */
 	seen: Map<string, SeenQuestion>;
 	begun: number;
@@ -147,6 +185,9 @@ interface Call {
 	unbound: { item: string; at: number }[];
 	writes: number;
 	reads: number;
+	/** What the backend's conversation comes to, in tokens, and when its last turn was over. */
+	used: number;
+	answered: number;
 	saying: Promise<void>;
 	ticker: ReturnType<typeof setInterval>;
 }
@@ -176,7 +217,7 @@ export interface VoiceCalls {
 }
 
 /** `loggedIn`: whether a device still is; null when that cannot be read. */
-export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (deviceId: string) => boolean | null, tell: (view: VoiceView) => void, tools: readonly VoiceTool[] = VOICE_TOOLS): VoiceCalls {
+export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (deviceId: string) => boolean | null, tell: (view: VoiceView) => void, tools: readonly VoiceTool[] = VOICE_TOOLS, startCodex: typeof startVoiceCodex = startVoiceCodex): VoiceCalls {
 	const now = () => performance.now();
 	let revision = Date.now();
 	let lines: VoiceLine[] = [];
@@ -238,6 +279,13 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		return next;
 	}
 
+	/** The latest of the conversation and of what was done in it, for a backend that has none of it. */
+	function lately(): { said: { role: 'user' | 'assistant'; text: string }[]; text: string } {
+		const did = lines.filter((line) => line.kind === 'action').slice(-HISTORY_LINES).map((line) => cut(`看板紀錄：${line.text}${line.content ? `「${line.content}」` : ''}：${VOICE_ACTION_TEXT[line.state!]}`, HISTORY_CHARS));
+		const said = lines.filter((line) => line.kind === 'user' || line.kind === 'assistant').slice(-HISTORY_LINES).map((line) => ({ role: line.kind as 'user' | 'assistant', text: line.text.slice(0, HISTORY_CHARS) }));
+		return { said, text: [...said.map((entry) => `${entry.role === 'user' ? '使用者' : '助理'}：${entry.text}`), ...did].join('\n') };
+	}
+
 	function finish(current: Call, end: VoiceEnd, cause: string, atOnce = false): void {
 		if (call !== current) return;
 		call = null;
@@ -258,8 +306,10 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			// Nothing to show yet: a line begins with the first word.
 			if (!text.trim()) return;
 			current.talking[role] = { line: add(role, toTraditionalChars(text.trim())), raw: text, at: now(), stale: false };
+			if (role === 'user') current.page.speaks();
 			return;
 		}
+		if (role === 'user') current.page.speaks();
 		talk.raw += text;
 		talk.at = now();
 		talk.stale = false;
@@ -272,7 +322,10 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		current.talking[role] = null;
 		if (talk) whole ? replace(talk.line, { ...talk.line, text: whole }) : drop(talk.line);
 		else if (whole) add(role, whole);
-		if (role === 'user') current.book.heard(text);
+		if (role === 'user') {
+			current.book.heard(text);
+			takePages(current);
+		}
 		changed();
 	}
 
@@ -310,9 +363,30 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		});
 	}
 
+	/** Tell the page which sentences the backend's hand-offs are for, as far as is known by now. */
+	function takePages(current: Call): void {
+		for (const item of current.handoffs) for (const spoken of current.book.spoken({ handoff: item })) current.page.taken(spoken);
+	}
+	/** Why this is not done to `subject`, whom the user did not name: they mean the page they had open.
+	 *  `which` is the voice's ID of the sentence that asks for it. */
+	async function offPage(current: Call, turnId: string, subject: string, which: unknown, deadline: number): Promise<string | null> {
+		const spoken = () => current.book.spokenFor(turnId).map(({ turn, text }) => ({ turn, text, page: turn === null ? undefined : current.page.of(turn) }));
+		const known = () => spoken().length > 0 && spoken().every(({ page }) => page !== undefined);
+		await until(current, known, Math.min(PAGE_KNOWN_MS, deadline - now()));
+		const all = spoken();
+		const about = (page: (typeof all)[number]['page']) => (!page ? '看不出是哪一頁' : page.id === null ? '不屬於任何主控或 Agent 的頁面' : `${current.page.nameOf(page.id) ?? ''}（id ${page.id}）的頁面`);
+		const one = all.filter(({ turn }) => turn !== null && turn === which);
+		if (!one.length && new Set(all.map(({ page }) => (page ? page.id : undefined))).size > 1)
+			return `什麼都沒做：這一回合有幾句話是看著不同的頁面說的：${all.map(({ turn, text, page }) => `「${text}」${turn === null ? '' : `（編號 ${turn}）`}${about(page)}`).join('；')}。再呼叫一次，sentence 填使用者說這件事的那句話的編號，target 填那一頁的 id`;
+		const page = (one[0] ?? all[0])?.page;
+		if (!page || page.id === null) return `什麼都沒做：${page ? '使用者說這句話時沒有開著任何主控或 Agent 的頁面' : '看不出使用者說這句話時開著哪一頁'}，請反問他是哪一個`;
+		return page.id === subject ? null : `什麼都沒做：這句話是看著${about(page)}說的，沒說對象，或說「他」「這個」，就是指它。使用者說出的是別的名稱時才把 named 填 true`;
+	}
+
 	function startTurn(current: Call, id: string, own: boolean): Turn {
-		const turn: Turn = { own, busy: false, user: current.began.user, results: [], settled: false, tools: 0, since: now() };
+		const turn: Turn = { own, busy: false, user: current.began.user, results: [], settled: false, tools: 0, since: now(), from: lastLine, until: lastLine };
 		current.turns.set(id, turn);
+		current.page.runs();
 		changed();
 		return turn;
 	}
@@ -323,8 +397,9 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		startTurn(current, id, false);
 	}
 	function handOn(current: Call, utterance: { n: number; text: string }): void {
-		current.asking = current.codex
-			.turn(HANDED_ON + utterance.text)
+		current.asking = current.page
+			.ready(current.book.spoken({ utterance: utterance.n })[0])
+			.then(() => current.codex.turn(HANDED_ON + utterance.text))
 			.then(
 				(id) => {
 					if (call !== current) return;
@@ -352,11 +427,20 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		// Given up already, or never begun.
 		if (!turn) return;
 		current.turns.delete(id);
+		turn.until = lastLine;
+		current.answered = now();
+		if (!current.turns.size && !current.unbound.length) {
+			current.handoffs = [];
+			current.page.idle();
+		}
 		changed();
 		if (reason) return givenUp(current, turn, reason);
 		// What was done is told even when the backend has nothing to say of it.
 		if (!reply || reply.toLowerCase().replace(/[.。]$/, '') === SKIP) return owed(current, turn.results);
-		if (turn.own) return say(current, reply);
+		if (turn.own) {
+			say(current, reply);
+			return void checkNames(current, turn, reply);
+		}
 		// The voice says a hand-off's result by itself; said for it when it does not.
 		const after = lastLine;
 		const { user, assistant } = current.began;
@@ -370,7 +454,22 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		const followed = () => current.began.user > user || !!current.talking.user || (own === null ? user > turn.user : current.book.count > own);
 		void until(current, () => spoken() || followed(), SAY_WAIT_MS + 500).then(() => {
 			if (call === current && (followed() || !spoken())) say(current, reply, after);
+			return checkNames(current, turn, reply);
 		});
+	}
+	/** The voice does not see whom an action went to, and may say a name it heard before: then it is put right. */
+	async function checkNames(current: Call, turn: Turn, reply: string): Promise<void> {
+		if (!turn.results.length) return;
+		await current.saying;
+		await until(current, () => quiet(current), 20_000);
+		if (call !== current) return;
+		const right = [reply, ...turn.results.map(({ about }) => about)].join(' ');
+		// The last one it named is what the user believes; what follows their next sentence is of that.
+		const next = lines.find((line) => line.id > turn.until && line.kind === 'user')?.id ?? Infinity;
+		const last = lines.findLast((line) => line.id > turn.from && line.id < next && line.kind === 'assistant' && current.names.some((name) => names(line.text, name)));
+		if (!last || current.names.some((name) => names(right, name) && names(last.text, name))) return;
+		log('WARNING', 'board.voice', 'voice_named_another', { call_id: current.id });
+		say(current, `更正，剛才是${turn.results.map(({ text }) => text).join('；')}`);
 	}
 	function owed(current: Call, results: Result[]): void {
 		for (const { text, after } of results) say(current, text, after);
@@ -447,13 +546,22 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		// Settling the target reads the board and changes nothing.
 		const prepared = await inTime(
 			deadline,
-			tool.prepare(args, { board: current.board, seen: current.seen, snapshot: () => snapshotOf({ board: current.board, signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - now()))) }) }),
+			tool.prepare(args, { board: current.board, seen: current.seen, snapshot: async () => {
+				const board = await snapshotOf({ board: current.board, signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - now()))) });
+				if (board.ok) current.names = listedNames(board.value);
+				return board;
+			} }),
 			() => ({ ask: `${LATE_TEXT}，什麼都沒做` })
 		);
 		// The call or the turn may have ended meanwhile.
 		const turn = current.turns.get(turnId);
 		if (call !== current || !turn) return { ok: false, reason: '通話或這一回合已經結束，什麼都沒做' };
 		if ('ask' in prepared) return { ok: false, reason: prepared.ask };
+		if ('subject' in prepared && prepared.subject && args.named !== true) {
+			const reason = await offPage(current, turnId, prepared.subject, args.sentence, deadline);
+			if (call !== current || !current.turns.has(turnId)) return { ok: false, reason: '通話或這一回合已經結束，什麼都沒做' };
+			if (reason) return { ok: false, reason };
+		}
 		const { title, content } = prepared;
 		turn.settled = true;
 		const refused = 'refused' in prepared;
@@ -474,7 +582,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		});
 		if (unsure && call === current) trouble(current, ONCE_TEXT);
 		const { state, data } = result;
-		if (!repeated) turn.results.push({ text: tellUser(said.title, said.content, result), after: lastLine });
+		if (!repeated) turn.results.push({ text: tellUser(said.title, said.content, result), about: `${said.title} ${said.content}`, after: lastLine });
 		if (refused && state === 'failed') return { ok: false, reason: tellUser(said.title, said.content, result) };
 		return {
 			ok: state === 'done' || state === 'partly',
@@ -527,7 +635,10 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 		if (!current.connected || current.asking || current.turns.size || current.unbound.length) return;
 		const { send, lost } = current.book.due();
 		if (lost) trouble(current, AGAIN_TEXT);
-		if (send) handOn(current, send);
+		if (send) return handOn(current, send);
+		if (current.used < EMPTY_TOKENS || !quiet(current) || current.page.waiting || at - current.spoke < EMPTY_QUIET_MS || at - current.answered < EMPTY_ANSWERED_MS) return;
+		current.used = 0;
+		current.codex.empty().catch(() => undefined);
 	}
 
 	const mine = (callId: string, key: string, deviceId: string): Call | null => (call && call.id === callId && call.key === key && call.deviceId === deviceId ? call : null);
@@ -544,8 +655,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			if (resume !== null && before && !again) return { ok: false, error: 'taken', reason: VOICE_TAKEN_TEXT };
 			if (call) finish(call, { kind: 'over', reason: VOICE_TAKEN_TEXT }, 'taken_over');
 			if (!again) lines = [];
-			const did = again ? lines.filter((line) => line.kind === 'action').slice(-HISTORY_LINES).map((line) => cut(`看板紀錄：${line.text}${line.content ? `「${line.content}」` : ''}：${VOICE_ACTION_TEXT[line.state!]}`, HISTORY_CHARS)) : [];
-			const history = again ? lines.filter((line) => line.kind === 'user' || line.kind === 'assistant').slice(-HISTORY_LINES).map((line) => ({ role: line.kind as 'user' | 'assistant', text: line.text.slice(0, HISTORY_CHARS) })) : [];
+			const { said: history, text: talk } = again ? lately() : { said: [], text: '' };
 			const names = namesOf(snapshot);
 			const at = now();
 			// The events only come once `current` is set: Codex answers later, over its pipe.
@@ -553,13 +663,13 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 			const here = (then: () => void) => {
 				if (call === current) then();
 			};
-			const codex = startVoiceCodex({
+			const codex = startCodex({
 				command: config.command,
 				model,
 				offer,
 				tools,
 				prompt: voicePrompt(names),
-				instructions: backendInstructions(names, [...history.map((entry) => `${entry.role === 'user' ? '使用者' : '助理'}：${entry.text}`), ...did].join('\n')),
+				instructions: backendInstructions(names, talk),
 				history,
 				events: {
 					delta: (role, text) => here(() => delta(current, role, text)),
@@ -571,6 +681,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 							const running = [...current.turns.keys()].at(-1);
 							if (running) current.book.started(running, { handoff: item });
 							else current.unbound.push({ item, at: now() });
+							current.handoffs.push(item);
+							takePages(current);
 							changed();
 						}),
 					turnStarted: (id) =>
@@ -581,6 +693,14 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 						}),
 					turnEnded: (id, reply, reason) => here(() => void (current.asking ?? Promise.resolve()).then(() => here(() => turnEnded(current, id, reply, reason)))),
 					tool: (turnId, name, args) => runTool(current, turnId, name, args) as Promise<{ ok: boolean }>,
+					used: (tokens) => here(() => void (current.used = tokens)),
+					emptied: () =>
+						here(() => {
+							current.used = 0;
+							const talk = lately();
+							if (talk.text) codex.give(TALK_TOOL, talk.text).catch(() => undefined);
+							current.page.emptied();
+						}),
 					lost: (reason) => here(() => finish(current, { kind: 'lost', reason }, 'codex_lost'))
 				}
 			});
@@ -594,6 +714,15 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 				codex,
 				board,
 				book: new UtteranceBook(now),
+				page: new OpenPage({
+					board,
+					now,
+					busy: () => current.turns.size > 0 || current.unbound.length > 0,
+					give: (output) => codex.give(PAGE_TOOL, output),
+					tellVoice: (name) => void codex.tell(voiceNote(name)).catch(() => undefined)
+				}),
+				names: listedNames(snapshot),
+				handoffs: [],
 				seen,
 				begun: at,
 				connected: false,
@@ -609,6 +738,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 				unbound: [],
 				writes: 0,
 				reads: 0,
+				used: 0,
+				answered: at,
 				saying: Promise.resolve(),
 				ticker: setInterval(() => tick(current), TICK_MS)
 			};
@@ -637,7 +768,8 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 				current.muted = muted;
 				changed();
 			}
-			for (const link of links ?? []) current.book.link(link);
+			for (const link of links ?? []) 'page' in link ? current.page.begun(link.turn, link.page) : current.book.link(link);
+			takePages(current);
 			return true;
 		},
 		end(key, deviceId, reason = null) {

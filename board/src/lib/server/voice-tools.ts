@@ -51,7 +51,7 @@ const LISTED = 15;
 const cut = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
 
 /** A route's answer, or why there is none, in the board's own words when it gave any. */
-async function read<T>({ board, signal }: Pick<VoiceToolContext, 'board' | 'signal'>, path: string): Promise<{ ok: true; value: T } | { ok: false; reason: string }> {
+export async function read<T>({ board, signal }: Pick<VoiceToolContext, 'board' | 'signal'>, path: string): Promise<{ ok: true; value: T } | { ok: false; reason: string }> {
 	const { status, body } = await board('GET', path, { signal });
 	if (status === 200 && body !== null) return { ok: true, value: body as T };
 	if (status === 401) return { ok: false, reason: '這台裝置已登出' };
@@ -73,13 +73,13 @@ function terminalStatus(agent?: Agent): string | null {
 	return agent?.client === 'agy' && agent.inHerdr ? agyTerminalLabel(agent.agyTerminal) : null;
 }
 
-function controllerStatus(board: BoardSnapshot, controller: Controller): string {
+export function controllerStatus(board: BoardSnapshot, controller: Controller): string {
 	const agent = controller.client === 'agy' ? board.agents.find((row) =>
 		row.id === controller.id && row.client === controller.client && row.inHerdr) : undefined;
 	return terminalStatus(agent) ?? STATUS_LABEL[controller.status];
 }
 
-const agentStatus = (agent: Agent) => terminalStatus(agent) ?? AGENT_STATUS_LABEL[agent.status];
+export const agentStatus = (agent: Agent) => terminalStatus(agent) ?? AGENT_STATUS_LABEL[agent.status];
 
 const boardStatus: VoiceReadTool = {
 	name: 'board_status',

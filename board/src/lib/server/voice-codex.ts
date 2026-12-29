@@ -7,6 +7,7 @@
 // board's tools), `wait`, a clock, MCP lists without a server, a question to the user (refused here)
 // and `apply_patch`, which has no environment to act on (`environments: []`). See README, 語音助理.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,11 @@ import { VOICE_FAILED_TEXT } from '../board/voice-call.ts';
 const REQUEST_MS = 20_000;
 /** How long it gets to hang up by itself before it is killed. */
 const STOP_MS = 500;
+/** The most the backend's conversation may come to, however long the call and however many pages it
+ *  was given (voice-page.ts): Codex empties it there, amid a turn too. It begins at about 8,000. The
+ *  call empties it earlier, while nobody talks (voice-call.ts), as amid a turn the backend may first
+ *  ask whom the user means before it reads the page again. */
+export const CONTEXT_TOKENS = 90_000;
 
 export interface VoiceCodexEvents {
 	/** Part of what one side says, then the whole of it once it is finished. */
@@ -32,6 +38,10 @@ export interface VoiceCodexEvents {
 	/** A backend turn ended with this last message, or failed for `reason`. */
 	turnEnded(turnId: string, reply: string, reason: string | null): void;
 	tool(turnId: string, name: string, args: Record<string, unknown>): Promise<{ ok: boolean; [key: string]: unknown }>;
+	/** What the backend's conversation comes to, in tokens. */
+	used(tokens: number): void;
+	/** Codex emptied that conversation. */
+	emptied(): void;
 	/** The session or Codex itself is gone, with what the user is told. */
 	lost(reason: string): void;
 }
@@ -66,6 +76,13 @@ export interface VoiceCodex {
 	answer: Promise<string>;
 	/** Give the backend a sentence the voice did not hand on; its turn's ID. */
 	turn(text: string): Promise<string>;
+	/** Put this into the backend's conversation as the result of a call it made of `tool`: something
+	 *  it reads, which nobody said. It starts no turn. */
+	give(tool: string, output: string): Promise<void>;
+	/** Let the voice know this. It says nothing to it. */
+	tell(text: string): Promise<void>;
+	/** Empty the backend's conversation; only between turns. */
+	empty(): Promise<void>;
 	interrupt(turnId: string): void;
 	/** Have the voice say this. Nothing comes back when it does not. */
 	say(text: string): Promise<void>;
@@ -141,6 +158,8 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 			write({ id, method, params });
 		});
 
+	/** Codex empties the conversation in a turn of its own, which is nobody's sentence: its ID, or '' until it starts. */
+	let emptying: string | null = null;
 	/** The last message of each running turn. */
 	const replies = new Map<string, string>();
 	async function serve(message: { id: number; method: string; params?: any }) {
@@ -181,12 +200,20 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 				return events.handoff(item.item_id ?? item.handoff_id, spoken.length ? spoken : [item.input_transcript ?? '']);
 			}
 			case 'turn/started':
+				if (emptying === '') return void (emptying = params.turn.id);
 				return events.turnStarted(params.turn.id);
+			case 'thread/tokenUsage/updated':
+				return events.used(params.tokenUsage?.last?.totalTokens ?? 0);
 			case 'item/completed':
+				if (params.item?.type === 'contextCompaction') return params.turnId === emptying ? undefined : events.emptied();
 				if (params.item?.type === 'agentMessage') replies.set(params.turnId, params.item.text ?? '');
 				return;
 			case 'turn/completed': {
 				const { id, status, error, items } = params.turn;
+				if (id === emptying) {
+					emptying = null;
+					return events.emptied();
+				}
 				const reply = items?.findLast((item: { type: string }) => item.type === 'agentMessage')?.text ?? replies.get(id) ?? '';
 				replies.delete(id);
 				if (status === 'failed') log('WARNING', 'board.voice', 'voice_turn_failed', { code: codeOf(error?.codexErrorInfo) });
@@ -213,7 +240,8 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 			approvalPolicy: 'never',
 			modelProvider: 'openai',
 			model: options.model,
-			config: Object.fromEntries(Object.keys(config?.mcp_servers ?? {}).map((name) => [`mcp_servers.${name}.enabled`, false])),
+			// With a token budget the conversation is emptied at once; without, it is summed up first, which took 20 s (2026-12-30).
+			config: { 'features.token_budget': { enabled: true, guidance_message: '' }, model_auto_compact_token_limit: CONTEXT_TOKENS, ...Object.fromEntries(Object.keys(config?.mcp_servers ?? {}).map((name) => [`mcp_servers.${name}.enabled`, false])) },
 			baseInstructions: 'You are the backend of a voice assistant. You act only through the board tools given to you.',
 			developerInstructions: options.instructions,
 			dynamicTools: options.tools.map(({ name, description, inputSchema }) => ({ type: 'function', name, description, inputSchema }))
@@ -270,7 +298,19 @@ export function startVoiceCodex(options: VoiceCodexOptions): VoiceCodex {
 	return {
 		answer,
 		turn: async (text) => (await request('turn/start', { threadId, input: [{ type: 'text', text, text_elements: [] }] })).turn.id,
+		give: async (tool, output) => {
+			const call = { call_id: `call_${randomUUID().replaceAll('-', '')}` };
+			await request('thread/inject_items', { threadId, items: [{ type: 'function_call', name: tool, arguments: '{}', ...call }, { type: 'function_call_output', output, ...call }] });
+		},
+		empty: async () => {
+			emptying = '';
+			await request('thread/compact/start', { threadId }).catch((error) => {
+				emptying = null;
+				throw error;
+			});
+		},
 		interrupt: (turnId) => void request('turn/interrupt', { threadId, turnId }).catch(() => undefined),
+		tell: async (text) => void (await request('thread/realtime/appendText', { threadId, text, role: 'developer' })),
 		say: async (text) => void (await request('thread/realtime/appendSpeech', { threadId, text })),
 		async stop(now = false) {
 			if (!over && !now && threadId) {

@@ -6,6 +6,7 @@ import { request } from './api.ts';
 import { BargeIn, POLL_MS, voicedLevel } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
+import { SpokenPage } from './spoken-page.ts';
 import { voiceFeed, type MicWait } from './voice-feed.svelte.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
 import { micDevices } from './mic-devices.svelte.ts';
@@ -85,6 +86,7 @@ class VoiceCall {
 	/** The call this page had last: the server's word on it may be behind what happened here. */
 	#was = $state<string | null>(null);
 	#sound: HTMLAudioElement | null = null;
+	#spoken = new SpokenPage();
 
 	constructor() {
 		// A new build waits: loading the page again would end the call.
@@ -253,6 +255,7 @@ class VoiceCall {
 				// The assistant while it is heard, else the user's voiced sound, which falls off over
 				// the unpitched sounds of a word: how loud the microphone is never raises the wave.
 				const now = performance.now();
+				this.#spoken.heard(now, level, played > WAVE_LEAST);
 				// A key's sound can pass for voiced in one reading; a voice does so again at once.
 				if (voiced && before.some(Boolean)) spoke = { at: now, level: voiced };
 				before = [before[1], voiced];
@@ -265,9 +268,9 @@ class VoiceCall {
 		}
 	}
 
-	/** The voice's own events: only what ties a hand-off to its sentence is passed on. */
+	/** The voice's own events: only what ties a hand-off to its sentence, and that to its page, is passed on. */
 	#hear(line: Line, data: unknown): void {
-		let event: { type?: string; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string; transcript?: string } };
+		let event: { type?: string; turn_id?: string; start_ms?: number; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string; start_ms?: number; transcript?: string } };
 		try {
 			event = JSON.parse(String(data));
 		} catch {
@@ -276,8 +279,10 @@ class VoiceCall {
 		if (event.type === 'input_transcript.added') return line.barge.userWord(performance.now());
 		if (event.type === 'delegation.created' && event.item?.id && event.item.user_bidi_turn_id) line.links.push({ item: event.item.id, turn: event.item.user_bidi_turn_id });
 		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id && event.turn.transcript) line.links.push({ turn: event.turn.id, text: event.turn.transcript });
+		else if (event.type === 'turn.created' && event.turn?.role === 'user' && event.turn.id) line.links.push({ turn: event.turn.id, page: this.#spoken.begun(event.turn.id, event.turn.start_ms ?? 0, performance.now()) });
+		else if (event.type === 'turn.delta' && event.turn_id && this.#spoken.went(event.turn_id, event.start_ms ?? 0)) line.links.push({ turn: event.turn_id, page: null });
 		else return;
-		void this.#news(line);
+		void this.#news(line, {}, true);
 	}
 
 	/** Tell the server the page is there and whether it is muted, with what it has not told yet;
@@ -295,6 +300,11 @@ class VoiceCall {
 		line.links.unshift(...links);
 		if (performance.now() - line.heard >= BOARD_GONE_MS) this.#lose(line, '連不到看板');
 		else if (again) setTimeout(() => void this.#news(line, more, true), 1_000);
+	}
+
+	/** The page now open here is this controller's or agent's, or neither's: what the user says next is about it. */
+	opens(id: string | null): void {
+		this.#spoken.opened(id, performance.now());
 	}
 
 	toggleMute(): void {

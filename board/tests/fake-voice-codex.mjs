@@ -7,11 +7,11 @@
 //   order (`{ name, args }`), `delayMs` before its `reply`, `fail` (Codex's error), `hang`; one not named replies
 //   `skip`. `silentSays`: how many `appendSpeech` the voice leaves unsaid first. `refuse`: the
 //   message realtime start fails with; `noAnswer`: no answer to the offer; `mcpServers`;
-//   `startDelayMs`: how long after its turn began a `turn/start` is answered.
+//   `refuseItems`: nothing can be put into the conversation; `startDelayMs`: how long after its turn began a `turn/start` is answered.
 // - voice-steps.jsonl, followed from its start on as the test appends to it: `{ said, text }` a side's finished
 //   sentence (in two parts), `{ part, text }` only a part, `{ handoff, words }` the voice hands
 //   on (`noTurn`: Codex starts no turn for it), `{ emit }` any message, `{ exit }`.
-// - voice-log.jsonl: what it was sent, in order, its start (`pid`) and each tool's `result`.
+// - voice-log.jsonl: what it was sent, in order, its start (`pid`), each turn's `text` as it starts and each tool's `result`.
 import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,8 @@ let calls = 1000;
 let silenced = 0;
 /** @type {string | null} */
 let running = null;
+/** @type {any[]} */
+let tools = [];
 /** @type {Map<number, (result: object) => void>} */
 const answers = new Map();
 note({ pid: process.pid });
@@ -43,13 +45,16 @@ note({ pid: process.pid });
 /** @param {string} id @param {string} text */
 async function turn(id, text) {
 	running = id;
+	note({ turn: id, text });
 	tell('turn/started', { turn: { id, clientTurnId: null, items: [], status: 'inProgress', error: null } });
 	const does = Object.entries(plan().turns ?? {}).find(([part]) => text.includes(part))?.[1] ?? {};
 	for (const { name, args = {} } of does.tools ?? []) {
 		const result = await new Promise((resolve) => {
 			const call = ++calls;
 			answers.set(call, resolve);
-			write({ id: call, method: 'item/tool/call', params: { threadId: 'thread-1', turnId: id, callId: `call_${call}`, namespace: null, tool: name, arguments: args } });
+			// `named` is required: a plan that leaves it out names its target.
+			const given = tools.find((/** @type {any} */ tool) => tool.name === name)?.inputSchema.properties.named ? { named: true, ...args } : args;
+			write({ id: call, method: 'item/tool/call', params: { threadId: 'thread-1', turnId: id, callId: `call_${call}`, namespace: null, tool: name, arguments: given } });
 		});
 		note({ tool: name, turn: id, result });
 	}
@@ -117,6 +122,7 @@ createInterface({ input: process.stdin })
 			if (!experimental) return no('thread/start.dynamicTools requires experimentalApi capability');
 			if (params.isolatedDynamicTools) return no('explicit isolation requires a fresh ephemeral thread without environments, capability roots or inherited settings');
 			thread = true;
+			tools = params.dynamicTools ?? [];
 			ok({ thread: { id: 'thread-1' }, model: params.model, modelProvider: params.modelProvider });
 		} else if (!thread || params.threadId !== 'thread-1') no(`thread not found: ${params.threadId}`);
 		else if (method === 'thread/realtime/start') {
@@ -127,11 +133,27 @@ createInterface({ input: process.stdin })
 			live = true;
 			tell('thread/realtime/started', { realtimeSessionId: 'rt-1', version: 'v3' });
 			if (!noAnswer) tell('thread/realtime/sdp', { sdp: sdp ?? 'v=0\r\nfake-answer' });
+		} else if (method === 'thread/inject_items') {
+			if (plan().refuseItems) return no('failed to inject response items');
+			if (!Array.isArray(params.items) || !params.items.length) return no('items must not be empty');
+			ok({});
+		} else if (method === 'thread/compact/start') {
+			// As with a token budget: emptied in a turn of its own.
+			if (running) return no('a turn is running');
+			ok({});
+			const own = `turn-${++turns}`;
+			tell('turn/started', { turn: { id: own, clientTurnId: null, items: [], status: 'inProgress', error: null } });
+			tell('item/completed', { turnId: own, item: { type: 'contextCompaction', id: `item_${own}` } });
+			tell('turn/completed', { turn: { id: own, items: [], status: 'completed', error: null } });
 		} else if (method === 'thread/realtime/appendSpeech') {
 			if (!live) return no('conversation is not running');
 			ok({});
 			if (silenced++ < (plan().silentSays ?? 0)) return;
 			setTimeout(() => said('assistant', params.text.replace(/^\[要念出來\] /, '')), 50);
+		} else if (method === 'thread/realtime/appendText') {
+			if (!live) return no('conversation is not running');
+			if (!['user', 'developer', 'assistant'].includes(params.role) || !params.text) return no('invalid text');
+			ok({});
 		} else if (method === 'thread/realtime/stop') {
 			if (!live) return no('conversation is not running');
 			live = false;

@@ -18,6 +18,8 @@ export interface VoiceAction {
 	title: string;
 	content: string;
 	request: BoardRequest;
+	/** The controller or agent it is done to, when it is one. */
+	subject?: string;
 	/** The inbox item where the user can answer instead, when the question has changed. */
 	item?: string;
 }
@@ -152,6 +154,12 @@ export async function perform(request: BoardRequest, board: ActionContext['board
 	return resultOf({ ...request, body }, status, answer);
 }
 
+/** What an action's target was told by: the call holds one the user did not name to the page open when
+ *  the sentence was begun (voice-page.ts). */
+const NAMED = {
+	named: { type: 'boolean', description: '對象是使用者說出名稱的，或你反問後他回答的，填 true。使用者說「他」「這個」或沒說對象，指開著的頁面，填 false' },
+	sentence: { type: 'string', description: '看板要求時才填：使用者說這件事的那句話的編號' }
+};
 const TARGET = { type: 'string', description: 'board_status 給的 id；沒有 id 時用名稱' };
 
 /** Say something to a controller or agent, the way the board's own box does: one that is not at work
@@ -159,6 +167,7 @@ const TARGET = { type: 'string', description: 'board_status 給的 id；沒有 i
 function saying({ id, name, controller, closed }: Target, message: string, waking: boolean): VoiceAction {
 	const wakes = controller ? waking || needsWake(controller) : closed;
 	return {
+		subject: id,
 		title: waking ? `喚醒 ${name}` : wakes ? `喚醒並傳話給 ${name}` : `傳話給 ${name}`,
 		content: message,
 		request: controller ? post(wakes ? '/api/wake' : '/api/messages', { controllerId: id, text: message }) : post(closed ? '/api/agents/closed/resume' : '/api/agents/send', { session: id, text: message })
@@ -175,7 +184,7 @@ async function targetOf(args: Record<string, unknown>, context: ActionContext): 
 const sendMessage: VoiceWriteTool = {
 	name: 'send_message',
 	description: '傳話給一個主控或 Agent。內容照使用者說的意思寫，不加自己的話。它沒在執行時，看板會叫醒它再傳。',
-	inputSchema: { type: 'object', properties: { target: TARGET, text: { type: 'string', description: '要傳的內容' } }, required: ['target', 'text'], additionalProperties: false },
+	inputSchema: { type: 'object', properties: { target: TARGET, ...NAMED, text: { type: 'string', description: '要傳的內容' } }, required: ['target', 'named', 'text'], additionalProperties: false },
 	kind: 'write',
 	async prepare(args, context) {
 		const message = text(args.text);
@@ -189,7 +198,7 @@ const WAKE_TEXT = '請繼續。';
 const wake: VoiceWriteTool = {
 	name: 'wake',
 	description: '喚醒一個主控或 Agent，讓它繼續做事；已關閉的會接回來。',
-	inputSchema: { type: 'object', properties: { target: TARGET, text: { type: 'string', description: `使用者有交代要說什麼才給；不給就說「${WAKE_TEXT}」` } }, required: ['target'], additionalProperties: false },
+	inputSchema: { type: 'object', properties: { target: TARGET, ...NAMED, text: { type: 'string', description: `使用者有交代要說什麼才給；不給就說「${WAKE_TEXT}」` } }, required: ['target', 'named'], additionalProperties: false },
 	kind: 'write',
 	async prepare(args, context) {
 		const found = await targetOf(args, context);
@@ -200,7 +209,7 @@ const wake: VoiceWriteTool = {
 const onAgent = (name: 'interrupt' | 'close', verb: string, description: string): VoiceWriteTool => ({
 	name,
 	description,
-	inputSchema: { type: 'object', properties: { target: TARGET }, required: ['target'], additionalProperties: false },
+	inputSchema: { type: 'object', properties: { target: TARGET, ...NAMED }, required: ['target', 'named'], additionalProperties: false },
 	kind: 'write',
 	async prepare(args, context) {
 		const found = await targetOf(args, context);
@@ -208,7 +217,7 @@ const onAgent = (name: 'interrupt' | 'close', verb: string, description: string)
 		const { target } = found;
 		const title = `${verb} ${target.name}`;
 		if (target.closed) return { title, content: '', refused: '它已經關閉了' };
-		return { title, content: '', request: post(`/api/agents/${name}`, { session: target.id }) };
+		return { subject: target.id, title, content: '', request: post(`/api/agents/${name}`, { session: target.id }) };
 	}
 });
 
@@ -219,13 +228,14 @@ const answerQuestion: VoiceWriteTool = {
 		type: 'object',
 		properties: {
 			controller_id: { type: 'string' },
+			...NAMED,
 			question_id: { type: 'string' },
 			revision: { type: 'integer' },
 			options: { type: 'array', items: { type: 'string' }, description: '選項的代號，例如 ["A"]；使用者說的是別的答案時留空，寫在 text' },
 			text: { type: 'string', description: '沒有選項的題目，或選項以外的答案' },
 			note: { type: 'string', description: '使用者在選項之外補充的話；沒有就不給' }
 		},
-		required: ['controller_id', 'question_id', 'revision'],
+		required: ['controller_id', 'named', 'question_id', 'revision'],
 		additionalProperties: false
 	},
 	kind: 'write',
@@ -251,6 +261,7 @@ const answerQuestion: VoiceWriteTool = {
 		const note = text(args.note);
 		const chosen = [...select.map((position) => seen.options[position - 1].label), ...(own ? [own] : [])].join('、');
 		return {
+			subject: controllerId,
 			title,
 			item: seen.item,
 			content: note ? `${chosen}（${note}）` : chosen,
@@ -269,6 +280,7 @@ const launch: VoiceWriteTool = {
 			task: { type: 'string', description: '第一件要它做的事，照使用者說的意思寫' },
 			project: { type: 'string', description: '專案名稱，或資料夾完整路徑' },
 			beside: { type: 'string', description: '在哪個主控或 Agent 的專案和工作區裡開：它的 id 或名稱' },
+			...NAMED,
 			client: { type: 'string', enum: ['claude', 'codex', 'agy'], description: '使用者有指定才給' },
 			name: { type: 'string', description: '一般 Agent 的分頁名稱；使用者有指定才給' }
 		},
@@ -287,9 +299,11 @@ const launch: VoiceWriteTool = {
 		const lately = list.launches.find((entry) => entry.role !== 'agent');
 		let folder: string | undefined;
 		let workspace: string | null = null;
+		let subject: string | undefined;
 		if (text(args.beside)) {
 			const near = named(board.value, args.beside);
 			if ('reason' in near) return { ask: near.reason };
+			subject = near.id;
 			folder = near.controller?.workspace ?? near.agent?.folder;
 			workspace = near.agent?.herdr.workspace ?? near.controller?.herdr?.workspace ?? null;
 		} else if (text(args.project)) {
@@ -312,6 +326,7 @@ const launch: VoiceWriteTool = {
 			...(controller ? { mode: 'manual' } : { agent: { tabName: text(args.name).slice(0, 60) }, workspace: known ? { kind: 'existing', id: workspace } : { kind: 'auto' } })
 		};
 		return {
+			subject,
 			title: `開新${controller ? '主控' : ' Agent'}（${folder.split('/').at(-1)}，${CLIENT_LABEL[client]}）`,
 			content: task,
 			request: post('/api/launches', body)
@@ -462,7 +477,7 @@ const saidValue = (value: unknown): string =>
 const operate: VoiceWriteTool = {
 	name: 'board_operate',
 	description: `做看板的其他操作。需要編號或現況時先用 board_status 或 board_read 讀。可用的：\n${listed(false)}`,
-	inputSchema: { type: 'object', properties: { ...REQUEST_SCHEMA, body: { type: 'object', description: '清單中冒號後面的欄位' } }, required: ['operation'], additionalProperties: false },
+	inputSchema: { type: 'object', properties: { ...REQUEST_SCHEMA, ...NAMED, body: { type: 'object', description: '清單中冒號後面的欄位' } }, required: ['operation', 'named'], additionalProperties: false },
 	kind: 'write',
 	async prepare(args, context) {
 		const operation = text(args.operation);
@@ -492,7 +507,10 @@ const operate: VoiceWriteTool = {
 			return name ?? `${FIELD_NAME[key] ?? key}：${saidValue(value)}`;
 		});
 		const content = [...account, ...said].join('，').slice(0, 1_000);
-		return { title, content, request: { operation, path, ...(method === 'DELETE' ? {} : { body }) } };
+		// A prompt is its agent's.
+		const asker = board.ok ? board.value.asks.find((ask) => parts.some(([, value]) => value === ask.id))?.sessionId : undefined;
+		const subject = [body.session, body.controllerId, body.controller, asker].find((value): value is string => typeof value === 'string');
+		return { subject, title, content, request: { operation, path, ...(method === 'DELETE' ? {} : { body }) } };
 	}
 };
 

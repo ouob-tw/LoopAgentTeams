@@ -29,6 +29,7 @@
 	import { nothingToShow, readLastScreen, sourcesRead, uncover, writeLastScreen } from '#lib/board/last-screen.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
+	import { voiceCall } from '#lib/board/voice-call.svelte.ts';
 	import { voiceStage } from '#lib/board/voice-stage.svelte.ts';
 	import { folderName, lastSegment, shortName, workspaceFolders } from '#lib/board/agents.ts';
 	import { launchLink, type LaunchCard } from '#lib/board/launch.ts';
@@ -471,6 +472,8 @@
 	const controllerId = $derived(view?.kind === 'controller' ? view.id : item?.controllerId);
 	/** The open agent of the Herdr 分頁; undefined once Herdr no longer lists it. */
 	const agentId = $derived(view?.kind === 'agent' ? view.id : null);
+	// What is said in a call is about the page open here.
+	$effect(() => voiceCall.opens(controllerId ?? agentId));
 	/** The item the agent's page has open, as the board's data has it now, so an answer or a read
 	 *  shows on it too; as it was opened once the data no longer has it. */
 	const agentItem = $derived.by(() => {

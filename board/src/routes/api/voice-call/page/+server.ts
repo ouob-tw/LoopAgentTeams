@@ -15,6 +15,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	if (!id(body?.callId) || !id(body?.key)) return json({ error: 'invalid' }, { status: 400 });
 	const links = (Array.isArray(body.links) ? body.links.slice(0, MAX_LINKS) : []).flatMap((link: Record<string, unknown> | null): NonNullable<VoicePageNews['links']> => {
 		if (!id(link?.turn)) return [];
+		if (link.page === null) return [{ turn: link.turn, page: null }];
+		const page = link.page as { id?: unknown } | undefined;
+		if (page) return page.id === null || id(page.id) ? [{ turn: link.turn, page: { id: page.id } }] : [];
 		if (id(link.item)) return [{ item: link.item, turn: link.turn }];
 		return typeof link.text === 'string' && link.text.length <= MAX_TEXT ? [{ turn: link.turn, text: link.text }] : [];
 	});

@@ -412,7 +412,7 @@ test('nothing is typed or pressed into an agy by voice unless its terminal shows
 	await settled(heard, 8);
 	// At work without an input box it can be interrupted, and still gets no text.
 	screens(['正在整理檔案', '', 'Gemini Helium L · /tmp'].join('\n'));
-	const [stop, talk] = await speak(fixture, '中斷它', [{ name: 'interrupt', args: { target: 's-an' } }, send('s-an', '嗨')]);
+	const [stop, talk] = await speak(fixture, '中斷 an', [{ name: 'interrupt', args: { target: 's-an' } }, send('s-an', '嗨')]);
 	expect([stop.state, talk.state]).toEqual(['done', 'failed']);
 	expect(pressed()).toEqual(['agent send-keys wA:p-s-an esc']);
 	// At its input box, and for another client, all goes as before.
@@ -484,7 +484,7 @@ test('one sentence sends the same words to someone once, by whichever tool; two 
 	expect(jsonLines(join(fixture.dir, 'hcom-calls.jsonl')).map((call) => call.args[0]).filter((name) => name === 'claude' || name === 'codex')).toEqual(['claude', 'codex']);
 	await settled(heard, 3);
 	// Other punctuation is the same words within a sentence, and not in the next.
-	await speak(fixture, '請他先整理', [send('kilo', '先整理，再繼續'), send('kilo', '先整理 再繼續。')]);
+	await speak(fixture, '請 kilo 先整理', [send('kilo', '先整理，再繼續'), send('kilo', '先整理 再繼續。')]);
 	await speak(fixture, '再說一次', [send('kilo', '先整理再繼續')]);
 	expect(typed(fixture).slice(1)).toEqual(['先整理，再繼續', '先整理再繼續']);
 }, 60_000);
