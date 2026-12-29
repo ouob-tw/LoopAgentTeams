@@ -6,7 +6,7 @@ export type NativeClient = 'claude' | 'codex';
 export type NativePair = { model: string | null; effort: string; unprovenModel?: true };
 export type NativePaneChoice = { model: string | null; effort: string | null; unprovenModel?: true; unprovenEffort?: true };
 export type PickerKind = 'model' | 'effort';
-export type Picker = { items: string[]; selected: number; windowed?: true; sessionOnlyEnter?: true; ultracodeOn?: true };
+export type Picker = { items: string[]; selected: number; windowed?: true; effortAction?: 's' | 'enter'; ultracodeOn?: true };
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CODEX_ACK = /^• Model changed to \S+ \S+ for this session only$/;
 const CLAUDE_MODEL_ACK = /^⎿ Set model to (?:Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)* for this session only$/;
@@ -70,6 +70,7 @@ const modelFamily = /^(?:Opus|Sonnet|Haiku|Fable)$/;
 const effortRail = /^\s*[─▲]{8,}(?:\s.*)?$/;
 const effortLabels = /^\s*low\s+medium\s+high\s+xhigh\s+max(?:\s.*)?$/;
 const compactEffort = /^\s*(?:‹\s+(low|medium|high|xhigh|max)\s+›|(low)\s+›|‹\s+(max))\s*$/;
+const ultracodeToggle = /^(?:(.*?)\s{2,})?Ultracode\s+(on|off)\s*$/;
 const foreignControl = /^\s*(?:[›>]\s|Switch model\?|Do you want to proceed\?|Requesting permission for:)/i;
 const MODEL_PICKER_PREAMBLE = 'Your pick is the default for new sessions. For other models, use --model.';
 
@@ -186,9 +187,16 @@ function claudeEffortPicker(rows: string[], heading: number): Picker | null {
 	if (panelHasForeignControl(menu, 'effort')) return null;
 	const picker = claudeEffortOptions(menu);
 	if (!picker) return null;
-	if (menu.some((row) => /^\s*Ultracode\s+on\s*$/.test(row))) return { ...picker, ultracodeOn: true };
-	if (!standard && picker.items[picker.selected] !== 'max') return null;
-	if (!standard) picker.sessionOnlyEnter = true;
+	const toggles = menu.flatMap((row) => {
+		const match = ultracodeToggle.exec(row.trim());
+		if (!match || (match[1] && !/^(?:[─▲]{8,}|low\s+medium\s+high\s+xhigh\s+max)$/.test(match[1]))) return [];
+		return [match[2]];
+	});
+	if (toggles.includes('on')) picker.ultracodeOn = true;
+	if (toggles.length === 1 && toggles[0] === 'off') {
+		if (standard) picker.effortAction = 's';
+		else if (picker.items[picker.selected] === 'max') picker.effortAction = 'enter';
+	}
 	return picker;
 }
 

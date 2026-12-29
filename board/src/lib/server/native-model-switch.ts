@@ -380,9 +380,10 @@ async function readPicker(
 	const stage = !previous ? 'picker_open' : moved ? 'picker_move' : 'picker_owned';
 	const screen = await readTerminal(board, target, stage, (text) => {
 		const current = claudePicker(text, kind, previous);
-		return current !== null && (!previous || (samePickerLayout(current, previous) &&
+		return current !== null && (kind === 'model' || current.effortAction !== undefined || current.ultracodeOn === true) &&
+			(!previous || (samePickerLayout(current, previous) &&
 			current.selected === selected && (moved || (current.items[current.selected] === previous.items[previous.selected] &&
-				current.sessionOnlyEnter === previous.sessionOnlyEnter && current.ultracodeOn === previous.ultracodeOn))));
+				current.effortAction === previous.effortAction && current.ultracodeOn === previous.ultracodeOn))));
 	});
 	if ('reason' in screen) return screen;
 	seen?.(screen.text);
@@ -429,7 +430,10 @@ async function chooseClaude(
 	};
 	let shown = '';
 	let picker = await readPicker(board, target, kind, undefined, undefined, (text) => { shown = text; });
-	if ('reason' in picker) return kind === 'model' && picker.predicate === 'screen_wait_expired' ? cancel(claudeClippedModelPicker) : 'pending';
+	if ('reason' in picker) {
+		if (picker.predicate !== 'screen_wait_expired') return 'pending';
+		return cancel(kind === 'model' ? claudeClippedModelPicker : (text) => claudePicker(text, 'effort') !== null);
+	}
 	const cancelPicker = (owned: Picker, movedTo?: number) => cancel((text) => {
 		const visible = claudePicker(text, kind, owned);
 		return visible !== null && samePickerLayout(visible, owned) &&
@@ -467,7 +471,9 @@ async function chooseClaude(
 		picker = next;
 		goal = pickerGoal(picker, kind, chosen);
 	}
-	const applied = await pickerKey(board, target, 'picker_key', picker.sessionOnlyEnter ? { key: 'enter' } : { text: 's' }, ownsPicker(picker));
+	const apply = kind === 'model' ? 's' : picker.effortAction;
+	if (!apply) return cancelPicker(picker);
+	const applied = await pickerKey(board, target, 'picker_key', apply === 'enter' ? { key: 'enter' } : { text: 's' }, ownsPicker(picker));
 	if (!applied && recoveryAllowed) return cancelPicker(picker);
 	return applied && await confirmed(board, target, before, pair, kind) ? 'applied' : 'pending';
 }

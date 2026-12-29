@@ -296,7 +296,7 @@ test('Claude recognizes the one-arrow low endpoint of the compact effort chooser
 
 test('Claude reserves the session-only Enter footer for the selected max endpoint', async () => {
 	const screen = await Bun.file(new URL('../fixtures/claude-effort-picker-max-47.txt', import.meta.url)).text();
-	expect(claudePicker(screen, 'effort')).toMatchObject({ selected: 4, sessionOnlyEnter: true });
+	expect(claudePicker(screen, 'effort')).toMatchObject({ selected: 4, effortAction: 'enter' });
 	expect(claudePickerOpen(screen)).toBe(true);
 	expect(claudePicker(screen.replace('enter to use this session', 'enter to save for this session'), 'effort')).toBeNull();
 });
@@ -336,6 +336,22 @@ test.each([
 	const picker = claudePicker(frame, 'effort');
 	expect(picker?.items[picker.selected]).toBe(effort);
 	expect(picker?.ultracodeOn).toBe(true);
-	expect(picker?.sessionOnlyEnter).toBeUndefined();
+	expect(picker?.effortAction).toBeUndefined();
+	expect(claudePickerOpen(frame)).toBe(true);
+});
+
+test.each<[string, string, 's' | 'enter' | undefined]>([
+	['off', 'low', 's'],
+	['off', 'xhigh', 's'],
+	['off', 'max', 'enter'],
+	['on', 'low', undefined],
+	['on', 'xhigh', undefined],
+	['on', 'max', undefined],
+])('Claude recognizes the wide %s toggle when %s is selected', async (toggle, effort, action) => {
+	const frame = await Bun.file(new URL(`../fixtures/claude-effort-picker-wide-${toggle}-${effort}-80.txt`, import.meta.url)).text();
+	const picker = claudePicker(frame, 'effort');
+	expect(picker?.items[picker.selected]).toBe(effort);
+	expect(Boolean(picker?.ultracodeOn)).toBe(toggle === 'on');
+	expect(picker?.effortAction).toBe(action);
 	expect(claudePickerOpen(frame)).toBe(true);
 });

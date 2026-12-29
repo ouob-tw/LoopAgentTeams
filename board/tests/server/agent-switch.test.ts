@@ -1903,6 +1903,7 @@ for (const client of ['claude', 'codex'] as const) for (const turn of [false, tr
 		const effortPicker = (selected: number) => ['  Effort',
 			'  ' + rail.slice(0, selected * 10 + 1) + '▲' + rail.slice(selected * 10 + 2),
 			'  low     medium     high     xhigh      max',
+			'  Ultracode  off', '  tab to toggle',
 			'  ←/→ to adjust · s to use this session only · enter to save · esc to cancel'].join('\n');
 		const initial = idle();
 		for (const kind of order) {
@@ -2336,3 +2337,46 @@ test.each(['initially', 'before apply'])('Claude closes unchanged if Ultracode i
 		await child.exited;
 	}
 }, 25_000);
+
+test.each([
+	['max', 'on'],
+	['xhigh', 'on'],
+	['max', 'missing'],
+	['xhigh', 'partial'],
+	['max', 'changes before apply'],
+])('Claude closes the wide %s picker unchanged when Ultracode is %s', async (effort, state) => {
+	const off = captured(`claude-effort-picker-wide-off-${effort}-80.txt`);
+	const on = captured(`claude-effort-picker-wide-on-${effort}-80.txt`);
+	const before = claudeIdle + '\n  Opus 5.6 medium · /project';
+	const opening = state === 'on' ? on : state === 'missing' ? off.replace(/ {2,}Ultracode  off/, '')
+		: state === 'partial' ? off.replace('Ultracode  off', 'Ultracode  o') : off;
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: opening },
+		{ action: 'pane send-keys esc', screen: before },
+	]);
+	if (state === 'changes before apply') {
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.afterRead = { screen: off, next: on };
+		writeFileSync(file, JSON.stringify(plan));
+	}
+	try {
+		expect((await change('s-claude', null, effort)).body.entry).toMatchObject({ state: 'failed' });
+		expect(nativeWrites()).toEqual(['/effort', 'esc']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test.each(['on', 'unreadable'])('Claude refuses a page message while the wide effort toggle is %s', async (state) => {
+	const on = captured('claude-effort-picker-wide-on-low-80.txt');
+	const picker = state === 'on' ? on : on.replace('Ultracode  on', 'Ultracode  o');
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	(plan.screens ??= {})[pane('s-claude')] = [picker];
+	writeFileSync(file, JSON.stringify(plan));
+	const result = await post('/api/agents/send', { session: 's-claude', text: 'Keep this draft' });
+	expect(result.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
+	expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+});
