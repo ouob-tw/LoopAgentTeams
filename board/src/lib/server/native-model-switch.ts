@@ -7,7 +7,7 @@ import { isOwnPane } from './config.ts';
 import { runCommand } from './external.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { agentCommand, listHerdrAgents, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct, type PaneProcess } from './herdr.ts';
-import { acknowledgedAfter, claudeCachedModelConfirmation, claudePicker, claudePickerWhole, claudeSettingsUnchanged, liveNativeSettings, modelUnchanged, nativeComposerEmpty, nativeComposerHasDraft, nativePaneEvidence, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
+import { acknowledgedAfter, claudeCachedModelConfirmation, claudeClippedModelPicker, claudePicker, claudePickerWhole, claudeSettingsUnchanged, liveNativeSettings, modelUnchanged, nativeComposerEmpty, nativeComposerHasDraft, nativePaneEvidence, nativeScreenFingerprint, pickerGoal, supportsNativeModel, type NativeClient, type NativePair, type Picker, type PickerKind } from './native-model-screen.ts';
 import { log } from './log.ts';
 import { reserveTerminalInput } from './peer-records.ts';
 import { clientsIn, type ProcessRun } from './untracked-stop.ts';
@@ -379,13 +379,15 @@ async function readPicker(
 	const moved = previous !== undefined && selected !== previous.selected;
 	const stage = !previous ? 'picker_open' : moved ? 'picker_move' : 'picker_owned';
 	const screen = await readTerminal(board, target, stage, (text) => {
-		const current = claudePicker(text, kind);
-		return current !== null && (!previous || (samePickerLayout(current, previous) &&
-			current.selected === selected && (moved || current.items[current.selected] === previous.items[previous.selected])));
+		const current = claudePicker(text, kind, previous);
+		return current !== null && (kind === 'model' || current.effortAction !== undefined || current.ultracodeOn === true) &&
+			(!previous || (samePickerLayout(current, previous) &&
+			current.selected === selected && (moved || (current.items[current.selected] === previous.items[previous.selected] &&
+				current.effortAction === previous.effortAction && current.ultracodeOn === previous.ultracodeOn))));
 	});
 	if ('reason' in screen) return screen;
 	seen?.(screen.text);
-	return claudePicker(screen.text, kind)!;
+	return claudePicker(screen.text, kind, previous)!;
 }
 
 async function pickerKey(
@@ -413,9 +415,32 @@ async function chooseClaude(
 ): Promise<'applied' | 'refused' | 'unlisted' | 'cancelled' | 'pending'> {
 	const chosen = pair[kind];
 	if (!chosen) return 'refused';
+	const cancel = async (owns: (text: string) => boolean) => {
+		if (!liveNativeSettings('claude', before)) return 'pending';
+		// Keep the claim while allowing a short, separate check after a navigation timeout.
+		const cleanup = { ...target, deadline: Math.min(target.deadline, performance.now() + 2_000) };
+		const escaped = await pickerKey(board, cleanup, 'picker_key', { key: 'esc' }, async () => {
+			const current = await terminalNow(board, cleanup, undefined, Infinity);
+			if ('reason' in current || current.notReady) return PENDING_REASON;
+			return owns(current.text) ? null : PENDING_REASON;
+		});
+		if (!escaped) return 'pending';
+		const closed = await readTerminal(board, cleanup, 'confirmation', (text) => nativeComposerEmpty('claude', text));
+		return !('reason' in closed) && claudeSettingsUnchanged(before, closed.text) ? 'cancelled' : 'pending';
+	};
 	let shown = '';
 	let picker = await readPicker(board, target, kind, undefined, undefined, (text) => { shown = text; });
-	if ('reason' in picker) return 'pending';
+	if ('reason' in picker) {
+		if (picker.predicate !== 'screen_wait_expired') return 'pending';
+		return cancel(kind === 'model' ? claudeClippedModelPicker : (text) => claudePicker(text, 'effort') !== null);
+	}
+	const cancelPicker = (owned: Picker, movedTo?: number) => cancel((text) => {
+		const visible = claudePicker(text, kind, owned);
+		return visible !== null && samePickerLayout(visible, owned) &&
+			((visible.selected === owned.selected && visible.items[visible.selected] === owned.items[owned.selected]) ||
+				visible.selected === movedTo);
+	});
+	if (picker.ultracodeOn) return cancelPicker(picker);
 	let recoveryAllowed = false;
 	const ownsPicker = (owned: Picker) => async () => {
 		recoveryAllowed = false;
@@ -423,22 +448,6 @@ async function chooseClaude(
 		if (!('reason' in current)) return null;
 		recoveryAllowed = current.predicate === 'screen_wait_expired';
 		return current.reason;
-	};
-	const cancel = async (owned: Picker, movedTo?: number) => {
-		if (!liveNativeSettings('claude', before)) return 'pending';
-		// Keep the claim while allowing a short, separate check after a navigation timeout.
-		const cleanup = { ...target, deadline: Math.min(target.deadline, performance.now() + 2_000) };
-		const escaped = await pickerKey(board, cleanup, 'picker_key', { key: 'esc' }, async () => {
-			const current = await terminalNow(board, cleanup, undefined, Infinity);
-			if ('reason' in current || current.notReady) return PENDING_REASON;
-			const visible = claudePicker(current.text, kind);
-			return visible && samePickerLayout(visible, owned) &&
-				((visible.selected === owned.selected && visible.items[visible.selected] === owned.items[owned.selected]) ||
-					visible.selected === movedTo) ? null : PENDING_REASON;
-		});
-		if (!escaped) return 'pending';
-		const closed = await readTerminal(board, cleanup, 'confirmation', (text) => nativeComposerEmpty('claude', text));
-		return !('reason' in closed) && claudeSettingsUnchanged(before, closed.text) ? 'cancelled' : 'pending';
 	};
 	let goal = pickerGoal(picker, kind, chosen);
 	let searchDown = true;
@@ -455,13 +464,16 @@ async function chooseClaude(
 		const direction = goal >= 0 ? Math.sign(goal - picker.selected) : searchDown ? 1 : -1;
 		const key = kind === 'model' ? (direction > 0 ? 'down' : 'up') : (direction > 0 ? 'right' : 'left');
 		const moved = await pickerKey(board, target, 'picker_key', { key }, ownsPicker(picker));
-		if (!moved) return recoveryAllowed ? cancel(picker) : 'pending';
+		if (!moved) return recoveryAllowed ? cancelPicker(picker) : 'pending';
 		const next = await readPicker(board, target, kind, picker, picker.selected + direction);
-		if ('reason' in next) return next.predicate === 'screen_wait_expired' ? cancel(picker, picker.selected + direction) : 'pending';
+		if ('reason' in next) return next.predicate === 'screen_wait_expired' ? cancelPicker(picker, picker.selected + direction) : 'pending';
+		if (next.ultracodeOn) return cancelPicker(next);
 		picker = next;
 		goal = pickerGoal(picker, kind, chosen);
 	}
-	const applied = await pickerKey(board, target, 'picker_key', { text: 's' }, ownsPicker(picker));
-	if (!applied && recoveryAllowed) return cancel(picker);
+	const apply = kind === 'model' ? 's' : picker.effortAction;
+	if (!apply) return cancelPicker(picker);
+	const applied = await pickerKey(board, target, 'picker_key', apply === 'enter' ? { key: 'enter' } : { text: 's' }, ownsPicker(picker));
+	if (!applied && recoveryAllowed) return cancelPicker(picker);
 	return applied && await confirmed(board, target, before, pair, kind) ? 'applied' : 'pending';
 }

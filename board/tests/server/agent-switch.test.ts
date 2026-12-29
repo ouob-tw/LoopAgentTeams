@@ -33,6 +33,7 @@ beforeAll(async () => {
 		// The board runs in this pane; the agent listed in it must never be stopped from the board.
 		env: {
 			HERDR_PANE_ID: 'wA:p-s-board',
+			LAT_BOARD_MODEL_OPTIONS: JSON.stringify({ claude: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] } }),
 			LAT_BOARD_PEER_STATE_DIR: peerDir,
 			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_HCOM_TIMEOUT_SECONDS: '2',
@@ -1407,7 +1408,7 @@ test('native model switch: captured narrow Claude model and both effort actions'
 }, 30_000);
 
 test('native model switch: Claude confirms the cached model change before changing effort', async () => {
-	const dialog = captured('claude-switch-cached-model.txt');
+	const dialog = captured('claude-switch-cached-recent-53.txt');
 	const child = nativePlan('s-claude', nativeCaptures.claudeNarrowBefore, [
 		{ action: 'agent prompt /model', screen: nativeCaptures.claudeNarrowModel },
 		{ action: 'pane send-keys up', screen: nativeCaptures.claudeNarrowSonnet },
@@ -1902,6 +1903,7 @@ for (const client of ['claude', 'codex'] as const) for (const turn of [false, tr
 		const effortPicker = (selected: number) => ['  Effort',
 			'  ' + rail.slice(0, selected * 10 + 1) + '▲' + rail.slice(selected * 10 + 2),
 			'  low     medium     high     xhigh      max',
+			'  Ultracode  off', '  tab to toggle',
 			'  ←/→ to adjust · s to use this session only · enter to save · esc to cancel'].join('\n');
 		const initial = idle();
 		for (const kind of order) {
@@ -2131,6 +2133,7 @@ test('Claude closes its owned effort menu after a stalled move, without changing
 
 test.each([
 	['collapsed model', 'claude-model-picker-more-57.txt'],
+	['cached-model confirmation', 'claude-switch-cached-recent-53.txt'],
 	['expanded model', 'claude-model-picker-expanded-47.txt'],
 	['effort', 'claude-effort-picker.txt'],
 	['max effort', 'claude-effort-picker-max-47.txt']
@@ -2219,3 +2222,161 @@ test('Claude proves an unlisted model after traversing the recorded narrow picke
 		await child.exited;
 	}
 }, 30_000);
+
+test('Claude closes the just-opened model picker when the short pane omits its model list', async () => {
+	const menu = captured('claude-model-picker-clipped-53.txt');
+	const before = claudeIdle + '\n  Sonnet 5.6 medium · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /model', screen: menu },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	try {
+		const result = await change('s-claude', 'claude-opus-5-6', null);
+		expect(nativeWrites()).toEqual(['/model', 'esc']);
+		expect(result).toMatchObject({ status: 409, body: { ok: false, reason: expect.stringContaining('設定未變更'), entry: { state: 'failed' } } });
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test('Claude applies compact low effort and refuses a message while the endpoint is already open', async () => {
+	const low = captured('claude-effort-picker-compact-low-44.txt');
+	const medium = low.replace('low ›', '‹ medium ›');
+	const before = claudeIdle + '\n  Haiku 5.5 medium · /project';
+	const after = acknowledged(claudeIdle, '❯ /effort\n  ⎿ Set effort level to low (this session only)') + '\n  Haiku 5.5 low · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: medium },
+		{ action: 'pane send-keys left', screen: low },
+		{ action: 'pane send-text s', screen: after }
+	]);
+	try {
+		expect((await change('s-claude', null, 'low')).body.entry).toMatchObject({ state: 'done', nativePair: { effort: 'low' } });
+		expect(nativeWrites()).toEqual(['/effort', 'left', 's']);
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.screens[pane('s-claude')] = [low];
+		writeFileSync(file, JSON.stringify(plan));
+		const result = await post('/api/agents/send', { session: 's-claude', text: 'Keep this draft' });
+		expect(result.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
+		expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test.each([
+	['session-only', 'enter'],
+	['save footer', 's']
+])('Claude uses the selected max effort picker’s %s action', async (kind, key) => {
+	const max = captured('claude-effort-picker-compact-max-44.txt');
+	const standard = max.replace(/enter to use this\s+session only/, 's to use this session\n  only · enter to save');
+	const xhigh = standard.replace('‹ max', '‹ xhigh ›');
+	const before = claudeIdle + '\n  Opus 5.6 xhigh · /project';
+	const after = acknowledged(claudeIdle, '❯ /effort\n  ⎿ Set effort level to max (this session only)') + '\n  Opus 5.6 max · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: xhigh },
+		{ action: 'pane send-keys right', screen: kind === 'session-only' ? max : standard },
+		{ action: key === 'enter' ? 'pane send-keys enter' : 'pane send-text s', screen: after }
+	]);
+	try {
+		expect((await change('s-claude', null, 'max')).body.entry).toMatchObject({ state: 'done', nativePair: { effort: 'max' } });
+		expect(nativeWrites()).toEqual(['/effort', 'right', key]);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test('Claude does not press Enter if max acquires a save footer before input', async () => {
+	const max = captured('claude-effort-picker-compact-max-44.txt');
+	const standard = max.replace(/enter to use this\s+session only/, 's to use this session\n  only · enter to save');
+	const before = claudeIdle + '\n  Opus 5.6 xhigh · /project';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: standard.replace('‹ max', '‹ xhigh ›') },
+		{ action: 'pane send-keys right', screen: max },
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	plan.afterRead = { screen: max, next: standard };
+	writeFileSync(file, JSON.stringify(plan));
+	try {
+		expect((await change('s-claude', null, 'max')).body.entry).toMatchObject({ state: 'failed' });
+		expect(nativeWrites()).toEqual(['/effort', 'right', 'esc']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test.each(['initially', 'before apply'])('Claude closes unchanged if Ultracode is on %s', async (when) => {
+	const low = captured('claude-effort-picker-compact-low-44.txt');
+	const medium = low.replace('low ›', '‹ medium ›');
+	const enabledLow = captured('claude-effort-picker-ultracode-compact-low-44.txt');
+	const enabledMedium = captured('claude-effort-picker-ultracode-compact-medium-44.txt');
+	const before = claudeIdle + '\n  Opus 5.6 medium · /project';
+	const initial = when === 'initially';
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: initial ? enabledMedium : medium },
+		...(!initial ? [{ action: 'pane send-keys left', screen: low }] : []),
+		{ action: 'pane send-keys esc', screen: before }
+	]);
+	if (!initial) {
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.afterRead = { screen: low, next: enabledLow };
+		writeFileSync(file, JSON.stringify(plan));
+	}
+	try {
+		expect((await change('s-claude', null, 'low')).body.entry).toMatchObject({ state: 'failed' });
+		expect(nativeWrites()).toEqual(initial ? ['/effort', 'esc'] : ['/effort', 'left', 'esc']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test.each([
+	['max', 'on'],
+	['xhigh', 'on'],
+	['max', 'missing'],
+	['xhigh', 'partial'],
+	['max', 'changes before apply'],
+])('Claude closes the wide %s picker unchanged when Ultracode is %s', async (effort, state) => {
+	const off = captured(`claude-effort-picker-wide-off-${effort}-80.txt`);
+	const on = captured(`claude-effort-picker-wide-on-${effort}-80.txt`);
+	const before = claudeIdle + '\n  Opus 5.6 medium · /project';
+	const opening = state === 'on' ? on : state === 'missing' ? off.replace(/ {2,}Ultracode  off/, '')
+		: state === 'partial' ? off.replace('Ultracode  off', 'Ultracode  o') : off;
+	const child = nativePlan('s-claude', before, [
+		{ action: 'agent prompt /effort', screen: opening },
+		{ action: 'pane send-keys esc', screen: before },
+	]);
+	if (state === 'changes before apply') {
+		const file = join(fixture.dir, 'herdr.json');
+		const plan = JSON.parse(readFileSync(file, 'utf8'));
+		plan.afterRead = { screen: off, next: on };
+		writeFileSync(file, JSON.stringify(plan));
+	}
+	try {
+		expect((await change('s-claude', null, effort)).body.entry).toMatchObject({ state: 'failed' });
+		expect(nativeWrites()).toEqual(['/effort', 'esc']);
+	} finally {
+		child.kill();
+		await child.exited;
+	}
+}, 25_000);
+
+test.each(['on', 'unreadable'])('Claude refuses a page message while the wide effort toggle is %s', async (state) => {
+	const on = captured('claude-effort-picker-wide-on-low-80.txt');
+	const picker = state === 'on' ? on : on.replace('Ultracode  on', 'Ultracode  o');
+	const file = join(fixture.dir, 'herdr.json');
+	const plan = JSON.parse(readFileSync(file, 'utf8'));
+	(plan.screens ??= {})[pane('s-claude')] = [picker];
+	writeFileSync(file, JSON.stringify(plan));
+	const result = await post('/api/agents/send', { session: 's-claude', text: 'Keep this draft' });
+	expect(result.body).toMatchObject({ ok: false, reason: expect.stringContaining('選單') });
+	expect(lines(join(fixture.dir, 'inject-calls.jsonl'))).toEqual([]);
+});
