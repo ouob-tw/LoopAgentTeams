@@ -109,6 +109,13 @@ const listedNames = (board: BoardSnapshot): string[] => [...everyController(boar
 const names = (text: string, name: string): boolean =>
 	/^[\x20-\x7e]+$/.test(name) ? new RegExp(`(?<![a-z0-9])${name.replace(/[^\w\s]/g, '\\$&')}(?![a-z0-9])`, 'i').test(text) : plain(text).includes(plain(name));
 
+/** What the voice is told of a sentence's page. It counts as an instruction, and the name may be a
+ *  tab's free text: only one that is plainly a name is put in. */
+export const voiceNote = (name: string | null): string =>
+	name && /^[\p{L}\p{M}\p{N} ._-]{1,40}$/u.test(name)
+		? `（背景，不要念出來）使用者現在這句話是看著「${name}」的頁面說的；他沒說名稱時，指的就是這一個。`
+		: '（背景，不要念出來）看不出使用者現在這句話是看著誰的頁面說的；他沒說名稱時，不要說出任何名稱。';
+
 /** What an action came to, in the words the user is to hear. */
 const tellUser = (title: string, content: string, { state, reason }: ActionResult) => `${title}${content ? `「${cut(content, 80)}」` : ''}：${VOICE_ACTION_TEXT[state]}${reason ? `，${reason}` : ''}`;
 const cut = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
@@ -712,7 +719,7 @@ export function createVoiceCalls(config: BoardConfig['voiceCall'], loggedIn: (de
 					now,
 					busy: () => current.turns.size > 0 || current.unbound.length > 0,
 					give: (output) => codex.give(PAGE_TOOL, output),
-					tellVoice: (name) => void codex.tell(name ? `（背景，不要念出來）使用者現在這句話是看著「${name}」的頁面說的；他沒說名稱時，指的是${name}。` : '（背景，不要念出來）看不出使用者現在這句話是看著誰的頁面說的；他沒說名稱時，不要說出任何名稱。').catch(() => undefined)
+					tellVoice: (name) => void codex.tell(voiceNote(name)).catch(() => undefined)
 				}),
 				names: listedNames(snapshot),
 				handoffs: [],
