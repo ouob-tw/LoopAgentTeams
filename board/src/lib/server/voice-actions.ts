@@ -158,7 +158,7 @@ export async function perform(request: BoardRequest, board: ActionContext['board
  *  the sentence was begun (voice-page.ts). */
 const NAMED = {
 	named: { type: 'boolean', description: '對象是使用者說出名稱的，或你反問後他回答的，填 true。使用者說「他」「這個」或沒說對象，指開著的頁面，填 false' },
-	said: { type: 'string', description: '看板要求時才填：使用者說這件事的那句話' }
+	sentence: { type: 'string', description: '看板要求時才填：使用者說這件事的那句話的編號' }
 };
 const TARGET = { type: 'string', description: 'board_status 給的 id；沒有 id 時用名稱' };
 
@@ -507,7 +507,9 @@ const operate: VoiceWriteTool = {
 			return name ?? `${FIELD_NAME[key] ?? key}：${saidValue(value)}`;
 		});
 		const content = [...account, ...said].join('，').slice(0, 1_000);
-		const subject = [body.session, body.controllerId].find((value): value is string => typeof value === 'string');
+		// A prompt is its agent's.
+		const asker = board.ok ? board.value.asks.find((ask) => parts.some(([, value]) => value === ask.id))?.sessionId : undefined;
+		const subject = [body.session, body.controllerId, body.controller, asker].find((value): value is string => typeof value === 'string');
 		return { subject, title, content, request: { operation, path, ...(method === 'DELETE' ? {} : { body }) } };
 	}
 };

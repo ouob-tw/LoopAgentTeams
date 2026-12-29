@@ -228,21 +228,22 @@ test('the page tells with each sentence which controller or agent was open when 
 		await tab.until(`location.search.includes('s-kilo') && !!${tabButton('語音')}`, 'the page of kilo');
 	};
 	await tab.eval(`window.told = []; { const fetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/voice-call/page')) told.push(...JSON.parse(init.body).links.filter((link) => 'page' in link)); return fetch(input, init); }; }`);
-	/** A voice for 0.6 s, and the voice's word of it 1.3 s after it began; `then` runs after 0.4 s of it. */
+	/** A voice for 0.6 s, and the voice's word of it 1.3 s after it began; `then` runs 0.25 s after it. */
 	const speak = async (turn: string, then = '') => {
-		await tab.eval(`(async () => { const wait = (ms) => new Promise((done) => setTimeout(done, ms)); window.micLevel = 0.2; await wait(400); ${then}; await wait(200); window.micLevel = 0; await wait(700); voiceEvent({ type: 'turn.created', turn: { id: '${turn}', role: 'user', start_ms: 0 } }); })()`);
+		await tab.eval(`(async () => { const wait = (ms) => new Promise((done) => setTimeout(done, ms)); window.micLevel = 0.2; await wait(600); window.micLevel = 0; await wait(250); ${then}; await wait(450); voiceEvent({ type: 'turn.created', turn: { id: '${turn}', role: 'user', start_ms: 0 } }); })()`);
 		await tab.until(`told.some((link) => link.turn === '${turn}')`, 'word of the sentence');
 		return tab.eval<unknown>(`told.find((link) => link.turn === '${turn}').page`);
 	};
 	await pick();
 	await openVoice(tab);
 	await talk(tab);
-	await tab.eval(`peer.hearVoice()`);
+	// Not spoken at once after the switch: that may be asked about.
+	await tab.eval(`peer.hearVoice(); new Promise((done) => setTimeout(done, 500))`);
 	expect(await speak('one')).toEqual({ id: 's-kilo' });
-	// Left while it is said: still about the page it was begun on.
+	// Left before word of it came: still about the page it was begun on.
 	expect(await speak('two', 'history.back()')).toEqual({ id: 's-kilo' });
 	await tab.until(`!location.search.includes('s-kilo')`, 'the list');
-	await tab.eval(`new Promise((done) => setTimeout(done, 1_000))`);
+	await tab.eval(`new Promise((done) => setTimeout(done, 2_500))`);
 	expect(await speak('three')).toEqual({ id: null });
 	await pick();
 	expect(await tab.eval(`peer.connectionState`)).toBe('connected');

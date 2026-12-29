@@ -119,7 +119,7 @@ test('a hand-off that comes after the next sentence was begun gets its own page,
 
 test('two sentences of two pages in one turn: an action must say which it is for', async () => {
 	const stop = (more: object) => ({ name: 'interrupt', args: { target: 's-poster', named: false, ...more } });
-	const { fixture, starts, handsOff } = await call({ turns: { 他做到哪了: { delayMs: 0, tools: [{ name: 'read_progress', args: { target: 's-shop' } }, stop({}), stop({ said: '他做到哪了' })], reply: '好了。' } } });
+	const { fixture, starts, handsOff } = await call({ turns: { 他做到哪了: { delayMs: 0, tools: [{ name: 'read_progress', args: { target: 's-shop' } }, stop({}), stop({ sentence: `voice_turn_${items + 1}` })], reply: '好了。' } } });
 	// The first tool is slow, so that the second sentence is there when the turn acts.
 	fixture.setHelper({ output: { controllers: fixture.listed() }, transcriptChildMs: 1_500 });
 	const first = await starts('s-shop', '他做到哪了');

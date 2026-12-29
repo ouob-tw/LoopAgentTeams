@@ -80,7 +80,8 @@ interface Given {
 }
 interface Sentence {
 	page: SpokenOn;
-	begun: number;
+	/** What was read of its page before this says nothing of now: when it was begun, or handed on by the board. */
+	since: number;
 	/** A word of it, or what led to it, last came. */
 	heard: number;
 	words: string;
@@ -130,7 +131,7 @@ export class OpenPage {
 		const known = this.#sentences.get(turn);
 		if (known && page) return;
 		if (known) Object.assign(known, { page, told: false });
-		else this.#sentences.set(turn, { page, begun: this.#host.now(), heard: this.#host.now(), words: '', taken: false, done: false, told: false });
+		else this.#sentences.set(turn, { page, since: this.#host.now(), heard: this.#host.now(), words: '', taken: false, done: false, told: false });
 		if (this.#sentences.size > 50) this.#sentences.delete(this.#sentences.keys().next().value!);
 		if (page?.id) this.#read(page.id);
 		this.#tell();
@@ -162,15 +163,24 @@ export class OpenPage {
 	async ready(spoken: { turn: string | null; text: string } | undefined): Promise<void> {
 		clearTimeout(this.#expecting);
 		const sentence = spoken?.turn ? this.#sentences.get(spoken.turn) : undefined;
-		if (!spoken || !sentence) return this.#unclear();
+		if (!spoken || !sentence) {
+			this.#unclear();
+			return this.#giving;
+		}
 		if (sentence.page?.id) {
-			const { id } = sentence.page;
-			this.#read(id);
-			for (const end = this.#host.now() + READY_MS; this.#behind(sentence, sentence.begun) && this.#host.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 20));
+			sentence.since = this.#host.now();
+			this.#read(sentence.page.id);
+			for (const end = sentence.since + READY_MS; this.#behind(sentence) && this.#host.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 20));
+			// Not read in time: that is told, and what comes is given once its turn runs.
+			if (this.#behind(sentence)) sentence.told = false;
 		}
 		Object.assign(sentence, { taken: true, words: spoken.text });
 		this.#about(sentence, '使用者接下來說的話');
 		await this.#giving;
+	}
+	/** A turn began: what came while it was asked for is given now. */
+	runs(): void {
+		this.#tell();
 	}
 	/** No turn runs any more. */
 	idle(): void {
@@ -189,8 +199,8 @@ export class OpenPage {
 		return [...this.#sentences.values()].find((sentence) => !sentence.taken && this.#host.now() - sentence.heard < LEFT_MS);
 	}
 
-	/** What the board has of the sentence's page was asked for before `since`. */
-	#behind({ page }: Sentence, since: number): boolean {
+	/** What the board has of the sentence's page was asked for too early for it. */
+	#behind({ page, since }: Sentence): boolean {
 		return !!page?.id && (this.#reads.get(page.id)?.started ?? -Infinity) < since;
 	}
 
@@ -244,8 +254,7 @@ export class OpenPage {
 			sentence.told = true;
 			return this.#give({ id, messages: new Set(), whole: false, status: null }, { about, page: { id }, messages_unread: '還在讀；需要內容時用 read_progress 讀' });
 		}
-		// What was read before the sentence was begun says nothing of now.
-		const behind = this.#behind(sentence, sentence.begun);
+		const behind = this.#behind(sentence);
 		// The same page again can wait until the turn is there: it mostly is read by then.
 		if (behind && (sentence.told || !now || (given && !sentence.taken))) return;
 		const first = !sentence.told;

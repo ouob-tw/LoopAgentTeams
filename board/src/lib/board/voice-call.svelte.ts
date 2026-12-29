@@ -258,7 +258,7 @@ class VoiceCall {
 				// A key's sound can pass for voiced in one reading; a voice does so again at once.
 				if (voiced && before.some(Boolean)) {
 					spoke = { at: now, level: voiced };
-					this.#spoken.voiced(now);
+					this.#spoken.voiced(now, played > WAVE_LEAST);
 				}
 				before = [before[1], voiced];
 				const user = spoke.level * Math.max(0, 1 - (now - spoke.at) / WAVE_HELD_MS);
