@@ -37,6 +37,8 @@ interface Handoff {
 	at: number;
 	/** The user's sentences it came with, in order, compared without spaces and punctuation. */
 	words: string[];
+	/** The last of them as it was said. */
+	said: string;
 	/** How many sentences were finished when it came: its own is one of them or the next. */
 	heard: number;
 	/** The sentence it is for, once known. */
@@ -91,7 +93,7 @@ export class UtteranceBook {
 	/** The voice handed something to the backend, with the user's words it came from. */
 	handoff(item: string, texts: string[]): void {
 		if (this.#handoffs.has(item)) return;
-		this.#handoffs.set(item, { item, at: this.#now(), words: texts.map(words).filter(Boolean), heard: this.#heard.length, own: null, carried: new Set(), context: new Set(), guess: null });
+		this.#handoffs.set(item, { item, at: this.#now(), words: texts.map(words).filter(Boolean), said: texts.at(-1)?.trim() ?? '', heard: this.#heard.length, own: null, carried: new Set(), context: new Set(), guess: null });
 		this.#settle();
 	}
 
@@ -115,6 +117,21 @@ export class UtteranceBook {
 	last(turnId: string): number | null {
 		const own = (this.#causes.get(turnId) ?? []).map((cause) => ('utterance' in cause ? cause.utterance : (this.#handoffs.get(cause.handoff)?.own ?? null)));
 		return !own.length || own.includes(null) ? null : Math.max(...(own as number[]));
+	}
+
+	/** The user turns of the voice that a hand-off, or a sentence handed on, tells of, its own last, with
+	 *  their words; `turn` is null while that is not known. */
+	spoken(cause: Cause): { turn: string | null; text: string }[] {
+		const turnOf = (n: number) => [...this.#numberOfTurn].find(([, number]) => number === n)?.[0] ?? null;
+		const sentence = (n: number) => ({ turn: turnOf(n), text: this.#heard[n - 1]?.text ?? '' });
+		if ('utterance' in cause) return [sentence(cause.utterance)];
+		const handoff = this.#handoffs.get(cause.handoff);
+		const own = this.#turnOfItem.get(cause.handoff) ?? (handoff && handoff.own !== null ? turnOf(handoff.own) : null);
+		return [...[...(handoff?.carried ?? [])].sort((a, b) => a - b).map(sentence), { turn: own, text: handoff?.said ?? '' }];
+	}
+	/** The same of all that led to a backend turn. */
+	spokenFor(turnId: string): { turn: string | null; text: string }[] {
+		return (this.#causes.get(turnId) ?? []).flatMap((cause) => this.spoken(cause));
 	}
 
 	/** The next sentence to hand on now, if any, and whether one may have been left out for good.

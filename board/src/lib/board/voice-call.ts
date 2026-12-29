@@ -1,6 +1,8 @@
 // The spoken conversation with the board's voice assistant (Spec #1119), as the server tells it to
 // every logged-in page: one call for the whole board, its state and what was said.
 
+import type { SpokenOn } from './spoken-page.ts';
+
 /** What the call is doing, as its panel says it. `off`: no call, before or after one. */
 export type VoicePhase = 'off' | 'connecting' | 'listening' | 'checking' | 'acting' | 'speaking';
 
@@ -75,9 +77,8 @@ export interface VoicePageNews {
 	/** Its connection to the voice stands. */
 	connected?: boolean;
 	muted?: boolean;
-	/** The controller or agent whose page is open, null for neither; `n` grows with every change. */
-	open?: { id: string | null; n: number };
-	links?: ({ item: string; turn: string } | { turn: string; text: string })[];
+	/** With `page`, the user began to speak, on that page; told again when that turns out doubtful. */
+	links?: ({ item: string; turn: string } | { turn: string; text: string } | { turn: string; page: SpokenOn })[];
 }
 
 export const VOICE_BEAT_MS = 5_000;

@@ -6,6 +6,7 @@ import { request } from './api.ts';
 import { BargeIn, POLL_MS, voicedLevel } from './barge-in.ts';
 import { holdsUnsent } from './build-update.ts';
 import { newId } from './new-id.ts';
+import { SpokenPage } from './spoken-page.ts';
 import { voiceFeed, type MicWait } from './voice-feed.svelte.ts';
 import { micConstraints, micGone } from './mic-choice.ts';
 import { micDevices } from './mic-devices.svelte.ts';
@@ -85,8 +86,7 @@ class VoiceCall {
 	/** The call this page had last: the server's word on it may be behind what happened here. */
 	#was = $state<string | null>(null);
 	#sound: HTMLAudioElement | null = null;
-	/** The controller or agent whose page is open here. */
-	#shown: NonNullable<VoicePageNews['open']> = { id: null, n: 0 };
+	#spoken = new SpokenPage();
 
 	constructor() {
 		// A new build waits: loading the page again would end the call.
@@ -256,7 +256,10 @@ class VoiceCall {
 				// the unpitched sounds of a word: how loud the microphone is never raises the wave.
 				const now = performance.now();
 				// A key's sound can pass for voiced in one reading; a voice does so again at once.
-				if (voiced && before.some(Boolean)) spoke = { at: now, level: voiced };
+				if (voiced && before.some(Boolean)) {
+					spoke = { at: now, level: voiced };
+					this.#spoken.voiced(now);
+				}
 				before = [before[1], voiced];
 				const user = spoke.level * Math.max(0, 1 - (now - spoke.at) / WAVE_HELD_MS);
 				const heard = !this.#sound?.muted && played > WAVE_LEAST ? played : user;
@@ -267,9 +270,9 @@ class VoiceCall {
 		}
 	}
 
-	/** The voice's own events: only what ties a hand-off to its sentence is passed on. */
+	/** The voice's own events: only what ties a hand-off to its sentence, and that to its page, is passed on. */
 	#hear(line: Line, data: unknown): void {
-		let event: { type?: string; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string; transcript?: string } };
+		let event: { type?: string; turn_id?: string; start_ms?: number; item?: { id?: string; user_bidi_turn_id?: string }; turn?: { id?: string; role?: string; start_ms?: number; transcript?: string } };
 		try {
 			event = JSON.parse(String(data));
 		} catch {
@@ -278,8 +281,10 @@ class VoiceCall {
 		if (event.type === 'input_transcript.added') return line.barge.userWord(performance.now());
 		if (event.type === 'delegation.created' && event.item?.id && event.item.user_bidi_turn_id) line.links.push({ item: event.item.id, turn: event.item.user_bidi_turn_id });
 		else if (event.type === 'turn.done' && event.turn?.role === 'user' && event.turn.id && event.turn.transcript) line.links.push({ turn: event.turn.id, text: event.turn.transcript });
+		else if (event.type === 'turn.created' && event.turn?.role === 'user' && event.turn.id) line.links.push({ turn: event.turn.id, page: this.#spoken.begun(event.turn.id, event.turn.start_ms ?? 0, performance.now()) });
+		else if (event.type === 'turn.delta' && event.turn_id && this.#spoken.went(event.turn_id, event.start_ms ?? 0)) line.links.push({ turn: event.turn_id, page: null });
 		else return;
-		void this.#news(line);
+		void this.#news(line, {}, true);
 	}
 
 	/** Tell the server the page is there and whether it is muted, with what it has not told yet;
@@ -289,7 +294,7 @@ class VoiceCall {
 		const links = line.links.splice(0);
 		const { callId } = line.started;
 		const { key } = line;
-		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, muted: this.muted, open: this.#shown, ...more } satisfies VoicePageNews) });
+		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, muted: this.muted, ...more } satisfies VoicePageNews) });
 		if (this.#line !== line) return;
 		if (result.ok) return void (line.heard = performance.now());
 		// The event stream says why a call this page no longer has is over; without it, only that it is.
@@ -301,9 +306,7 @@ class VoiceCall {
 
 	/** The page now open here is this controller's or agent's, or neither's: what the user says next is about it. */
 	opens(id: string | null): void {
-		if (id === this.#shown.id) return;
-		this.#shown = { id, n: this.#shown.n + 1 };
-		if (this.#line) void this.#news(this.#line, {}, true);
+		this.#spoken.opened(id, performance.now());
 	}
 
 	toggleMute(): void {

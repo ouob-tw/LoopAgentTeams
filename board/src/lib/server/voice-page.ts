@@ -1,10 +1,14 @@
-// What the backend of a call knows of the page the user has open (#1139). The backend's turns are
-// begun by Codex itself, so the page is put into its conversation before the sentence is: from the
-// first word on, as if the backend had called `open_page` itself. A sentence is about the page that
-// was open when it was begun. Of a page already given only what is new is given again. That
-// conversation is emptied before it grows past a limit (voice-call.ts), and the page then given anew.
-// The messages are data the user did not say: they are the result of a call, never the user's words,
-// and never go into the log.
+// What the backend of a call knows of the page the user has open (ouob-tw/LoopAgentTeams-work#1139).
+// The backend's turns are begun by Codex itself, so the page is put into its conversation before the
+// sentence is: from the first word on, as if the backend had called `open_page` itself. The browser
+// tells which page a sentence was begun on (spoken-page.ts). Sentences are kept apart by the voice's
+// own IDs of them: one is given its page once those before it have reached the backend, or amid a
+// turn with its words. What the backend makes of it is not relied on for actions: voice-call.ts holds
+// those to the page. Of a page already given only what is new is given again. That conversation is
+// emptied before it grows past a limit (voice-call.ts), and the page then given anew. The messages are
+// data the user did not say: they are the result of a call, never the user's words, and never go into
+// the log.
+import type { SpokenOn } from '../board/spoken-page.ts';
 import type { TranscriptItem, TranscriptUpdate } from '../board/transcript.ts';
 import { shortName } from '../board/agents.ts';
 import type { BoardCaller } from './inner-request.ts';
@@ -16,18 +20,23 @@ import { agentStatus, controllerName, controllerStatus, read, snapshotOf } from 
 export const PAGE_MESSAGES = 12;
 export const PAGE_MESSAGE_CHARS = 1_500;
 export const PAGE_CHARS = 6_000;
-/** Words reach the board about this long after they are begun (0.25 to 0.45 s on 2026-12-27). */
-const HEARD_LATE_MS = 400;
-/** While the user goes on talking the page is read again this often. */
-const AGAIN_MS = 1_500;
+/** While the user talks the page is read again this often. */
+const AGAIN_MS = 500;
 const READ_MS = 5_000;
 /** How long the messages may keep back which page it is. */
 const PATIENCE_MS = 400;
 /** The longest a sentence the board hands on waits for its page. */
 const READY_MS = 1_000;
+/** The browser's word on the page comes this long after the user's first word at most, in ordinary use. */
+const TOLD_MS = 500;
+/** A sentence nothing took holds the next one's page back this long after the user went silent. */
+const LEFT_MS = 4_000;
 
 export const PAGE_TOOL = 'open_page';
+const LATE = '看板太久沒有回應';
 const CUT = '…（這則太長，後面省略）';
+const UNCLEAR = '看不出使用者說這句話時開著哪一頁。沒說對象就反問是哪一個，什麼都不做，不可沿用前面的頁面。';
+const BEHIND = '還在讀最新的訊息，先前給的可能不是最新';
 const NO_PAGE = '使用者開著的頁面不屬於任何主控或 Agent。沒說對象就反問是哪一個，不可沿用前面的頁面。';
 
 interface Message {
@@ -58,13 +67,27 @@ export function latestMessages(items: TranscriptItem[]): { messages: Message[]; 
 	return { messages, left: messages.length < texts.length };
 }
 
+/** What the backend has last been given. */
 interface Given {
-	id: string | null;
+	/** The page's ID, null for one of neither; undefined when it is unclear. */
+	id: string | null | undefined;
 	messages: Set<string>;
 	/** Its messages were given, not only which page it is. */
 	whole: boolean;
 	unread?: string;
+	behind?: boolean;
 	status: string | null;
+}
+interface Sentence {
+	page: SpokenOn;
+	begun: number;
+	/** A word of it, or what led to it, last came. */
+	heard: number;
+	words: string;
+	/** Its hand-off came: a turn works on it, until `done`. */
+	taken: boolean;
+	done: boolean;
+	told: boolean;
 }
 
 export interface PageHost {
@@ -78,133 +101,182 @@ export interface PageHost {
 
 export class OpenPage {
 	#host: PageHost;
-	#opened: { id: string | null; at: number }[] = [];
-	#n = -1;
-	/** The page of the sentence at hand; `due`: its turn is there, so it is given even amid that. */
-	#wanted: { id: string | null; since: number; due: boolean } | null = null;
-	#data: PageRead | null = null;
-	#reading: Promise<void> | null = null;
-	/** A sentence began while the page was read: it is read once more. */
-	#again = false;
-	#readAt = -Infinity;
-	/** What the backend has last been given. */
+	/** By the voice's ID of the user's turn, in order. */
+	#sentences = new Map<string, Sentence>();
+	#reads = new Map<string, { data: PageRead | null; asked: number; started: number; under: boolean; again: boolean }>();
 	#given: Given | null = null;
+	#giving: Promise<void> = Promise.resolve();
+	#expecting: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(host: PageHost) {
 		this.#host = host;
 	}
 
-	/** The page's word on what it shows; `n` grows with every change, as word may come out of order. */
-	opened(id: string | null, n: number): void {
-		if (n <= this.#n) return;
-		this.#n = n;
-		this.#opened = [...this.#opened.slice(-20), { id, at: this.#host.now() }];
+	/** The page a sentence was begun on; undefined while the browser has not told it. */
+	of(turn: string): SpokenOn | undefined {
+		return this.#sentences.get(turn)?.page;
 	}
-	/** The page open when words heard now were spoken. */
-	spokenOn(): string | null {
-		const at = this.#host.now() - HEARD_LATE_MS;
-		return (this.#opened.findLast((entry) => entry.at <= at) ?? this.#opened[0])?.id ?? null;
+	nameOf(id: string): string | null {
+		return this.#reads.get(id)?.data?.page?.name ?? null;
+	}
+	/** A sentence was begun whose hand-off is still to come. */
+	get waiting(): boolean {
+		return !!this.#front();
 	}
 
-	/** The user begins a sentence, about this page. */
-	begun(id: string | null): void {
-		this.#want(id);
-		this.#read();
+	/** The browser's word on a sentence the user begins; a second one makes its page unclear. */
+	begun(turn: string, page: SpokenOn): void {
+		clearTimeout(this.#expecting);
+		const known = this.#sentences.get(turn);
+		if (known && page) return;
+		if (known) Object.assign(known, { page, told: false });
+		else this.#sentences.set(turn, { page, begun: this.#host.now(), heard: this.#host.now(), words: '', taken: false, done: false, told: false });
+		if (this.#sentences.size > 50) this.#sentences.delete(this.#sentences.keys().next().value!);
+		if (page?.id) this.#read(page.id);
 		this.#tell();
 	}
-	/** They go on with it. */
-	goesOn(): void {
-		if (this.#host.now() - this.#readAt >= AGAIN_MS) this.#read();
+	/** Words of the user came. */
+	speaks(): void {
+		const last = [...this.#sentences.values()].at(-1);
+		if (last && !last.taken && !last.done) {
+			last.heard = this.#host.now();
+			if (last.page?.id && last.heard - (this.#reads.get(last.page.id)?.asked ?? 0) >= AGAIN_MS) this.#read(last.page.id);
+			return this.#tell();
+		}
+		// The browser has not told of it: until it does, the page before is not this one's.
+		clearTimeout(this.#expecting);
+		this.#expecting = setTimeout(() => {
+			if (!this.#host.busy() && !this.waiting) this.#unclear();
+		}, TOLD_MS);
+	}
+	/** A sentence has reached the backend. */
+	taken({ turn, text }: { turn: string | null; text: string }): void {
+		const sentence = turn === null ? undefined : this.#sentences.get(turn);
+		if (!sentence || sentence.taken) return;
+		Object.assign(sentence, { taken: true, words: text });
+		// Once more: something may have come while it was said.
+		if (sentence.page?.id) this.#read(sentence.page.id);
 		this.#tell();
 	}
-	/** The sentence has reached the backend. */
-	due(): void {
-		if (!this.#wanted) return;
-		this.#wanted.due = true;
-		this.#tell();
-	}
-	/** Resolves once this page has been given, before the board hands on a sentence about it. */
-	async ready(id: string | null): Promise<void> {
-		if (!this.#wanted || this.#wanted.id !== id) this.#want(id);
-		this.#wanted!.due = true;
-		if (this.#data?.id !== id) this.#read();
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const end = this.#host.now() + READY_MS;
-		// The one under way may be another page's.
-		while (this.#reading && this.#data?.id !== id && this.#host.now() < end) await Promise.race([this.#reading, new Promise((resolve) => (timer = setTimeout(resolve, end - this.#host.now())))]).finally(() => clearTimeout(timer));
-		this.#tell(true);
+	/** Resolves once the page of a sentence the board hands on has been given; rejects when it cannot be. */
+	async ready(spoken: { turn: string | null; text: string } | undefined): Promise<void> {
+		clearTimeout(this.#expecting);
+		const sentence = spoken?.turn ? this.#sentences.get(spoken.turn) : undefined;
+		if (!spoken || !sentence) return this.#unclear();
+		if (sentence.page?.id) {
+			const { id } = sentence.page;
+			this.#read(id);
+			for (const end = this.#host.now() + READY_MS; this.#behind(sentence, sentence.begun) && this.#host.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		Object.assign(sentence, { taken: true, words: spoken.text });
+		this.#about(sentence, '使用者接下來說的話');
+		await this.#giving;
 	}
 	/** No turn runs any more. */
 	idle(): void {
+		for (const sentence of this.#sentences.values()) if (sentence.taken) sentence.done = true;
 		this.#tell();
 	}
-	/** The backend's conversation was emptied: a turn that runs is given its page again. */
+	/** The backend's conversation was emptied: what is still worked on, or said, is given its page again. */
 	emptied(): void {
 		this.#given = null;
-		if (this.#host.busy()) this.due();
-		else this.#wanted = null;
+		for (const sentence of this.#sentences.values()) if (!sentence.done) sentence.told = false;
+		this.#tell();
 	}
 
-	#want(id: string | null): void {
-		this.#wanted = { id, since: this.#host.now(), due: false };
-		if (this.#data?.id !== id) this.#data = null;
+	/** The first sentence nothing has taken. */
+	#front(): Sentence | undefined {
+		return [...this.#sentences.values()].find((sentence) => !sentence.taken && this.#host.now() - sentence.heard < LEFT_MS);
 	}
 
-	#read(): void {
-		const wanted = this.#wanted;
-		if (!wanted) return;
-		if (this.#reading) return void (this.#again = true);
-		this.#again = false;
-		this.#readAt = this.#host.now();
-		const late = setTimeout(() => this.#tell(), PATIENCE_MS);
-		this.#reading = readPage(this.#host.board, wanted.id)
-			.then((data) => {
-				if (this.#wanted?.id === data.id) this.#data = data;
-			})
-			.finally(() => {
-				clearTimeout(late);
-				this.#reading = null;
-				if (this.#again) this.#read();
-				this.#tell();
-			});
+	/** What the board has of the sentence's page was asked for before `since`. */
+	#behind({ page }: Sentence, since: number): boolean {
+		return !!page?.id && (this.#reads.get(page.id)?.started ?? -Infinity) < since;
 	}
 
-	/** Give what the backend does not have yet. Amid a turn only when the sentence is part of it:
-	 *  the turn would else go on to answer what nobody asked. */
-	#tell(now = false): void {
-		const wanted = this.#wanted;
-		if (!wanted || (this.#host.busy() && !wanted.due)) return;
-		const given = this.#given?.id === wanted.id ? this.#given : null;
-		const data = this.#data?.id === wanted.id ? this.#data : null;
-		if (!data) {
-			// Which page it is cannot wait: without it the page before would be taken for this one.
-			if (given || (!now && !wanted.due && this.#host.now() - wanted.since < PATIENCE_MS)) return;
-			return this.#give({ id: wanted.id, messages: new Set(), whole: false, status: null }, wanted.id === null ? { page: null, note: NO_PAGE } : { page: { id: wanted.id }, messages_unread: '還在讀；需要內容時用 read_progress 讀' });
-		}
-		if (!data.page) {
-			if (!given) this.#give({ id: null, messages: new Set(), whole: true, status: null }, { page: null, note: NO_PAGE });
+	#read(id: string): void {
+		const entry = this.#reads.get(id) ?? { data: null, asked: 0, started: -Infinity, under: false, again: false };
+		this.#reads.set(id, entry);
+		if (entry.under) return void (entry.again = true);
+		const started = this.#host.now();
+		Object.assign(entry, { asked: started, under: true, again: false });
+		// Which page it is cannot wait for its messages.
+		const late = setTimeout(() => this.#tell(true), PATIENCE_MS);
+		let given: ReturnType<typeof setTimeout>;
+		const hung = new Promise<PageRead>((resolve) => (given = setTimeout(() => resolve({ ...entry.data, id, page: entry.data?.page ?? { id, name: null, kind: 'Agent', status: null }, messages: [], earlier: false, unread: LATE }), READ_MS + 100)));
+		void Promise.race([readPage(this.#host.board, id), hung]).then((data) => {
+			clearTimeout(late);
+			clearTimeout(given);
+			Object.assign(entry, { data, started, under: false });
+			if (entry.again) this.#read(id);
+			this.#tell();
+		});
+	}
+
+	/** Give what the backend does not have yet: the page of the first sentence to come, or amid a turn
+	 *  those it works on. Another's would be taken for theirs. */
+	#tell(late = false): void {
+		if (!this.#host.busy()) {
+			const front = this.#front();
+			if (front) this.#about(front, '使用者接下來說的話', late);
 			return;
 		}
+		const running = [...this.#sentences.values()].filter((sentence) => sentence.taken && !sentence.done);
+		for (const sentence of running) {
+			// The page of one before is not given again for what is new there.
+			if (sentence.told && (sentence !== running.at(-1) || this.#given?.id !== sentence.page?.id)) continue;
+			this.#about(sentence, sentence.words ? `使用者說的「${sentence.words}」` : '使用者最新的一句話', true);
+		}
+	}
+	#about(sentence: Sentence, about: string, now = sentence.taken): void {
+		const { page } = sentence;
+		if (!page) return sentence.told ? undefined : (sentence.told = true, this.#unclear(about));
+		const { id } = page;
+		const given = this.#given && this.#given.id === id ? this.#given : null;
+		if (id === null) {
+			sentence.told = true;
+			if (!given) this.#give({ id, messages: new Set(), whole: true, status: null }, { about, page: null, note: NO_PAGE });
+			return;
+		}
+		const data = this.#reads.get(id)?.data;
+		if (!data?.page) {
+			if (sentence.told || !now) return;
+			sentence.told = true;
+			return this.#give({ id, messages: new Set(), whole: false, status: null }, { about, page: { id }, messages_unread: '還在讀；需要內容時用 read_progress 讀' });
+		}
+		// What was read before the sentence was begun says nothing of now.
+		const behind = this.#behind(sentence, sentence.begun);
+		// The same page again can wait until the turn is there: it mostly is read by then.
+		if (behind && (sentence.told || !now || (given && !sentence.taken))) return;
+		const first = !sentence.told;
+		sentence.told = true;
 		const keys = data.messages.map((message) => JSON.stringify(message));
 		const follows = !!given?.whole && (!given.messages.size || keys.some((key) => given.messages.has(key)));
 		const news = follows ? data.messages.filter((_, i) => !given!.messages.has(keys[i])) : data.messages;
-		if (given?.whole && follows && !news.length && given.unread === data.unread && given.status === data.page.status) return;
-		if (data.unread && given && given.unread === data.unread) return;
+		const same = !!given && !given.behind && given.unread === data.unread && (data.unread ? true : follows && !news.length && given.status === data.page.status);
+		if (same && !(first && behind)) return;
 		this.#give(
-			{ id: data.id, messages: new Set(keys), unread: data.unread, whole: !data.unread, status: data.page.status },
+			{ id, messages: new Set(keys), unread: data.unread, behind, whole: !data.unread, status: data.page.status },
 			{
+				about,
 				page: data.page,
+				...(behind ? { may_be_behind: BEHIND } : {}),
 				...(data.unread ? { messages_unread: data.unread } : follows ? { new_messages: news } : { messages: news, ...(data.earlier ? { earlier: '更早的訊息沒有附上' } : {}) })
 			}
 		);
 	}
+	#unclear(about = '使用者接下來說的話'): void {
+		this.#give({ id: undefined, messages: new Set(), whole: false, status: null }, { about, page: null, unclear: true, note: UNCLEAR });
+	}
 	#give(given: Given, content: object): void {
 		this.#given = given;
-		const about = this.#host.busy() ? '使用者最新的一句話；更早的話不是說這一頁' : '使用者接下來說的話';
-		this.#host.give(JSON.stringify({ about, ...content })).catch((error: Error) => {
+		this.#giving = this.#host.give(JSON.stringify(content)).catch((error: Error) => {
 			log('WARNING', 'board.voice', 'voice_page_not_given', { exc_type: error.name });
 			if (this.#given === given) this.#given = null;
+			throw error;
 		});
+		// Whoever waits for it is told; nobody may.
+		this.#giving.catch(() => undefined);
 	}
 }
 
@@ -231,6 +303,6 @@ async function readPage(board: BoardCaller, id: string | null): Promise<PageRead
 		const { messages, left } = latestMessages(talk.value.page.items);
 		return { id, page, messages, earlier: left || talk.value.page.before !== null };
 	} catch {
-		return { ...nothing, page, unread: '看板太久沒有回應' };
+		return { ...nothing, page, unread: LATE };
 	}
 }

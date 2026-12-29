@@ -217,26 +217,34 @@ test('a call goes on over tabs, controllers and agents; mute and a recording sto
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-test('the page tells which controller or agent is open, at once with every change, and neither for the list', async () => {
+test('the page tells with each sentence which controller or agent was open when the voice began, and neither for the list', async () => {
 	setVoice(fixture, {});
 	const tab = await open('');
 	await tab.eval(`[...document.querySelectorAll('[data-middle="agents"]')][0].click()`);
-	const pick = async (name: string, id: string) => {
-		await tab.until(`[...document.querySelectorAll('.inbox a, .inbox button, .inbox article')].some((entry) => entry.innerText.includes('${name}'))`, 'the agent list');
-		await tab.eval(`[...document.querySelectorAll('.inbox a, .inbox button, .inbox article')].filter((entry) => entry.innerText.includes('${name}')).at(-1).click()`);
-		await tab.until(`location.search.includes('${id}') && !!${tabButton('語音')}`, `the page of ${name}`);
+	const entries = `[...document.querySelectorAll('.inbox a, .inbox button, .inbox article')].filter((entry) => entry.innerText.includes('kilo'))`;
+	const pick = async () => {
+		await tab.until(`${entries}.length > 0`, 'the agent list');
+		await tab.eval(`${entries}.at(-1).click()`);
+		await tab.until(`location.search.includes('s-kilo') && !!${tabButton('語音')}`, 'the page of kilo');
 	};
-	await tab.eval(`window.told = []; { const fetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/voice-call/page')) told.push([JSON.parse(init.body).open.id, performance.now()]); return fetch(input, init); }; }`);
-	await pick('kilo', 's-kilo');
+	await tab.eval(`window.told = []; { const fetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/voice-call/page')) told.push(...JSON.parse(init.body).links.filter((link) => 'page' in link)); return fetch(input, init); }; }`);
+	/** A voice for 0.6 s, and the voice's word of it 1.3 s after it began; `then` runs after 0.4 s of it. */
+	const speak = async (turn: string, then = '') => {
+		await tab.eval(`(async () => { const wait = (ms) => new Promise((done) => setTimeout(done, ms)); window.micLevel = 0.2; await wait(400); ${then}; await wait(200); window.micLevel = 0; await wait(700); voiceEvent({ type: 'turn.created', turn: { id: '${turn}', role: 'user', start_ms: 0 } }); })()`);
+		await tab.until(`told.some((link) => link.turn === '${turn}')`, 'word of the sentence');
+		return tab.eval<unknown>(`told.find((link) => link.turn === '${turn}').page`);
+	};
+	await pick();
 	await openVoice(tab);
 	await talk(tab);
-	expect(await tab.eval(`told[0][0]`)).toBe('s-kilo');
-	await tab.eval(`window.left = performance.now(); history.back()`);
-	await tab.until(`told.at(-1)[0] === null`, 'neither');
-	// Not only with the next beat.
-	expect(await tab.eval<number>(`told.at(-1)[1] - left`)).toBeLessThan(1_500);
-	await pick('kilo', 's-kilo');
-	await tab.until(`told.at(-1)[0] === 's-kilo'`, 'the agent again');
+	await tab.eval(`peer.hearVoice()`);
+	expect(await speak('one')).toEqual({ id: 's-kilo' });
+	// Left while it is said: still about the page it was begun on.
+	expect(await speak('two', 'history.back()')).toEqual({ id: 's-kilo' });
+	await tab.until(`!location.search.includes('s-kilo')`, 'the list');
+	await tab.eval(`new Promise((done) => setTimeout(done, 1_000))`);
+	expect(await speak('three')).toEqual({ id: null });
+	await pick();
 	expect(await tab.eval(`peer.connectionState`)).toBe('connected');
 	await openVoice(tab);
 	await tab.eval(`${button('end')}.click()`);
