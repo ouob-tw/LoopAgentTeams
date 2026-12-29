@@ -85,6 +85,8 @@ class VoiceCall {
 	/** The call this page had last: the server's word on it may be behind what happened here. */
 	#was = $state<string | null>(null);
 	#sound: HTMLAudioElement | null = null;
+	/** The controller or agent whose page is open here. */
+	#shown: NonNullable<VoicePageNews['open']> = { id: null, n: 0 };
 
 	constructor() {
 		// A new build waits: loading the page again would end the call.
@@ -287,7 +289,7 @@ class VoiceCall {
 		const links = line.links.splice(0);
 		const { callId } = line.started;
 		const { key } = line;
-		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, muted: this.muted, ...more } satisfies VoicePageNews) });
+		const result = await request('/api/voice-call/page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId, key, links, muted: this.muted, open: this.#shown, ...more } satisfies VoicePageNews) });
 		if (this.#line !== line) return;
 		if (result.ok) return void (line.heard = performance.now());
 		// The event stream says why a call this page no longer has is over; without it, only that it is.
@@ -295,6 +297,13 @@ class VoiceCall {
 		line.links.unshift(...links);
 		if (performance.now() - line.heard >= BOARD_GONE_MS) this.#lose(line, '連不到看板');
 		else if (again) setTimeout(() => void this.#news(line, more, true), 1_000);
+	}
+
+	/** The page now open here is this controller's or agent's, or neither's: what the user says next is about it. */
+	opens(id: string | null): void {
+		if (id === this.#shown.id) return;
+		this.#shown = { id, n: this.#shown.n + 1 };
+		if (this.#line) void this.#news(this.#line, {}, true);
 	}
 
 	toggleMute(): void {

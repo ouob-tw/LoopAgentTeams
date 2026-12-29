@@ -75,6 +75,8 @@ export interface VoicePageNews {
 	/** Its connection to the voice stands. */
 	connected?: boolean;
 	muted?: boolean;
+	/** The controller or agent whose page is open, null for neither; `n` grows with every change. */
+	open?: { id: string | null; n: number };
 	links?: ({ item: string; turn: string } | { turn: string; text: string })[];
 }
 

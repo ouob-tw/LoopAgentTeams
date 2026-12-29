@@ -11,7 +11,7 @@
 // - voice-steps.jsonl, followed from its start on as the test appends to it: `{ said, text }` a side's finished
 //   sentence (in two parts), `{ part, text }` only a part, `{ handoff, words }` the voice hands
 //   on (`noTurn`: Codex starts no turn for it), `{ emit }` any message, `{ exit }`.
-// - voice-log.jsonl: what it was sent, in order, its start (`pid`) and each tool's `result`.
+// - voice-log.jsonl: what it was sent, in order, its start (`pid`), each turn's `text` as it starts and each tool's `result`.
 import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,6 +43,7 @@ note({ pid: process.pid });
 /** @param {string} id @param {string} text */
 async function turn(id, text) {
 	running = id;
+	note({ turn: id, text });
 	tell('turn/started', { turn: { id, clientTurnId: null, items: [], status: 'inProgress', error: null } });
 	const does = Object.entries(plan().turns ?? {}).find(([part]) => text.includes(part))?.[1] ?? {};
 	for (const { name, args = {} } of does.tools ?? []) {
@@ -127,6 +128,17 @@ createInterface({ input: process.stdin })
 			live = true;
 			tell('thread/realtime/started', { realtimeSessionId: 'rt-1', version: 'v3' });
 			if (!noAnswer) tell('thread/realtime/sdp', { sdp: sdp ?? 'v=0\r\nfake-answer' });
+		} else if (method === 'thread/inject_items') {
+			if (!Array.isArray(params.items) || !params.items.length) return no('items must not be empty');
+			ok({});
+		} else if (method === 'thread/compact/start') {
+			// As with a token budget: emptied in a turn of its own.
+			if (running) return no('a turn is running');
+			ok({});
+			const own = `turn-${++turns}`;
+			tell('turn/started', { turn: { id: own, clientTurnId: null, items: [], status: 'inProgress', error: null } });
+			tell('item/completed', { turnId: own, item: { type: 'contextCompaction', id: `item_${own}` } });
+			tell('turn/completed', { turn: { id: own, items: [], status: 'completed', error: null } });
 		} else if (method === 'thread/realtime/appendSpeech') {
 			if (!live) return no('conversation is not running');
 			ok({});

@@ -103,7 +103,7 @@ async function open(place: string, width = 1280, theme: Theme = 'light', login =
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: width < 760 ? 844 : 900, deviceScaleFactor: 1, mobile: width < 760 });
 	await tab.send('Page.navigate', { url: `${fixture.url}/?${place}` });
 	await tab.boardStarted();
-	await tab.until(`!!${tabButton('語音')}`, 'the tabs');
+	if (place) await tab.until(`!!${tabButton('語音')}`, 'the tabs');
 	return tab;
 }
 const tabButton = (label: string) => `[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '${label}')`;
@@ -216,6 +216,31 @@ test('a call goes on over tabs, controllers and agents; mute and a recording sto
 	await allGone(fixture);
 	expect(tab.errors).toEqual([]);
 }, 60_000);
+
+test('the page tells which controller or agent is open, at once with every change, and neither for the list', async () => {
+	setVoice(fixture, {});
+	const tab = await open('');
+	await tab.eval(`[...document.querySelectorAll('[data-middle="agents"]')][0].click()`);
+	const pick = async (name: string, id: string) => {
+		await tab.until(`[...document.querySelectorAll('.inbox a, .inbox button, .inbox article')].some((entry) => entry.innerText.includes('${name}'))`, 'the agent list');
+		await tab.eval(`[...document.querySelectorAll('.inbox a, .inbox button, .inbox article')].filter((entry) => entry.innerText.includes('${name}')).at(-1).click()`);
+		await tab.until(`location.search.includes('${id}') && !!${tabButton('語音')}`, `the page of ${name}`);
+	};
+	await tab.eval(`window.told = []; { const fetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/voice-call/page')) told.push([JSON.parse(init.body).open.id, performance.now()]); return fetch(input, init); }; }`);
+	await pick('kilo', 's-kilo');
+	await openVoice(tab);
+	await talk(tab);
+	expect(await tab.eval(`told[0][0]`)).toBe('s-kilo');
+	await tab.eval(`window.left = performance.now(); history.back()`);
+	await tab.until(`told.at(-1)[0] === null`, 'neither');
+	// Not only with the next beat.
+	expect(await tab.eval<number>(`told.at(-1)[1] - left`)).toBeLessThan(1_500);
+	await pick('kilo', 's-kilo');
+	await tab.until(`told.at(-1)[0] === 's-kilo'`, 'the agent again');
+	expect(await tab.eval(`peer.connectionState`)).toBe('connected');
+	await openVoice(tab);
+	await tab.eval(`${button('end')}.click()`);
+}, 40_000);
 
 test('muted while connecting: the other pages are told as soon as it is connected', async () => {
 	setVoice(fixture, {});
