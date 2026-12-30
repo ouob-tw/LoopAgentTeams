@@ -109,11 +109,16 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def record(self, reusable=True, **extra):
-        """A ledger record of the alpha suite on the repo's current content."""
+    def record(self, reusable=True, legacy=False, **extra):
+        """A ledger record of the alpha suite on the repo's current content; legacy: as written
+        before records named their scope and folders, with the tree stored in the repository."""
         with mock.patch.dict(os.environ, self.env, clear=True):
-            tree = gate.content_tree(self.repo)
-            gate.append_record({'fingerprint': 'f' + tree, 'tree': tree, 'command': SUITE,
+            if legacy:
+                content = {'tree': gate.stored_tree(self.repo)}
+            else:
+                info = gate.fingerprint(self.repo / 'skills/local/alpha', [SUITE])
+                content = {key: info[key] for key in ('tree', 'scope', 'folder_trees')}
+            gate.append_record({'fingerprint': 'f' + content['tree'], **content, 'command': SUITE,
                                 'rel_cwd': 'skills/local/alpha', 'reusable': reusable,
                                 'exit_code': 0 if reusable else 1, 'content_changed': False,
                                 'time': 'now', **extra})
@@ -277,7 +282,7 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
             {'cwd': folder, 'command': SUITE, 'depends_on': ['shared.txt']},
         ]}))
         self.write('shared.txt', 'dependency\n')
-        self.record()
+        self.record(legacy=True)
         self.write('README.md', 'outside the suite scope\n')
         self.assert_installed(self.install('--skill', 'alpha'), ['alpha'])
         self.bunx_log.unlink()
@@ -330,6 +335,7 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
             assert_refused_by_both()
         for record in records:
             record.pop('scope', None)
+            record.pop('folder_trees', None)
         shutil.rmtree(self.state)
         with mock.patch.dict(os.environ, self.env, clear=True):
             for record in records:
@@ -398,6 +404,48 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         self.record()
         self.record(reusable=False)
         self.assert_refused(self.install(), 'the latest run of this content failed')
+
+    def run_suite(self, code):
+        """Run the alpha suite through the real gate on the work tree as it is."""
+        run = subprocess.run([sys.executable, str(GATE), 'run', '--purpose', 'release', '--', SUITE],
+                             cwd=self.repo / 'skills/local/alpha', env=self.env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, code, run.stderr)
+
+    def test_the_newest_run_decides_after_an_unrelated_file_is_restored(self):
+        # The suite depends on a git-ignored file, so its result changes and its content does not.
+        self.write('.gitignore', '__pycache__/\nbroken\n')
+        self.write('skills/local/alpha/tests/test_alpha.py',
+                   'import pathlib, unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n'
+                   "        self.assertFalse(pathlib.Path('broken').exists())\n")
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'depend on a file outside the content')
+        broken = self.repo / 'skills/local/alpha/broken'
+
+        def run_without_readme(code):
+            (self.repo / 'README.md').unlink()
+            self.run_suite(code)
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                tree = gate.read_records()[-1]['tree']
+            self.assertEqual(gate.subtrees(self.repo, [f'{tree}:skills']), [None])  # not stored
+            self.git('restore', 'README.md')
+
+        self.run_suite(0)
+        broken.touch()
+        run_without_readme(1)
+        self.assert_refused(self.install('--skill', 'alpha'), 'the latest run of this content failed')
+        self.assertTrue(self.install_host_problems()[0])
+        broken.unlink()
+        self.write('notes.txt', 'untracked\n')
+        run_without_readme(0)
+        (self.repo / 'notes.txt').unlink()
+        self.assert_installed(self.install('--skill', 'alpha'), ['alpha'])
+
+    def test_legacy_records_match_by_their_stored_tree(self):
+        self.record(legacy=True)
+        self.write('README.md', 'changed\n')
+        self.record(legacy=True, reusable=False)
+        self.git('restore', 'README.md')
+        self.assert_refused(self.install('--skill', 'alpha'), 'the latest run of this content failed')
 
     def test_runs_of_other_suites_or_changing_content_do_not_count(self):
         self.record(command='other command')

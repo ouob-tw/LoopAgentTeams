@@ -6,6 +6,7 @@
 	import {
 		AGY_MODE_LABEL,
 		AGY_SKIP,
+		AGY_SKIP_ON_NOTE,
 		permissionKey,
 		CLAUDE_MODE_LABEL,
 		CODEX_MODE_LABEL,
@@ -70,13 +71,17 @@
 		return null;
 	});
 
+	// An agy with its approvals off does not ask in any mode, so that is what is ticked, not the mode.
+	const skips = $derived(client === 'agy' && status?.skip === true);
+	const isOn = (mode: string) => (skips ? mode === AGY_SKIP : mode === status?.current);
+
 	async function pick(mode: string) {
-		if (!client || blocked || mode === status?.current) return;
+		if (!client || blocked || mode === status?.current || isOn(mode)) return;
 		const { id: target, name } = agent;
 		const result = await agentControl.switchPermission(client, target, mode);
 		const done =
 			mode === AGY_SKIP
-				? result.restarted ? `已重新啟動 ${name}，現在會跳過確認。` : `${name} 已經是跳過確認。`
+				? result.restarted ? `已重新啟動 ${name}，現在是 bypass permissions。` : `${name} 已經是 bypass permissions。`
 				: client === 'codex'
 				? `已切換 ${name} 的權限，等它接回並跑完確認的一回合。`
 				: result.restarted
@@ -89,23 +94,25 @@
 {#if client}
 	<section class="permission" class:agy={client === 'agy'} aria-label="權限">
 		<h3>權限{#if status?.reason && client === 'codex' && !blocked}<small>（{status.reason}）</small>{/if}</h3>
-		{#if client === 'agy'}<p class="note">{status?.skip === true ? '跳過確認' : status?.skip === false ? '未跳過確認' : '無法判斷是否跳過確認'}</p>{/if}
+		{#if client === 'agy' && status && typeof status.skip !== 'boolean'}<p class="note">無法判斷是否為 bypass permissions</p>{/if}
+		{#if client === 'agy' && status?.current && !status.modes.some((mode) => mode.id === status.current)}<p class="note">目前模式：{label(status.current)}</p>{/if}
 		<div class="modes">
 			{#each status?.modes ?? [] as mode (mode.id)}
 				<button
 					type="button"
 					data-mode={mode.id}
-					aria-current={status?.current === mode.id}
+					aria-current={isOn(mode.id)}
 					aria-disabled={!!blocked || !!mode.reason}
 					title={mode.reason ?? mode.restart ?? mode.label}
 					onclick={() => !mode.reason && pick(mode.id)}
 				>
-					{mode.label}{#if mode.reason}<small>不能選</small>{:else if mode.restart}<small>會重開</small>{/if}
+					{mode.label}{#if mode.reason}<small>不能選</small>{:else if mode.restart}<small>會重開</small>{:else if skips && mode.id === status?.current}<small>目前模式</small>{/if}
 				</button>
 			{/each}
 		</div>
 		{#if blocked}<p class="note blocked" role={client === 'agy' ? 'status' : undefined}>{blocked}</p>
 		{:else if status?.lastSwitch}<p class="note" role="status">{status.lastSwitch}</p>{/if}
+		{#if skips}<p class="note">{AGY_SKIP_ON_NOTE}</p>{/if}
 		{#each status?.modes.filter((mode) => mode.reason || mode.restart) ?? [] as mode (mode.id)}
 			<p class="note">{mode.reason ?? mode.restart}</p>
 		{/each}

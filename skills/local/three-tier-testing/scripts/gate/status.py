@@ -8,7 +8,7 @@ from .common import GIB, cleanup_policy, fmt_bytes, fmt_seconds, warn
 from .config import load_config
 from .host import fmt_num, gate_alive, holder_usage, host_view, reservation_of, unused_reservation
 from .storage import (
-    StateNotReady, database, last_pass_time, parse_time, quiet_seconds, recent_failure_outputs, recent_faults, recent_records,
+    StateNotReady, database, fingerprint_evidence, last_pass_time, parse_time, quiet_seconds, recent_failure_outputs, recent_faults, recent_records,
     record_fingerprint, with_state)
 
 # `status --json` starts in a few tens of milliseconds: what only the text form or a rare state
@@ -88,7 +88,9 @@ def _status(as_json, fp_prefix, limit):
                for unit in state.get('cleanup', {}).values()]
     if as_json:
         shown = [{k: v for k, v in h.items() if k != 'unused'} for h in running]
-        print(json.dumps({'min_slots': floor, 'max_slots': cap, 'config': config,
+        # What a named fingerprint is judged by, apart from the page of records shown.
+        evidence = {'evidence': fingerprint_evidence(fp_prefix)} if fp_prefix else {}
+        print(json.dumps({**evidence, 'min_slots': floor, 'max_slots': cap, 'config': config,
                           'host': host, 'running': shown, 'waiting': waiting,
                           'remote': state.get('remote') or [],
                           'remote_gaps': gaps, 'environment_faults': faults, 'locks': state['locks'], 'records': records, 'cleanup': cleanup,
@@ -253,7 +255,7 @@ def _status(as_json, fp_prefix, limit):
 def print_affected_summary(r):
     from .affected import failed_group
     from .output import failure_text
-    from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_env_error
+    from .parser import ENV_ERROR, env_error_only, env_missing, is_env_error
     from .runner import rerun_only_text
     notes = [why for why, on in (('nothing selected', r.get('nothing_selected')),
                                  ('interrupted', r.get('interrupted')),

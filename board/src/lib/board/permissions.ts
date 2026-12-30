@@ -313,18 +313,21 @@ export function withoutPermissionFlags(args: readonly string[], session: string)
 }
 
 /** The order agy 1.6.4 follows for Shift+Tab, from its status-line records. */
-export const AGY_MODE_LABEL = { 'request-review': '一般', 'accept-edits': '接受編輯', auto: '自動', plan: '計畫' } as const;
+export const AGY_MODE_LABEL = { 'request-review': 'default mode', 'accept-edits': 'accept edits', auto: 'auto mode', plan: 'plan mode' } as const;
 export type AgyMode = keyof typeof AGY_MODE_LABEL;
 export const AGY_MODES = Object.keys(AGY_MODE_LABEL) as AgyMode[];
 export const isAgyMode = (value: unknown): value is AgyMode => typeof value === 'string' && Object.hasOwn(AGY_MODE_LABEL, value);
 export type PermissionClient = 'claude' | 'codex' | 'agy';
+/** The modes the menu offers, at the user's choice; Shift+Tab still passes through the others. */
+export const AGY_OFFERED_MODES = ['request-review', 'auto'] as const satisfies readonly AgyMode[];
 /** Not one of agy's own modes: the approvals-off launch flag, which only a restart can add. */
 export const AGY_SKIP = 'skip-approvals';
 export type AgySkip = typeof AGY_SKIP;
-export const AGY_SKIP_LABEL = '跳過確認';
-export const AGY_SKIP_RESTART_NOTE = '跳過確認：會關閉並重新啟動這個 Agent，同一段對話接回，之後執行指令不再詢問';
-export const AGY_SKIP_UNGUARDED_REASON = '危險指令防護（host-guard）沒有啟用，不能改成跳過確認；請先安裝 agy 的防護';
-export const AGY_SKIP_UNLINKED_REASON = '這個 Agent 沒有連上 HCOM，不能重新啟動成跳過確認；請先恢復通訊';
+export const AGY_SKIP_LABEL = 'bypass permissions';
+export const AGY_SKIP_RESTART_NOTE = 'bypass permissions：會關閉並重新啟動這個 Agent，同一段對話接回，之後執行指令不再詢問';
+export const AGY_SKIP_ON_NOTE = '已是 bypass permissions，執行指令不會詢問；改選其他模式也不會恢復詢問';
+export const AGY_SKIP_UNGUARDED_REASON = '危險指令防護（host-guard）沒有啟用，不能改成 bypass permissions；請先安裝 agy 的防護';
+export const AGY_SKIP_UNLINKED_REASON = '這個 Agent 沒有連上 HCOM，不能重新啟動成 bypass permissions；請先恢復通訊';
 export const permissionKey = (client: PermissionClient, id: string) => `${client}:${id}`;
 
 /** Output below agy's approval legend. Null when the screen does not show that approval UI. */

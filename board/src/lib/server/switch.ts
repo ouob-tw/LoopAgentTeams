@@ -410,7 +410,7 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 		});
 		if (restart.alreadySet) return {
 			status: 200,
-			body: { ok: true, reason: entry.to.permission ? '它已經是跳過確認，沒有重新啟動。' : AGY_ALREADY_SET_TEXT, alreadySet: entry.to, entry: null, abandon: null, logError: null }
+			body: { ok: true, reason: entry.to.permission ? '它已經是 bypass permissions，沒有重新啟動。' : AGY_ALREADY_SET_TEXT, alreadySet: entry.to, entry: null, abandon: null, logError: null }
 		};
 		if (logged && restart.reason) {
 			const logError = step(board, entry.id, { error: restart.reason });

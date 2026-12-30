@@ -352,6 +352,53 @@ class EvidenceTests(StoreCase):
         gate.append_record(self.affected(test_fingerprints=fps))
         self.assertEqual(gate.earlier_test_passes(fps)[1], [])
 
+    def test_hashes_for_only_some_of_the_selected_tests_prove_nothing(self):
+        tests = [f'test_{n}.py' for n in range(250)]
+        fps = {test: 'a' * 64 for test in tests}
+        some = dict(list(fps.items())[:-1])
+        partial = [self.affected(selected_tests=tests, test_fingerprints=some),
+                   self.affected(selected_tests=tests[:-1] + ['other.py'], test_fingerprints=fps),
+                   self.affected(selected_tests=['test_0.py', 'test_1.py'], test_fingerprints={'test_0.py': 'a' * 64}),
+                   self.affected(selected_tests=[], test_fingerprints=fps),
+                   self.affected(selected_tests='test_0.py', test_fingerprints=fps),
+                   self.affected(selected_tests=tests[:200], selected_tests_total=251, test_fingerprints=fps)]
+        self.write_ledger(*partial)
+        self.assertEqual(gate.earlier_test_passes(fps)[0], [])
+        self.assertEqual([r['evidence_missing'] for r in gate.read_records()], [['test_fingerprints']] * len(partial))
+        gate.append_record(self.affected(selected_tests=tests, test_fingerprints=fps))
+        whole = gate.read_records()[-1]
+        self.assertEqual(gate.earlier_test_passes(fps)[1], [])
+        gate.append_record(whole)  # as stored, with the list already cut
+        self.assertNotIn('evidence_missing', gate.read_records()[-1])
+
+    def test_an_empty_kind_is_a_run_and_malformed_rows_do_not_stop_the_switch(self):
+        lacking = run_record(kind='')
+        del lacking['exit_code']
+        odd = [run_record('b' * 64, exit_code=10 ** 30, duration_s=10 ** 400), run_record('c' * 64, command='\ud800'),
+               run_record('d' * 64, kind=['x']), run_record('d' * 64, kind=5), run_record(['e']),
+               run_record('9' * 64, file_seconds={str(n): 'x' for n in range(60)}, profile_key={'a': [1]})]
+        self.write_ledger(run_record('c' * 64), run_record(), lacking, *odd, run_record('a' * 64, kind=''))
+        self.assertEqual(len(gate.read_records()), 10)
+        self.assertIsNone(gate.reusable_record(self.FP))
+        self.assertIsNone(gate.reusable_record('c' * 64), 'what is left of a row still hides the older pass')
+        self.assertIsNone(gate.reusable_record('d' * 64))
+        self.assertIsNotNone(gate.reusable_record('a' * 64))
+        gate.append_record(lacking)
+
+    def test_folder_trees_and_reaped_survive_the_append_and_the_switch(self):
+        trees = {f'skills/local/skill-{n}': f'{n:040}' for n in range(300)}
+        reaped = [{'pid': n, 'command': 'x' * 300, 'why': 'owner agent ended'} for n in range(250)]
+        run = failed_run(folder_trees=trees, reaped=reaped, scope=None)
+        summary = self.summary(groups=[{'dir': '.', 'interrupted': True, 'reaped': reaped}])
+        self.write_ledger(run, summary)
+        gate.append_record(run)
+        gate.append_record(summary)
+        records = gate.read_records()
+        for kept in (records[0], records[2]):
+            self.assertEqual((kept['folder_trees'], kept['reaped']), (trees, reaped))
+        for kept in (records[1], records[3]):
+            self.assertEqual(kept['groups'][0]['reaped'], reaped)
+
     def summary(self, **fields):
         return {'kind': 'affected-summary', 'purpose': 'pre-merge', 'tree': 't', 'base': 'b', 'run_id': 'r',
                 'passed': True, 'content_changed': False, 'rerun_only': [], 'time': ago(60), **fields}
@@ -366,7 +413,10 @@ class EvidenceTests(StoreCase):
         self.assertEqual((len(kept['groups']), kept['groups_total']), (200, 300))
         for lacking in (*({name: None} for name in ('tree', 'base', 'run_id', 'passed', 'content_changed',
                                                     'rerun_only')),
-                        {'rerun_only': {}}, {'rerun_only': [{'dir': '.'}]}):
+                        {'rerun_only': {}}, {'rerun_only': [{'dir': '.'}]}, {'rerun_only': [3]},
+                        *({'rerun_only': [dict(reruns[0], **wrong)]} for wrong in (
+                            {'failed_first': 123}, {'failed_first': 'a'}, {'failed_first': [1]}, {'failed_first': None},
+                            {'fingerprint': 5}, {'dir': None}, {'kind': 1}))):
             with self.subTest(lacking):
                 gate.append_record(self.summary(**lacking))
                 self.assertIs(gate.read_records()[-1]['passed'], False)
@@ -419,6 +469,94 @@ class QueryTests(StoreCase):
             '.: echo 0: already passed', '.: echo 1: about 1m30s', '.: echo 2: no passing record, time unknown'])
         self.assertEqual([why for _, _, why in plan], ['this content already passed', None, None])
         self.assertEqual(len(json.loads(status)['background_failures']), 1, 'failed after its last pass')
+
+    def damage_the_rest(self):
+        """Make every record so far unreadable: a query that decodes one it does not need fails."""
+        with contextlib.closing(sqlite3.connect(self.state / gate.DATABASE)) as db, db:
+            db.execute("UPDATE records SET data = 'not JSON'")
+        self.assertRaises(ValueError, gate.read_records)
+
+    def test_admission_reuse_and_evidence_queries_read_only_what_they_ask_for(self):
+        profile = {'cpu_peak_cores': 2.0, 'mem_peak_bytes': 10}
+        other = {'repo': '/other/.git', 'rel_cwd': '.', 'command': 'other'}
+        for n in range(20):
+            gate.append_record(run_record(f'{n:064}', profile_key=other, profile=profile, command='other'))
+            gate.append_record({'kind': 'affected', 'exit_code': 0, 'content_changed': False, 'reusable': False,
+                                'time': ago(60), 'test_fingerprints': {'other.py': str(n), 'more.py': 'x'}})
+            gate.append_record({'kind': 'affected-summary', 'purpose': 'pre-merge', 'tree': f'other{n}'})
+        self.damage_the_rest()
+        key = run_record()['profile_key']
+        for cores in (1.0, 3.0, 2.0):
+            gate.append_record(run_record(profile=dict(profile, cpu_peak_cores=cores), duration_s=cores))
+        gate.append_record(run_record(profile=dict(profile, cpu_peak_cores=9.0, fallback=True), duration_s=None))
+        passed = {'kind': 'affected', 'exit_code': 0, 'content_changed': False, 'reusable': False, 'time': ago(60)}
+        gate.append_record(dict(passed, test_fingerprints={'a.py': '1', 'b.py': '2'}, record_id='tests'))
+        gate.append_record(dict(passed, check_fingerprint='c', record_id='check'))
+        gate.append_record(dict(passed, check_fingerprint='c', exit_code=1))
+        gate.append_record({'kind': 'affected-summary', 'purpose': 'pre-merge', 'tree': 't', 'run_id': 'mine'})
+
+        self.assertEqual(gate.measured_reservation(key, 2), {'cpu_cores': 3.0, 'mem_bytes': 10})
+        self.assertEqual(gate.measured_reservation(key, 1), {'cpu_cores': 2.0, 'mem_bytes': 10})
+        self.assertIsNone(gate.measured_reservation({'none': 1}, 2))
+        self.assertEqual(gate.last_pass_duration(key=key), 2.0)
+        self.assertEqual(gate.earlier_check_pass('c')['record_id'], 'check')
+        found, left = gate.earlier_test_passes({'a.py': '1', 'b.py': '2', 'new.py': '3'})
+        self.assertEqual(([(r['record_id'], same) for r, same in found], left),
+                         ([('tests', {'a.py': '1', 'b.py': '2'})], ['new.py']))
+        self.assertEqual([s['run_id'] for s in gate.affected_summaries('pre-merge', 't')], ['mine'])
+        self.assertEqual(len(gate.suite_runs('.', 'pytest')), 4)
+        self.assertEqual([e['passed'] for e in gate.fingerprint_evidence('f' * 12)], [True])
+
+        class Claims:  # what start_claim needs of a gate
+            claims, claim, extra, cwd, remote, me = 0, None, {}, self.tmp, None, {'id': 'i', 'agent': 'a'}
+            end_claim = staticmethod(lambda: None)
+        with unittest.mock.patch.object(gate, 'hcom_command', lambda: ['hcom']), \
+                unittest.mock.patch.object(gate, 'SuiteClaim') as claim:
+            gate.Gate.start_claim(Claims(), {'profile_key': key})
+        self.assertAlmostEqual(claim.call_args.args[3] - time.time(), 2.0, delta=1)
+
+    def test_the_install_check_reads_only_the_runs_of_its_suite(self):
+        repo = self.tmp / 'repo'
+        (repo / 'skills/one').mkdir(parents=True)
+        (repo / 'skills/one/SKILL.md').write_text('x')
+        registry = {'full_suites': [{'command': 'echo one', 'cwd': 'skills/one'}]}
+        (repo / '.suite-gate.json').write_text(json.dumps(registry))
+        for args in (('init', '-q'), ('add', '-A'), ('commit', '-qm', 'init')):
+            git(repo, *args)
+        gate.append_record(run_record())
+        self.damage_the_rest()
+        self.assertEqual([why for *_, why in gate.lacking_folder_suites(repo, registry, ['skills/one'])[1]], ['missing'])
+        info = gate.fingerprint(repo / 'skills/one', ['echo one'])
+        gate.append_record(run_record(**{k: info[k] for k in ('fingerprint', 'tree', 'scope', 'folder_trees')
+                                         if k != 'fingerprint'}, fp=info['fingerprint'], rel_cwd='skills/one',
+                                      command='echo one'))
+        self.assertEqual(gate.lacking_folder_suites(repo, registry, ['skills/one'])[1], [])
+
+    def test_a_named_fingerprint_is_judged_by_its_newest_result_past_any_reuse_notes(self):
+        gate.append_record(run_record(record_id='pass'))
+        for _ in range(12):
+            gate.append_record({'kind': 'reuse', 'reused_fingerprint': 'f' * 64, 'exit_code': 0, 'time': ago(1)})
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            gate.cmd_status(True, 'f' * 12, 10)
+        [found] = json.loads(shown.getvalue())['evidence']
+        self.assertEqual((found['fingerprint'], found['record_id'], found['passed']), ('f' * 64, 'pass', True))
+        for record in (failed_run(), run_record(reusable=None), run_record(content_changed=True)):
+            gate.append_record(record)
+            self.assertIs(gate.fingerprint_evidence('f' * 12)[0]['passed'], False)
+        gate.append_record(run_record('f' * 63 + 'e'))
+        self.assertEqual(len(gate.fingerprint_evidence('f' * 12)), 2)
+
+    def test_expired_affected_passes_are_no_longer_found(self):
+        fps = {'a.py': '1'}
+        gate.append_record({'kind': 'affected', 'exit_code': 0, 'content_changed': False, 'reusable': False,
+                            'finished': ago(89 * DAY), 'test_fingerprints': fps})
+        self.assertEqual(gate.earlier_test_passes(fps)[1], [])
+        later = time.time() + 2 * DAY
+        with unittest.mock.patch.object(gate.time, 'time', lambda: later):
+            gate.append_record(run_record())
+        self.assertEqual(gate.earlier_test_passes(fps), ([], ['a.py']))
+        with contextlib.closing(sqlite3.connect(self.state / gate.DATABASE)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM passed_tests').fetchone(), (0,))
 
 
 class NoticeTests(GateCase):

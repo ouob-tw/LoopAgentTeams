@@ -7,6 +7,7 @@ whose cold sections (COLD) load from their own tables only when the callback ask
 
 import contextlib
 import fcntl
+import importlib.util
 import json
 import os
 import signal
@@ -16,7 +17,7 @@ from _thread import _local
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .common import SIGNALS, now_iso, warn
+from .common import SIGNALS, is_number, now_iso, warn
 from .config import REGISTRY_NAME, load_config, read_full_suites
 from .host import gate_alive, holder_alive, reclaim_leftovers
 
@@ -46,11 +47,17 @@ CREATE TABLE estimate_plans (key TEXT PRIMARY KEY, at REAL NOT NULL, data TEXT N
 CREATE TABLE records (
   id INTEGER PRIMARY KEY, finished REAL, kind TEXT, fingerprint TEXT, profile_key TEXT, purpose TEXT,
   tree TEXT, reusable INTEGER NOT NULL, content_changed INTEGER, command TEXT, rel_cwd TEXT,
-  duration_s REAL, has_output INTEGER NOT NULL, data TEXT NOT NULL);
+  duration_s REAL, check_fingerprint TEXT, tests INTEGER, has_output INTEGER NOT NULL,
+  has_profile INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX records_by_fingerprint ON records (fingerprint, kind, id);
 CREATE INDEX records_by_finish ON records (finished);
 CREATE INDEX records_by_purpose ON records (kind, purpose, tree, id);
 CREATE INDEX records_with_output ON records (id) WHERE has_output = 1;
+CREATE INDEX profiles ON records (profile_key, id) WHERE has_profile = 1;
+CREATE INDEX runs_by_suite ON records (command, rel_cwd, id) WHERE kind IS NULL;
+CREATE INDEX passed_checks ON records (check_fingerprint, id) WHERE check_fingerprint IS NOT NULL;
+CREATE TABLE passed_tests (test INTEGER, record INTEGER, PRIMARY KEY (test, record)) WITHOUT ROWID;
+CREATE INDEX passed_tests_by_record ON passed_tests (record);
 CREATE INDEX passes_by_profile ON records (profile_key, id, duration_s) WHERE kind IS NULL AND reusable = 1;
 CREATE INDEX passes_by_finish ON records (profile_key, finished) WHERE kind IS NULL AND reusable = 1;
 CREATE INDEX passes_by_command ON records (command, id, duration_s) WHERE kind IS NULL AND reusable = 1;
@@ -258,8 +265,15 @@ def _import_ledger(db):
     oldest = time.time() - RETENTION_SECONDS
     for record in _read_lines(state_dir() / LEDGER):
         finished = _finished(record)
-        if finished is None or finished >= oldest:
+        if finished is not None and finished < oldest:
+            continue
+        try:
             _insert_record(db, record)
+        except (TypeError, ValueError, LookupError, AttributeError, OverflowError, sqlite3.Error):
+            # A record of a shape nobody writes must not stop the switch. What is left of it still
+            # hides an older pass of the same content, as a run that proves nothing does.
+            _insert_record(db, {name: record[name] for name in ('kind', 'fingerprint', 'time', 'finished')
+                                if isinstance(record.get(name), str) and record[name].isascii()})
 
 
 def _import_state(db):
@@ -442,9 +456,15 @@ def _is_hashes(value):
     return isinstance(value, dict) and bool(value) and all(_is_text(v) for v in value.values())
 
 
+def _is_rerun(item):
+    # A group that ran outside Git has no fingerprint; no review can acknowledge it then.
+    return (isinstance(item, dict) and _is_text(item.get('kind')) and _is_text(item.get('dir'))
+            and 'fingerprint' in item and (item['fingerprint'] is None or _is_text(item['fingerprint']))
+            and isinstance(item.get('failed_first'), list) and all(map(_is_text, item['failed_first'])))
+
+
 def _is_reruns(value):
-    return isinstance(value, list) and all(
-        isinstance(item, dict) and {'kind', 'dir', 'fingerprint', 'failed_first'} <= set(item) for item in value)
+    return isinstance(value, list) and all(map(_is_rerun, value))
 
 
 RUN_EVIDENCE = {'fingerprint': _is_text, 'exit_code': _is_code, 'content_changed': _is_flag, 'reusable': _is_flag}
@@ -453,15 +473,43 @@ SUMMARY_EVIDENCE = {'purpose': _is_text, 'tree': _is_text, 'base': _is_text, 'ru
                     'passed': _is_flag, 'content_changed': _is_flag, 'rerun_only': _is_reruns}
 
 
+def record_kind(record):
+    """The kind of a record, None for a run: a missing, null or empty one."""
+    return record.get('kind') or None
+
+
+def _covers_selection(record):
+    """Whether there is a hash for exactly the tests the run selected. A record that does not
+    say what it selected is taken at its hashes; one stored before may list the first ones only."""
+    selected, hashes = record.get('selected_tests'), record['test_fingerprints']
+    if selected is None:
+        return True
+    if not isinstance(selected, list) or not all(map(_is_text, selected)):
+        return False
+    total = record.get('selected_tests_total')
+    if total is not None:
+        return total == len(hashes) and set(selected) <= set(hashes)
+    return set(selected) == set(hashes)
+
+
 def missing_evidence(record):
-    """The fields a record of its kind is judged by that it lacks or that are of another type."""
-    kind = record.get('kind')
-    if kind == 'affected':
-        judged = {'check_fingerprint': _is_text} if 'check_fingerprint' in record else {'test_fingerprints': _is_hashes}
-        needed = {**AFFECTED_EVIDENCE, **judged}
-    else:
-        needed = {None: RUN_EVIDENCE, 'affected-summary': SUMMARY_EVIDENCE}.get(kind, {})
-    return [name for name, valid in needed.items() if not valid(record.get(name))]
+    """The fields a record of its kind is judged by that it lacks, that are of another type or
+    that do not cover what it ran."""
+    kind, is_check = record_kind(record), 'check_fingerprint' in record
+    if kind != 'affected':
+        needed = {'kind': _is_text} if kind is not None and not _is_text(kind) else \
+            {None: RUN_EVIDENCE, 'affected-summary': SUMMARY_EVIDENCE}.get(kind, {})
+        return [name for name, valid in needed.items() if not valid(record.get(name))]
+    needed = {**AFFECTED_EVIDENCE, **({'check_fingerprint': _is_text} if is_check else {'test_fingerprints': _is_hashes})}
+    missing = [name for name, valid in needed.items() if not valid(record.get(name))]
+    if not is_check and 'test_fingerprints' not in missing and not _covers_selection(record):
+        missing.append('test_fingerprints')
+    return missing
+
+
+def passed_affected(record):
+    return (record.get('kind') == 'affected' and record.get('exit_code') == 0
+            and not record.get('content_changed') and not record.get('flaky'))
 
 
 def _cut(text, limit, mark, keep_end=False):
@@ -489,7 +537,9 @@ def _cut_reasons(why):
 def stored_form(record):
     """The record as it is kept: display fields within their limits, and a record that lacks
     evidence its kind is judged by marked so that no reader takes it for a pass."""
-    kept = dict(record)
+    kept, missing = dict(record), missing_evidence(record)  # judged before anything is cut
+    if 'kind' in kept:
+        kept['kind'] = record_kind(kept)
     if isinstance(kept.get('output_tail'), str):
         kept['output_tail'] = _cut(kept['output_tail'], RECORD_TAIL_BYTES, TAIL_CUT, keep_end=True)
     if isinstance(kept.get('why'), str):
@@ -504,13 +554,13 @@ def stored_form(record):
             kept.update({f'{name}_total': len(kept[name]), name: kept[name][:RECORD_LISTED]})
     seconds = kept.get('file_seconds')
     if isinstance(seconds, dict) and len(seconds) > RECORD_FILES:
-        slowest = sorted(seconds.items(), key=lambda item: -item[1])[:RECORD_FILES]
+        slowest = sorted(seconds.items(), key=lambda item: -item[1] if is_number(item[1]) else 0)[:RECORD_FILES]
         kept.update(file_seconds=dict(slowest), file_seconds_total=len(seconds))
-    if missing := missing_evidence(kept):
+    if missing:
         kept['evidence_missing'] = missing
         # The field each kind's readers decide by; a run of unknown content counts as changed.
         kept.update({'affected': {'content_changed': True}, 'affected-summary': {'passed': False}}.get(
-            kept.get('kind'), {'reusable': False}))
+            kept.get('kind') if _is_text(kept.get('kind')) else None, {'reusable': False}))
     return kept
 
 
@@ -523,27 +573,40 @@ def _finished(record):
                  if at is not None), None)
 
 
+def _test_number(test, fp):
+    """Finds the records of a test's content; what it finds is compared again, so it need not be unique."""
+    return int.from_bytes(importlib.util.source_hash(f'{test}\0{fp}'.encode(errors='replace')), 'big', signed=True)
+
+
+def _is_profile(profile):
+    return (isinstance(profile, dict) and not profile.get('fallback') and is_number(profile.get('cpu_peak_cores'))
+            and is_number(profile.get('mem_peak_bytes')))
+
+
 def _insert_record(db, record):
     kept = stored_form(record)
-    finished = _finished(kept)
+    finished, reused = _finished(kept), passed_affected(kept)
+    hashes = kept.get('test_fingerprints') if reused and 'check_fingerprint' not in kept else None
 
     def text(name):
         return kept[name] if isinstance(kept.get(name), str) else None
-    changed, duration = kept.get('content_changed'), kept.get('duration_s')
-    db.execute(
-        'INSERT INTO records (finished, kind, fingerprint, profile_key, purpose, tree, reusable, content_changed, '
-        'command, rel_cwd, duration_s, has_output, data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        (time.time() if finished is None else finished, kept.get('kind') or None,
-         record_fingerprint(kept) if isinstance(record_fingerprint(kept), str) else None,
-         canonical_key(kept.get('profile_key')), text('purpose'), text('tree'), int(_passed(kept)),
-         int(changed) if isinstance(changed, bool) else None, text('command'), text('rel_cwd'),
-         duration if isinstance(duration, (int, float)) else None,
-         int(isinstance(kept.get('failure_output'), dict)), compact(kept)))
+    fp, changed, duration = record_fingerprint(kept), kept.get('content_changed'), kept.get('duration_s')
+    row = {'finished': time.time() if finished is None else finished, 'kind': text('kind'),
+           'fingerprint': fp if isinstance(fp, str) else None, 'profile_key': canonical_key(kept.get('profile_key')),
+           'purpose': text('purpose'), 'tree': text('tree'), 'reusable': int(_passed(kept)),
+           'content_changed': int(changed) if isinstance(changed, bool) else None, 'command': text('command'),
+           'rel_cwd': text('rel_cwd'), 'duration_s': float(duration) if is_number(duration) else None,
+           'check_fingerprint': text('check_fingerprint') if reused else None, 'tests': hashes and len(hashes),
+           'has_output': int(isinstance(kept.get('failure_output'), dict)),
+           'has_profile': int(_is_profile(kept.get('profile'))), 'data': compact(kept)}
+    added = db.execute(f"INSERT INTO records ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    db.executemany('INSERT OR IGNORE INTO passed_tests VALUES (?, ?)',
+                   [(_test_number(test, fp), added.lastrowid) for test, fp in (hashes or {}).items()])
 
 
 def _passed(record):
     """Whether a run (a record without a kind) is a pass to reuse: all its evidence says so."""
-    return (not record.get('kind') and not missing_evidence(record) and record['reusable']
+    return (record_kind(record) is None and not missing_evidence(record) and record['reusable']
             and record['exit_code'] == 0 and not record['content_changed'])
 
 
@@ -560,7 +623,9 @@ def append_record(record, filename=LEDGER):
             _insert_fault(db, record)
         else:
             _insert_record(db, record)
-            db.execute('DELETE FROM records WHERE finished < ?', (time.time() - RETENTION_SECONDS,))
+            old = (time.time() - RETENTION_SECONDS,)
+            db.execute('DELETE FROM passed_tests WHERE record IN (SELECT id FROM records WHERE finished < ?)', old)
+            db.execute('DELETE FROM records WHERE finished < ?', old)
 
 
 def _select(query, values=()):
@@ -643,9 +708,52 @@ def last_pass_duration(*, key=None, command=None):
     return rows[0][0] if rows else None
 
 
-def _last_durations(records, match):
-    return [r['duration_s'] for r in records
-            if not r.get('kind') and r.get('reusable') and r.get('duration_s') is not None and match(r)]
+def recent_profiles(key, limit):
+    """The newest measured profiles of what this profile key names, newest first."""
+    return [record['profile'] for record in reversed(_records(
+        'WHERE profile_key = ? AND has_profile = 1', (canonical_key(key),), limit))]
+
+
+def suite_runs(rel, command):
+    """Every run of this command in this directory, in any repository, newest first."""
+    return _records('WHERE command = ? AND rel_cwd = ? AND kind IS NULL', (command, rel))[::-1]
+
+
+def passed_check(fp):
+    """The newest passing affected record of a check with this fingerprint, or None."""
+    return next(iter(_records('WHERE check_fingerprint = ?', (fp,), 1)), None)
+
+
+def passed_test_records(left, spare):
+    """The passing affected records, newest first, that ran a test of `left` ({test: hash}) on
+    that content and at most `spare` tests on other content. The caller takes tests out of
+    `left` as it goes on: a record with none of those still there is not read."""
+    numbers = {_test_number(test, fp): test for test, fp in left.items()}
+    ran, wanted = {}, list(numbers)
+    for start in range(0, len(wanted), 500):
+        some = wanted[start:start + 500]
+        for number, record, tests in _select(
+                'SELECT p.test, p.record, r.tests FROM passed_tests p JOIN records r ON r.id = p.record '
+                f"WHERE p.test IN ({', '.join('?' * len(some))})", some):
+            ran.setdefault(record, (tests, []))[1].append(numbers[number])
+    for record in sorted(ran, reverse=True):
+        tests, same = ran[record]
+        if tests - len(same) <= spare and any(test in left for test in same):
+            yield from _records('WHERE id = ?', (record,))
+
+
+def fingerprint_evidence(fp_prefix):
+    """The newest result of each content whose fingerprint starts so, at most 10 contents: what
+    a fingerprint named as evidence is judged by. Reuse notes are no result, however many there
+    are; `passed` is false when the record lacks evidence its kind needs."""
+    newest = _select("SELECT max(id) FROM records WHERE fingerprint >= ? AND fingerprint < ? "
+                     "AND kind IS NOT 'reuse' GROUP BY fingerprint LIMIT 10", (fp_prefix, fp_prefix + '\U0010ffff'))
+    found = [record for number, in newest for record in _records('WHERE id = ?', (number,))]
+    return [dict({name: record.get(name) for name in ('fingerprint', 'kind', 'record_id', 'time', 'exit_code',
+                                                      'content_changed', 'reusable', 'rerun_only', 'evidence_missing')},
+                 passed=_passed(record) if record_kind(record) is None else
+                 record.get('exit_code') == 0 and not record.get('content_changed') and not record.get('evidence_missing'))
+            for record in found]
 
 
 def records_version():

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import uuid
 from pathlib import Path
 
@@ -16,13 +15,13 @@ from .common import (
 from .config import (
     MAP_DIR, REGISTRY_NAME, affected_text, base_registry, command_dir, include_patterns, is_mapped,
     load_config, load_registry, owning_dir, read_full_suites, read_map, suite_cwd)
-from .fingerprint import _fill_index, _index_entries, content_tree, fingerprint
+from .fingerprint import PathIndex, compile_globs, content_snapshot, content_tree, fingerprint
 from .output import failure_text
 from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_env_error
 from .runner import (
     Gate, _drive, _guarded, copy_included, failed_first, head_checkout, missing_here,
     prepare_dependencies, prepare_failed, rerun_only_text)
-from .storage import append_record, read_records, reusable_record
+from .storage import append_record, passed_affected, passed_check, passed_test_records, reusable_record
 
 
 def warn_unselected(missing):
@@ -110,14 +109,30 @@ def registry_map_changes(root, before):
 
 
 def select_tests(root, changed, amap, base=None):
-    files = work_files(root)
+    files = PathIndex(git_paths(['ls-files', '-co', '--exclude-standard'], root))
+    changes = PathIndex(changed)
     rules = amap['rules']
-    test_patterns = [p for rule in rules for p in rule['tests']]
+    compile_globs([f'{MAP_DIR}/*.json', *amap['shared'],
+                   *(p for rule in rules for key in ('paths', 'tests') for p in rule[key])])
+    changed_tests = set(changes.matching({p for rule in rules for p in rule['tests']}))
     selected, fallback = {}, []
 
     @functools.cache
     def matching_tests(patterns):
-        return [t for t in files if any(glob_match(t, p) for p in patterns)]
+        return [t for t in files.matching(patterns) if (root / t).is_file()]
+
+    @functools.cache
+    def first_hits():
+        """{changed path: [(rule, the first of its `paths` that matches)]}, in rule order."""
+        found = {}
+        for rule in rules:
+            hits = {}
+            for pattern in rule['paths']:
+                for path in changes.matching([pattern]):
+                    hits.setdefault(path, pattern)
+            for path, pattern in hits.items():
+                found.setdefault(path, []).append((rule, pattern))
+        return found
 
     def select_rules(path, new_rules, hit=None):
         for rule in new_rules:
@@ -131,18 +146,12 @@ def select_tests(root, changed, amap, base=None):
     def apply_map(path):
         """Select what the changed path is itself (a test) and what the rules give it;
         False when the map says nothing about it."""
-        handled = False
-        if any(glob_match(path, p) for p in test_patterns):
-            handled = True
-            if (root / path).is_file():
-                selected.setdefault(path, []).append('test file changed')
-        for rule in rules:
-            hit = next((p for p in rule['paths'] if glob_match(path, p)), None)
-            if hit is None:
-                continue
-            handled = True
+        if path in changed_tests and (root / path).is_file():
+            selected.setdefault(path, []).append('test file changed')
+        hits = first_hits().get(path, ())
+        for rule, hit in hits:
             select_rules(path, [rule], hit)
-        return handled
+        return path in changed_tests or bool(hits)
 
     for path in changed:
         map_file = glob_match(path, f'{MAP_DIR}/*.json') and (root / path).is_file()
@@ -157,11 +166,11 @@ def select_tests(root, changed, amap, base=None):
                 if map_file:
                     select_rules(path, json.loads((root / path).read_text())['map'])
                 elif path == REGISTRY_NAME and base is not None:
-                    changes = registry_map_changes(root, before)
-                    if isinstance(changes, list):
-                        select_rules(path, changes)
+                    added = registry_map_changes(root, before)
+                    if isinstance(added, list):
+                        select_rules(path, added)
                     else:
-                        why = changes or why
+                        why = added or why
                 fallback.append((path, why))
                 continue
         if map_file:
@@ -172,12 +181,12 @@ def select_tests(root, changed, amap, base=None):
             before = base_registry(root, base)
             # Shared at the base too, so dropping it from shared still counts as a change.
             if shared or shares_registry(before):
-                changes = registry_map_changes(root, before)
-                if isinstance(changes, list):
-                    select_rules(path, changes)
+                added = registry_map_changes(root, before)
+                if isinstance(added, list):
+                    select_rules(path, added)
                 else:
-                    fallback.append((path, changes or (f'shared path {shared}' if shared
-                                                       else 'no longer a shared path')))
+                    fallback.append((path, added or (f'shared path {shared}' if shared
+                                                     else 'no longer a shared path')))
                 continue
         if shared:
             fallback.append((path, f'shared path {shared}'))
@@ -476,6 +485,7 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
         'skipped': (ran or {}).get('skipped') or 0,
         'rerun_only': ({'fingerprint': ran.get('fingerprint'), 'failed_first': failed_first(ran)}
                        if ran and failed_first(ran) else None),
+        **({'reaped': gate.reaped} if interrupted else {}),
         **({'environment_fault': record['environment_fault']}
            if record and record.get('environment_fault') else {}),
         'content_changed': bool(record and record.get('content_changed')),
@@ -507,8 +517,7 @@ class MapContent:
         self.amap = amap
         include = include_patterns(load_registry(root) or {})
         self.core = frozenset(core_tests(root, amap))
-        with tempfile.TemporaryDirectory(prefix='suite-gate-') as tmp:
-            entries = _index_entries(root, _fill_index(root, Path(tmp) / 'index', include))
+        entries = [f'{mode} {oid} 0\t{path}' for path, mode, oid in content_snapshot(root, include).entries]
         patterns = [p for rule in amap['rules'] for p in rule['tests']]
         self.entries = entries
         self.files = []  # (entry, path, indexes of the rules whose paths hold it, shared, unmapped)
@@ -541,20 +550,13 @@ class MapContent:
         return self._digest([check['cwd'], check['command']], self.entries)
 
 
-def passed_affected(record):
-    return (record.get('kind') == 'affected' and record.get('exit_code') == 0
-            and not record.get('content_changed') and not record.get('flaky'))
-
-
 def earlier_test_passes(fps, core=()):
     """(passed records, each with the tests it stands for, and the tests left to run). A record
     counts when every test in it is unchanged; a changed core test does not discard the rest
     of its record, as a core test's content is the whole repository."""
     left, found = dict(fps), []
-    for record in reversed(read_records()):
+    for record in passed_test_records(left, len(core)):
         ran = record.get('test_fingerprints')
-        if not left:
-            break
         if not isinstance(ran, dict) or not ran or not passed_affected(record):
             continue
         same = {test: fp for test, fp in ran.items() if left.get(test) == fp}
@@ -566,8 +568,7 @@ def earlier_test_passes(fps, core=()):
 
 
 def earlier_check_pass(fp):
-    return next((r for r in reversed(read_records())
-                 if r.get('check_fingerprint') == fp and passed_affected(r)), None)
+    return passed_check(fp)
 
 
 def warn_reuse(what, record):

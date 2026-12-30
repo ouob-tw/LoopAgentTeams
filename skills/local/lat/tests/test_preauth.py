@@ -1,9 +1,11 @@
 """Public preauth CLI with temporary controller, config, Git and HCOM state."""
+import contextlib
 import json
 import os
 import shlex
 import shutil
 import re
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -181,6 +183,15 @@ class LayerTests(PreauthCase):
         fix = git(self.repo, 'rev-parse', 'HEAD')
         self.gate_summaries(dict(commit=head), dict(commit=fix))
         return fix
+
+    def test_a_merge_check_reads_only_the_summaries_of_its_content(self):
+        head = self.amendable()
+        others = [dict(commit=head, tree=f'{n:040}') for n in range(5)]
+        self.gate_summaries(*others, dict(commit=head, purpose='post-merge'), dict(commit=head))
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', head)['verdict'], 'allow')
+        with contextlib.closing(sqlite3.connect(self.gate_state / 'suite-gate.db')) as db, db:
+            db.execute("UPDATE records SET data = 'not JSON' WHERE id < 7")
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', head)['verdict'], 'allow')
 
     def test_the_route_for_a_late_fix_reaches_an_allowed_merge(self):
         head = self.amendable()

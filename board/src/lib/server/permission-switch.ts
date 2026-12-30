@@ -11,6 +11,7 @@ import type { SwitchResponse } from '../board/models.ts';
 import {
 	AGY_MODE_LABEL,
 	AGY_MODES,
+	AGY_OFFERED_MODES,
 	AGY_SKIP,
 	AGY_SKIP_LABEL,
 	AGY_SKIP_RESTART_NOTE,
@@ -155,9 +156,9 @@ export async function agentPermissionStatus(board: Board, agentId: string, clien
 				: '權限模式未確認，請到終端機查看。' }),
 			blocked: blocked ?? (terminal === 'waiting' ? AGY_TERMINAL_WAIT : terminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : null),
 			modes: [
-				...AGY_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null })),
-				// Offered while it still asks. Nothing turns it off again: hcom repeats the flag on every resume.
-				...(state && state.skip === false ? [{ id: AGY_SKIP, label: AGY_SKIP_LABEL, ...skipOffer(board, agent) }] : [])
+				...AGY_OFFERED_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null })),
+				// Always listed, so one that skips already shows it. Nothing turns it off again: hcom repeats the flag on every resume.
+				...(state && state.skip !== null ? [{ id: AGY_SKIP, label: AGY_SKIP_LABEL, ...(state.skip ? { reason: null } : skipOffer(board, agent)) }] : [])
 			]
 		};
 	}
