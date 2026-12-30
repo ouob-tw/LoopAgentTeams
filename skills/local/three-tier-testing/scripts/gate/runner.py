@@ -921,7 +921,7 @@ class Gate(Offload):
         if not self.rerun_lost:  # the tests are over, and what follows can take a while
             self.end_claim()
         record = {'fingerprint': info and info['fingerprint'], 'tree': info and info['tree'],
-            'scope': info and info['scope'],
+            'scope': info and info['scope'], 'folder_trees': info and info['folder_trees'],
             'repo': info and info['repo'], 'command': self.command, 'cwd': str(self.cwd),
             'rel_cwd': info and info['rel_cwd'], 'exit_code': code, 'duration_s': duration,
             'output_tail': tail.text(), 'agent': self.me['agent'], 'time': start_iso,

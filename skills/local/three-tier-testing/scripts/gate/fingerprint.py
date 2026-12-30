@@ -127,6 +127,17 @@ class Snapshot:
             self._trees[kept] = _tree_id(entries, self.algorithm)
         return self._trees[kept]
 
+    def folder_trees(self, folder):
+        """{directory: its tree id} for folder and each directory above it below the root;
+        one without files is left out."""
+        found = {}
+        for path in (*_parents(folder), folder):
+            inside = [(name[len(path) + 1:], mode, oid) for name, mode, oid in self.entries
+                      if name.startswith(path + '/')]
+            if inside:
+                found[path] = _tree_id(inside, self.algorithm)
+        return found
+
 
 def _git_bytes(args, root, env=None):
     result = subprocess.run(['git', *args], cwd=root, env=env, capture_output=True)
@@ -442,10 +453,14 @@ def fingerprint(cwd, argv, *, full_suite=True):
     registry = load_registry(cwd) or {}
     rel = rel_cwd(root, cwd)
     scope = suite_scope(root, registry, rel, argv)
-    tree = content_tree(root, include_patterns(registry), scope=scope)
+    snapshot = content_snapshot(root, include_patterns(registry))
+    tree = snapshot.tree(scope)
     version = (full_suite_envversion(root, registry, rel, argv)
                if full_suite and matching_full_suite(root, registry, rel, argv) else None)
+    # The tree itself is not stored, so a whole-tree result names the folders it can speak for.
+    folders = snapshot.folder_trees(rel) if scope is None else {}
     return {'fingerprint': digest(tree, argv, rel, version), 'tree': tree, 'scope': scope,
+            'folder_trees': folders,
             'image_version': version, 'repo': str(root),
             'rel_cwd': rel, 'profile_key': profile_key(root, rel, normalize_command(argv))}
 

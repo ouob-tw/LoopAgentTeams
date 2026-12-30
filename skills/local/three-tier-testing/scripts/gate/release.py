@@ -393,9 +393,14 @@ def folder_suite_result(root, records, suite, folder, tree, scope):
             and r.get('rel_cwd') == suite['cwd'] and r.get('command') == suite['command']
             and isinstance(r.get('tree'), str)]
     if scope is None:
-        current, *recorded = subtrees(root, [f'{tree}:{folder}',
-                                            *(f"{r['tree']}:{folder}" for r in runs)])
-        for record, previous in zip(runs, recorded):
+        # Older writers stored the whole tree in the repository instead of naming its folders.
+        older = [r for r in runs if 'folder_trees' not in r]
+        current, *stored = subtrees(root, [f'{tree}:{folder}',
+                                          *(f"{r['tree']}:{folder}" for r in older)])
+        stored = iter(stored)
+        for record in runs:
+            previous = (record['folder_trees'].get(folder) if 'folder_trees' in record
+                        else next(stored))
             if previous == current and not record_is_scoped(root, suite, record):
                 return 'passed' if record.get('reusable') else 'failed'
     else:

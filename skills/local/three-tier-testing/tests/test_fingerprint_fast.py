@@ -221,6 +221,11 @@ class ContentTreeTest(RepoCase):
         self.commit(repo)
         self.assert_same_tree(repo, commit='HEAD', scope=['a/**'])
 
+    def test_folder_trees_are_those_git_has(self):
+        self.assertEqual(gate.content_snapshot(self.repo).folder_trees('lib/b'), {
+            path: self.git('rev-parse', f'HEAD:{path}').strip() for path in ('lib', 'lib/b')})
+        self.assertEqual(gate.content_snapshot(self.repo).folder_trees('.'), {})
+
     def test_an_unknown_commit_is_an_error(self):
         for commit in ('no-such-branch', '1' * 40):
             with self.assertRaises(RuntimeError):
