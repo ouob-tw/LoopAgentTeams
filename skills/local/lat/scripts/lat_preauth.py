@@ -197,7 +197,7 @@ DEPLOY_ACTIONS = ('deploy-test', 'deploy-preview', 'deploy-prod')
 DEPLOY = 'deploy'
 SUPERSEDED = (*BRANCH_ACTIONS, *DEPLOY_ACTIONS)
 MAIN_CHECKOUT_ACTIONS = (*DEPLOY_ACTIONS, DEPLOY, 'install-host')
-# With release_flow.production_source on, these ship the remote production branch (#1039).
+# With release_flow.production_source on, these ship the branch release_branch names (#1039).
 SOURCE_ACTIONS = ('deploy-prod', 'install-host')
 INSTALL_HOST_WAY = ('install-host never takes --question: fix what the check lists until it says allow; if only '
                     'a missing setting blocks it, ask the user to allow it and name the setting.')
@@ -774,9 +774,66 @@ def worktree_problems(top, named, branch, site=None):
     return path, problems
 
 
+def production_branches(layers):
+    """{branch: site} of the [branch_targets] rows that deploy to a production site."""
+    sites = section(layers[0], ('sites',)) or {}
+    return {branch: row['site'] for branch, row in (branch_targets(layers) or {}).items()
+            if (sites.get(row.get('site')) or {}).get('production') is True}
+
+
+def release_branch(layers, main):
+    """(the branch production ships from, its production site): the branch [branch_targets] gives a
+    production site, or None when none has one: then nothing ships as a new version. A project without
+    [branch_targets] ships `main`, the release flow's production branch (site None). ValueError when
+    several branches have one."""
+    bound = production_branches(layers)
+    if len(bound) > 1:
+        raise ValueError('cannot tell which branch production ships from: [branch_targets] gives '
+                         f'{", ".join(f"`{name}`" for name in bound)} a production site')
+    if bound:
+        return next(iter(bound.items()))
+    sites = section(layers[0], ('sites',)) or {}
+    production = [name for name, site in sites.items() if site.get('production') is True]
+    return None if branch_targets(layers) is not None else main, production[0] if len(production) == 1 else None
+
+
+NO_RELEASE_BRANCH = 'no branch in [branch_targets] deploys to the production site, so there is none to release from'
+
+
+def lacks_main_problems(top, flow, remote, branch, released, version):
+    """Why `version` may take back a hotfix: production ships from `branch`, which is not the release
+    flow's production branch, and `version` lacks that one's remote tip, `released`."""
+    main = flow['production']
+    if released and is_ancestor(top, released, version):
+        return []
+    return [('condition', f'{version[:12]} does not contain the latest remote `{main}` (a hotfix may be on it)',
+             f'merge `{main}` into `{flow["integration"]}` (after `git fetch {remote}`) and send it through '
+             f'`{branch}` again')]
+
+
+def past_main(top, layers, version):
+    """(release_flow, remote, a branch other than its production one that has a production site), or
+    None: only there can a version take back a hotfix on the production branch."""
+    bound = production_branches(layers)
+    _, flow, remote = release_flow(top, version) if bound else (None, None, None)
+    return next(((flow, remote, name) for name in bound if flow and name != flow['production']), None)
+
+
+def install_hotfix_problems(top, layers, version):
+    """lacks_main_problems for an install-host from the integration branch (source switch off)."""
+    try:
+        if not (found := past_main(top, layers, version)):
+            return []
+        flow, remote, branch = found
+        return lacks_main_problems(top, flow, remote, branch,
+                                   exact_remote_tip(top, remote, flow['production']), version)
+    except (OSError, RuntimeError, ValueError) as error:
+        return [('error', f'release flow check failed: {error}')]
+
+
 def release_source(top):
-    """(suite gate, release_flow, remote) when production ships only from the production
-    branch, else None. The switch is `release_flow.production_source` as committed on the local
+    """(suite gate, release_flow, remote) when production ships only from the remote release
+    branch (release_branch), else None. The switch is `release_flow.production_source` as committed on the local
     integration branch, so an old or hotfix commit is judged by today's setting. Raises like
     the gate; ValueError for a value that is not true or false."""
     try:
@@ -796,8 +853,8 @@ def release_source(top):
 
 
 def source_problems(top, action, version, released, production, target):
-    """Why `version` may not ship while the source switch is on; `released` is the remote
-    production tip. An earlier successfully deployed commit of that branch is a rollback."""
+    """Why `version` may not ship while the source switch is on; `released` is the remote tip of
+    `production`, the release branch. An earlier successfully deployed commit of that branch is a rollback."""
     if released is None:
         return [('condition', f'the remote has no `{production}` branch to release from')]
     if version == released:
@@ -808,7 +865,8 @@ def source_problems(top, action, version, released, production, target):
             return [('rollback', f'{short}; it is an earlier production version, so deploying it '
                                  'is a rollback')]
         return [('condition', f'{short}; an earlier release\'s skills come back with the board and '
-                              'host files through `scripts/release.py rollback` under deploy-prod')]
+                              'host files through `scripts/release.py rollback` under '
+                 + ('`--action deploy --rollback`' if isinstance(target, SiteHistory) else 'deploy-prod'))]
     return [('condition', short, f'release from the remote `{production}` tip, or get the '
                                  f'commit onto `{production}` first')]
 
@@ -1425,8 +1483,8 @@ class DeployPlan:
 
 
 def deploy_plan(top, layers, ledger, branch, commit, mode=None):
-    """The DeployPlan. Without a `mode` (a question card names none) a commit that is not what the branch
-    ships now is read as the rollback or the hotfix it would have to be."""
+    """The DeployPlan. Without a `mode` (a question card names none) a commit that the branch may not
+    ship now is read as the rollback or the hotfix it would have to be."""
     plan = DeployPlan(branch, mode=mode or 'normal')
 
     def no(reason, fix, kind='condition'):
@@ -1464,7 +1522,10 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
         # compared as Git does: `Main` is not `main`.
         around = bool(flow and plan.production and main not in {
             name for name, other in branch_targets(layers).items() if other.get('site') == plan.site})
-        if mode is None and version not in tips:
+        stale = lacks_main_problems(top, flow, remote, branch, released, version) if (
+            flow and plan.production and branch != main) else []
+        # The branch's own tip is a rollback too once a hotfix that it lacks has shipped over it.
+        if mode is None and (version not in tips or stale):
             plan.mode = 'rollback' if deployed else 'hotfix' if around and version == released else 'normal'
         short, where = version[:12], f'site `{plan.site}`'
         if plan.mode == 'rollback':
@@ -1488,11 +1549,7 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
                                                     else f'the remote `{branch}`{now}'),
                    f'deploy the tip of `{branch}`' + ('' if integrating else ', or push the commit there first')
                    + '; an earlier deployed version needs --rollback')
-            if flow and plan.production and branch != main and (
-                    released is None or not is_ancestor(top, released, version)):
-                no(f'{short} does not contain the latest remote `{main}` (a hotfix may be on it)',
-                   f'merge `{main}` into `{flow["integration"]}` (after `git fetch {remote}`) and send it through '
-                   f'`{branch}` again')
+            plan.problems += stale
         if not plan.runbook:
             plan.source = bool(release_source(top)) and (
                 'rollback_source' if plan.mode == 'rollback' else 'deploy_source') in settings
@@ -2027,7 +2084,12 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             source = release_source(top)
             if source:
                 gate, flow, remote = source
-                released = gate.remote_tip(top, remote, flow['production'])
+                main = flow['production']
+                ships, home = release_branch(layers, main)
+                if ships is None:
+                    raise ValueError(NO_RELEASE_BRANCH)
+                released = exact_remote_tip(top, remote, ships)
+                main_tip = released if ships == main else exact_remote_tip(top, remote, main)
         except (OSError, RuntimeError, ValueError) as error:
             ask('error', f'release source check failed: {error}')
             return result
@@ -2051,11 +2113,19 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask('error', f'cannot resolve the version to release (`{commit or released}`)',
                 fix=f'`git fetch {remote}`, or give a --commit that exists')
         else:
-            problems = source_problems(top, action, version, released, flow['production'],
-                                       deploy_target(effective))
+            if (ships != main and version == main_tip and released and resolve_version(top, released)
+                    and not is_ancestor(top, version, released)):
+                # On the production branch and not in the release branch yet: only an approved hotfix.
+                problems = (hotfix_deploy_problems(top, gate, main, main_tip, version, ledger)
+                            + gate_problems(top, version, True))
+            else:
+                problems = source_problems(top, action, version, released, ships,
+                                           site_history(layers, home) if home else deploy_target(effective))
+                if ships != main and version == released:
+                    problems += lacks_main_problems(top, flow, remote, ships, main_tip, version)
             rollback_source = any(problem[0] == 'rollback' for problem in problems)
             ask_each(linked_checkout_problems(top) + problems)
-            result['basis'].append(f'release source is the remote `{flow["production"]}` '
+            result['basis'].append(f'release source is the remote `{ships}` '
                                    '(release_flow.production_source)')
             if action == 'deploy-prod':
                 ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
@@ -2087,6 +2157,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         if version and commit and resolve_version(top, commit) != version:
             ask('condition', f'commit `{commit}` is not HEAD',
                 fix=f'check out that commit in {top if named else "the main checkout"}, or give HEAD')
+        if action == 'install-host' and version:
+            ask_each(install_hotfix_problems(top, layers, version))
         if action == 'deploy-prod' and version:
             ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
     if action == 'deploy-test':
@@ -2781,19 +2853,23 @@ def open_reasons(action_line, workspace, sid, controller=None):
             result['reason_kinds'])
 
 
-def deployed_to_production(top, commit, target):
-    """Whether the project's deploy history has a successful full production deploy of `commit` to
-    `target`, or any full deploy of it to that site."""
-    try:
-        entries = read_deploy_history(top)
-    except (OSError, ValueError):
-        return False
+def full_deploys(top, target):
+    """Commits of the full successful deploys, oldest first, to a site (a SiteHistory) or to a
+    deploy-prod target: what a rollback may go back to, here and in scripts/release.py. Raises like
+    read_deploy_history."""
     def there(entry):
         return target.has(entry) if isinstance(target, SiteHistory) else (
             entry.get('action') == 'deploy-prod' and entry.get('target') == target)
-    return any(there(entry) and full_success(entry)
-               and isinstance(entry.get('commit'), str) and commit and same_commit(entry['commit'], commit)
-               for entry in entries)
+    return [entry['commit'] for entry in read_deploy_history(top)
+            if there(entry) and full_success(entry) and isinstance(entry.get('commit'), str)]
+
+
+def deployed_to_production(top, commit, target):
+    """Whether `commit` is one of the full_deploys to `target`."""
+    try:
+        return any(commit and same_commit(done, commit) for done in full_deploys(top, target))
+    except (OSError, ValueError):
+        return False
 
 
 def short_branch(branch):
@@ -4051,6 +4127,7 @@ def run_deploy(plan, command, marker, full):
     with tempfile.TemporaryDirectory(prefix='lat-release-') as folder:
         proof, images, builds = (Path(folder) / name for name in ('released', 'images.list', 'builds.list'))
         bound = dict(LAT_DEPLOY_COMMIT=version, LAT_RELEASE_COMMIT=version, LAT_RELEASE_PROOF=str(proof),
+                     LAT_RELEASE_MODE=plan.mode,  # scripts/release.py takes a hotfix only when it is one
                      LAT_DEPLOY_IMAGES=str(images), LAT_DEPLOY_BUILDS=str(builds))
         status = run_marked(command if plan.runbook else ['bash', '-c', plan.command], marker, cwd=plan.folder,
                             extra=bound)
@@ -4495,8 +4572,12 @@ def cmd_do(args):
     with tempfile.TemporaryDirectory(prefix='lat-release-') as folder:
         # With the source switch on the command is bound to the approved commit: it gets the
         # commit, and succeeds only when the tool that built or installed it reports it back.
+        # So is an install-host that could take back a hotfix, and it starts in the checkout that was
+        # checked: started elsewhere, the installer would install the skills found there.
         bound, proof = {}, Path(folder) / 'released'
-        if action in SOURCE_ACTIONS and release_source(repo_top(args.workspace)):
+        project = repo_top(args.workspace)
+        guarded = action == 'install-host' and past_main(project, load_layers(project)[0], args.commit)
+        if guarded or action in SOURCE_ACTIONS and release_source(project):
             bound = dict(LAT_RELEASE_COMMIT=args.commit, LAT_RELEASE_PROOF=str(proof))
             if action == 'deploy-prod':
                 bound['LAT_DEPLOY_COMMIT'] = args.commit
@@ -4527,7 +4608,8 @@ def cmd_do(args):
                   'closed it on the board after this answer')
         marker = dict(action=action, branch=args.branch, commit=args.commit, words=command)
         status = run_deploy(plan, command, marker, args.full) if plan else run_marked(
-            command, marker, cwd=args.workspace if action == 'merge' else worktree, extra=bound)
+            command, marker, cwd=args.workspace if action == 'merge' else project if guarded else worktree,
+            extra=bound)
         if bound and status == 0:
             reported = proof.read_text().split() if proof.exists() else []
             if not reported or set(reported) != {args.commit}:

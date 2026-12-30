@@ -455,6 +455,184 @@ class Command(Case):
         self.assertEqual(self.history()[-1]['result'], 'succeeded')
 
 
+class ReleaseBranch(Case):
+    """Which branch production ships from (#1153), and that a hotfix on main is not taken back."""
+
+    def source(self, on):
+        flow = dict(FLOW, release_flow=dict(FLOW['release_flow'], production_source=on))
+        self.write(self.repo / '.suite-gate.json', json.dumps(flow))
+        self.write(self.global_file, '[actions.install-host]\nallow = true\n')
+        return self.commit(f'switch {on} (#1)', 'switch.txt')
+
+    def install(self, *commit):
+        return self.check('install-host', *(('--commit', *commit) if commit else ()))
+
+    def refuses(self, reason, verdict):
+        self.assertNotEqual(verdict['verdict'], 'allow')
+        self.assertIn(reason, ' '.join(verdict['reasons']))
+
+    def approved_hotfix(self):
+        """An approved hotfix from the released commit, on the remote main."""
+        return self.approved_hotfix_at(self.hotfix())
+
+    def real_release(self):
+        """The production site ships with the real release.py; what it installs and restarts is faked."""
+        for name in ('curl', 'systemctl', 'bun'):
+            self.write(self.bin / name, '#!/bin/sh\n' + ('printf 200\n' if name == 'curl' else 'exit 0\n'))
+            (self.bin / name).chmod(0o755)
+        self.write(self.bin / 'trash', '#!/bin/sh\nmv -- "$1" "$(mktemp -d)"\n')
+        (self.bin / 'trash').chmod(0o755)
+        self.write(self.repo / '.gitignore', '.lat/\nboard/build*\n')
+        fakes = (f'LAT_RELEASE_DIR={self.root}/release LAT_RELEASE_INSTALL=true LAT_RELEASE_RESTART=true '
+                 'LAT_DEPLOY_INSTALL=true LAT_DEPLOY_RESTART=true LAT_DEPLOY_BUILD=\'mkdir -p "$LAT_BOARD_BUILD_DIR" '
+                 '&& cp source.txt "$LAT_BOARD_BUILD_DIR/index.js"\' ')
+        script = f'{fakes}{shlex.quote(sys.executable)} {SCRIPTS.parents[3] / "scripts/release.py"}'
+        self.settle(deploy_source=f'{script} publish --commit {{commit}}',
+                    rollback_source=f'{script} rollback --commit {{commit}}')
+
+    def built(self):
+        return (self.repo / 'board/build/index.js').read_text()
+
+    def stale_preview_is_refused(self, on):
+        self.source(on)
+        self.real_release()
+        base = self.commit('base', 'board/source.txt')
+        git(self.repo, 'push', '-q', 'origin', 'dev:main')
+        self.released = base
+        old = self.commit('old preview (#1)', 'board/source.txt')
+        self.preview(old)
+        self.assertEqual(self.install(old)['verdict'], 'allow')
+        self.deploy('preview', old)
+        fix = self.approved_hotfix()
+        self.deploy('preview', fix, '--hotfix')
+        self.assertEqual((self.history()[-1]['commit'], self.history()[-1]['hotfix']), (fix, True))
+        git(self.repo, 'switch', '-q', 'dev')
+        self.refuses('does not contain the latest remote `main`', self.install(old))
+        self.assertIn('does not contain the latest remote `main`', self.deploy('preview', old, fail=True))
+        before = self.project_file.read_text()
+        self.project_file.write_text(before.replace('auto_deploy = true', 'auto_deploy = false'))
+        key = self.asked(f'deploy preview lat-prod {old}')
+        self.assertIn(f'deploy preview lat-prod {old}', (self.decisions / f'{key}.md').read_text())
+        self.answer(key, 'A')
+        self.deploy('preview', old, '--rollback', '--question', key)
+        self.assertEqual((self.history()[-1]['commit'], self.history()[-1]['rollback']), (old, True))
+        self.project_file.write_text(before)
+        git(self.repo, 'merge', '-q', '--no-edit', fix)
+        merged = git(self.repo, 'rev-parse', 'HEAD')
+        self.passed(merged)
+        self.preview(merged)
+        self.assertEqual(self.install(merged)['verdict'], 'allow')
+        self.deploy('preview', merged)
+        self.assertEqual((self.history()[-1]['commit'], self.history()[-1]['result']), (merged, 'succeeded'))
+
+    def test_a_preview_without_the_hotfix_is_refused_with_the_source_switch_on(self):
+        self.stale_preview_is_refused(True)
+        self.assertEqual(self.built(), 'old preview (#1)')
+
+    def test_a_preview_without_the_hotfix_is_refused_with_the_source_switch_off(self):
+        self.stale_preview_is_refused(False)
+
+    def test_production_ships_only_the_tip_of_the_branch_bound_to_it(self):
+        for name in ('preview', 'main'):  # LoopAgentTeams, Morari
+            for on in (True, False):
+                with self.subTest(name, source=on):
+                    self.settings(site('prod', production=True, deploy=PROVE),
+                                  branch('dev', True, True), branch(name, deploy=True, to='prod', full=True))
+                    first = self.source(on)
+                    git(self.repo, 'push', '-q', 'origin', 'dev:main')
+                    tip = self.commit(f'{name} {on} (#1)')
+                    git(self.repo, 'push', '-q', 'origin', f'{tip}:refs/heads/{name}')
+                    ahead = self.commit(f'ahead {name} {on} (#1)')
+                    self.assertEqual(self.deploy_check(name, tip)['verdict'], 'allow')
+                    for commit in (first, ahead):
+                        self.refuses(f'not the tip of the remote `{name}`', self.deploy_check(name, commit))
+                    if on:
+                        self.assertEqual((self.install()['verdict'], self.install(tip)['verdict']), ('allow', 'allow'))
+                        self.refuses(f'not the tip of the remote `{name}`', self.install(ahead))
+                    else:  # from the integration branch, as before
+                        self.assertEqual(self.install(ahead)['verdict'], 'allow')
+
+    def test_with_main_bound_and_the_switch_off_skills_install_from_dev_as_before(self):
+        self.settings(site('prod', production=True), branch('main', to='prod', full=True))
+        head = self.source(False)
+        git(self.repo, 'push', '-q', 'origin', f'{self.hotfix()}:refs/heads/main')
+        git(self.repo, 'switch', '-q', 'dev')
+        self.assertEqual(self.install(head)['verdict'], 'allow')
+
+    def test_the_skills_of_a_hotfix_install_only_when_approved_and_not_yet_in_the_preview(self):
+        self.source(True)
+        self.preview('dev')
+        head = self.hotfix()
+        git(self.repo, 'push', '-q', 'origin', f'{head}:refs/heads/main')
+        self.refuses('has not approved', self.install(head))
+        git(self.repo, 'push', '-qf', 'origin', f'{self.released}:refs/heads/main')
+        self.assertEqual(self.approved_hotfix_at(head), head)
+        self.assertEqual(self.install(head)['verdict'], 'allow')
+        git(self.repo, 'switch', '-q', 'dev')
+        git(self.repo, 'merge', '-q', '--no-edit', head)
+        self.preview('dev')
+        self.refuses('not the tip of the remote `preview`', self.install(head))
+
+    def approved_hotfix_at(self, head):
+        self.ready_merge(passed=None)
+        self.approval('D1', head, 'push', '--branch', 'main', '--commit', head, branch='main')
+        self.push_do(head, '--question', 'D1')
+        return head
+
+    def test_a_production_site_without_a_branch_installs_nothing(self):
+        head = self.source(True)
+        git(self.repo, 'push', '-q', 'origin', 'dev:main')
+        self.preview(head)
+        self.settings(site('lat-prod', production=True), branch('preview'), branch('main'))
+        for commit in ((), (head,)):
+            self.refuses('no branch in [branch_targets] deploys to the production site', self.install(*commit))
+
+    def test_skills_install_from_the_checked_commit_wherever_the_command_is_started(self):
+        scripts = SCRIPTS.parents[3] / 'scripts'
+        (self.repo / 'scripts').mkdir()
+        shutil.copy(scripts / 'install-skills.py', self.repo / 'scripts')
+        shutil.copytree(SCRIPTS.parents[1] / 'three-tier-testing/scripts', ignore=shutil.ignore_patterns('__pycache__'),
+                        dst=self.repo / 'skills/local/three-tier-testing/scripts')
+        self.write(self.bin / 'bunx', f"""#!{sys.executable}
+import shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+for name in args[args.index('--skill') + 1:args.index('--global')]:
+    for place in ('.agents/skills', '.claude/skills', '.gemini/config/skills'):
+        shutil.copytree(next(Path(args[2]).glob('skills/*/' + name)), Path.home() / place / name, dirs_exist_ok=True)
+""")
+        (self.bin / 'bunx').chmod(0o755)
+        self.source(False)
+        skill = '---\nname: x\n---\n'
+        self.write(self.repo / 'skills/local/x/SKILL.md', skill + 'stale\n')
+        old = self.commit('old (#1)')
+        stale = self.root / 'stale'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(stale), old)
+        self.write(self.repo / 'skills/local/x/SKILL.md', skill + 'with the hotfix\n')
+        head = self.commit('with the hotfix (#1)')
+        git(self.repo, 'push', '-q', 'origin', 'dev:main')
+        installed = self.root / 'home/.agents/skills/x/SKILL.md'
+        for script in ('scripts/install-skills.py', str(stale / 'scripts/install-skills.py')):
+            with self.subTest(script):
+                shutil.rmtree(self.root / 'home', ignore_errors=True)
+                result = self.run_tool('do', '--action', 'install-host', '--workspace', str(self.repo), '--commit', head,
+                                       '--', sys.executable, script, cwd=stale)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(installed.read_text(), skill + 'with the hotfix\n')
+        silent = self.run_tool('do', '--action', 'install-host', '--workspace', str(self.repo), '--commit', head,
+                               '--', 'true', cwd=stale)
+        self.assertNotEqual(silent.returncode, 0)
+        self.assertIn('did not report', silent.stderr)
+
+    def test_two_branches_on_production_sites_leave_the_source_undecided(self):
+        head = self.source(True)
+        git(self.repo, 'push', '-q', 'origin', 'dev:main')
+        self.preview(head)
+        text = self.project_file.read_text()
+        self.project_file.write_text(text.replace(branch('main'), branch('main', to='lat-prod', full=True)))
+        self.refuses('cannot tell which branch production ships from', self.install(head))
+
+
 class Worktree(Case):
     """Morari: dev and preview share a test site that deploys from its own worktree."""
 

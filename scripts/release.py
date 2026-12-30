@@ -1,11 +1,18 @@
 """Release the board, the host's skills and the host files together from one commit (#1039).
 
-publish   the remote production branch's tip: host files, skills, then the board
+publish   the remote release branch's tip: host files, skills, then the board
 rollback  an earlier released commit; with the source switch off it takes back the board only
 status    what each of the three parts runs now, and the rollback target
 
-Run it from the main checkout as the command of `lat.py preauth do --action deploy-prod`. It
-builds from temporary worktrees, so the checkout's branch and files are not touched.
+The release branch is the one [branch_targets] in .lat/preauth.toml gives the production site, and
+the release flow's production branch in a project without that table. When they differ, a publish
+must contain the remote production branch, so it takes no hotfix back; the approved hotfix itself is
+published by `preauth do --action deploy --hotfix`, which checks its approval. With the table, the
+releases a rollback may name are the deploy history's full deploys to that site.
+
+Run it from the main checkout as the command of `lat.py preauth do --action deploy` (deploy-prod
+without the table). It builds from temporary worktrees, so the checkout's branch and files are not
+touched.
 
 Before anything changes, each installed skill is compared with what the last release or
 install-host put there. One that differs stops the run until --keep-skill or --replace-skill
@@ -98,8 +105,30 @@ def releases():
     return [json.loads(line) for line in lines]
 
 
-def production_commits(top):
-    """Commits released to production, oldest first: the deploy history, then this script's."""
+def release_settings(top):
+    """(the branch production ships from or None, the release flow's production branch, remote, the
+    production site's history or None in a project without [branch_targets])."""
+    layers, problems, *_ = lat_preauth.load_layers(top)
+    project = layers[0]
+    table = lat_preauth.branch_targets(layers) is not None
+    if problems and (table or project.problems and not project.data):
+        raise Failed('; '.join(problems))
+    _, flow, remote = lat_preauth.release_flow(top, 'HEAD')
+    main = flow['production'] if flow else None
+    branch, site = lat_preauth.release_branch(layers, main)
+    if table and not site:
+        raise Failed('[sites] names no single production site to release to')
+    return branch, main, remote, lat_preauth.site_history(layers, site) if table else None
+
+
+def production_commits(top, site):
+    """Commits released to production, oldest first: the full deploys to `site`; without one, the
+    deploy history's, then this script's."""
+    if site:
+        try:
+            return lat_preauth.full_deploys(top, site)
+        except FileNotFoundError:
+            return []
     try:
         history = lat_preauth.read_deploy_history(top)
     except FileNotFoundError:
@@ -109,20 +138,27 @@ def production_commits(top):
     return [entry['commit'] for entry in [*deployed, *releases()] if entry.get('commit')]
 
 
-def rollback_target(top):
-    """The target of a rollback that has not finished; else, when the three parts run one commit,
-    the latest release older than it, and after a failed publish the last release that
-    succeeded as a whole. None when there is none."""
+def rollback_target(top, site, source):
+    """The target of a rollback that has not finished; else the latest release that is not newer than
+    the board's (a hotfix need not contain the one before it), and after a failed publish the last
+    release that succeeded as a whole. None when there is none. With the source switch off only the
+    board is released and taken back, so the other parts say nothing about it."""
     folder = release_dir()
-    if unfinished := read(folder / 'rollback-to'):
+    if source and (unfinished := read(folder / 'rollback-to')):
         return unfinished
-    done = production_commits(top)
+    done = production_commits(top, site)
     now = read(top / 'board/build/release-commit') or (done[-1] if done else None)
     others = {read(folder / 'current/COMMIT'), read(folder / 'skills-commit')} - {None}
-    if done and (others - {now} or read(folder / 'skills-attempt')):
+    # Parts at the last whole release beside another board: that one was deployed with the switch off.
+    whole = {entry['commit'] for entry in releases()[-1:]}
+    if source and done and (others - {now} and others != whole or read(folder / 'skills-attempt')):
         return done[-1]
-    return next((commit for commit in reversed(done) if now and commit != now
-                 and lat_preauth.is_ancestor(top, commit, now)), None)
+
+    def older(commit):
+        if lat_preauth.same_commit(commit, now) or lat_preauth.is_ancestor(top, now, commit):
+            return False
+        return lat_preauth.is_ancestor(top, commit, now) or site and lat_preauth.resolve_version(top, commit)
+    return next((commit for commit in reversed(done) if now and older(commit)), None)
 
 
 @contextmanager
@@ -311,7 +347,7 @@ def release(top, commit, parts, released, keep=(), replace=()):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('action', choices=['publish', 'rollback', 'status'])
-    parser.add_argument('--commit', help='publish: default the remote production tip; rollback: required')
+    parser.add_argument('--commit', help='publish: default the remote release branch tip; rollback: required')
     parser.add_argument('--workspace', default='.', help='the main checkout (default: here)')
     for flag, what in (('--keep-skill', 'leave the host copy of a changed skill as it is'),
                        ('--replace-skill', 'overwrite the host copy of a changed skill')):
@@ -322,25 +358,35 @@ def main(argv=None):
     # Set by `lat.py preauth do`. Taken out, so only this script reports, after all parts.
     approved = os.environ.pop('LAT_RELEASE_COMMIT', None)
     proof = os.environ.pop('LAT_RELEASE_PROOF', None)
+    hotfix = os.environ.pop('LAT_RELEASE_MODE', None) == 'hotfix' and bool(approved)
     try:
         top = Path(git(args.workspace, 'rev-parse', '--show-toplevel'))
         if linked := lat_preauth.linked_checkout_problems(top):
             raise Failed(f'{linked[0][1]}: {linked[0][2]}')
         source = lat_preauth.release_source(top)
+        branch, main_branch, remote, site = release_settings(top)
         if args.action == 'status':
             report(top)
             print(f'source switch: {"on" if source else "off"}')
-            print(f'rollback target: {rollback_target(top) or "none"}')
+            if source:
+                print(f'release branch: {branch or "none"}')
+            print(f'rollback target: {rollback_target(top, site, source) or "none"}')
             return 0
         if args.action == 'publish' and not source:
             raise Failed('the source switch (release_flow.production_source) is off; deploy the '
                          'board with board/scripts/deploy.sh and skills with scripts/install-skills.py')
         if args.action == 'rollback' and not args.commit:
-            raise Failed(f'give --commit; the last earlier release is {rollback_target(top) or "none"}')
-        released = None
-        if source:
-            gate, flow, remote = source
-            released = gate.remote_tip(top, remote, flow['production'])
+            raise Failed(f'give --commit; the last earlier release is '
+                         f'{rollback_target(top, site, source) or "none"}')
+        released = main_tip = None
+        if source or site:
+            if not branch and args.action == 'publish' and not hotfix:
+                raise Failed(lat_preauth.NO_RELEASE_BRANCH)
+            released = lat_preauth.exact_remote_tip(top, remote, branch) if branch else None
+            main_tip = (released if branch == main_branch or not main_branch
+                        else lat_preauth.exact_remote_tip(top, remote, main_branch))
+            if not args.commit and not released:
+                raise Failed(f'the remote has no `{branch}` branch to release from')
         commit = git(top, 'rev-parse', '--verify', f'{args.commit or released}^{{commit}}')
         rollback = args.action == 'rollback'
         if approved and commit != approved:
@@ -350,13 +396,23 @@ def main(argv=None):
             if code == 0 and proof:
                 Path(proof).write_text(commit + '\n')
             return code
-        if not rollback and commit != released:
-            raise Failed(f'{commit[:12]} is not the tip of the remote production branch')
+        if not rollback and hotfix and branch != main_branch:
+            if commit != main_tip:
+                raise Failed(f'the hotfix {commit[:12]} is not the tip of the remote `{main_branch}`')
+        elif not rollback:
+            if commit != released:
+                raise Failed(f'{commit[:12]} is not the tip of the remote `{branch}`'
+                             + ('; a hotfix goes out with `lat.py preauth do --action deploy '
+                                f'--branch {branch} --commit {commit} --hotfix`' if commit == main_tip else ''))
+            if branch != main_branch and (lacking := lat_preauth.lacks_main_problems(
+                    top, source[1], remote, branch, main_tip, commit)):
+                raise Failed(f'{lacking[0][1]}; {lacking[0][2]}')
+        elif (source or site) and (
+                not any(lat_preauth.is_ancestor(top, commit, tip) for tip in (released, main_tip) if tip)
+                or not any(lat_preauth.same_commit(done, commit) for done in production_commits(top, site))):
+            raise Failed(f'{commit[:12]} was not released to production before')
         if not source:
             return report_commit(release(top, commit, ('board',), released=False))
-        if rollback and (not lat_preauth.is_ancestor(top, commit, released) or not any(
-                lat_preauth.same_commit(done, commit) for done in production_commits(top))):
-            raise Failed(f'{commit[:12]} was not released from the production branch before')
         release_dir().mkdir(parents=True, exist_ok=True)
         with (release_dir() / '.lock').open('w') as lock:
             try:
