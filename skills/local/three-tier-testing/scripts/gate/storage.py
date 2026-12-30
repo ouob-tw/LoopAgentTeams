@@ -7,7 +7,6 @@ whose cold sections (COLD) load from their own tables only when the callback ask
 
 import contextlib
 import fcntl
-import importlib.util
 import json
 import os
 import signal
@@ -574,8 +573,11 @@ def _finished(record):
 
 
 def _test_number(test, fp):
-    """Finds the records of a test's content; what it finds is compared again, so it need not be unique."""
-    return int.from_bytes(importlib.util.source_hash(f'{test}\0{fp}'.encode(errors='replace')), 'big', signed=True)
+    """Finds the records of a test's content; what it finds is compared again, so it need not be
+    unique. It is stored, so every Python version must work out the same one."""
+    import hashlib  # slow to load, and only affected runs need it
+    return int.from_bytes(hashlib.blake2b(f'{test}\0{fp}'.encode(errors='replace'), digest_size=8).digest(),
+                          'big', signed=True)
 
 
 def _is_profile(profile):

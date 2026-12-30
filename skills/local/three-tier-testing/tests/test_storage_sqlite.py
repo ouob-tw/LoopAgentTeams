@@ -70,12 +70,12 @@ class StoreCase(unittest.TestCase):
     def archived(self, name):
         return sorted(self.state.glob(f'{name}.v1-*'))
 
-    def python(self, code, **options):
+    def python(self, code, python=sys.executable):
         head = ('import importlib.util, json, os, signal, sys\n'
                 f's = importlib.util.spec_from_file_location("g", {str(SCRIPT)!r})\n'
                 'g = importlib.util.module_from_spec(s); s.loader.exec_module(g)\n')
-        return subprocess.Popen([sys.executable, '-c', head + code], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, **options)
+        return subprocess.Popen([python, '-c', head + code], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
 
 
 class SwitchTests(StoreCase):
@@ -545,6 +545,23 @@ class QueryTests(StoreCase):
             self.assertIs(gate.fingerprint_evidence('f' * 12)[0]['passed'], False)
         gate.append_record(run_record('f' * 63 + 'e'))
         self.assertEqual(len(gate.fingerprint_evidence('f' * 12)), 2)
+
+    def test_passes_are_found_by_any_python_version(self):
+        fps = {'tests/test_測試.py': 'a' * 64}
+        record = {'kind': 'affected', 'exit_code': 0, 'content_changed': False, 'reusable': False,
+                  'time': ago(60), 'test_fingerprints': fps}
+        self.write_ledger(record)  # one through the switch, one appended
+        gate.append_record(record)
+        with contextlib.closing(sqlite3.connect(self.state / gate.DATABASE)) as db:
+            stored = db.execute('SELECT test FROM passed_tests ORDER BY record').fetchall()
+        # From coreutils: the test, a zero byte and the hash through `b2sum -l 64`.
+        self.assertEqual(stored, [(int.from_bytes(bytes.fromhex('ce94641e6d6165eb'), 'big', signed=True),)] * 2)
+        code = f'import json\nprint(json.dumps(g.earlier_test_passes({fps!r})[1]))'
+        pythons = {sys.executable, *filter(os.path.exists, ['/usr/bin/python3'])}
+        for python in pythons:
+            with self.subTest(python):
+                out, err = self.python(code, python).communicate(timeout=60)
+                self.assertEqual(out, '[]\n', err)
 
     def test_expired_affected_passes_are_no_longer_found(self):
         fps = {'a.py': '1'}
