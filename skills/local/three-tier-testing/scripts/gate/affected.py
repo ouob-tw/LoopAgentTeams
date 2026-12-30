@@ -15,7 +15,7 @@ from .common import (
 from .config import (
     MAP_DIR, REGISTRY_NAME, affected_text, base_registry, command_dir, include_patterns, is_mapped,
     load_config, load_registry, owning_dir, read_full_suites, read_map, suite_cwd)
-from .fingerprint import PathIndex, content_snapshot, content_tree, fingerprint
+from .fingerprint import PathIndex, compile_globs, content_snapshot, content_tree, fingerprint
 from .output import failure_text
 from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_env_error
 from .runner import (
@@ -112,6 +112,8 @@ def select_tests(root, changed, amap, base=None):
     files = PathIndex(git_paths(['ls-files', '-co', '--exclude-standard'], root))
     changes = PathIndex(changed)
     rules = amap['rules']
+    compile_globs([f'{MAP_DIR}/*.json', *amap['shared'],
+                   *(p for rule in rules for key in ('paths', 'tests') for p in rule[key])])
     changed_tests = set(changes.matching({p for rule in rules for p in rule['tests']}))
     selected, fallback = {}, []
 
@@ -483,6 +485,7 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
         'skipped': (ran or {}).get('skipped') or 0,
         'rerun_only': ({'fingerprint': ran.get('fingerprint'), 'failed_first': failed_first(ran)}
                        if ran and failed_first(ran) else None),
+        **({'reaped': gate.reaped} if interrupted else {}),
         **({'environment_fault': record['environment_fault']}
            if record and record.get('environment_fault') else {}),
         'content_changed': bool(record and record.get('content_changed')),

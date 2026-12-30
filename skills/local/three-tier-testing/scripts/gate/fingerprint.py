@@ -14,7 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .common import common_dir, dir_key, git, git_paths, glob_match, included_files, rel_cwd, repo_root
+from .common import (
+    _glob_regex, common_dir, dir_key, git, git_paths, glob_match, included_files, rel_cwd, repo_root)
 from .config import (
     LOCAL_ONLY_KEY, MAP_DIR, REGISTRY_NAME, _registered_suites, include_patterns, load_registry,
     owning_dir, read_full_suites, read_local_only, suite_cwd, suite_dirs)
@@ -33,6 +34,13 @@ GLOB_CHARS = re.compile(r'[*?]')
 CONVERTING_ATTRIBUTES = ('text', 'crlf', 'eol', 'ident', 'filter', 'working-tree-encoding')
 CONVERTING_CONFIG = {'core.autocrlf': 'false', 'core.filemode': 'true', 'core.symlinks': 'true',
                      'core.ignorecase': 'false'}
+
+
+def compile_globs(patterns):
+    """Compile the globs ahead of matching. One without a wildcard is compared as text."""
+    for pattern in dict.fromkeys(patterns):
+        if GLOB_CHARS.search(pattern):
+            _glob_regex(pattern)
 
 
 class PathIndex:

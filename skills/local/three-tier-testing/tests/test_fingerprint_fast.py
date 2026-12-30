@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -15,7 +16,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_gate import GIT_ENV, gate  # noqa: E402
+from test_gate import GIT_ENV, SCRIPT, gate  # noqa: E402
 
 ENV_FILES = {'.suite-gate/env/Dockerfile': 'FROM scratch\nCOPY inputs/lock /lock\n',
              '.suite-gate/env/inputs.txt': '# listed\nlock\n\napi/deps.txt\n',
@@ -39,6 +40,8 @@ class RepoCase(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.tmp = Path(folder.name).resolve()
         env = mock.patch.dict(os.environ, dict(GIT_ENV, XDG_STATE_HOME=str(self.tmp / 'state'),
+                                               SUITE_GATE_CONFIG=str(self.tmp / 'no-config.json'),
+                                               SUITE_GATE_HCOM='/bin/false', HOME=str(self.tmp),
                                                SUITE_GATE_STATE_DIR=str(self.tmp / 'gate')), clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -377,6 +380,18 @@ class SelectTestsTest(RepoCase):
         found = gate.select_tests(self.repo, changed, amap)
         self.assertEqual(found, self.slow_select(changed, rules))
         self.assertEqual(list(found[0]), list(self.slow_select(changed, rules)[0]))
+        # In a new process every wildcard of the map is compiled before the first match.
+        gate._glob_regex.cache_clear()
+        compiled = []
+
+        def match(path, pattern):
+            compiled.append(gate._glob_regex.cache_info().misses)
+            return gate._glob_regex(pattern).fullmatch(path) is not None
+
+        with mock.patch.object(gate, 'glob_match', match):
+            gate.select_tests(self.repo, changed, amap)
+        wildcards = {p for r in rules for p in r['paths'] + r['tests'] if '*' in p or '?' in p}
+        self.assertEqual({*compiled, gate._glob_regex.cache_info().misses}, {len(wildcards) + 1})
         taken = median_ms(lambda: gate.select_tests(self.repo, changed, amap))
         print(f'select_tests, 10 files x 500 rules: {taken:.1f} ms', file=sys.stderr)
         self.assertLessEqual(taken, 30)
@@ -386,7 +401,7 @@ class ReapDispatchTest(RepoCase):
 
     def run_gate(self, command):
         with mock.patch.object(gate, 'reaped_during', wraps=gate.reaped_during) as read, \
-                mock.patch.dict(os.environ, SUITE_GATE_REAP_WAIT='0', SUITE_GATE_HCOM='/bin/false'):
+                mock.patch.dict(os.environ, SUITE_GATE_REAP_WAIT='0'):
             run = gate.Gate([command], self.repo, None, gate.load_config())
             try:
                 result = run.execute(None)
@@ -394,17 +409,63 @@ class ReapDispatchTest(RepoCase):
                 run.release()
         return result, read.call_count, gate.read_records()[-1]
 
+    def interrupt_affected(self, reap):
+        """SIGTERM a running `affected`: (its stderr, the group in its summary, seconds to end)."""
+        running = self.tmp / 'running'
+        self.write({'.suite-gate.json': json.dumps({
+            'integration_branch': 'main', 'full_suites': [{'cwd': '.', 'command': 'true'}],
+            'affected': {'commands': {'.': f'touch {running}; sleep 30 # {{tests}}'},
+                         'map': [{'paths': ['**'], 'tests': ['test_a.py']}]}}), 'test_a.py': 'x\n'})
+        base = self.commit()
+        self.write({'a.py': f'{reap}\n'})
+        self.commit()
+        gate.reaper_log().write_text('')
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), 'affected', '--base', base, '--purpose', 'pre-merge'],
+                                cwd=self.repo, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 30
+            while not running.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if not running.exists():
+                proc.terminate()
+                self.fail(proc.communicate(timeout=30)[1])
+            if reap:
+                self.log_reaped(range(1))
+            started = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            err = proc.communicate(timeout=30)[1]
+        finally:
+            proc.kill()
+            proc.wait()
+        running.unlink()
+        self.assertEqual(proc.returncode, 143, err)
+        summary = gate.read_records()[-1]
+        self.assertTrue(summary['interrupted'])
+        return err, summary['groups'][0], time.monotonic() - started
+
+    def test_an_interrupted_gate_names_what_the_reaper_ended(self):
+        err, group, seconds = self.interrupt_affected(reap=True)
+        self.assertEqual([entry['pid'] for entry in group['reaped']], [879748])
+        self.assertIn('the LAT service reaper ended 1 process(es)', err)
+        self.assertLess(seconds, 10)  # one look: the reaper may be waiting for this gate to go
+        err, group, _ = self.interrupt_affected(reap=False)
+        self.assertEqual(group['reaped'], [])
+        self.assertNotIn('service reaper', err)
+
     def setUp(self):
         super().setUp()
         log = gate.reaper_log()
         self.assertTrue(log.is_relative_to(self.tmp))
         log.parent.mkdir(parents=True)
+        self.log_reaped(range(30))
+
+    def log_reaped(self, seconds):
         # A captured record (2026-12-27), moved to this repo and to now.
-        log.write_text(''.join(json.dumps({
+        gate.reaper_log().write_text(''.join(json.dumps({
             'time': (datetime.now(timezone.utc) + timedelta(seconds=s)).isoformat(timespec='seconds'),
             'trigger': 'manual', 'pid': 879748, 'command': 'server', 'cwd': str(self.repo), 'agent': 'a',
             'why': 'owner agent ended', 'signal': 'SIGTERM', 'result': 'exited after SIGTERM'}) + '\n'
-            for s in range(30)))
+            for s in seconds))
 
     def test_a_plain_failure_never_reads_the_reaper_log(self):
         for code in (1, 2):
@@ -424,9 +485,9 @@ class ReapDispatchTest(RepoCase):
         with mock.patch.object(gate, 'reaped_during', return_value=['x']) as read:
             taken = median_ms(lambda: gate.reaped_records(1, self.repo, now, now))
             self.assertEqual(read.call_count, 0)
-            for code, interrupted in ((-15, False), (128, False), (143, False), (1, True)):
-                self.assertEqual(gate.reaped_records(code, self.repo, now, now, interrupted=interrupted), ['x'])
-            self.assertEqual(read.call_count, 4)
+            for code in (-15, 128, 143):
+                self.assertEqual(gate.reaped_records(code, self.repo, now, now), ['x'])
+            self.assertEqual(read.call_count, 3)
         print(f'reaper dispatch after exit 1: {taken:.4f} ms', file=sys.stderr)
         self.assertLessEqual(taken, 10)
 
