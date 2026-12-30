@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
-import { isAgyMode, isClaudeMode, isCodexMode } from '#lib/board/permissions.ts';
+import { AGY_SKIP, isAgyMode, isClaudeMode, isCodexMode } from '#lib/board/permissions.ts';
 import { getBoard } from '#lib/server/board.ts';
-import { agentPermissionStatus, pickClaudePermission, switchAgyPermission, switchCodexPermission } from '#lib/server/permission-switch.ts';
+import { agentPermissionStatus, pickClaudePermission, skipAgyApprovals, switchAgyPermission, switchCodexPermission } from '#lib/server/permission-switch.ts';
 import type { RequestHandler } from './$types';
 
 const permissionClient = (value: unknown) => value === 'agy' || value === 'claude' || value === 'codex' ? value : undefined;
@@ -25,7 +25,8 @@ export const POST: RequestHandler = async ({ request }) => {
 	const board = getBoard();
 	if (client === undefined && (await board.current()).agents.filter((agent) => agent.id === session).length > 1)
 		return json({ ok: false, reason: '有多個 Agent 使用這段對話的編號，請重新整理後再選。' }, { status: 409 });
-	const result = client === 'agy' && isAgyMode(mode) ? await switchAgyPermission(board, session, mode, request.signal)
+	const result = client === 'agy' && mode === AGY_SKIP ? await skipAgyApprovals(board, session)
+		: client === 'agy' && isAgyMode(mode) ? await switchAgyPermission(board, session, mode, request.signal)
 		: (client === 'claude' || client === undefined) && isClaudeMode(mode) ? await pickClaudePermission(board, session, mode, 'claude')
 		: (client === 'codex' || client === undefined) && isCodexMode(mode) ? await switchCodexPermission(board, session, mode, 'codex')
 		: null;

@@ -19,6 +19,7 @@ import {
 	type SwitchResponse,
 	type SwitchView
 } from '../board/models.ts';
+import type { PermissionClient } from '../board/permissions.ts';
 import type { Agent } from '../board/types.ts';
 import { AGENT_GONE_REASON, listedNow } from './agent-control.ts';
 import type { SwitchPress } from './agy-switch-request.ts';
@@ -75,7 +76,7 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
  * in Herdr's list as read now and linked to hcom; continuing one does not, since the switch itself
  * may have taken it out. Queued with everything else done to the same session.
  */
-export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
+export function switchAgentModel(board: Board, agentId: string, choice: ModelChoice, permissionClient?: PermissionClient, press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const requestedAt = board.config.now();
 	return queued(agentId, async () => {
 		const peer = peerAgySwitch(board, agentId);
@@ -101,7 +102,7 @@ async function announced<T>(board: Board, agentId: string, result: Promise<T>): 
 	return answer;
 }
 
-async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: 'claude' | 'codex', press?: SwitchPress): Promise<Result<SwitchResponse>> {
+async function attempt(board: Board, agentId: string, choice: ModelChoice, requestedAt: number, permissionClient?: PermissionClient, press?: SwitchPress): Promise<Result<SwitchResponse>> {
 	const { config } = board;
 	const listed = await listedNow(board, agentId, permissionClient);
 	// Herdr's list as read now has it; a row kept from an earlier list does not count.

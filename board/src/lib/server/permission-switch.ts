@@ -11,6 +11,11 @@ import type { SwitchResponse } from '../board/models.ts';
 import {
 	AGY_MODE_LABEL,
 	AGY_MODES,
+	AGY_SKIP,
+	AGY_SKIP_LABEL,
+	AGY_SKIP_RESTART_NOTE,
+	AGY_SKIP_UNGUARDED_REASON,
+	AGY_SKIP_UNLINKED_REASON,
 	AGY_TERMINAL_WAIT,
 	AGY_TERMINAL_UNKNOWN,
 	CLAUDE_MODE_LABEL,
@@ -42,6 +47,7 @@ import { switchAgentModel } from './agent-switch.ts';
 import type { Board } from './board.ts';
 import { isOwnPane } from './config.ts';
 import { readLaunchArgs, readTranscript } from './helper.ts';
+import { agyGuarded } from './agy-guard.ts';
 import { bypassTurnedOff } from './permission.ts';
 import { agentCommand, agyTerminalInPane, readScreen, scrollToBottom, type ScreenSource } from './herdr.ts';
 import { queued } from './send.ts';
@@ -148,10 +154,26 @@ export async function agentPermissionStatus(board: Board, agentId: string, clien
 				? `上次讀到「${AGY_MODE_LABEL[state.mode]}」，尚未確認。請到終端機查看。`
 				: '權限模式未確認，請到終端機查看。' }),
 			blocked: blocked ?? (terminal === 'waiting' ? AGY_TERMINAL_WAIT : terminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : null),
-			modes: AGY_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null }))
+			modes: [
+				...AGY_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null })),
+				// Offered while it still asks. Nothing turns it off again: hcom repeats the flag on every resume.
+				...(state && state.skip === false ? [{ id: AGY_SKIP, label: AGY_SKIP_LABEL, ...skipOffer(board, agent) }] : [])
+			]
 		};
 	}
 	return { client: null, current: null, reason: `看板不會切換 ${agent.client || '這個 client'} 的權限模式`, blocked: null, modes: [] };
+}
+
+/** Why this agy cannot be restarted with its approvals off, or that a pick restarts it. */
+function skipOffer(board: Board, agent: Agent): { reason: string | null; restart?: string } {
+	if (!agyGuarded(board.config.agyHooksFile)) return { reason: AGY_SKIP_UNGUARDED_REASON };
+	return agent.hcom === 'linked' ? { reason: null, restart: AGY_SKIP_RESTART_NOTE } : { reason: AGY_SKIP_UNLINKED_REASON };
+}
+
+/** Restart an agy with its approvals off: a model switch that carries it, so the same checks of its
+ *  input, process and limits hold, and one cut short is continued or given up like any switch. */
+export function skipAgyApprovals(board: Board, agentId: string): Promise<{ status: number; body: SwitchResponse }> {
+	return switchAgentModel(board, agentId, { model: null, effort: null, permission: AGY_SKIP }, 'agy');
 }
 
 /** Whether a restart can bring this agent back in bypass permissions: one linked to hcom by a model

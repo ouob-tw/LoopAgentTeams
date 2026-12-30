@@ -16,9 +16,11 @@ import { attempt, endedPauseReason, pauseLink } from './agent-control.ts';
 import { modelArgs as choiceArgs, type AgySwitchRun, type ModelChoice, type SwitchState } from '../board/models.ts';
 import { stillRuns } from './untracked-stop.ts';
 import { withLock } from './state-file.ts';
+import { AGY_SKIP_UNGUARDED_REASON } from '../board/permissions.ts';
+import { agyGuarded } from './agy-guard.ts';
 import { agyPaneSettingsMatch } from './agy-models.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
-import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, checkAgyReplay, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
+import { agyAtInput, agyBeforeRestartExit, agyGone, agyHeld, agyRestartRefusal, agyWorkingFolder, checkAgyReplay, chosenAgyPlan, prepareAgyResume, reconcileAgyOperation } from './agy-resume.ts';
 import { agyInputPending, reserveAgyInput, settleAgyInput } from './agy-input.ts';
 import type { Board } from './board.ts';
 import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
@@ -210,9 +212,13 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 	if ('refuse' in before) return refuse(before.refuse);
 	if (recorded && (recorded.mode !== before.mode || recorded.skip !== before.skip || recorded.sandbox !== before.sandbox || recorded.settings !== before.settings))
 		return refuse('這段對話的權限已變更，請到終端機確認後再繼續。');
+	const planned = chosenAgyPlan(before, switching?.choice);
+	if (planned.skip && !agyGuarded(config.agyHooksFile)) return refuse(`${AGY_SKIP_UNGUARDED_REASON}。`);
 	const args = recorded?.modelArgs ?? before.args.filter((arg) => /^--(?:model|effort)=/.test(arg));
 	const extraArgs = switching ? [...args, ...choiceArgs('agy', switching.choice)] : args;
-	if (switching && !recorded) {
+	// Approvals still to be turned off always need the restart, whatever model the screen shows.
+	if (switching && !recorded && planned.skip === before.skip) {
+		if (switching.choice.permission) return { route: null, reason: null, alreadySet: true };
 		const effective = await checkAgyReplay(config, before, [...before.args, ...extraArgs], switching.choice);
 		if (!('refuse' in effective)) {
 			const ready = await agyAtInput(board, sessionId, { expected: old, requireListening: true });
@@ -328,7 +334,7 @@ export async function relinkAgy(board: Board, agent: Pick<Agent, 'hcom' | 'hcomN
 		if (competing) return byHerdr(ended(competing));
 		if (eventRecordNow(board, sessionId)) return byHerdr('原本的 agy 已結束，這段對話正在等待事件。');
 		switching?.stage('stopped');
-		const resumed = await resumeStoppedAgy(board, after, folder, workspace, pause?.hcom_name ?? (switching ? agent.hcomName : '') ?? '', extraArgs, announced.id, switching);
+		const resumed = await resumeStoppedAgy(board, chosenAgyPlan(after, switching?.choice), folder, workspace, pause?.hcom_name ?? (switching ? agent.hcomName : '') ?? '', extraArgs, announced.id, switching);
 		if (switching && resumed.outcome === 'started') switching.stage('done');
 		const reason = resumed.outcome === 'started' ? null : resumed.outcome === 'pending'
 			? '原本的 agy 已結束，對話仍在。重新啟動結果不明，請先到 Herdr 查看。'
@@ -357,7 +363,7 @@ async function resumeAfterAgyExit(board: Board, sessionId: string, run: AgySwitc
 		if (plan.mode !== run.mode || plan.skip !== run.skip || plan.sandbox !== run.sandbox || plan.settings !== run.settings)
 			return '最後的權限紀錄有變更，請先到終端機確認。';
 		recordAgyExit(config, sessionId, run.name, run.folder);
-		const resumed = await resumeStoppedAgy(board, plan, run.folder, run.workspace, run.name, [...(run.modelArgs ?? []), ...choiceArgs('agy', switching.choice)], mark.id, switching);
+		const resumed = await resumeStoppedAgy(board, chosenAgyPlan(plan, switching.choice), run.folder, run.workspace, run.name, [...(run.modelArgs ?? []), ...choiceArgs('agy', switching.choice)], mark.id, switching);
 		if (resumed.outcome !== 'started') return resumed.error ?? '接回結果不明，請到 Herdr 查看。';
 		switching.stage('done');
 		return null;

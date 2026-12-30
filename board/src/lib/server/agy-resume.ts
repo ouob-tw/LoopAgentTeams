@@ -15,7 +15,7 @@ import { spokenPaneRefusal } from './voice-terminal.ts';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { chose, offered, NOT_OFFERED_REASON, type ModelChoice } from '../board/models.ts';
-import { AGY_MODE_LABEL as MODES, isAgyMode, type AgyMode } from '../board/permissions.ts';
+import { AGY_MODE_LABEL as MODES, AGY_SKIP, AGY_SKIP_UNGUARDED_REASON, isAgyMode, type AgyMode } from '../board/permissions.ts';
 import { agyPermissionUnconfirmed, reconcileAgyPress, reserveAgyInput, settleAgyPermissions } from './agy-input.ts';
 import { modelOptionsNow } from './model-config.ts';
 import { AGY_CONFIRM_LABEL } from '../board/agy-confirm.ts';
@@ -396,6 +396,12 @@ export async function prepareAgyResume(board: Board, sessionId: string, beforeEx
 	return { sessionId, mode: state.mode, skip: state.skip, sandbox: state.sandbox, settings: state.settings, args: [...(state.skip && !told.skip ? ['--dangerously-skip-permissions'] : []), ...mode, ...modelArgs] };
 }
 
+/** The plan with what the user chose to change of it: approvals off, and nothing else of its limits.
+ *  The flag goes into the plan, so the client that comes back is checked for it like any other limit. */
+export function chosenAgyPlan(plan: AgyPlan, choice: ModelChoice | undefined | null): AgyPlan {
+	return choice?.permission !== AGY_SKIP || plan.skip ? plan : { ...plan, skip: true, args: ['--dangerously-skip-permissions', ...plan.args] };
+}
+
 async function otherAgyRefusal(board: Board, sessionId: string, ending: ProcessRun): Promise<string | null> {
 	const other = await findRunning(board, { id: sessionId, client: 'agy' }, { ending });
 	if ('gone' in other) return null;
@@ -438,7 +444,7 @@ async function look(board: Board, plan: AgyLimits & { sessionId: string }, befor
 		return { unsure: '讀不到它的啟動參數', runs: true };
 	}
 	if (live.sandbox !== plan.sandbox || live.settings !== plan.settings) return { client: found, wrong: '接回後的 --sandbox 或 --settings 和原本不同' };
-	if (live.skip !== plan.skip || state.skip !== plan.skip) return { client: found, wrong: `接回後${live.skip || state.skip ? '會' : '不會'}跳過權限確認，和原本不同` };
+	if (live.skip !== plan.skip || state.skip !== plan.skip) return { client: found, wrong: `接回後${plan.skip ? '不會' : '會'}跳過權限確認，和預期不同` };
 	if (state.mode !== plan.mode) return { client: found, wrong: `接回後的權限模式是「${MODES[state.mode]}」，原本是「${MODES[plan.mode]}」` };
 	if (plan.skip && !agyGuarded(board.config.agyHooksFile)) return { client: found, wrong: '危險指令防護（host-guard）剛剛失效' };
 	return { client: found };
@@ -478,8 +484,10 @@ export async function agyBeforeRestartExit(board: Board, sessionId: string, old:
 	const checked = await prepareAgyResume(board, sessionId, old);
 	if ('refuse' in checked) return checked.refuse;
 	if (chose(choice)) {
-		const replay = await checkAgyReplay(board.config, checked, [...checked.args, ...extraArgs], choice);
+		const plan = chosenAgyPlan(checked, choice);
+		const replay = await checkAgyReplay(board.config, plan, [...plan.args, ...extraArgs], choice);
 		if ('refuse' in replay) return replay.refuse;
+		if (plan.skip && !agyGuarded(board.config.agyHooksFile)) return AGY_SKIP_UNGUARDED_REASON;
 	}
 	return null;
 }
@@ -659,8 +667,9 @@ async function dispatchAgyResume(board: Board, plan: AgyPlan, resume: AgyResumeR
 		if (!after.ok || after.agents.some((agent) => agent.client === 'agy' && agent.sessionId === plan.sessionId))
 			return preflightRefused(`無法確認 HCOM 已清除這段對話的停用登記，沒有接回。${stopped.failure ?? ''}`);
 		// hcom stop can update the arguments hcom will replay.
-		const refreshed = await prepareAgyResume(board, plan.sessionId);
-		if ('refuse' in refreshed) return preflightRefused(refreshed.refuse);
+		const again = await prepareAgyResume(board, plan.sessionId);
+		if ('refuse' in again) return preflightRefused(again.refuse);
+		const refreshed = chosenAgyPlan(again, choice);
 		if (refreshed.mode !== plan.mode || refreshed.skip !== plan.skip || refreshed.sandbox !== plan.sandbox || refreshed.settings !== plan.settings)
 			return preflightRefused('清除停用登記後，接回的權限設定有變更，沒有啟動 agy。');
 		extraArgs = [...refreshed.args, ...extraArgs.slice(plan.args.length)];
