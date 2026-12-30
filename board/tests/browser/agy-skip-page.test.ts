@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { guardAgy, lateAgy } from '../agy-fixture.ts';
 import { CHROME, launchChrome, shot, type Browser } from '../browser.ts';
 import { startFixture, type Fixture } from '../harness.ts';
-import { AGY_SKIP_RESTART_NOTE } from '../../src/lib/board/permissions.ts';
+import { AGY_SKIP_ON_NOTE, AGY_SKIP_RESTART_NOTE } from '../../src/lib/board/permissions.ts';
 
 const session = 'c4d1f0a8-7b32-4c55-8d0e-3a9e61b7f214';
 const pane = 'wA:p1';
@@ -30,7 +30,7 @@ const screen = ['─'.repeat(45), '> ', '─'.repeat(45), 'Gemini Helium L · /t
 const MODES = 'section[aria-label="權限"]';
 const SKIP = `${MODES} button[data-mode="skip-approvals"]`;
 
-test.skipIf(!CHROME)('390px and 1280px: an agy that asks offers 跳過確認 with its restart note, and a click restarts it', async () => {
+test.skipIf(!CHROME)('390px and 1280px: an agy that asks offers bypass permissions with its restart note, and a click restarts it', async () => {
 	const project = join(fixture.dir, 'home/proj');
 	mkdirSync(project, { recursive: true });
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
@@ -54,6 +54,7 @@ test.skipIf(!CHROME)('390px and 1280px: an agy that asks offers 跳過確認 wit
 		await tab.until(`!!document.querySelector('.cmd button.options')?.getBoundingClientRect().width`, 'the options button');
 		await tab.eval(`document.querySelector('.cmd button.options').click()`);
 		await tab.until(`document.querySelector('${SKIP}')?.getAttribute('aria-disabled') === 'false'`, 'the offer');
+		expect(await tab.eval(`[...document.querySelectorAll('${MODES} button')].map((button) => button.dataset.mode)`)).toEqual(['request-review', 'auto', 'skip-approvals']);
 		expect(await tab.eval<string>(`document.querySelector('${SKIP}').innerText`)).toContain('會重開');
 		expect(await tab.eval<string>(`document.querySelector('${MODES}').innerText`)).toContain(AGY_SKIP_RESTART_NOTE);
 		expect(await tab.eval<number>(`document.querySelector('${SKIP}').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(44);
@@ -62,8 +63,17 @@ test.skipIf(!CHROME)('390px and 1280px: an agy that asks offers 跳過確認 wit
 		await shot(tab, `${width}-agy-skip-offer`);
 	}
 	await tab.eval(`document.querySelector('${SKIP}').click()`);
-	await tab.until(`document.body.innerText.includes('現在會跳過確認')`, 'the restart notice', 20_000);
+	await tab.until(`document.body.innerText.includes('現在是 bypass permissions')`, 'the restart notice', 20_000);
 	expect(existsSync(`/proc/${held.pid}`)).toBe(false);
-	await tab.until(`document.querySelector('${MODES} .note')?.innerText === '跳過確認' && !document.querySelector('${SKIP}')`, 'approvals off, nothing left to offer', 10_000);
+	await tab.until(`document.querySelector('${SKIP}')?.getAttribute('aria-current') === 'true'`, 'approvals off, ticked', 10_000);
+	expect(await tab.eval(`[...document.querySelectorAll('${MODES} [aria-current="true"]')].map((button) => button.dataset.mode)`)).toEqual(['skip-approvals']);
+	expect(await tab.eval<string>(`document.querySelector('${SKIP}').innerText`)).not.toContain('會重開');
+	expect(await tab.eval<string>(`document.querySelector('${MODES} button[data-mode="auto"]').innerText`)).toContain('目前模式');
+	expect(await tab.eval<string>(`document.querySelector('${MODES}').innerText`)).toContain(AGY_SKIP_ON_NOTE);
+	// Already on: a click does nothing.
+	const calls = readFileSync(join(fixture.dir, 'hcom-calls.jsonl'), 'utf8').split('\n').filter((line) => line.includes('"r"')).length;
+	await tab.eval(`document.querySelector('${SKIP}').click()`);
+	await Bun.sleep(300);
+	expect(readFileSync(join(fixture.dir, 'hcom-calls.jsonl'), 'utf8').split('\n').filter((line) => line.includes('"r"')).length).toBe(calls);
 	await shot(tab, '390-agy-skip-done');
 }, 60_000);

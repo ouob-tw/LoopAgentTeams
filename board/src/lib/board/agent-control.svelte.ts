@@ -7,7 +7,7 @@ import { appliedAgyChoice, hasPendingAgySwitch, requestAgySwitch } from './agy-s
 import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
 import { NO_CHOICE, type AgentModelStatus, type ModelChoice, type SwitchResponse, type SwitchView } from './models.ts';
-import { AGY_MODE_LABEL, AGY_MODES, permissionKey, type PermissionClient, type PermissionStatus } from './permissions.ts';
+import { AGY_MODE_LABEL, AGY_OFFERED_MODES, permissionKey, type PermissionClient, type PermissionStatus } from './permissions.ts';
 
 /** No answer came back, so the action may or may not have been done. */
 const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒有執行；再試之前請先看操作紀錄。';
@@ -181,7 +181,7 @@ class AgentControl {
 		else if (client === 'agy') this.permission[key] = {
 			client, current: null, skip: null, terminal: 'unknown',
 			reason: '無法判斷權限模式，請到終端機查看。',
-			blocked: null, modes: AGY_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null }))
+			blocked: null, modes: AGY_OFFERED_MODES.map((id) => ({ id, label: AGY_MODE_LABEL[id], reason: null }))
 		};
 	}
 
