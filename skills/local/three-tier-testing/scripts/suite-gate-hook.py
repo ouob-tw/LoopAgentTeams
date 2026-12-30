@@ -98,7 +98,6 @@ GH_LIST_VALUES = '--assignee -a --author -A --label -l --limit -L --state -s --a
 HCOM_FLAGS = {
     'list': '-v --verbose --json',
     'events': '--all --full --follow --collision',
-    'send': '--no-wake --json --quiet -b',
     'who': '--json',
     'term': '--json --clean',
     'status': '--json',
@@ -106,7 +105,6 @@ HCOM_FLAGS = {
 HCOM_VALUES = {
     'events': '--last --agent --type --status --context --action --cmd --file --from '
               '--participant --mention --intent --thread --after --before --sql',
-    'send': '--intent --reply-to --thread --file --base64 --from',
 }
 
 
@@ -139,7 +137,8 @@ def safe_git(args):
     sub, *rest = args or ['']
     if sub == 'remote':
         return rest in (['-v'], ['--verbose'])
-    if sub not in GIT_FLAGS:
+    # Git's help can launch the external manual viewer.
+    if sub not in GIT_FLAGS or {'--help', '-h'}.intersection(rest):
         return False
     paths = operands(rest, GIT_FLAGS[sub], GIT_VALUES.get(sub, ''), GIT_ATTACHED.get(sub, ()))
     if paths is None:
@@ -186,13 +185,9 @@ def safe_hcom(args):
     sub, *rest = args or ['']
     if sub not in HCOM_FLAGS:
         return False
-    if sub == 'send' and '--' in rest:
-        rest = rest[:rest.index('--')]
     fields = operands(rest, HCOM_FLAGS[sub], '--name ' + HCOM_VALUES.get(sub, ''))
     if fields is None:
         return False
-    if sub == 'send':
-        return all(field.startswith('@') and len(field) > 1 for field in fields)
     if sub == 'term' and fields and fields[0] in {'inject', 'debug'}:
         return False
     return len(fields) <= (1 if sub in {'list', 'term', 'who'} else 0)

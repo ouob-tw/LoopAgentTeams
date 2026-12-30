@@ -119,7 +119,6 @@ except SystemExit as exit:
             'gh issue view 1145 --repo org/project', 'gh issue list --limit 5',
             'gh pr view 1 --json number', 'gh pr list --state open', 'gh pr diff 1',
             'gh pr checks 1 --required', 'hcom list --json', 'hcom events --last 2',
-            "hcom send @foo --intent inform -- 'pytest && find -exec'",
             'hcom who foo', 'hcom term foo --clean', 'hcom status',
         ):
             with self.subTest(command=command):
@@ -139,10 +138,12 @@ except SystemExit as exit:
             'git diff --ext-diff', 'git show --textconv HEAD', 'git branch new',
             'git branch -d topic', 'git branch -- --list topic',
             'git remote set-url origin nowhere', 'git status --future',
+            'git status --help', 'git status -h', 'git log --help', 'git show --help',
             'rg --pre=verify needle .', 'rg --pre verify needle .',
             'gh pr view 1 --web', 'gh issue view --we 1', 'gh pr merge 1',
             'hcom term inject foo verify', 'hcom term debug on', 'hcom events sub --on-hit verify',
             'hcom send @foo --unknown verify', 'printf -v variable %s text',
+            "hcom send @foo --intent inform -- 'pytest && find -exec'",
             'date --set 2026-12-30', 'date 12301200',
             'MODE=1 git status', 'git status > output', 'git status <<< text',
             'git status && echo ok', 'git status | cat', 'git status; echo ok',
@@ -170,7 +171,8 @@ except SystemExit as exit:
 
     def test_quoted_runner_name_remains_text_on_full_matching_path(self):
         self.registry('*verify*')
-        for command in ("echo 'pytest; ./verify' > out", "rg --hidden 'find . -exec verify' | cat"):
+        for command in ("echo 'pytest; ./verify' > out", "rg --hidden 'find . -exec verify' | cat",
+                        "hcom send @foo --intent inform -- 'pytest; ./verify'"):
             with self.subTest(command=command):
                 result = self.run_hook(payload(command, self.cwd))
                 self.assertEqual(result.returncode, 0, result.stderr)
