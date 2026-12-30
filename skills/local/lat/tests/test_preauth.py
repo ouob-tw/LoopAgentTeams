@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import shutil
 import re
 from pathlib import Path
 import subprocess
@@ -135,10 +136,20 @@ class PreauthCase(unittest.TestCase):
                         'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
                         str(SCRIPTS), str(path)], input=json.dumps(doc), text=True, check=True)
         if passed is not None:
-            self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
-                kind='affected-summary', purpose='pre-merge', commit=head,
-                tree=git(self.repo, 'rev-parse', f'{head}^{{tree}}'), passed=passed)) + '\n')
+            self.gate_summaries(dict(commit=head, passed=passed))
         return head
+
+    def gate_summaries(self, *summaries):
+        """Make these the only records of the gate: affected summaries of a commit, pre-merge and
+        passing unless they say otherwise."""
+        self.no_gate_records()
+        self.write(self.gate_state / 'ledger.jsonl', ''.join(json.dumps(dict(dict(
+            kind='affected-summary', purpose='pre-merge', passed=True, base='0' * 40, run_id='1' * 32,
+            content_changed=False, rerun_only=[], tree=git(self.repo, 'rev-parse', f"{given['commit']}^{{tree}}")),
+            **given)) + '\n' for given in summaries))
+
+    def no_gate_records(self):
+        shutil.rmtree(self.gate_state, ignore_errors=True)
 
 
 class LayerTests(PreauthCase):
@@ -168,9 +179,7 @@ class LayerTests(PreauthCase):
     def later_commit(self, head):
         git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'late fix')
         fix = git(self.repo, 'rev-parse', 'HEAD')
-        self.write(self.gate_state / 'ledger.jsonl', ''.join(json.dumps(dict(
-            kind='affected-summary', purpose='pre-merge', commit=sha,
-            tree=git(self.repo, 'rev-parse', f'{sha}^{{tree}}'), passed=True)) + '\n' for sha in (head, fix)))
+        self.gate_summaries(dict(commit=head), dict(commit=fix))
         return fix
 
     def test_the_route_for_a_late_fix_reaches_an_allowed_merge(self):
@@ -218,8 +227,7 @@ class LayerTests(PreauthCase):
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
         # A pass made with uncommitted changes names the commit but tested other content.
-        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(kind='affected-summary',
-            purpose='pre-merge', commit=head, tree='0' * 40, passed=True)) + '\n')
+        self.gate_summaries(dict(commit=head, tree='0' * 40))
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'fix')
         self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'fix')
 
@@ -1049,6 +1057,7 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         env = dict(HOME=str(self.root), PATH=f'{self.bin}:{os.environ["PATH"]}',
                    SUITE_GATE_STATE_DIR=str(self.gate_state), GIT_CONFIG_NOSYSTEM='1')
         for checkout in (self.repo, linked):
+            self.write(checkout / '.suite-gate.json', json.dumps({'full_suites': [{'command': 'test'}]}))
             output = subprocess.check_output([sys.executable, gate, 'cleanup-done', '--command', 'test'],
                                              cwd=checkout, env=env, text=True)
             self.assertIn(f'in {self.repo}/', output)
@@ -1459,9 +1468,7 @@ class ControllerEvidence(WriteCase):
                         'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
                         str(SCRIPTS), str(path)],
                        input=json.dumps(doc), text=True, check=True)
-        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
-            kind='affected-summary', purpose='pre-merge', commit=self.head,
-            tree=git(self.repo, 'rev-parse', f'{self.head}^{{tree}}'), passed=True)) + '\n')
+        self.gate_summaries(dict(commit=self.head))
 
     def reasons(self, named=True):
         flags = ['--controller-workspace', str(self.controller)] if named else []

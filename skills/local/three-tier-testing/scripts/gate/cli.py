@@ -1,7 +1,6 @@
 """The command line: arguments in, one command module loaded and called."""
 import argparse
 import shlex
-import subprocess
 import sys
 
 from .common import SCRIPT, warn
@@ -134,6 +133,7 @@ def main(argv=None):
     if args.action == 'status':
         from .status import cmd_status
         return cmd_status(args.json, args.fingerprint, args.limit)
+    import subprocess
     action, _, hook = args.action.partition('-')
     try:
         if hook == 'background':

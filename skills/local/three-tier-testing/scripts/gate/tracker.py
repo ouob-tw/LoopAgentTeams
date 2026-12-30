@@ -6,9 +6,9 @@ import subprocess
 from pathlib import Path
 
 from .common import Interrupted, cleanup_policy, now_iso, project_root, rel_cwd, repo_root, warn
-from .config import REGISTRY_NAME, load_registry
+from .config import REGISTRY_NAME, is_registered_suite, load_registry
 from .shell import normalize_command
-from .storage import with_state
+from .storage import StateNotReady, with_state
 
 CLEANUP_LATEST = 5       # the median is taken over at most this many latest passes
 CLEANUP_LABEL = 'test-cleanup'
@@ -142,6 +142,8 @@ def check_cleanup(finished, command, cwd):
 
 def _check_cleanup(finished, command, cwd):
     info = finished['info']
+    if not is_registered_suite(cwd, info['rel_cwd'], command):
+        return  # only registered full suites have a cleanup window
     project = project_root(Path(info['repo']))
     key = unit_key(project, info['rel_cwd'], command)
     tracker = read_tracker(load_registry(cwd) or {})
@@ -219,11 +221,14 @@ def cmd_cleanup_done(command, baseline):
         return 2
     project = project_root(root)
     rel = rel_cwd(root, Path.cwd())
+    text = None if command is None else normalize_command([command])
+    if text is not None and not is_registered_suite(Path.cwd(), rel, text):
+        warn(f'`{text}` is not a registered full suite of this directory, so it has no cleanup window')
+        return 2
 
     def change(state):
         units = state.setdefault('cleanup', {})
         if command is not None:
-            text = normalize_command([command])
             key = unit_key(project, rel, text)
             if key not in units:
                 units[key] = new_unit(project, rel, text, baseline)
@@ -233,7 +238,11 @@ def cmd_cleanup_done(command, baseline):
             keys = [k for k, u in units.items() if u['project'] == str(project)]
         return [dict(new_window(units[k], baseline)) for k in keys]
 
-    done = with_state(change)
+    try:
+        done = with_state(change)
+    except StateNotReady as exc:
+        warn(str(exc))
+        return 2
     if not done:
         print(f'No full suite of {project} has run through the gate yet; the first one '
               'starts its cleanup window today.')

@@ -1,19 +1,18 @@
 """`status`: what runs, what waits and the recent records."""
 
-import copy
 import json
+import sys
 import time
 
-from .affected import failed_group
-from .background import unhandled_background
-from .common import GIB, cleanup_policy, fmt_bytes, fmt_seconds
+from .common import GIB, cleanup_policy, fmt_bytes, fmt_seconds, warn
 from .config import load_config
 from .host import fmt_num, gate_alive, holder_usage, host_view, reservation_of, unused_reservation
-from .output import failure_text, quiet_seconds
-from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_env_error
-from .remote_legacy import GAP_HINT, gap_reason, live_gaps
-from .runner import describe_purpose, failed_first, rerun_only_text
-from .storage import ENVIRONMENT_FAULTS, read_records, record_fingerprint, with_state
+from .storage import (
+    StateNotReady, database, last_pass_time, parse_time, quiet_seconds, recent_failure_outputs, recent_faults, recent_records,
+    record_fingerprint, with_state)
+
+# `status --json` starts in a few tens of milliseconds: what only the text form or a rare state
+# needs (runner, parser, remote hosts) is imported where it is used.
 
 FAILURE_LISTED = 10  # failure outputs `status` lists
 
@@ -25,7 +24,37 @@ def failure_outputs(records):
     return found[-FAILURE_LISTED:]
 
 
+def unhandled_background(state):
+    """The failed background runs without a ticket whose suite did not pass since."""
+    out = []
+    for key, attempt in (state.get('background') or {}).items():
+        if attempt.get('result') != 'failed' or attempt.get('ticket'):
+            continue
+        passed, failed = last_pass_time(json.loads(key)), parse_time(attempt.get('time'))
+        if passed is None or failed is None or passed < failed:
+            out.append(attempt)
+    return out
+
+
+def shown_gaps(state, config):
+    if not state.get('remote_gaps'):
+        return []
+    from .remote_legacy import GAP_HINT, gap_reason, live_gaps
+    return sorted((dict(g, reason=gap_reason(g, config), hint=GAP_HINT)
+                   for g in live_gaps(state, config).values()),
+                  key=lambda g: (g['host'], g['project'], g['dir']))
+
+
 def cmd_status(as_json, fp_prefix, limit):
+    try:
+        with database():
+            return _status(as_json, fp_prefix, limit)
+    except StateNotReady as exc:
+        warn(str(exc))
+        return 2
+
+
+def _status(as_json, fp_prefix, limit):
     config = load_config()
 
     def look(state):
@@ -35,19 +64,14 @@ def cmd_status(as_json, fp_prefix, limit):
             return dict(holder, usage=holder_usage(holder), unused=unused_reservation(
                 holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source},
                 quiet_s=quiet_seconds(holder))
-        gaps = [dict(g, reason=gap_reason(g, config), hint=GAP_HINT)
-                for g in live_gaps(state, config).values()]
-        return (copy.deepcopy(state), host, [shown(h) for h in state['slots']],
-                sorted(gaps, key=lambda g: (g['host'], g['project'], g['dir'])))
+        running, gaps = [shown(h) for h in state['slots']], shown_gaps(state, config)
+        state.get('cleanup')  # read now, with the rest
+        return dict(state), host, running, gaps
 
     state, host, running, gaps = with_state(look)
-    records = read_records()
-    background = unhandled_background(state, records)
-    if fp_prefix:
-        records = [r for r in records if (record_fingerprint(r) or '').startswith(fp_prefix)]
-    kept = failure_outputs(records)
-    faults = read_records(ENVIRONMENT_FAULTS)[-limit:]
-    records = records[-limit:]
+    background = unhandled_background(state)
+    kept = failure_outputs(recent_failure_outputs(FAILURE_LISTED, fp_prefix))
+    faults, records = recent_faults(limit), recent_records(limit, fp_prefix)
     cap, floor = config['max_slots'], min(config['min_slots'], config['max_slots'])
     unused_cpu = sum(h['unused'][0] for h in running)
     unused_mem = sum(h['unused'][1] for h in running)
@@ -69,8 +93,13 @@ def cmd_status(as_json, fp_prefix, limit):
                           'remote': state.get('remote') or [],
                           'remote_gaps': gaps, 'environment_faults': faults, 'locks': state['locks'], 'records': records, 'cleanup': cleanup,
                           'failure_outputs': kept, 'background_failures': background,
-                          'reclaims': state.get('reclaims') or []}, ensure_ascii=False, indent=1))
+                          'reclaims': state.get('reclaims') or []}, ensure_ascii=False,
+                         indent=1 if sys.stdout.isatty() else None))
         return 0
+    from .output import failure_text
+    from .parser import env_error_text
+    from .remote_legacy import GAP_HINT
+    from .runner import describe_purpose, failed_first, rerun_only_text
     now = time.time()
     brake, pressure = host['brake'], host['pressure']
     waits = ', '.join(f'{name} wait {"?" if pressure[key] is None else fmt_num(pressure[key])}%'
@@ -172,6 +201,8 @@ def cmd_status(as_json, fp_prefix, limit):
             if r['timed_out'].get('reason'):
                 result += f" ({r['timed_out']['reason']})"
         rerun = f"  rerun: {r['rerun_reason']}" if r.get('rerun_reason') else ''
+        if r.get('selected_tests_total'):  # the list kept is cut, its count is not
+            r = dict(r, selected_tests=range(r['selected_tests_total']))
         purpose = f"  purpose: {describe_purpose(r)}" if r.get('purpose') else ''
         print(f"  {r.get('time')}  {result}  fp {(record_fingerprint(r) or '-')[:12]}  "
               f"{r.get('agent')}  {r.get('duration_s')}s  {r.get('cwd')}  "
@@ -220,6 +251,10 @@ def cmd_status(as_json, fp_prefix, limit):
 
 
 def print_affected_summary(r):
+    from .affected import failed_group
+    from .output import failure_text
+    from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_env_error
+    from .runner import rerun_only_text
     notes = [why for why, on in (('nothing selected', r.get('nothing_selected')),
                                  ('interrupted', r.get('interrupted')),
                                  ('content changed', r.get('content_changed'))) if on]
@@ -238,7 +273,9 @@ def print_affected_summary(r):
           f"{': ' + ', '.join(notes) if notes else ''})  run {(r.get('run_id') or '-')[:12]}  "
           f"{r.get('agent')}  {r.get('repo')}  base {(r.get('base') or '-')[:12]}  "
           f"commit {(r.get('commit') or '-')[:12]}  tree {(r.get('tree') or '-')[:12]}  "
-          f"{len(r.get('changed_files') or [])} changed file(s)")
+          f"{r.get('changed_files_total') or len(r.get('changed_files') or [])} changed file(s)")
+    if r.get('groups_total'):
+        print(f"    the first {len(groups)} of {r['groups_total']} groups:")
     for g in groups:
         if g.get('not_run'):
             outcome = f"not run ({g['not_run']})"

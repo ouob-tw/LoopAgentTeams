@@ -1,7 +1,7 @@
 """What may be released: passing suites, the release flow, the pre-push hook and the estimate."""
 
 import copy
-import difflib
+import hashlib
 import json
 import os
 import re
@@ -11,17 +11,18 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from .common import (
-    SCRIPT, common_dir, fmt_seconds, gate_command, git, git_paths, glob_match, rel_cwd, repo_root,
+    SCRIPT, SCRIPTS, common_dir, fmt_seconds, gate_command, git, git_paths, glob_match, rel_cwd, repo_root,
     warn, write_file)
 from .config import (
     REGISTRY_NAME, base_registry, include_patterns, is_registered_suite, load_registry,
     read_full_suites, read_release_flow, suite_cwd)
 from .fingerprint import content_tree, digest, fingerprint, full_suite_envversion, suite_key, suite_scope
 from .shell import normalize_command
-from .storage import _last_durations, read_records, record_fingerprint, reusable_record, with_state
+from .storage import (
+    StateNotReady, database, estimate_plan, last_pass_duration, read_records, record_fingerprint, reusable_record,
+    runs_of, with_state)
 
 SH_SHEBANG = re.compile(r'#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh)(?:\s.*)?')
 
@@ -176,7 +177,7 @@ def later_objection(root, decisions, branch, commit):
 
 def counted_failures(fp, records=None):
     """The runs of this content that failed their tests (not the environment or a reaper)."""
-    return [r for r in (read_records() if records is None else records)
+    return [r for r in (runs_of(fp) if records is None else records)
             if not r.get('kind') and record_fingerprint(r) == fp and not r.get('content_changed')
             and not r.get('reusable') and not r.get('env_error') and not r.get('reaped')]
 
@@ -184,9 +185,8 @@ def counted_failures(fp, records=None):
 def twice_failed(root, commit, registry):
     """The registered full suites whose content of commit failed twice or more, whatever ran it
     and even if a later run passed: that content goes back to the integration branch."""
-    records = read_records()
     return [suite for suite in read_full_suites(registry)
-            if len(counted_failures(suite_fingerprint(root, registry, suite, commit), records)) >= 2]
+            if len(counted_failures(suite_fingerprint(root, registry, suite, commit))) >= 2]
 
 
 def twice_failed_problems(root, commit, registry):
@@ -198,15 +198,14 @@ def twice_failed_problems(root, commit, registry):
 def rerun_passes(root, commit, registry):
     """One line for each registered full suite of commit's content that passed only after a
     failure: the automatic failed-test rerun or a `--rerun` with its reason."""
-    found, records = [], read_records()
+    found = []
     for suite in read_full_suites(registry):
-        fp = suite_fingerprint(root, registry, suite, commit)
+        records = runs_of(suite_fingerprint(root, registry, suite, commit))
+        fp = records[0]['fingerprint'] if records else None
         passed = reusable_record(fp, records)
         if not passed:
             continue
-        flaky = sorted({name for r in records
-                        if not r.get('kind') and record_fingerprint(r) == fp
-                        for f in r.get('flaky') or [] for name in f.get('tests') or [f.get('file')]})
+        flaky = sorted({name for r in records for f in r.get('flaky') or [] for name in f.get('tests') or [f.get('file')]})
         failed = counted_failures(fp, records)
         if flaky:
             found.append(f"{suite['cwd']}: {', '.join(flaky)}")
@@ -238,41 +237,68 @@ def rerun_refused(cwd, argv, rerun, purpose):
     return None
 
 
+def suites_of_commit(root, commit):
+    """[{name, fingerprint, profile_key}] of the full suites a push of commit needs. Remembered
+    while nothing but the commit and the gate's own code can change it: the registry is the
+    commit's own and adds no work tree files."""
+    def work_out(registry):
+        return [{'name': f"{suite['cwd']}: {suite['command']}", 'profile_key': suite_key(root, suite),
+                 'fingerprint': suite_fingerprint(root, registry, suite, commit)}
+                for suite in read_full_suites(registry)]
+
+    def fixed():
+        registry = base_registry(root, commit)
+        return work_out(registry) if isinstance(registry, dict) and not include_patterns(registry) else None
+    code = hashlib.sha256()
+    for name in ('common', 'config', 'shell', 'fingerprint', 'release'):
+        code.update((SCRIPTS / 'gate' / f'{name}.py').read_bytes())
+    plan = estimate_plan(json.dumps([str(root), commit, code.hexdigest()]), fixed)
+    return work_out(release_registry(root, commit)) if plan is None else plan
+
+
+def has_registry(root):
+    """Whether the work tree has a readable registry, without the affected-test map files."""
+    try:
+        return isinstance(json.loads((root / REGISTRY_NAME).read_text()), dict)
+    except (OSError, ValueError):
+        return False
+
+
 def cmd_estimate(commit):
     """The expected wait for a preview: the last passing duration of each full suite still to
     run, after the runs holding or waiting for a slot now."""
+    try:
+        with database():
+            return _estimate(commit)
+    except StateNotReady as exc:
+        warn(str(exc))
+        return 2
+
+
+def _estimate(commit):
     root = repo_root(Path.cwd())
-    registry = load_registry(root) if root else None
-    if registry is None:
+    if not root or not has_registry(root):
         warn(f'estimate: no {REGISTRY_NAME} in this Git work tree')
         return 2
     commit = git(['rev-parse', '--verify', '--quiet', (commit or 'HEAD') + '^{commit}'], root).stdout.strip()
     if not commit:
         warn('estimate: unknown commit')
         return 2
-    registry = release_registry(root, commit)
-    records, total, unknown = read_records(), 0, 0
-    for suite in read_full_suites(registry):
-        name = f"{suite['cwd']}: {suite['command']}"
-        if reusable_record(suite_fingerprint(root, registry, suite, commit)):
-            print(f'{name}: already passed')
+    total, unknown = 0, 0
+    for suite in suites_of_commit(root, commit):
+        if reusable_record(suite['fingerprint']):
+            print(f"{suite['name']}: already passed")
             continue
-        key = suite_key(root, suite)
-        times = _last_durations(records, lambda r: r.get('profile_key') == key)
-        if times:
-            total += times[-1]
-            print(f'{name}: about {fmt_seconds(times[-1])}')
+        seconds = last_pass_duration(key=suite['profile_key'])
+        if seconds is not None:
+            total += seconds
+            print(f"{suite['name']}: about {fmt_seconds(seconds)}")
         else:
             unknown += 1
-            print(f'{name}: no passing record, time unknown')
+            print(f"{suite['name']}: no passing record, time unknown")
     running, waiting = with_state(lambda state: copy.deepcopy((state['slots'], state['waiters'])))
-
-    def usual(holder):
-        times = _last_durations(records, lambda r: r.get('command') == holder.get('command'))
-        return times[-1] if times else None
-
-    held = [(h, usual(h)) for h in running]
-    queued = [usual(h) for h in waiting]
+    held = [(h, last_pass_duration(command=h.get('command'))) for h in running]
+    queued = [last_pass_duration(command=h.get('command')) for h in waiting]
     queue_unknown = any(t is None for _, t in held) or None in queued
     queue = (max((max(0, t - (time.time() - h.get('since', time.time()))) for h, t in held
                   if t is not None), default=0) + sum(t or 0 for t in queued))
@@ -284,6 +310,7 @@ def cmd_estimate(commit):
     if (unknown or queue_unknown) and not total + queue:
         print('expected wait: cannot be estimated, no passing record of the earlier times')
         return 0
+    from zoneinfo import ZoneInfo
     done = datetime.fromtimestamp(time.time() + total + queue, ZoneInfo('Asia/Taipei'))
     print(f'expected wait: up to {fmt_seconds(total + queue)}, ready about {done:%H:%M} Asia/Taipei'
           + (f' (plus {unknown} suite(s) with unknown time)' if unknown else '')
@@ -330,9 +357,8 @@ def lacking_full_suites(root, commit, registry):
     """The registered full suites with no reusable pass for commit's content
     (suite_fingerprint). ValueError when the registry lists no full suites, RuntimeError
     when Git fails. LAT's pre-authorization check calls this too."""
-    suites, records = read_full_suites(registry), read_records()
-    return [s for s in suites
-            if not reusable_record(suite_fingerprint(root, registry, s, commit), records)]
+    return [s for s in read_full_suites(registry)
+            if not reusable_record(suite_fingerprint(root, registry, s, commit))]
 
 
 SKILL_NAME = re.compile(r'^name:\s*["\']?([^"\'\s]+)', re.M)
@@ -661,6 +687,7 @@ def cmd_hook_configure(hook, action, repo, preview):
     if after == before:
         print(f'No changes: {path}')
     else:
+        import difflib
         diff = ''.join(difflib.unified_diff((before or '').splitlines(True),
                                             (after or '').splitlines(True), fromfile=str(path), tofile=str(path)))
         print(diff, end='')
