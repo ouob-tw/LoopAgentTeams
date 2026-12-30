@@ -59,6 +59,13 @@ const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
 const CODEX_TRUNCATED_STATUS = /^\s*[^·]+ ·\s*…\s*$/;
 const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
 
+/** A narrow pane may end in the folder, context count, or start of a quota field. */
+function agyClippedFooter(footer: string): boolean {
+	const [model, folder, ...metrics] = footer.split(/ ·(?: |$)/);
+	return /^(?:Gemini|Claude|GPT)\b.+ (?:L|M|H|XH|MAX)$/.test(model) &&
+		/^(?:~(?:\/.*)?|\/.*)$/.test(folder ?? '') &&
+		metrics.every((field) => /^(?:C|Ct|Ctx(?: \d+(?:\.\d*)?[W%]?)?|5h?|7d?)?$/.test(field));
+}
 
 /** Rows in a complete agy input frame at the bottom of the terminal. A frame still drawing
  *  does not tell whether the box is empty. Input can wrap across several terminal rows. */
@@ -66,7 +73,9 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	const lines = screen.trimEnd().split('\n').map((line) => line.trimEnd());
 	const end = lines.length - 2;
 	const bottom = lines[end];
-	if (end >= 2 && /^─{8,}$/.test(bottom) && / · .* · (?:5h|7d) /.test(lines[end + 1])) {
+	const footer = lines[end + 1];
+	if (end >= 2 && /^─{8,}$/.test(bottom) &&
+		(/ · .* · (?:5h|7d) /.test(footer) || agyClippedFooter(footer))) {
 		const first = lines.lastIndexOf(bottom, end - 1) + 1;
 		const input = lines[first];
 		const continuation = lines.slice(first + 1, end);

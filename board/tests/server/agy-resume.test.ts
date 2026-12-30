@@ -2244,6 +2244,20 @@ test('agy permission preview shows a fresh dialog mark and clears it when the di
 	expect(await agyPermission()).toMatchObject({ terminal: 'unknown' });
 });
 
+test('agy permission preview reads a clipped composer and keeps a subsequent quota menu unknown', async () => {
+	await modeFixture('', 'done');
+	const footer = 'Gemini Neon M · ~/LoopAgentTeams · Ctx 15W · 5';
+	const rule = '─'.repeat(46);
+	herdrChanges({ screens: { [pane]: [[rule, '>', rule, footer].join('\n')] } });
+	expect(await agyPermission()).toMatchObject({ terminal: 'clear' });
+	herdrChanges({ screens: { [pane]: [[
+		'Quota limit reached  (Google AI Pro)', '', '> Upgrade to AI Ultra', '  Add AI credits', '  Switch model',
+		'  Not now', '  Wait until quota resets 8:00 PM', '', 'Keyboard: ↑/↓ Navigate  enter Select  esc Close', '', footer
+	].join('\n')] } });
+	expect(await agyPermission()).toMatchObject({ terminal: 'unknown' });
+	expect(modeKeys()).toEqual([]);
+});
+
 test('agy treats a grey mode hint as empty but refuses the same words typed as a draft', async () => {
 	const pid = await modeFixture();
 	const hint = 'Accept-edits mode: file edits auto-approved (shift+tab to cycle)';
