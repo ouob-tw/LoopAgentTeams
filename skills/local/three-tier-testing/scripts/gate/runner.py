@@ -82,6 +82,21 @@ REAPED_RESULTS = ('exited after SIGTERM', 'killed')
 REAP_WAIT_SECONDS = 12.0
 
 
+def ended_by_signal(code):
+    """Whether a signal, not the command itself, ended it: only then can the reaper have done it."""
+    return code < 0 or code >= 128
+
+
+def reaped_records(code, cwd, since, until, *, interrupted=False):
+    """What the reaper ended under cwd during a run that exited with code. A command that ended
+    by itself (a pass, or a plain test failure such as exit 1) never reads or waits for its log.
+    An interrupted gate reads it once: the reaper may have sent that signal, and it logs nothing
+    before the gate is gone."""
+    if interrupted:
+        return reaped_during(cwd, since, until)
+    return reaped_after_failure(cwd, since, until) if ended_by_signal(code) else []
+
+
 def reaped_after_failure(cwd, since, until):
     try:
         wait = float(os.environ.get('SUITE_GATE_REAP_WAIT', REAP_WAIT_SECONDS))
@@ -305,6 +320,8 @@ class Gate(Offload):
         self.keeper = self.keeper_pid = None  # holds the group open until it is measured
         self.finished = False  # the suite exited by itself
         self.timed_out = None  # {limit_s, limit_source[, reason]} when the last command hit a limit
+        self.started_at = None  # when the suite (not its rerun) started, in UTC
+        self.reaped = []  # reaped_records() of an interrupted run
         self.key = None  # what its measured usage is filed under
         self.measured = None  # ((profile_history, ledger version), reservation) for self.key
         self.scopes = None  # whether an empty user scope started, probed once before queueing
@@ -728,6 +745,8 @@ class Gate(Offload):
         started = time.monotonic()
         # The reaper logs whole seconds; a kill in the run's first second must still count.
         started_at = datetime.now(timezone.utc).replace(microsecond=0)
+        if keep:
+            self.started_at = started_at
         if not self.remote:
             child = self._start(argv, True, cwd) if self._scope_ready() else None
             child = child or self._start(argv, False, cwd)
@@ -841,6 +860,14 @@ class Gate(Offload):
         return {'exit_code': next((r['exit_code'] for r in runs if r['exit_code']), 0),
                 'first_exit_code': first_code, 'duration_s': round(time.monotonic() - started, 1), 'runs': runs}
 
+    def warn_reaped(self, reaped):
+        if reaped:
+            shown = '; '.join(f"pid {e['pid']} {str(e['command'])[:80]}" for e in reaped[:3])
+            warn(f'the LAT service reaper ended {len(reaped)} process(es) under {self.cwd} during '
+                 f'the run, taking them for leftovers of an ended agent ({shown}). Failures such as '
+                 f'connection refused may come from that rather than the change; details in '
+                 f'{reaper_log()}')
+
     def execute(self, info):
         start_iso = now_iso()
         self.start_claim(info)
@@ -863,8 +890,7 @@ class Gate(Offload):
         named = self.extra.get('selected_tests') if info and self.template else None
         timed_out = self.timed_out and self.timed_out_report(
             scan, [dir_relative(t, info['rel_cwd']) for t in named or []])
-        reaped = ([] if self.remote else reaped_during(self.cwd, started_at, ended_at)
-                  if code == 0 else reaped_after_failure(self.cwd, started_at, ended_at))
+        reaped = [] if self.remote else reaped_records(code, self.cwd, started_at, ended_at)
         duration = round(seconds, 1)
         host = self.remote.host if self.remote else None
         environment = self.remote.environment if self.remote else None
@@ -911,7 +937,7 @@ class Gate(Offload):
         if not self.rerun_lost:  # the tests are over, and what follows can take a while
             self.end_claim()
         record = {'fingerprint': info and info['fingerprint'], 'tree': info and info['tree'],
-            'scope': info and info['scope'],
+            'scope': info and info['scope'], 'folder_trees': info and info['folder_trees'],
             'repo': info and info['repo'], 'command': self.command, 'cwd': str(self.cwd),
             'rel_cwd': info and info['rel_cwd'], 'exit_code': code, 'duration_s': duration,
             'output_tail': tail.text(), 'agent': self.me['agent'], 'time': start_iso,
@@ -971,12 +997,7 @@ class Gate(Offload):
                  'reused; do not edit files while the suite runs, and git-ignore files the '
                  'tests generate (e.g. __pycache__/, .pytest_cache/, build output). '
                  'Run `git status --porcelain` to see what changed')
-        if reaped:
-            shown = '; '.join(f"pid {e['pid']} {str(e['command'])[:80]}" for e in reaped[:3])
-            warn(f'the LAT service reaper ended {len(reaped)} process(es) under {self.cwd} during '
-                 f'the run, taking them for leftovers of an ended agent ({shown}). Failures such as '
-                 f'connection refused may come from that rather than the change; details in '
-                 f'{reaper_log()}')
+        self.warn_reaped(reaped)
         if error and not on_rerun:
             warn(f'{env_error_text(error)}: the tests did not run to a result; this is not a '
                  f'test failure, and the run does not pass (exit {code}). Install what is '
@@ -1044,6 +1065,10 @@ def _drive(gate, action):
             gate.end_suite()
         elif gate.child is not None:
             warn('interrupted: no record written')
+        if gate.child is not None:
+            gate.reaped = reaped_records(None, gate.cwd, gate.started_at, datetime.now(timezone.utc),
+                                         interrupted=True)
+            gate.warn_reaped(gate.reaped)
         raise
     finally:
         gate.release()

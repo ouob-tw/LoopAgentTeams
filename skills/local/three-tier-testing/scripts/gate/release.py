@@ -19,7 +19,8 @@ from .common import (
 from .config import (
     REGISTRY_NAME, base_registry, include_patterns, is_registered_suite, load_registry,
     read_full_suites, read_release_flow, suite_cwd)
-from .fingerprint import content_tree, digest, fingerprint, full_suite_envversion, suite_key, suite_scope
+from .fingerprint import (
+    content_tree, digest, fingerprint, full_suite_envversion, stored_tree, suite_key, suite_scope)
 from .shell import normalize_command
 from .storage import _last_durations, read_records, record_fingerprint, reusable_record, with_state
 
@@ -392,9 +393,14 @@ def folder_suite_result(root, records, suite, folder, tree, scope):
             and r.get('rel_cwd') == suite['cwd'] and r.get('command') == suite['command']
             and isinstance(r.get('tree'), str)]
     if scope is None:
-        current, *recorded = subtrees(root, [f'{tree}:{folder}',
-                                            *(f"{r['tree']}:{folder}" for r in runs)])
-        for record, previous in zip(runs, recorded):
+        # Older writers stored the whole tree in the repository instead of naming its folders.
+        older = [r for r in runs if 'folder_trees' not in r]
+        current, *stored = subtrees(root, [f'{tree}:{folder}',
+                                          *(f"{r['tree']}:{folder}" for r in older)])
+        stored = iter(stored)
+        for record in runs:
+            previous = (record['folder_trees'].get(folder) if 'folder_trees' in record
+                        else next(stored))
             if previous == current and not record_is_scoped(root, suite, record):
                 return 'passed' if record.get('reusable') else 'failed'
     else:
@@ -423,7 +429,7 @@ def lacking_folder_suites(root, registry, folders, commit=None):
     installer and LAT's install-host check use this function.
     """
     suites = read_full_suites(registry)
-    tree = content_tree(root, include_patterns(registry), commit)
+    tree = stored_tree(root, include_patterns(registry), commit)
     records = list(reversed(read_records()))
     lacking = []
     for folder in folders:
