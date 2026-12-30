@@ -35,7 +35,7 @@ Gate commands are `suite-gate.py` subcommands.
 
 | When | Command |
 |---|---|
-| Editing and review fixes | Run chosen files directly with time and memory limits. The hook redirects registered heavy commands to a light path. |
+| Editing and review fixes | Run chosen files directly with time and memory limits. The hook sends full-suite commands through the gate. |
 | Adding tests or source files | Map them in `.suite-gate.d/<topic>.json` (not `.suite-gate.json`), then check selection with `affected --base <start>`. Do this before any full suite: a rule changes every suite's fingerprint, so `run` refuses registered full suites while a new test file has no rule (`--purpose release` only warns). |
 | Final commit of a ticket | `affected --base <ticket start> --purpose pre-merge` once; its summary is the merge evidence. |
 | After merging a batch | One agent runs `affected --base <batch start> --purpose post-merge`. |

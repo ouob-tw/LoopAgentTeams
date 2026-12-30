@@ -902,7 +902,7 @@ class EnvironmentFirstTests(AffectedCase):
 
     def test_a_failing_registry_check_stops_the_group_before_it_runs(self):
         # cargo was missing from a non-interactive PATH and the group failed after 7 minutes.
-        self.registry['remote_checks'] = {'.': ['command -v no-such-tool-xyz >/dev/null 2>&1']}
+        self.registry['remote_needs'] = {'.': [{'check': 'command -v no-such-tool-xyz >/dev/null 2>&1'}]}
         self.write_registry()
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'needs a tool')
@@ -912,13 +912,24 @@ class EnvironmentFirstTests(AffectedCase):
         self.assertIn("the registry's check `command -v no-such-tool-xyz >/dev/null 2>&1` fails in this shell",
                       result.stderr)
         self.assertEqual(self.ran(), [])
-        self.registry['remote_checks'] = {'.': ['command -v sh >/dev/null'], 'web': ['false']}
+        self.registry['remote_needs'] = {'.': [{'check': 'command -v sh >/dev/null'}], 'web': [{'check': 'false'}]}
         self.write_registry()
         self.assertEqual(self.gate('affected').returncode, 0)
         self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
 
+    def test_a_registry_with_retired_keys_still_loads_and_does_not_run_them(self):
+        self.registry.update(heavy=['*bun run build'], remote_checks={'.': ['false']})
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'old keys')
+        self.touch('src/app.py')
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('remote_checks is no longer read', result.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+
     def test_run_registered_makes_the_same_check(self):
-        self.registry['remote_checks'] = {'.': ['command -v no-such-tool-xyz >/dev/null 2>&1']}
+        self.registry['remote_needs'] = {'.': [{'check': 'command -v no-such-tool-xyz >/dev/null 2>&1'}]}
         self.write_registry()
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'needs a tool')
@@ -1314,15 +1325,16 @@ class ReleaseFlowTests(AffectedCase):
                          [['tests/test_core.py'], ['tests/core.test.ts']])
         self.assertEqual(self.covered(), sorted([*self.CORE, 'tests/test_app.py']))
 
-    def test_pre_commit_names_a_deleted_core_file_without_a_traceback(self):
-        git(self.repo, 'checkout', '-qB', 'main')
+    def test_affected_names_a_deleted_core_file_without_a_traceback(self):
         git(self.repo, 'rm', '-q', 'tests/test_core.py')
-        self.touch('src/app.py')
-        git(self.repo, 'add', '-A')
-        result = self.gate('pre-commit')
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('affected.core entry tests/test_core.py matches no file', result.stderr)
-        self.assertNotIn('Traceback', result.stderr)
+        self.commit_change('src/app.py')
+        for purpose in ('pre-merge', 'post-merge'):
+            with self.subTest(purpose=purpose):
+                result = self.affected('--purpose', purpose)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('affected.core entry tests/test_core.py matches no file', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertEqual((self.full_runs(), self.ran()), ([], []))
 
     def test_without_core_tests_it_fails_naming_the_setting(self):
         for core in (None, [], ['tests/test_gone.py']):
@@ -2917,6 +2929,165 @@ class RemoteRetryTests(RemoteMixin, AffectedCase):
         self.assertEqual((entry['kind'], entry['dir'], entry['exit_code'], entry['reused']),
                          ('affected', '.', 0, None))
         self.assertIn('pytest: command not found', self.gaps()['s3']['missing'])
+
+
+class TicketTests(unittest.TestCase):
+    """The background failure ticket, through the ticket flow it shares with the cleanup one."""
+
+    def report(self, opened=None, issues=(), label_error=None):
+        """(the URL reported, the gh calls, the state kept) with these issues in the tracker."""
+        suite, calls = {'cwd': '.', 'command': 'pytest'}, []
+        title = f'Background full suite failed: {Path(self.root).name} (.) pytest'
+        issues = [dict(i, title=title if i.get('title') is None else i['title'], url=f"u/issues/{i['number']}")
+                  for i in issues]
+        state = {'background_issues': {json.dumps(['o/r', 'key']): opened}} if opened else {}
+
+        def gh(args, tracker):
+            calls.append(args[:2])
+            if args[1] == 'view':
+                return json.dumps(next(i for i in issues if str(i['number']) == args[2]))
+            if args[1] == 'list':
+                return json.dumps([i for i in issues if i['state'] == 'OPEN'])
+            if args[1] == 'create' and '--label' in args and label_error:
+                raise RuntimeError(label_error)
+            return 'https://github.com/o/r/issues/9\n' if args[1] == 'create' else ''
+        with unittest.mock.patch.object(gate, 'gh', gh), \
+                unittest.mock.patch.object(gate, 'with_state', lambda change: change(state)), \
+                unittest.mock.patch.object(gate, 'warn'):
+            url = gate.report_failure(self.root, {'cleanup': {'github_repo': 'o/r'}}, suite, 'key',
+                                      'a' * 40, 'f' * 64, 1, None)
+        return url, [call[1] for call in calls], state.get('background_issues', {}).get(json.dumps(['o/r', 'key']))
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix='suite-gate-test-')
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        git(self.root, 'init', '-q')
+
+    def test_it_comments_on_its_open_ticket_and_otherwise_opens_one(self):
+        new = 'https://github.com/o/r/issues/9'
+        cases = {
+            'its own, still open': (dict(opened=3, issues=[dict(number=3, state='OPEN')]),
+                                    ('u/issues/3', ['view', 'comment'], 3)),
+            'its own is closed, another has the title': (
+                dict(opened=3, issues=[dict(number=3, state='CLOSED'), dict(number=4, state='OPEN', title='other'),
+                                       dict(number=5, state='OPEN')]),
+                ('u/issues/5', ['view', 'list', 'comment'], 5)),
+            'only another title': (dict(issues=[dict(number=4, state='OPEN', title='other')]),
+                                   (new, ['list', 'create'], 9)),
+            'no such label': (dict(label_error='label not found'), (new, ['list', 'create', 'create'], 9))}
+        for name, (given, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.report(**given), expected)
+
+
+class ObjectionTests(unittest.TestCase):
+    def test_a_lat_that_cannot_answer_holds_the_approval_back(self):
+        """No LAT there, one that fails, and one whose answer is not readable."""
+        with tempfile.TemporaryDirectory(prefix='suite-gate-test-') as tmp:
+            root = Path(tmp)
+            lat = root / 'lat/scripts/lat.py'
+            lat.parent.mkdir(parents=True)
+            script = root / 'three-tier-testing/scripts/suite-gate.py'
+            answers = {None: 'cannot check', 'raise SystemExit("broken")': 'broken', 'print("yes")': 'cannot check',
+                       'print("{}")': 'cannot check', 'print("null")': 'cannot check',
+                       """print('{"objection": "D2 said no"}')""": 'D2 said no'}
+            with unittest.mock.patch.object(gate, 'SCRIPT', script):
+                for text, why in answers.items():
+                    with self.subTest(text):
+                        if text:
+                            lat.write_text(text)
+                        self.assertIn(why, gate.later_objection(root, root, 'main', 'a' * 40))
+                lat.write_text("""print('{"objection": null}')""")
+                self.assertIsNone(gate.later_objection(root, root, 'main', 'a' * 40))
+
+
+class RetiredPreCommitTests(GateCase):
+    """The pre-commit check is gone; the block earlier gates put in the hook can still be removed."""
+    BLOCK = ('# >>> suite-gate pre-commit >>>\n'
+             '# Added by suite-gate.py install-pre-commit; remove with uninstall-pre-commit.\n'
+             'uv run --no-project python /skills/suite-gate.py pre-commit || exit 1\n'
+             '# <<< suite-gate pre-commit <<<\n')
+
+    def setUp(self):
+        super().setUp()
+        self.hook = self.repo / '.git/hooks/pre-commit'
+
+    def install(self, text):
+        self.hook.parent.mkdir(exist_ok=True)
+        self.hook.write_bytes(text if isinstance(text, bytes) else text.encode())
+        self.hook.chmod(0o755)
+
+    def uninstall(self, *extra):
+        return self.gate('uninstall-pre-commit', '--repo', str(self.repo), *extra)
+
+    def test_the_commands_are_gone(self):
+        for command in (['pre-commit'], ['install-pre-commit', '--repo', str(self.repo)]):
+            result = self.gate(*command)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('invalid choice', result.stderr)
+        self.assertFalse(self.hook.exists())
+
+    def test_only_the_block_goes_and_the_users_own_lines_stay(self):
+        cases = {'after': ('#!/bin/sh\n', '\necho mine\n'),
+                 'around': ('#!/usr/bin/env bash\nset -e\nlint || exit 1\n', 'echo last'),
+                 'no shebang': ('', 'echo mine\n'),
+                 'crlf and other text': ('#!/bin/sh\n', 'echo \u6e2c\u8a66\r\n# suite-gate is great\n'),
+                 'comment only': ('#!/bin/sh\n# keep me\n', '')}
+        for name, (before, after) in cases.items():
+            with self.subTest(name):
+                self.install(before + self.BLOCK + after)
+                result = self.uninstall()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.hook.read_bytes(), (before + after).encode())
+                self.assertTrue(os.access(self.hook, os.X_OK))
+                again = self.uninstall()
+                self.assertIn('No changes', again.stdout)
+                self.assertEqual(self.hook.read_bytes(), (before + after).encode())
+
+    def test_a_commit_works_again_and_still_runs_the_users_check(self):
+        mark = self.tmp / 'mine-ran'
+        self.install('#!/bin/sh\n' + self.BLOCK.replace('uv run', 'false') + f'touch {mark}\n')
+        replace(self.repo / 'app.py', 'changed\n')
+        refused = subprocess.run(['git', 'commit', '-qam', 'x'], cwd=self.repo, env=GIT_ENV, capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(self.uninstall().returncode, 0)
+        git(self.repo, 'commit', '-qam', 'x')
+        self.assertTrue(mark.exists())
+
+    def test_a_file_with_nothing_else_is_removed(self):
+        for name, text in {'created by the gate': '#!/bin/sh\n' + self.BLOCK.replace(
+                                '>>>\n', '>>>\n# suite-gate created this file; uninstall removes it.\n', 1),
+                           'shebang only': '#!/usr/bin/env bash\n\n' + self.BLOCK, 'block only': self.BLOCK}.items():
+            with self.subTest(name):
+                self.install(text)
+                self.assertEqual(self.uninstall().returncode, 0)
+                self.assertFalse(self.hook.exists())
+
+    def test_what_it_cannot_tell_apart_is_left_unchanged(self):
+        begin, *_, end = self.BLOCK.splitlines(True)
+        cases = {'no end': '#!/bin/sh\n' + begin + 'echo mine\n', 'no begin': '#!/bin/sh\necho mine\n' + end,
+                 'reversed': end + 'echo mine\n' + begin, 'twice': self.BLOCK + 'echo mine\n' + self.BLOCK,
+                 'not text': b'#!/bin/sh\n' + self.BLOCK.encode() + b'\xff\xfe\n'}
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.install(text)
+                before = self.hook.read_bytes()
+                self.assertEqual(self.uninstall().returncode, 1)
+                self.assertEqual(self.hook.read_bytes(), before)
+
+    def test_preview_another_hook_and_a_missing_file_change_nothing(self):
+        self.install('#!/bin/sh\n' + self.BLOCK)
+        before = self.hook.read_bytes()
+        self.assertIn('-# >>> suite-gate pre-commit >>>', self.uninstall('--preview').stdout)
+        self.assertEqual(self.hook.read_bytes(), before)
+        custom = '#!/bin/sh\n# >>> suite-gate pre-push >>>\necho mine\n'
+        self.install(custom)
+        self.assertIn('No changes', self.uninstall().stdout)
+        self.assertEqual(self.hook.read_text(), custom)
+        self.hook.unlink()
+        self.assertEqual(self.uninstall().returncode, 0)
+        self.assertFalse(self.hook.exists())
 
 
 class QueueTests(GateCase):
