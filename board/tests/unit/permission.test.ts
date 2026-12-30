@@ -1,5 +1,6 @@
 // What a resume adds to the arguments hcom stored: to keep a Claude or Codex session's permission mode, or, for the board's restart, to bring a Claude session back in bypass permissions.
 import { expect, test } from 'bun:test';
+import { agyInputFrame } from '../../src/lib/board/permissions.ts';
 import { bypassArgs, codexKeepArgs, permissionArgs } from '../../src/lib/server/permission.ts';
 
 test('the mode is added when the stored arguments leave it to the default or give another', () => {
@@ -74,4 +75,48 @@ test('a Claude restart that cannot come back in bypass permissions is refused', 
 	expect(bypassArgs(['--restricted'])).toMatchObject({ refuse: expect.stringContaining('--restricted') });
 	expect(bypassArgs(['--settings', 'locked.json'])).toMatchObject({ refuse: expect.stringContaining('locked.json') });
 	expect(bypassArgs(['--settings', '[1]'])).toMatchObject({ refuse: expect.stringContaining('[1]') });
+});
+
+const clippedAgyFooters = [
+	'Gemini Neon M · ~/LoopAgentTeams · Ctx 15W · 5',
+	'Gemini Neon M · ~/LoopAgentTeams · Ctx 29.4W ·',
+	'Gemini Neon H · ~/LoopAgentTeams · Ctx 43.3W ·',
+	'Gemini Neon M · ~/LoopAgentTeams · Ct',
+	'Gemini Neon M · ~/LoopAgentTeams',
+	'Gemini Neon M · ~/LoopAgentTe',
+	'Gemini Neon H · ~/LoopAgentTeams(自動) · Ctx 44W · 5',
+	'Gemini Neon H · ~/LoopAgentTeams(跳過確認)',
+	'Gemini Neon H · ~/LoopAgentTeams(自',
+	'Gemini Neon H · ~/LoopAgentTeams(跳過確'
+];
+
+for (const footer of clippedAgyFooters) {
+	test(`agy reads a narrow input frame ending in ${footer}`, () => {
+		const rule = '─'.repeat(footer.length);
+		expect(agyInputFrame([rule, '>', rule, footer].join('\n'))).toEqual({ text: '', first: 1, end: 2 });
+		expect(agyInputFrame([rule, '> keep this', '  wrapped draft', rule, footer].join('\n')))
+			.toEqual({ text: 'keep this\n  wrapped draft', first: 1, end: 3 });
+	});
+}
+
+test('agy reads an uncut footer with the permission mode attached to the path', () => {
+	const rule = '─'.repeat(80);
+	const footer = 'Gemini Neon H · ~/LoopAgentTeams(自動) · Ctx 44W · 5h 95%';
+	expect(agyInputFrame([rule, '>', rule, footer].join('\n'))).toEqual({ text: '', first: 1, end: 2 });
+});
+
+test('agy needs both matching borders, a prompt and a status row at the bottom', () => {
+	const footer = clippedAgyFooters[0];
+	const rule = '─'.repeat(46);
+	for (const rows of [
+		['partial repaint', '>'],
+		['>', rule, footer],
+		[rule, '>', footer],
+		[rule.slice(1), '>', rule, footer],
+		[rule, 'ordinary output', rule, footer],
+		[rule, '>', rule],
+		[rule, '>', rule, 'Build report · /tmp · Cached artifacts'],
+		[rule, '>', rule, 'Gemini Neon M · ~/LoopAgentTeams · Notes'],
+		[rule, '>', rule, footer, 'still drawing']
+	]) expect(agyInputFrame(rows.join('\n'))).toBeNull();
 });
