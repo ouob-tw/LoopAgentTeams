@@ -536,6 +536,26 @@ exit 2
         self.assertEqual(self.doc()['items'][0]['evidence'], dict(gate=[good]))
         self.run_ledger('check')
 
+    def test_the_real_gate_judges_a_fingerprint_past_its_page_of_records(self):
+        skill = self.root / '.agents/skills/three-tier-testing'
+        skill.parent.mkdir(parents=True)
+        skill.symlink_to(CLI.parents[2] / 'three-tier-testing')
+        self.env['SUITE_GATE_STATE_DIR'] = str(self.root / 'gate-state')
+        good, lacking = 'a' * 64, 'b' * 64
+        run = dict(exit_code=0, content_changed=False, time='2999-01-01T00:00:00+00:00')
+        records = [dict(run, fingerprint=good, reusable=True), dict(run, fingerprint=lacking),
+                   *[dict(kind='reuse', reused_fingerprint=good, exit_code=0, time=run['time'])] * 12]
+        subprocess.run([sys.executable, '-c', 'import importlib.util, json, sys\n'
+                        's = importlib.util.spec_from_file_location("g", sys.argv[1])\n'
+                        'g = importlib.util.module_from_spec(s); s.loader.exec_module(g)\n'
+                        'for record in json.load(sys.stdin): g.append_record(record)',
+                        str(skill / 'scripts/suite-gate.py')], input=json.dumps(records), text=True, env=self.env, check=True)
+        self.add('--evidence', 'gate')
+        self.run_ledger('start', '1')
+        self.assertIn('its record lacks reusable', self.run_ledger('done', '1', '--gate', lacking, fail=True))
+        self.run_ledger('done', '1', '--gate', good[:12])
+        self.assertEqual(self.doc()['items'][0]['evidence'], dict(gate=[good]))
+
     def test_review_names_its_commit_and_qa_names_the_one_it_tested(self):
         self.git('init', '-q', '-b', 'main')
         self.git('commit', '--allow-empty', '-qm', 'base')

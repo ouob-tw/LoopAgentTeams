@@ -323,21 +323,29 @@ def verify(doc, row):
                 gate = Path.home() / '.agents/skills/three-tier-testing/scripts/suite-gate.py'
                 result = subprocess.run([sys.executable, gate, 'status', '--json', '--fingerprint', value],
                                         capture_output=True, cwd=doc['workspace'])
-                records = json.loads(result.stdout)['records'] if not result.returncode else []
+                shown = json.loads(result.stdout) if not result.returncode else {'records': []}
+                # `evidence` has the newest result of each content; `records` is a page to look at, where
+                # reuse notes push an older pass out. An installed gate from before has only that page.
+                records = shown.get('evidence', shown['records'])
                 found = {r['fingerprint'] for r in records if len(value) >= 12
                          and str(r.get('fingerprint') or '').startswith(value)}
                 # The gate prints the first 12 characters; the row keeps the whole fingerprint.
                 value = values[index] = found.pop() if len(found) == 1 else value
                 latest = next((r for r in reversed(records) if r.get('fingerprint') == value), {})
                 ack = any(value in r['rerun_acks'] for r in doc['reviews'] if r['row'] == row['id'])
-                ok = (latest.get('exit_code') == 0 and not latest.get('content_changed')
+                missing = latest.get('evidence_missing') or []
+                ok = (latest.get('exit_code') == 0 and not latest.get('content_changed') and not missing
+                      and latest.get('passed', True) is True
                       and (not latest.get('rerun_only') or ack))
                 why = (': several gate records start with it, give more characters' if found
                        else ': no gate record of this project has that fingerprint (give at least its first '
                             '12 characters, as suite-gate.py status prints them)' if not latest
                        else f": that run failed with exit code {latest.get('exit_code')}"
                        if latest.get('exit_code') != 0
+                       else f": its record lacks {', '.join(missing)}, so it proves no pass; run the gate again" if missing
                        else ': files changed after that run, run the gate again' if latest.get('content_changed')
+                       else ': that run is no pass the gate would reuse, run the gate again'
+                       if latest.get('passed', True) is not True
                        else ': that run only repeated failed tests; the reviewer accepts it with '
                             f"ledger review-result --row {row['id']} --rerun-ack {value}")
             if not ok:

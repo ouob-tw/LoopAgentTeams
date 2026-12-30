@@ -3,7 +3,6 @@ import json
 import os
 from datetime import date, datetime, timezone
 from pathlib import Path
-import statistics
 import sys
 
 CLEANUP_DAYS = 30        # due when the last cleanup is more than this many days ago
@@ -26,7 +25,9 @@ def cleanup_median(unit):
     """Median of the latest later passes, or None until enough of them exist."""
     if not unit['baseline'] or unit['sample_count'] < CLEANUP_MIN_SAMPLES:
         return None
-    return statistics.median(unit['samples'])
+    samples = sorted(unit['samples'])  # the statistics module takes longer to load than all else here
+    low, high = samples[(len(samples) - 1) // 2], samples[len(samples) // 2]
+    return high if len(samples) % 2 else (low + high) / 2
 
 
 def cleanup_triggers(unit):

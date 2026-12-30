@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .common import CLEANUP_DAYS, warn
 from .parser import CUT_MARKER, FAILURE_BLOCK_BYTES, FailureBlocks
-from .storage import state_dir
+from .storage import FAILURE_DIR, FAILURE_SPOOL_BYTES, state_dir
 
 TAIL_LINES = 20
 TAIL_BYTES = 8192
@@ -21,7 +21,6 @@ TAIL_BYTES = 8192
 # has its path and sha256). Output past FAILURE_FILE_BYTES keeps the head, every failure block
 # (each at most FAILURE_BLOCK_BYTES) and the tail, with a note where it was cut. Files expire
 # after the cleanup window (CLEANUP_DAYS), swept whenever a failed run saves its output.
-FAILURE_DIR = 'failures'
 FAILURE_FILE_BYTES = 1024 * 1024
 FAILURE_HEAD_BYTES = 64 * 1024
 FAILURE_TAIL_BYTES = 128 * 1024
@@ -31,7 +30,6 @@ FAILURE_BLOCK_PREFIX_BYTES = 1024  # a cut failure block keeps at least its firs
 FAILURE_BLOCK_MIN_BYTES = 1536
 FAILURE_CEILING_BYTES = 2 * 1024 * 1024  # the kept file never passes this (see bound_failure_output)
 FAILURE_LINE_BYTES = 4096
-FAILURE_SPOOL_BYTES = 32 * 1024 * 1024  # the live copy of a run's output stops growing here
 FAILURE_LATE_BYTES = 128 * 1024 # what is kept of the output after that: its last bytes
 LIVE_STALE_SECONDS = 24 * 3600          # a live file this old belongs to a run that is gone
 
@@ -82,18 +80,6 @@ def sweep_failure_files(directory, now=None):
                 path.unlink()
         except OSError:
             pass
-
-
-def quiet_seconds(holder):
-    """How long a running suite has printed nothing, from its live output file; None when that
-    cannot be told (no file, or the file is full). A process that exists and uses CPU can still
-    be stuck: a worker spun for 2 h 45 min while the wait was renewed twice (retro B30)."""
-    try:
-        files = [f.stat() for f in (state_dir() / FAILURE_DIR).glob(f"live-{holder.get('pid')}-*.log")]
-    except OSError:
-        return None
-    live = [f for f in files if f.st_size < FAILURE_SPOOL_BYTES]
-    return round(max(0.0, time.time() - max(f.st_mtime for f in live)), 1) if live else None
 
 
 def spool_open():

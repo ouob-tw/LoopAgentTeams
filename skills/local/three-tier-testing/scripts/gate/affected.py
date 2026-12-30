@@ -21,7 +21,7 @@ from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_e
 from .runner import (
     Gate, _drive, _guarded, copy_included, failed_first, head_checkout, missing_here,
     prepare_dependencies, prepare_failed, rerun_only_text)
-from .storage import append_record, read_records, reusable_record
+from .storage import append_record, passed_affected, passed_check, passed_test_records, reusable_record
 
 
 def warn_unselected(missing):
@@ -550,20 +550,13 @@ class MapContent:
         return self._digest([check['cwd'], check['command']], self.entries)
 
 
-def passed_affected(record):
-    return (record.get('kind') == 'affected' and record.get('exit_code') == 0
-            and not record.get('content_changed') and not record.get('flaky'))
-
-
 def earlier_test_passes(fps, core=()):
     """(passed records, each with the tests it stands for, and the tests left to run). A record
     counts when every test in it is unchanged; a changed core test does not discard the rest
     of its record, as a core test's content is the whole repository."""
     left, found = dict(fps), []
-    for record in reversed(read_records()):
+    for record in passed_test_records(left, len(core)):
         ran = record.get('test_fingerprints')
-        if not left:
-            break
         if not isinstance(ran, dict) or not ran or not passed_affected(record):
             continue
         same = {test: fp for test, fp in ran.items() if left.get(test) == fp}
@@ -575,8 +568,7 @@ def earlier_test_passes(fps, core=()):
 
 
 def earlier_check_pass(fp):
-    return next((r for r in reversed(read_records())
-                 if r.get('check_fingerprint') == fp and passed_affected(r)), None)
+    return passed_check(fp)
 
 
 def warn_reuse(what, record):

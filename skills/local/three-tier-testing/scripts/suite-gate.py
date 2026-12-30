@@ -6,7 +6,6 @@ path. The code is in gate/; loaded as a module, every name of it is available he
 one here (a test's patch) sets it in the modules that use it.
 """
 import gc
-import hashlib
 import importlib
 import importlib.util
 import os
@@ -19,7 +18,7 @@ def _load_package():
     """gate/ beside this file, under a name of its own: copies of the skill in several places
     may be loaded in one process, and `gate` is too common a name to claim."""
     folder = Path(os.path.abspath(__file__)).with_name('gate')
-    name = 'suite_gate_' + hashlib.sha256(str(folder).encode()).hexdigest()[:12]
+    name = 'suite_gate_' + os.fsencode(folder).hex()
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(name, folder / '__init__.py',
                                                       submodule_search_locations=[str(folder)])

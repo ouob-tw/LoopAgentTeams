@@ -387,8 +387,13 @@ if not (root / 'hcom-unconfirmed').exists():
                     os.kill(pid, signal.SIGKILL)
 
     def records(self):
-        path = self.state / 'ledger.jsonl'
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        with unittest.mock.patch.dict(os.environ, SUITE_GATE_STATE_DIR=str(self.state)):
+            return gate.read_records()
+
+    def change_state(self, change):
+        with unittest.mock.patch.dict(os.environ, SUITE_GATE_STATE_DIR=str(self.state),
+                                      SUITE_GATE_CONFIG=str(self.config)):
+            return gate.with_state(change)
 
     def status(self):
         result = self.gate('status', '--json', '--limit', '100')
@@ -632,16 +637,17 @@ class CleanupCase(GateCase):
 
     def setUp(self):
         super().setUp()
-        self.registry = {'cleanup': {'github_repo': 'o/r', 'label': 'test-cleanup'}}
-        self.write_registry()
-        git(self.repo, 'add', '-A')
-        self.commit(self.repo, 'registry')
         self.delay_file, self.code_file = self.tmp / 'delay', self.tmp / 'code'
         self.before = self.tmp / 'before.sh'  # runs first; may change the repo mid-run
         self.before.write_text('')
         self.command = (f'sh {self.before}; echo run >> {self.counter}; '
                         f'sleep $(cat {self.delay_file}); '
                         f'echo suite-out; exit $(cat {self.code_file})')
+        self.registry = {'cleanup': {'github_repo': 'o/r', 'label': 'test-cleanup'},
+                         'full_suites': [{'command': self.command}]}
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registry')
 
     def write_registry(self):
         (self.repo / '.suite-gate.json').write_text(json.dumps(self.registry))
@@ -669,12 +675,11 @@ class CleanupCase(GateCase):
 
     def set_speed(self, baseline, samples):
         """Replace the unit's baseline and later passes with exact numbers of seconds."""
-        path = self.state / 'state.json'
-        state = json.loads(path.read_text())
-        [unit] = state['cleanup'].values()
-        unit.update(baseline=baseline, baseline_source='given', samples=samples,
-                    sample_count=len(samples))
-        path.write_text(json.dumps(state))
+        def change(state):
+            [unit] = state['cleanup'].values()
+            unit.update(baseline=baseline, baseline_source='given', samples=samples,
+                        sample_count=len(samples))
+        self.change_state(change)
 
 
 class CleanupTests(CleanupCase):
@@ -890,7 +895,7 @@ class EnvironmentFirstTests(AffectedCase):
         result = self.gate('affected', '--purpose', 'pre-merge')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('合併與推送檢查讀不到這份紀錄', result.stderr)
-        self.assertTrue((usual / 'ledger.jsonl').is_file())
+        self.assertTrue((usual / 'suite-gate.db').is_file())
 
     def test_ordinary_affected_with_explicit_state_keeps_its_output(self):
         self.touch('src/app.py')
@@ -954,7 +959,7 @@ class EnvironmentFirstTests(AffectedCase):
         pasted = subprocess.run(['bash', '-c', printed], cwd=self.repo, env=self.env, capture_output=True,
                                 text=True, timeout=60)  # the printed line runs as it is
         self.assertEqual(pasted.returncode, 0, pasted.stderr)
-        self.assertTrue((usual / 'ledger.jsonl').is_file())
+        self.assertTrue((usual / 'suite-gate.db').is_file())
         self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
         self.log.unlink()
         warned = self.gate('affected')  # not evidence: it runs and says where the record went
@@ -1036,11 +1041,11 @@ class PostMergeTests(AffectedCase):
             self.assertIn(text, pointers[0])
 
         # The record ID is enough when the group has no fingerprint.
-        ledger = self.state / 'ledger.jsonl'
-        records = self.records()
-        records[-1]['groups'][1]['fingerprint'] = None
-        ledger.write_text(''.join(json.dumps(r) + '\n' for r in records))
-        shown = [r for r in self.status()['records'] if r.get('kind') == 'affected-summary'][0]
+        summary = self.records()[-1]
+        summary['groups'][1]['fingerprint'] = None
+        with unittest.mock.patch.dict(os.environ, SUITE_GATE_STATE_DIR=str(self.state)):
+            gate.append_record(summary)
+        shown = [r for r in self.status()['records'] if r.get('kind') == 'affected-summary'][-1]
         self.assertEqual((shown['groups'][1]['record_id'], shown['groups'][1]['failure_output']),
                          (ran['record_id'], ran['failure_output']))
 
@@ -2144,11 +2149,10 @@ else:
         (self.host / 'build-fails').touch()
         self.assertEqual(self.run_fallback('--', 'echo local')[0], 0)
         # Age the persisted send time so the fixture can exercise the next day's request.
-        state = self.state / 'state.json'
-        data = json.loads(state.read_text())
-        for key in data['environment_notices']:
-            data['environment_notices'][key] -= 24 * 60 * 60
-        replace(state, json.dumps(data))
+        def age(state):
+            for key in state['environment_notices']:
+                state['environment_notices'][key] -= 24 * 60 * 60
+        self.change_state(age)
         self.brake_here()
         self.assertEqual(self.run_fallback('--rerun', 'new day', '--', 'echo local')[0], 0)
         self.assertEqual(len(self.notices.read_text().splitlines()), 2)
@@ -3659,4 +3663,6 @@ class OldStateTests(AffectedCase):
         self.assertEqual(self.status()['running'], [])
         self.assertEqual(self.gate('run', '--purpose', 'release', '--', self.full('root')).returncode, 0)
         self.assertEqual(self.full_runs(), ['root'])
-        self.assertEqual(json.loads((self.state / 'state.json').read_text())['light'], [job])
+        self.assertFalse((self.state / 'state.json').exists())
+        [archived] = self.state.glob('state.json.v1-*')
+        self.assertEqual(json.loads(archived.read_text())['light'], [job])

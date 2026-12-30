@@ -1,7 +1,5 @@
 """The command line: arguments in, one command module loaded and called."""
 import argparse
-import shlex
-import subprocess
 import sys
 
 from .common import SCRIPT, warn
@@ -16,6 +14,7 @@ def run_or_affected(args, command, parser, argv):
         if moved:
             here, usual, temporary_home = moved
             if temporary_home:
+                import shlex
                 warn(f'the records of this run go to {here}, but merge, install and deploy checks read '
                      f'{usual}: HOME or XDG_STATE_HOME points at a temporary folder. Run the gate in the '
                      'normal environment and set the temporary home inside the test command, or keep the '
@@ -49,6 +48,30 @@ def run_or_affected(args, command, parser, argv):
             warn(f'總結：{warning}')
 
 
+def status_options(parser):
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--fingerprint', metavar='PREFIX', help='only records for this fingerprint')
+    parser.add_argument('--limit', type=int, default=10)
+
+
+def estimate_options(parser):
+    parser.add_argument('--commit', help='default HEAD')
+
+
+def run_status(args):
+    from .status import cmd_status
+    return cmd_status(args.json, args.fingerprint, args.limit)
+
+
+def run_estimate(args):
+    from .estimate import cmd_estimate
+    return cmd_estimate(args.commit)
+
+
+# Asked often and expected at once: only their own options are built, not those of every command.
+QUICK = {'status': (status_options, run_status), 'estimate': (estimate_options, run_estimate)}
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     original_argv = argv
@@ -58,6 +81,13 @@ def main(argv=None):
             ['background'], ['clean-remote'], ['install-background']):
         warn('only Linux is supported')
         return 2
+    if argv and argv[0] in QUICK and '--' not in argv:
+        options, run_quick = QUICK[argv[0]]
+        # A width of its own: argparse loads shutil on every start to ask the terminal for one.
+        parser = argparse.ArgumentParser(prog=f'suite-gate.py {argv[0]}', formatter_class=(
+            lambda prog: argparse.HelpFormatter(prog, width=100)))
+        options(parser)
+        return run_quick(parser.parse_args(argv[1:]))
     command = []
     if '--' in argv:
         cut = argv.index('--')
@@ -77,18 +107,14 @@ def main(argv=None):
     affected = sub.add_parser('affected', help='select tests for this change')
     affected.add_argument('--base', metavar='REV', help='override the integration merge base')
     affected.add_argument('--purpose', choices=('pre-merge', 'post-merge'), help='record a summary (post-merge requires --base)')
-    status = sub.add_parser('status', help='show running and queued suites and recent records')
-    status.add_argument('--json', action='store_true')
-    status.add_argument('--fingerprint', metavar='PREFIX', help='only records for this fingerprint')
-    status.add_argument('--limit', type=int, default=10)
+    status_options(sub.add_parser('status', help='show running and queued suites and recent records'))
     done = sub.add_parser('cleanup-done', help='reset cleanup windows')
     done.add_argument('--command', help='one suite in this directory')
     done.add_argument('--baseline', type=float, metavar='SECONDS', help='requires --command')
     sub.add_parser('hook', help='PreToolUse hook on stdin')
     push = sub.add_parser('pre-push', help='require passing suites for main, preview and tags')
     push.add_argument('remote', nargs='*')
-    estimate = sub.add_parser('estimate', help='expected wait for the full suites of a commit')
-    estimate.add_argument('--commit', help='default HEAD')
+    estimate_options(sub.add_parser('estimate', help='expected wait for the full suites of a commit'))
     clean = sub.add_parser('clean-remote', help='remove inactive remote caches')
     clean.add_argument('--days', type=int, help='override remote_cache_days')
     sub.add_parser('background', help='fill missing integration passes').add_argument('--repo', required=True)
@@ -122,18 +148,13 @@ def main(argv=None):
     if args.action == 'pre-push':
         from .release import cmd_pre_push
         return cmd_pre_push(args.remote[0] if args.remote else None)
-    if args.action == 'estimate':
-        from .release import cmd_estimate
-        return cmd_estimate(args.commit)
     if args.action == 'background':
         from .background import cmd_background
         return cmd_background(args.repo)
     if args.action == 'clean-remote':
         from .remote_container import cmd_clean_remote
         return cmd_clean_remote(args.days)
-    if args.action == 'status':
-        from .status import cmd_status
-        return cmd_status(args.json, args.fingerprint, args.limit)
+    import subprocess
     action, _, hook = args.action.partition('-')
     try:
         if hook == 'background':

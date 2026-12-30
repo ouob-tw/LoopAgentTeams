@@ -216,11 +216,10 @@ class Routing(WriteCase):
         for bad in (good[:missing - 1] + good[missing + 1:],
                     ['2=no Chinese here' if w == '2=缺少獨立審查' else w for w in good]):
             self.assertIn('--reason-zh', self.cli(*bad, stdin=self.CARD, fail=True))
-        self.write(self.gate_state / 'ledger.jsonl', '')  # another reason appears between the two runs
+        self.no_gate_records()  # another reason appears between the two runs
         self.assertIn('changed', self.cli(*good, stdin=self.CARD, fail=True))
         self.assertFalse(list(self.decisions.glob('D*.md')))
-        self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(kind='affected-summary', purpose='pre-merge',
-                                                                     commit=head, tree=git(self.repo, 'rev-parse', 'HEAD^{tree}'), passed=True)) + '\n')
+        self.gate_summaries(dict(commit=head))
         self.cli(*good, stdin=self.CARD.replace('- A.', '【詳細資訊】\n先前的討論。\n【詳細資訊結束】\n\n- A.'))
         record = (self.decisions / 'D1.md').read_text()
         card = json.loads(record.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
@@ -236,7 +235,7 @@ class Routing(WriteCase):
         head, do = self.exception()
         self.ask(f'merge dev {head}', '--confirm-option', 'A')
         self.answer('D1', 'A')
-        self.gate_state.joinpath('ledger.jsonl').unlink()  # the pre-merge summary is gone now
+        self.no_gate_records()  # the pre-merge summary is gone now
         refused = do('D1', fail=True)
         self.assertIn('not shown on D1', refused)
         self.assertIn(f"--category other --subject none --action 'merge dev {head}' --confirm-option", refused)
@@ -972,7 +971,7 @@ class AdvisorSettlement(Routing):
                 hidden_failure=dict(mutate=hidden_failure), hidden_a=dict(mutate=hidden_level('甲')),
                 hidden_b=dict(mutate=hidden_level('乙'))).items():
             with self.subTest(name):
-                self.gate_state.joinpath('ledger.jsonl').unlink(missing_ok=True)
+                self.no_gate_records()
                 head = self.ready_merge(**ready)
                 # Unfixed work goes back to the agent. Even declared unfixable it is no advisors' matter.
                 self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head, '--cannot-fix', 'nobody')
@@ -1047,7 +1046,7 @@ class AdvisorSettlement(Routing):
         self.advisors()
         head = self.unset_merge()
         self.ask(f'merge dev {head}', '--confirm-option', 'A')
-        self.gate_state.joinpath('ledger.jsonl').unlink()
+        self.no_gate_records()
         self.merge_do(head, fail=True)
         self.assertFalse((self.repo / 'ran').exists())
 
@@ -1253,12 +1252,11 @@ class AdvisorSettlement(Routing):
         self.advisors()
         old = self.unset_merge()
         ledger = (self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json')
-        saved = ledger.read_bytes(), (self.gate_state / 'ledger.jsonl').read_bytes()
+        saved = ledger.read_bytes()
         self.commit('refused work')
         newer = git(self.repo, 'rev-parse', 'HEAD')
         self.answered('D1', f'merge dev {newer}', 'B 不要', '2026-11-01T00:00:00')
-        ledger.write_bytes(saved[0])
-        (self.gate_state / 'ledger.jsonl').write_bytes(saved[1])
+        ledger.write_bytes(saved)
         self.assertIn('advisor-resolved A', self.ask(f'merge dev {old}', '--confirm-option', 'A'))
 
     def test_a_record_without_a_stored_yes_option_holds_only_its_own_commit(self):

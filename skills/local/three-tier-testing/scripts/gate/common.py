@@ -1,4 +1,8 @@
-"""What every module needs: messages, Git and file lookups, time and text helpers."""
+"""What every module needs: messages, Git and file lookups, time and text helpers.
+
+Loaded by every command, also the ones that must answer in milliseconds (`status`, `estimate`),
+so modules that take long to load are imported where they are used.
+"""
 
 import contextlib
 import functools
@@ -6,12 +10,8 @@ import importlib.util
 import math
 import os
 import re
-import shlex
-import shutil
 import signal
-import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,6 +69,7 @@ def now_iso():
 
 
 def git(args, cwd, env=None):
+    import subprocess
     return subprocess.run(['git', *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
@@ -119,6 +120,7 @@ def post_merge_command():
 
 
 def affected_command():
+    import shlex
     return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'affected'])
 
 
@@ -205,6 +207,7 @@ def commits_ahead(root, commit):
 
 
 def gate_command(text, flags=()):
+    import shlex
     return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'run', *flags, '--', text])
 
 
@@ -218,6 +221,8 @@ BACKUP_PREFIX = '.suite-gate-backup-'
 
 
 def write_file(path, original, after, mode=0o644):
+    import shutil
+    import tempfile
     path.parent.mkdir(parents=True, exist_ok=True)
     current = path.read_bytes() if path.exists() else None
     if current != original:

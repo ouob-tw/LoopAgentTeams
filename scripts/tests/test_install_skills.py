@@ -118,11 +118,10 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
             else:
                 info = gate.fingerprint(self.repo / 'skills/local/alpha', [SUITE])
                 content = {key: info[key] for key in ('tree', 'scope', 'folder_trees')}
-        self.state.mkdir(exist_ok=True)
-        with open(self.state / 'ledger.jsonl', 'a') as ledger:
-            ledger.write(json.dumps({'fingerprint': 'f' + content['tree'], **content, 'command': SUITE,
-                                     'rel_cwd': 'skills/local/alpha', 'reusable': reusable,
-                                     'content_changed': False, 'time': 'now', **extra}) + '\n')
+            gate.append_record({'fingerprint': 'f' + content['tree'], **content, 'command': SUITE,
+                                'rel_cwd': 'skills/local/alpha', 'reusable': reusable,
+                                'exit_code': 0 if reusable else 1, 'content_changed': False,
+                                'time': 'now', **extra})
 
     def install(self, *args):
         return subprocess.run([sys.executable, str(self.repo / 'scripts/install-skills.py'),
@@ -329,15 +328,18 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
             self.assertTrue(any(f'skill folder {folder}' in p[1] for p in problems), problems)
             self.assert_refused(self.install('--skill', 'alpha'), 'no run of this content')
 
-        ledger = self.state / 'ledger.jsonl'
-        records = [json.loads(line) for line in ledger.read_text().splitlines()]
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            records = gate.read_records()
         with self.subTest(record_format='explicit scope'):
             self.assertTrue(any('shared.txt' in (r.get('scope') or []) for r in records))
             assert_refused_by_both()
         for record in records:
             record.pop('scope', None)
             record.pop('folder_trees', None)
-        ledger.write_text(''.join(json.dumps(record) + '\n' for record in records))
+        shutil.rmtree(self.state)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            for record in records:
+                gate.append_record(record)
         with self.subTest(record_format='scope inferred from the old tree'):
             assert_refused_by_both()
 
@@ -422,7 +424,8 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         def run_without_readme(code):
             (self.repo / 'README.md').unlink()
             self.run_suite(code)
-            tree = json.loads((self.state / 'ledger.jsonl').read_text().splitlines()[-1])['tree']
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                tree = gate.read_records()[-1]['tree']
             self.assertEqual(gate.subtrees(self.repo, [f'{tree}:skills']), [None])  # not stored
             self.git('restore', 'README.md')
 

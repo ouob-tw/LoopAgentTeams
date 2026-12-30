@@ -1,9 +1,11 @@
 """Preview and main pushes, the preview deploy and the hotfix approval, through the public
 preauth CLI with a temporary repository, bare remote and gate state."""
 import json
+import os
 import re
 import shlex
 import sys
+from unittest import mock
 
 import test_preauth_routing as routing
 from test_preauth import OWN, WriteCase, git, SCRIPTS
@@ -43,9 +45,8 @@ class ReleaseCase(WriteCase):
     def gate_record(self, commit, **fields):
         gate = lat_preauth.load_suite_gate()
         fingerprint = gate.suite_fingerprint(self.repo, FLOW, FLOW['full_suites'][0], commit)
-        self.gate_state.mkdir(exist_ok=True)
-        with (self.gate_state / 'ledger.jsonl').open('a') as log:
-            log.write(json.dumps(dict(fingerprint=fingerprint, **fields)) + '\n')
+        with mock.patch.dict(os.environ, SUITE_GATE_STATE_DIR=str(self.gate_state)):
+            gate.append_record(dict(fingerprint=fingerprint, content_changed=False, **fields))
 
     def passed(self, commit):
         self.gate_record(commit, reusable=True, exit_code=0)

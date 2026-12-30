@@ -1,11 +1,9 @@
 """This host: processes and groups, its load, and whether another suite fits."""
 
-import ctypes
 import fcntl
 import os
 import re
 import signal
-import threading
 import time
 from pathlib import Path
 
@@ -206,6 +204,7 @@ class Sampler:
     """Reads the group's CPU time and memory every interval while the suite runs."""
 
     def __init__(self, group, interval, report):
+        import threading
         self.group, self.interval, self.report = group, interval, report
         self.last = (time.monotonic(), self.cpu_usec())
         self.peak_cores = None
@@ -266,6 +265,7 @@ PR_SET_PDEATHSIG = 1
 def _end_with_parent():
     """A preexec_fn: this child gets SIGTERM when the process that started it dies, also when
     that was killed and could stop nothing itself."""
+    import ctypes  # only a gate that starts something needs it
     libc = ctypes.CDLL(None)
     return lambda: libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
 

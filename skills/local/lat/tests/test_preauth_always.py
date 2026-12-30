@@ -391,7 +391,7 @@ class Always(WriteCase):
                 qa=dict(mutate=lambda doc: doc['items'][1].update(qa_counts={'pass': 1, 'fail': 1, 'unproven': 0})),
                 finding=dict(problem=True)).items():
             with self.subTest(name):
-                self.gate_state.joinpath('ledger.jsonl').unlink(missing_ok=True)
+                self.no_gate_records()
                 self.assertNotEqual(self.verdict(**ready)['verdict'], 'allow')
                 self.do(None, fail=True)
 

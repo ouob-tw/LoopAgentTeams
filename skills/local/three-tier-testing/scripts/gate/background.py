@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import time
-from datetime import datetime
 from pathlib import Path
 
 from .common import ENTRY, fmt_seconds, git, now_iso, project_root, repo_root, warn
@@ -22,26 +21,13 @@ from .fingerprint import profile_key, suite_key
 from .release import suite_fingerprint
 from .runner import (
     Gate, _drive, _guarded, clean_checkout, copy_included, prepare_dependencies, prepare_failed)
-from .storage import read_records, reusable_record, state_dir, with_state
+from .storage import last_pass_time, reusable_record, state_dir, with_state
 from .tracker import create_ticket, gh, post_ticket, read_tracker
 
 BACKGROUND_STALE_SECONDS = 24 * 3600  # a suite runs when its last pass is older than this
 FAILURE_LABEL = 'suite-failure'
 FAILURE_TITLE = 'Background full suite failed'
 UNIT_CREATED = '# suite-gate created this file; uninstall-background removes it.\n'
-
-
-def parse_time(text):
-    try:
-        return datetime.fromisoformat(text).timestamp()
-    except (TypeError, ValueError):
-        return None
-
-
-def last_pass(records, key):
-    times = [parse_time(r.get('finished') or r.get('time')) for r in records
-             if not r.get('kind') and r.get('reusable') and r.get('profile_key') == key]
-    return max((t for t in times if t is not None), default=None)
 
 
 def background_lock(root):
@@ -58,14 +44,13 @@ def background_lock(root):
 
 
 def background_plan(root, registry, commit):
-    records = read_records()
     attempts = with_state(lambda state: copy.deepcopy(state.get('background', {})))
     plan = []
     for suite in read_full_suites(registry):
         fp = suite_fingerprint(root, registry, suite, commit)
         key = suite_key(root, suite)
         attempt = attempts.get(json.dumps(key, sort_keys=True)) or {}
-        passed = last_pass(records, key)
+        passed = last_pass_time(key)
         if reusable_record(fp):
             why = 'this content already passed'
         elif registry.get('release_flow') is not None:
@@ -212,18 +197,6 @@ def cmd_background(repo):
                     code = code or result
                 return code
         return _guarded(body)
-
-
-def unhandled_background(state, records):
-    out = []
-    for key, attempt in (state.get('background') or {}).items():
-        if attempt.get('result') != 'failed' or attempt.get('ticket'):
-            continue
-        passed = last_pass(records, json.loads(key))
-        failed = parse_time(attempt.get('time'))
-        if passed is None or failed is None or passed < failed:
-            out.append(attempt)
-    return out
 
 
 def unit_paths(root):

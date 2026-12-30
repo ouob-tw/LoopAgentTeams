@@ -1232,9 +1232,7 @@ def affected_deploy_problems(top, version, action, target):
     commit = last['commit']
     tree = git(top, 'rev-parse', f'{version}^{{tree}}')
     try:
-        summaries = [record for record in load_suite_gate().read_records()
-                     if record.get('kind') == 'affected-summary'
-                     and record.get('purpose') == 'post-merge' and record.get('tree') == tree]
+        summaries = load_suite_gate().affected_summaries('post-merge', tree)
     except (OSError, RuntimeError, ValueError) as error:
         return [f'post-merge summary lookup failed: {error}'], None
     if not summaries:
@@ -1724,10 +1722,7 @@ def rerun_only_merge_problems(top, version, ledger):
     not test it."""
     tree = git(top, 'rev-parse', f'{version}^{{tree}}')
     try:
-        summaries = [record for record in load_suite_gate().read_records()
-                     if record.get('kind') == 'affected-summary'
-                     and record.get('purpose') == 'pre-merge'
-                     and record.get('tree') == tree]
+        summaries = load_suite_gate().affected_summaries('pre-merge', tree)
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'pre-merge summary lookup failed: {error}')]
     if not summaries or summaries[-1].get('passed') is not True:

@@ -38,7 +38,7 @@ from .remote_container import ContainerEnvironmentFault
 from .remote_legacy import RemoteEnvGap
 from .shell import normalize_command
 from .storage import (
-    _last_durations, append_record, read_records, read_state, records_version, reusable_record,
+    append_record, last_pass_duration, read_state, recent_profiles, records_version, reusable_record,
     state_dir, with_state)
 from .tracker import check_cleanup, count_flaky_in_project
 
@@ -262,17 +262,7 @@ class SuiteClaim:
 def measured_reservation(key, history):
     if key is None:
         return None
-    found = []
-    for record in reversed(read_records()):
-        if not isinstance(record, dict):
-            continue
-        profile = record.get('profile')
-        if record.get('profile_key') == key and isinstance(profile, dict) \
-                and not profile.get('fallback') and is_number(profile.get('cpu_peak_cores')) \
-                and is_number(profile.get('mem_peak_bytes')):
-            found.append(profile)
-            if len(found) >= history:
-                break
+    found = recent_profiles(key, history)
     if not found:
         return None
     return {'cpu_cores': max(p['cpu_peak_cores'] for p in found),
@@ -481,8 +471,7 @@ class Gate(Offload):
         rel = rel_cwd(root, self.cwd) if root else '.'
         project = project_root(root).name if root else Path(self.cwd).name
         full = not self.extra.get('kind')
-        usual = info and full and _last_durations(
-            read_records(), lambda r: r.get('profile_key') == info['profile_key'])
+        usual = last_pass_duration(key=info['profile_key']) if info and full else None
         source = f"gate:{self.me['id']}" + (f'-{self.claims}' if self.claims > 1 else '')
         self.claim = SuiteClaim(command, source, {
             'id': 'suite', 'agent': self.me['agent'],
@@ -490,7 +479,7 @@ class Gate(Offload):
             'resource': project if rel == '.' else f'{project}/{rel}',
             'host': self.remote.host if self.remote else socket.gethostname(),
             'purpose': '執行整套測試' if full else '執行選出的測試'},
-            time.time() + usual[-1] if usual else None)
+            time.time() + usual if usual is not None else None)
         self.claim.start()
 
     def end_claim(self):
