@@ -106,7 +106,7 @@ def releases():
 
 
 def release_settings(top):
-    """(the branch production ships from, the release flow's production branch, remote, the
+    """(the branch production ships from or None, the release flow's production branch, remote, the
     production site's history or None in a project without [branch_targets])."""
     layers, problems, *_ = lat_preauth.load_layers(top)
     project = layers[0]
@@ -138,17 +138,20 @@ def production_commits(top, site):
     return [entry['commit'] for entry in [*deployed, *releases()] if entry.get('commit')]
 
 
-def rollback_target(top, site):
-    """The target of a rollback that has not finished; else, when the three parts run one commit,
-    the latest release that is not newer (a hotfix need not contain the one before it), and after a
-    failed publish the last release that succeeded as a whole. None when there is none."""
+def rollback_target(top, site, source):
+    """The target of a rollback that has not finished; else the latest release that is not newer than
+    the board's (a hotfix need not contain the one before it), and after a failed publish the last
+    release that succeeded as a whole. None when there is none. With the source switch off only the
+    board is released and taken back, so the other parts say nothing about it."""
     folder = release_dir()
-    if unfinished := read(folder / 'rollback-to'):
+    if source and (unfinished := read(folder / 'rollback-to')):
         return unfinished
     done = production_commits(top, site)
     now = read(top / 'board/build/release-commit') or (done[-1] if done else None)
     others = {read(folder / 'current/COMMIT'), read(folder / 'skills-commit')} - {None}
-    if done and (others - {now} or read(folder / 'skills-attempt')):
+    # Parts at the last whole release beside another board: that one was deployed with the switch off.
+    whole = {entry['commit'] for entry in releases()[-1:]}
+    if source and done and (others - {now} and others != whole or read(folder / 'skills-attempt')):
         return done[-1]
 
     def older(commit):
@@ -366,17 +369,20 @@ def main(argv=None):
             report(top)
             print(f'source switch: {"on" if source else "off"}')
             if source:
-                print(f'release branch: {branch}')
-            print(f'rollback target: {rollback_target(top, site) or "none"}')
+                print(f'release branch: {branch or "none"}')
+            print(f'rollback target: {rollback_target(top, site, source) or "none"}')
             return 0
         if args.action == 'publish' and not source:
             raise Failed('the source switch (release_flow.production_source) is off; deploy the '
                          'board with board/scripts/deploy.sh and skills with scripts/install-skills.py')
         if args.action == 'rollback' and not args.commit:
-            raise Failed(f'give --commit; the last earlier release is {rollback_target(top, site) or "none"}')
+            raise Failed(f'give --commit; the last earlier release is '
+                         f'{rollback_target(top, site, source) or "none"}')
         released = main_tip = None
         if source or site:
-            released = lat_preauth.exact_remote_tip(top, remote, branch)
+            if not branch and args.action == 'publish' and not hotfix:
+                raise Failed(lat_preauth.NO_RELEASE_BRANCH)
+            released = lat_preauth.exact_remote_tip(top, remote, branch) if branch else None
             main_tip = (released if branch == main_branch or not main_branch
                         else lat_preauth.exact_remote_tip(top, remote, main_branch))
             if not args.commit and not released:
@@ -404,7 +410,7 @@ def main(argv=None):
         elif (source or site) and (
                 not any(lat_preauth.is_ancestor(top, commit, tip) for tip in (released, main_tip) if tip)
                 or not any(lat_preauth.same_commit(done, commit) for done in production_commits(top, site))):
-            raise Failed(f'{commit[:12]} was not released to production from `{branch}` before')
+            raise Failed(f'{commit[:12]} was not released to production before')
         if not source:
             return report_commit(release(top, commit, ('board',), released=False))
         release_dir().mkdir(parents=True, exist_ok=True)

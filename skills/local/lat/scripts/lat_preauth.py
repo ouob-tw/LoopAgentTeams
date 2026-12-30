@@ -783,8 +783,9 @@ def production_branches(layers):
 
 def release_branch(layers, main):
     """(the branch production ships from, its production site): the branch [branch_targets] gives a
-    production site. That is `main`, the release flow's production branch, in a project without
-    [branch_targets] (site None) or with no such branch. ValueError when several have one."""
+    production site, or None when none has one: then nothing ships as a new version. A project without
+    [branch_targets] ships `main`, the release flow's production branch (site None). ValueError when
+    several branches have one."""
     bound = production_branches(layers)
     if len(bound) > 1:
         raise ValueError('cannot tell which branch production ships from: [branch_targets] gives '
@@ -793,7 +794,10 @@ def release_branch(layers, main):
         return next(iter(bound.items()))
     sites = section(layers[0], ('sites',)) or {}
     production = [name for name, site in sites.items() if site.get('production') is True]
-    return main, production[0] if len(production) == 1 else None
+    return None if branch_targets(layers) is not None else main, production[0] if len(production) == 1 else None
+
+
+NO_RELEASE_BRANCH = 'no branch in [branch_targets] deploys to the production site, so there is none to release from'
 
 
 def lacks_main_problems(top, flow, remote, branch, released, version):
@@ -807,15 +811,21 @@ def lacks_main_problems(top, flow, remote, branch, released, version):
              f'`{branch}` again')]
 
 
+def past_main(top, layers, version):
+    """(release_flow, remote, a branch other than its production one that has a production site), or
+    None: only there can a version take back a hotfix on the production branch."""
+    bound = production_branches(layers)
+    _, flow, remote = release_flow(top, version) if bound else (None, None, None)
+    return next(((flow, remote, name) for name in bound if flow and name != flow['production']), None)
+
+
 def install_hotfix_problems(top, layers, version):
     """lacks_main_problems for an install-host from the integration branch (source switch off)."""
-    bound = production_branches(layers)
     try:
-        _, flow, remote = release_flow(top, version) if bound else (None, None, None)
-        others = [name for name in bound if flow and name != flow['production']]
-        if not others:
+        if not (found := past_main(top, layers, version)):
             return []
-        return lacks_main_problems(top, flow, remote, others[0],
+        flow, remote, branch = found
+        return lacks_main_problems(top, flow, remote, branch,
                                    exact_remote_tip(top, remote, flow['production']), version)
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'release flow check failed: {error}')]
@@ -2081,6 +2091,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                 gate, flow, remote = source
                 main = flow['production']
                 ships, home = release_branch(layers, main)
+                if ships is None:
+                    raise ValueError(NO_RELEASE_BRANCH)
                 released = exact_remote_tip(top, remote, ships)
                 main_tip = released if ships == main else exact_remote_tip(top, remote, main)
         except (OSError, RuntimeError, ValueError) as error:
@@ -4565,8 +4577,12 @@ def cmd_do(args):
     with tempfile.TemporaryDirectory(prefix='lat-release-') as folder:
         # With the source switch on the command is bound to the approved commit: it gets the
         # commit, and succeeds only when the tool that built or installed it reports it back.
+        # So is an install-host that could take back a hotfix, and it starts in the checkout that was
+        # checked: started elsewhere, the installer would install the skills found there.
         bound, proof = {}, Path(folder) / 'released'
-        if action in SOURCE_ACTIONS and release_source(repo_top(args.workspace)):
+        project = repo_top(args.workspace)
+        guarded = action == 'install-host' and past_main(project, load_layers(project)[0], args.commit)
+        if guarded or action in SOURCE_ACTIONS and release_source(project):
             bound = dict(LAT_RELEASE_COMMIT=args.commit, LAT_RELEASE_PROOF=str(proof))
             if action == 'deploy-prod':
                 bound['LAT_DEPLOY_COMMIT'] = args.commit
@@ -4597,7 +4613,8 @@ def cmd_do(args):
                   'closed it on the board after this answer')
         marker = dict(action=action, branch=args.branch, commit=args.commit, words=command)
         status = run_deploy(plan, command, marker, args.full) if plan else run_marked(
-            command, marker, cwd=args.workspace if action == 'merge' else worktree, extra=bound)
+            command, marker, cwd=args.workspace if action == 'merge' else project if guarded else worktree,
+            extra=bound)
         if bound and status == 0:
             reported = proof.read_text().split() if proof.exists() else []
             if not reported or set(reported) != {args.commit}:

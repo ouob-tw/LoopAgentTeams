@@ -579,6 +579,51 @@ class ReleaseBranch(Case):
         self.push_do(head, '--question', 'D1')
         return head
 
+    def test_a_production_site_without_a_branch_installs_nothing(self):
+        head = self.source(True)
+        git(self.repo, 'push', '-q', 'origin', 'dev:main')
+        self.preview(head)
+        self.settings(site('lat-prod', production=True), branch('preview'), branch('main'))
+        for commit in ((), (head,)):
+            self.refuses('no branch in [branch_targets] deploys to the production site', self.install(*commit))
+
+    def test_skills_install_from_the_checked_commit_wherever_the_command_is_started(self):
+        scripts = SCRIPTS.parents[3] / 'scripts'
+        (self.repo / 'scripts').mkdir()
+        shutil.copy(scripts / 'install-skills.py', self.repo / 'scripts')
+        shutil.copytree(SCRIPTS.parents[1] / 'three-tier-testing/scripts', ignore=shutil.ignore_patterns('__pycache__'),
+                        dst=self.repo / 'skills/local/three-tier-testing/scripts')
+        self.write(self.bin / 'bunx', f"""#!{sys.executable}
+import shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+for name in args[args.index('--skill') + 1:args.index('--global')]:
+    for place in ('.agents/skills', '.claude/skills', '.gemini/config/skills'):
+        shutil.copytree(next(Path(args[2]).glob('skills/*/' + name)), Path.home() / place / name, dirs_exist_ok=True)
+""")
+        (self.bin / 'bunx').chmod(0o755)
+        self.source(False)
+        skill = '---\nname: x\n---\n'
+        self.write(self.repo / 'skills/local/x/SKILL.md', skill + 'stale\n')
+        old = self.commit('old (#1)')
+        stale = self.root / 'stale'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(stale), old)
+        self.write(self.repo / 'skills/local/x/SKILL.md', skill + 'with the hotfix\n')
+        head = self.commit('with the hotfix (#1)')
+        git(self.repo, 'push', '-q', 'origin', 'dev:main')
+        installed = self.root / 'home/.agents/skills/x/SKILL.md'
+        for script in ('scripts/install-skills.py', str(stale / 'scripts/install-skills.py')):
+            with self.subTest(script):
+                shutil.rmtree(self.root / 'home', ignore_errors=True)
+                result = self.run_tool('do', '--action', 'install-host', '--workspace', str(self.repo), '--commit', head,
+                                       '--', sys.executable, script, cwd=stale)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(installed.read_text(), skill + 'with the hotfix\n')
+        silent = self.run_tool('do', '--action', 'install-host', '--workspace', str(self.repo), '--commit', head,
+                               '--', 'true', cwd=stale)
+        self.assertNotEqual(silent.returncode, 0)
+        self.assertIn('did not report', silent.stderr)
+
     def test_two_branches_on_production_sites_leave_the_source_undecided(self):
         head = self.source(True)
         git(self.repo, 'push', '-q', 'origin', 'dev:main')

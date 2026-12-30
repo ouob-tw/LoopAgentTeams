@@ -446,6 +446,42 @@ require_full_suite = true
         self.refused('malformed TOML', 'publish')
         self.assertFalse(self.releases.exists())
 
+    def test_a_production_site_without_a_branch_publishes_nothing_but_an_approved_hotfix(self):
+        self.bind('preview')
+        path = self.repo / '.lat/preauth.toml'
+        path.write_text(path.read_text().replace('site = "prod"\nrequire_full_suite = true\n', ''))
+        tip = self.version('one')
+        self.push(tip, 'main')
+        self.push(tip, 'preview')
+        for args in ((), ('--commit', tip)):
+            self.refused('no branch in [branch_targets] deploys to the production site', 'publish', *args)
+        self.assertFalse(self.releases.exists())
+        self.assertIn('release branch: none', self.ran('status'))
+        self.ran('publish', '--commit', tip, LAT_RELEASE_COMMIT=tip, LAT_RELEASE_MODE='hotfix')
+
+    def test_a_board_deployed_alone_goes_back_to_the_release_before_it(self):
+        self.bind('preview')
+        first = self.version('one')
+        self.push(first, 'preview')
+        self.push(first, 'main')
+        self.ran('publish')
+        self.switch(False)
+        second = self.version('two')
+        self.push(second, 'preview')
+        subprocess.run(['bash', str(SCRIPT.parents[1] / 'board/scripts/deploy.sh')], check=True, capture_output=True,
+                       env=dict(self.env, LAT_DEPLOY_COMMIT=second, LAT_DEPLOY_BOARD_DIR=str(self.repo / 'board')))
+        self.assertEqual(self.running(), ('two', 'one', 'one'))
+        done = dict(action='deploy', site='prod', result='succeeded', partial=False)
+        self.past(dict(done, commit=first), dict(done, commit=second))
+        self.assertIn(f'rollback target: {first}', self.ran('status'))
+        self.switch(True)  # on again, before the next publish
+        self.git('commit', '-qam', 'on')
+        self.assertIn(f'rollback target: {first}', self.ran('status'))
+        self.switch(False)
+        self.git('commit', '-qam', 'off')
+        self.ran('rollback', '--commit', first)
+        self.assertEqual(self.running(), ('one',) * 3)
+
 
 if __name__ == '__main__':
     unittest.main()
