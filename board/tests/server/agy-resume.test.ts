@@ -145,7 +145,7 @@ test('without host-guard one that skipped approvals is refused, and one that did
 });
 
 for (const [what, says, reason] of [
-	['in another mode', { mode: 'auto' }, '「自動」，原本是「計畫」'],
+	['in another mode', { mode: 'auto' }, '「auto mode」，原本是「plan mode」'],
 	['skipping approvals it did not skip', { skip: true }, '會跳過權限確認，和預期不同']
 ] as [string, object, string][]) {
 	test(`one that comes back ${what} is closed again without the message`, async () => {
@@ -257,7 +257,7 @@ test('a client that comes up late in another mode gets nothing on any route, unt
 	const pid = await late([]);
 	for (const sent of [await wake('第二次'), await post('/api/messages', { controllerId: session, text: '第三次' }), await post('/api/agents/send', { session, text: '第四次' })]) {
 		expect(sent.status).toBe(502);
-		expect(sent.reason).toContain('接回後的權限模式是「自動」，原本是「計畫」');
+		expect(sent.reason).toContain('接回後的權限模式是「auto mode」，原本是「plan mode」');
 		expect(sent.reason).toContain('確認權限模式');
 	}
 	expect(typed()).toEqual([]);
@@ -1707,6 +1707,7 @@ const skipApprovals = () => r8Request(fixture, cookie, '/api/agents/permission',
 
 test('an agy that asks is restarted once with its approvals off, its mode and model kept', async () => {
 	const old = await switchableAgy();
+	await fixture.refresh(cookie);
 	expect(await agyPermission()).toMatchObject({ skip: false, modes: expect.arrayContaining([expect.objectContaining({ id: 'skip-approvals', reason: null, restart: expect.any(String) })]) });
 	const results = await Promise.all([skipApprovals(), skipApprovals()]);
 	for (const result of results) expect(result).toMatchObject({ ok: true });
@@ -1720,7 +1721,8 @@ test('an agy that asks is restarted once with its approvals off, its mode and mo
 	await fixture.refresh(cookie);
 	const after = await agyPermission();
 	expect(after).toMatchObject({ skip: true });
-	expect(after.modes.map((mode: { id: string }) => mode.id)).not.toContain('skip-approvals');
+	// Still listed, with no restart to offer.
+	expect(after.modes.at(-1)).toEqual({ id: 'skip-approvals', label: 'bypass permissions', reason: null });
 }, 25_000);
 
 test('approvals stay on, and the agy open, over a draft or without host-guard', async () => {
@@ -1730,6 +1732,7 @@ test('approvals stay on, and the agy open, over a draft or without host-guard', 
 	expect(await skipApprovals()).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
 	herdrChanges({ screens: herdr.screens });
 	guardAgy(home, false);
+	await fixture.refresh(cookie);
 	expect((await agyPermission()).modes.at(-1)).toMatchObject({ id: 'skip-approvals', reason: expect.stringContaining('host-guard') });
 	expect(await skipApprovals()).toMatchObject({ ok: false, reason: expect.stringContaining('host-guard') });
 	expect(old.exitCode).toBeNull();
@@ -2235,7 +2238,7 @@ test('agy permission preview shows the recorder mode and skip independently with
 	expect(await agyPermission()).toMatchObject({
 		client: 'agy', current: 'request-review', skip: false, terminal: 'clear',
 		modes: [
-			{ id: 'request-review' }, { id: 'accept-edits' }, { id: 'auto' }, { id: 'plan' }, { id: 'skip-approvals' }
+			{ id: 'request-review' }, { id: 'auto' }, { id: 'skip-approvals' }
 		]
 	});
 	expect(modeKeys()).toEqual([]);
@@ -2498,7 +2501,7 @@ test('R1 an unconfirmed key bars Wake after the agy exits despite an older valid
 	expect(await wake('Do not deliver')).toMatchObject({ status: 409, reason: expect.stringContaining(`agy --conversation ${session}`) });
 	expect(given()).toEqual([]);
 	expect(typed()).toEqual([]);
-	expect(preview).toMatchObject({ current: null, lastSwitch: expect.stringContaining('自動') });
+	expect(preview).toMatchObject({ current: null, lastSwitch: expect.stringContaining('auto mode') });
 
 	// A new manual launch of the same conversation establishes its own permission record.
 	pane = 'wA:p-manual-r1';
@@ -2550,7 +2553,7 @@ test('R1 repeating the old mode in a newer recorder entry does not settle an unk
 	await until(() => Date.now() >= second, 2000, 'a recorder second after dispatch');
 	agySaid(fixture.dir, session, { pid, mode: 'request-review' });
 	expect(await operation).toMatchObject({ ok: false });
-	expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('一般') });
+	expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('default mode') });
 	expect(await linkAction('pause')).toMatchObject({ ok: false, reason: expect.stringContaining('上次切換') });
 	expect(modeKeys()).toHaveLength(1);
 }, 20000);
@@ -2588,7 +2591,7 @@ for (const action of ['pause', 'restart', 'model switch'] as const) {
 		await until(() => modeKeys().length === 1, 8000, 'one uncertain key');
 		expect(await operation).toMatchObject({ ok: false });
 		agySaid(fixture.dir, session, { pid: old.pid, mode: 'plan' });
-		expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('計畫') });
+		expect(await agyPermission()).toMatchObject({ current: null, lastSwitch: expect.stringContaining('plan mode') });
 
 		const direct = action === 'model switch' ? await agentSwitch() : await linkAction(action === 'restart' ? 'relink' : 'pause');
 		expect(direct).toMatchObject({ ok: true });
