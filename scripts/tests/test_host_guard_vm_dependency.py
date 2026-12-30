@@ -29,7 +29,7 @@ def load_gate():
 gate = load_gate()
 
 
-class HostGuardVmDependencyTests(unittest.TestCase):
+class RegistryCase(unittest.TestCase):
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -54,6 +54,9 @@ class HostGuardVmDependencyTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
+
+class HostGuardVmDependencyTests(RegistryCase):
+
     def test_a_vm_port_change_changes_the_host_guard_suite_fingerprint(self):
         suites = gate.read_full_suites(gate.load_registry(self.repo))
         suite = next(s for s in suites if s['cwd'] == SUITE_DIR)
@@ -71,6 +74,46 @@ class HostGuardVmDependencyTests(unittest.TestCase):
         amap = gate.read_map(gate.load_registry(self.repo))
         selected, _ = gate.select_tests(self.repo, [VM_PY], amap)
         self.assertIn(RANGE_TEST, selected)
+
+
+class GateModuleDependencyTests(RegistryCase):
+    """The gate's code is in gate/, so each module counts wherever suite-gate.py does (#1142)."""
+    SCRIPTS = 'skills/local/three-tier-testing/scripts'
+    MODULE = f'{SCRIPTS}/gate/release.py'
+
+    def test_a_gate_module_change_changes_the_fingerprints_of_the_suites_that_use_it(self):
+        self.write(self.MODULE, 'a = 1\n')
+        suites = {s['cwd']: s for s in gate.read_full_suites(gate.load_registry(self.repo))}
+
+        def fingerprint(cwd):
+            (self.repo / cwd).mkdir(parents=True, exist_ok=True)
+            return gate.fingerprint(self.repo / cwd, [suites[cwd]['command']])['fingerprint']
+
+        before = {cwd: fingerprint(cwd) for cwd in ('scripts', 'skills/local/lat')}
+        self.write(self.MODULE, 'a = 2\n')
+        for cwd, was in before.items():
+            with self.subTest(cwd):
+                self.assertNotEqual(fingerprint(cwd), was)
+
+    def test_a_gate_module_change_selects_the_tests_the_entry_selects(self):
+        lat = {f'skills/local/lat/tests/{name}.py' for name in ('test_preauth', 'test_release_flow')}
+        for path in (*lat, self.MODULE, f'{self.SCRIPTS}/suite-gate.py'):
+            self.write(path, '')
+        amap = gate.read_map(gate.load_registry(self.repo))
+        module, entry = (set(gate.select_tests(self.repo, [path], amap)[0])
+                         for path in (self.MODULE, f'{self.SCRIPTS}/suite-gate.py'))
+        self.assertEqual(module, entry)
+        self.assertLessEqual(lat, set(module))
+
+    def test_the_browser_suite_outside_the_container_still_needs_chrome_and_node(self):
+        registry = gate.load_registry(self.repo)
+        suite = 'board/local-tests/browser'
+        self.assertFalse(gate.suite_container_enabled(registry, suite))
+        checks = [need['check'] for need in gate.remote_needs(registry, suite)]
+        self.assertEqual(len(checks), 2)
+        self.assertIn('google-chrome', checks[0])
+        self.assertEqual(checks[1], 'command -v node')
+        self.assertNotIn('remote_checks', registry)
 
 
 if __name__ == '__main__':

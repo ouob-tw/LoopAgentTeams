@@ -564,23 +564,45 @@ def hook_block(hook, created=False):
 
 # An earlier gate installed a pre-commit check; only removing its block is left.
 RETIRED_HOOK = 'pre-commit'
+# A hook of only this line does nothing. Any other interpreter may be the check itself.
+EMPTY_SHELLS = ('#!/bin/sh', '#!/usr/bin/env sh', '#!/bin/bash', '#!/usr/bin/env bash')
+
+
+def is_retired_line(line):
+    """Whether an earlier gate wrote this line of its pre-commit block."""
+    if line in ('', HOOK_CREATED.rstrip(),
+                '# Added by suite-gate.py install-pre-commit; remove with uninstall-pre-commit.'):
+        return True
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        return False
+    return (len(words) == 9 and words[:4] == ['uv', 'run', '--no-project', 'python']
+            and os.path.basename(words[4]) == SCRIPT.name and words[5:] == [RETIRED_HOOK, '||', 'exit', '1'])
 
 
 def updated_hook(text, action, hook='pre-push'):
-    lines = (text or '').splitlines(True)
+    lines = re.findall(r'[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+', text or '')
     begin, end = hook_marks(hook)
-    marks = [i for i, line in enumerate(lines) if line.rstrip('\n') in (begin, end)]
-    if marks and [lines[i].rstrip('\n') for i in marks] != [begin, end]:
+    # An editor may have changed line ends or trailing spaces. Any other form of a marker is
+    # not guessed at: pairing the wrong two would delete the user's lines between them.
+    plain = [line.rstrip() for line in lines]
+    marks = [i for i, line in enumerate(plain) if f'suite-gate {hook}' in line and ('>>>' in line or '<<<' in line)]
+    if marks and [plain[i] for i in marks] != [begin, end]:
         raise ValueError('the suite-gate block is broken; inspect the hook')
+    block_lines = plain[marks[0] + 1:marks[1]] if marks else []
+    if hook == RETIRED_HOOK and not all(map(is_retired_line, block_lines)):
+        raise ValueError('the suite-gate block holds lines suite-gate did not write, so it was left '
+                         'unchanged; move them out of the block, then run this again')
     # Only a file this installer created is removed; any other keeps all its own lines.
-    created = bool(marks) and HOOK_CREATED in lines[marks[0]:marks[1]]
+    created = HOOK_CREATED.rstrip() in block_lines
     if action == 'uninstall':
         if not marks:
             return text
         rest = lines[:marks[0]] + lines[marks[1] + 1:]
-        if hook == RETIRED_HOOK:  # no longer installed, so a file with nothing else left goes too
-            left = [line for line in rest if line.strip()]
-            empty = not left or len(left) == 1 and left[0].startswith('#!')
+        if hook == RETIRED_HOOK:  # no longer installed, so a file that does nothing goes too
+            left = [line.strip() for line in rest if line.strip()]
+            empty = not left or len(left) == 1 and left[0] in EMPTY_SHELLS
         else:
             empty = created and ''.join(rest) == '#!/bin/sh\n'
         return None if empty else ''.join(rest)

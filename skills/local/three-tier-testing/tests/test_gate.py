@@ -3033,7 +3033,10 @@ class RetiredPreCommitTests(GateCase):
                  'around': ('#!/usr/bin/env bash\nset -e\nlint || exit 1\n', 'echo last'),
                  'no shebang': ('', 'echo mine\n'),
                  'crlf and other text': ('#!/bin/sh\n', 'echo \u6e2c\u8a66\r\n# suite-gate is great\n'),
-                 'comment only': ('#!/bin/sh\n# keep me\n', '')}
+                 'comment only': ('#!/bin/sh\n# keep me\n', ''),
+                 'a checker as the shebang': ('#!/usr/local/bin/check-commit\n', ''),
+                 'a checker behind env': ('#!/usr/bin/env -S check-commit --strict\n', '\n'),
+                 'a shell with options': ('#!/bin/sh -e\n', '')}
         for name, (before, after) in cases.items():
             with self.subTest(name):
                 self.install(before + self.BLOCK + after)
@@ -3045,9 +3048,26 @@ class RetiredPreCommitTests(GateCase):
                 self.assertIn('No changes', again.stdout)
                 self.assertEqual(self.hook.read_bytes(), (before + after).encode())
 
+    def test_a_block_saved_with_other_line_ends_goes_too(self):
+        crlf = self.BLOCK.replace('\n', '\r\n')
+        begin, *_, end = self.BLOCK.splitlines(True)
+        marks_only = self.BLOCK.replace(begin, begin[:-1] + '\r\n').replace(end, end[:-1] + ' \r\n')
+        for name, block in {'crlf': crlf, 'only the markers': marks_only, 'no last line end': crlf[:-2]}.items():
+            for before, after in (('#!/bin/sh\r\nset -e\n', ''), ('#!/bin/sh\n', 'lint\r\necho a\n')):
+                if after and not block.endswith('\n'):
+                    continue
+                with self.subTest(name, after=after):
+                    self.install(before + block + after)
+                    result = self.uninstall()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.hook.read_bytes(), (before + after).encode())
+        self.install('#!/bin/sh\r\n' + crlf)
+        self.assertEqual(self.uninstall().returncode, 0)
+        self.assertFalse(self.hook.exists())
+
     def test_a_commit_works_again_and_still_runs_the_users_check(self):
         mark = self.tmp / 'mine-ran'
-        self.install('#!/bin/sh\n' + self.BLOCK.replace('uv run', 'false') + f'touch {mark}\n')
+        self.install('#!/bin/sh\n' + self.BLOCK + f'touch {mark}\n')
         replace(self.repo / 'app.py', 'changed\n')
         refused = subprocess.run(['git', 'commit', '-qam', 'x'], cwd=self.repo, env=GIT_ENV, capture_output=True)
         self.assertNotEqual(refused.returncode, 0)
@@ -3068,6 +3088,17 @@ class RetiredPreCommitTests(GateCase):
         begin, *_, end = self.BLOCK.splitlines(True)
         cases = {'no end': '#!/bin/sh\n' + begin + 'echo mine\n', 'no begin': '#!/bin/sh\necho mine\n' + end,
                  'reversed': end + 'echo mine\n' + begin, 'twice': self.BLOCK + 'echo mine\n' + self.BLOCK,
+                 # The inner markers were changed or lost: the outer two must not take the lint line.
+                 **{f'twice, inner markers {name}': self.BLOCK.replace(end, inner_end) + 'lint || exit 1\n'
+                    + self.BLOCK.replace(begin, inner_begin) for name, inner_end, inner_begin in (
+                        ('crlf', end.replace('\n', '\r\n'), begin.replace('\n', '\r\n')),
+                        ('with spaces', end.replace('\n', ' \n'), begin.replace('\n', '\t \n')),
+                        ('indented', '  ' + end, '  ' + begin), ('edited', '#' + end, begin.replace('# ', '#')),
+                        ('commented on', end.replace('\n', ' old\n'), begin.replace('\n', ' old\n')),
+                        ('gone', '', ''))},
+                 'own line inside': self.BLOCK.replace(end, 'lint || exit 1\n' + end),
+                 'own comment inside': self.BLOCK.replace(end, '# why we lint\n' + end),
+                 'changed command': self.BLOCK.replace('uv run', 'lint && uv run'),
                  'not text': b'#!/bin/sh\n' + self.BLOCK.encode() + b'\xff\xfe\n'}
         for name, text in cases.items():
             with self.subTest(name):
