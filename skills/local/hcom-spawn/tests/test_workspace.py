@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_spawn_guard import install_agy_hooks
+
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 GIT = shutil.which('git')
 
@@ -286,6 +289,28 @@ class Lead(Case):
         self.assertIn(str(self.project), call['args'])
         self.assertIn('workspace kiosk (w2)', done.stderr)
         self.assertIn('pane get w2:p9', self.calls('herdr.txt'))
+
+    def flags(self, client, *more):
+        """The approval flags a lead of this client is launched with, and what was said."""
+        done = self.cli('lead', str(self.project), '--client', client, '--prompt', 'hello', *more)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        args = json.loads(self.calls('hcom.txt')[-1])['args']
+        return [arg for arg in args if arg in ('--yolo', '--dangerously-skip-permissions')], done.stderr
+
+    def test_approvals_are_off_unless_asked_for(self):
+        install_agy_hooks(self.root / 'home')
+        for client, flag in (('claude', '--dangerously-skip-permissions'), ('codex', '--yolo'),
+                             ('agy', '--dangerously-skip-permissions')):
+            with self.subTest(client=client):
+                self.assertEqual(self.flags(client)[0], [flag])
+                self.assertEqual(self.flags(client, '--skip-permissions')[0], [flag])
+                self.assertEqual(self.flags(client, '--ask-approvals')[0], [])
+
+    def test_agy_without_host_guard_keeps_asking_and_says_so(self):
+        for more in ((), ('--skip-permissions',)):
+            flags, said = self.flags('agy', *more)
+            self.assertEqual(flags, [])
+            self.assertIn('no working host-guard hook', said)
 
     def test_a_pane_in_another_workspace_is_not_success(self):
         self.herdr([space(1, 'STUDY'), space(2, 'kiosk')], landed='w1')
