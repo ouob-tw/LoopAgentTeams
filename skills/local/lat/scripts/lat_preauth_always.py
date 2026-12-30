@@ -51,7 +51,7 @@ def malformed(entry, fields):
 
 def branch_problems(entries, where):
     """Problems with the `always` of one [branch_targets.<branch>]."""
-    fields = {**{key: kind for key, kind in FIELDS.items() if key not in PLACE}, 'action': str, 'site': str}
+    fields = {**{key: kind for key, kind in FIELDS.items() if key not in (*PLACE, 'over')}, 'action': str, 'site': str}
     if not isinstance(entries, list):
         return [f'{where}: `always` must be a list']
     return [f'{where}: an `always` entry takes action (merge, push or deploy), site for a deploy only, kinds (of '
@@ -85,6 +85,13 @@ def current_target(layers, action, branch=None):
     return preauth.deploy_target(preauth.action_settings(layers, action)) or ''
 
 
+def always_asks(layers, action, branch):
+    """Whether a push to this branch releases, which no standing yes of a project with [branch_targets]
+    covers: the user confirms each one."""
+    return (action == 'push' and bool(branch) and preauth.branch_targets(layers) is not None
+            and preauth.releases(Path(layers[0].location).parent.parent, branch))
+
+
 def in_force(layers, action, branch, site=None):
     """The open entry for this action here. It lets through only the reasons it `covers`. A hotfix may go to
     a `site` that is not its branch's own."""
@@ -92,18 +99,20 @@ def in_force(layers, action, branch, site=None):
         return None
     entry = at_place(listed(layers, action, branch),
                      place(action, branch, site or current_target(layers, action, branch)))
-    return entry if entry and 'closed_at' not in entry else None
+    return entry if entry and 'closed_at' not in entry and not always_asks(layers, action, branch) else None
 
 
 def covers(entry, kind, layer=None):
     """Whether the card behind the entry showed this kind of reason and, for a setting that says to ask,
-    that layer's."""
-    return kind in entry['kinds'] and (kind != 'allow-false' or layer in entry.get('over', []))
+    that layer's. An entry of a branch (it names its `action`) answers to that branch's one switch."""
+    return kind in entry['kinds'] and (kind != 'allow-false' or 'action' in entry or layer in entry.get('over', []))
 
 
 def in_effect(layers, action, entry):
     """Whether the entry gives the permission under the present settings."""
     if preauth.branch_targets(layers) is not None and action in preauth.SWITCHES:
+        if always_asks(layers, action, entry['branch']):
+            return False
         allow = preauth.branch_settings(layers, action, entry['branch'])['allow']
         return (allow[0] or covers(entry, 'allow-false', allow[1])) and (
             'site' not in entry or entry['site'] == current_target(layers, action, entry['branch']))
@@ -146,6 +155,8 @@ def scope(action_line, workspace, sid, controller=None):
             return None, '這個分支不在分支設定裡，沒有地方記長期自動同意'
         if site and site != current_target(layers, action, branch):
             return None, '急修直接部署正式站，每次都要確認'
+        if always_asks(layers, action, branch):
+            return None, '推送正式分支，每次都要確認'
         held = in_force(layers, action, branch) or {}
         kinds = list(dict.fromkeys([*held.get('kinds', []), *preauth.evaluate(action, **run)['reason_kinds']]))
         if 'release' in kinds:
@@ -345,7 +356,7 @@ def grant(path, found, workspace, top, session, number):
             return None
         entry = dict(where, kinds=list(found['kinds']), source=source,
                      at=preauth.current_time().isoformat(timespec='seconds'))
-        if found.get('over'):
+        if found.get('over') and table[0] == 'actions':
             entry['over'] = list(found['over'])
         if old and not closed:
             entry['kinds'] = list(dict.fromkeys([*old['kinds'], *entry['kinds']]))
@@ -372,7 +383,8 @@ def close(entries, places, at):
             and (places is None or entry.get('branch', entry.get('target')) in places) else entry for entry in entries]
 
 
-def close_action(entries, action, at):
-    """A branch's `entries` with the open ones for this action closed; the other actions' stay."""
-    return [dict(entry, closed_at=at) if entry['action'] == action and 'closed_at' not in entry else entry
-            for entry in entries]
+def close_action(entries, action, at, site=None):
+    """A branch's `entries` with the open ones for this action, or only for its deploys to `site`, closed;
+    the others stay as they are."""
+    return [dict(entry, closed_at=at) if entry['action'] == action and 'closed_at' not in entry
+            and site in (None, entry.get('site')) else entry for entry in entries]

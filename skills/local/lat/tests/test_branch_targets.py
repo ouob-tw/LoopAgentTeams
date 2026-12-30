@@ -140,6 +140,8 @@ class Schema(Case):
             'main pushed': ((good, dev, branch('main', push=True)), 'always asks the user'),
             'Master pushed': ((good, dev, branch('Master', push=True)), 'always asks the user'),
             'main by another name': ((good, dev, branch('"refs/heads/main"', push=True)), 'without refs/'),
+            **{f'branch {name!r}': ((good, dev, branch(json.dumps(name))), 'name one branch')
+               for name in ('preview*', 'pre?iew', 'a[b]', 'a..b', 'a b', '-x', 'x.lock', 'a~1', 'a^', '')},
             'deploy to no site': ((good, dev, branch('main', deploy=True)), 'needs a `site`'),
             'no suite rule': ((good, branch('dev', to='test')), '`require_full_suite` is required'),
             'missing switch': ((good, '[branch_targets.dev]\nauto_merge = true\nauto_push = true\n'),
@@ -317,6 +319,49 @@ class Command(Case):
         git(self.repo, 'switch', '-q', 'dev')
         self.assertIn('does not contain the latest remote `main`', self.deploy('preview', head, fail=True))
 
+    def test_a_shared_site_does_not_excuse_the_preview_from_the_hotfix_on_main(self):
+        text = self.project_file.read_text().replace(branch('main'), branch('main', to='lat-prod', full=True))
+        self.project_file.write_text(text)
+        old = self.commit('feature (#1)')
+        self.preview(old)
+        self.assertEqual(self.deploy_check('preview', old)['verdict'], 'allow')
+        fix = self.hotfix()
+        git(self.repo, 'push', '-q', 'origin', f'{fix}:refs/heads/main')
+        git(self.repo, 'switch', '-q', 'dev')
+        self.assertIn('does not contain the latest remote `main`', self.deploy('preview', old, fail=True))
+        git(self.repo, 'merge', '-q', '--no-edit', fix)
+        merged = git(self.repo, 'rev-parse', 'HEAD')
+        self.passed(merged)
+        self.preview(merged)
+        self.deploy('preview', merged)
+
+    def test_an_open_finding_on_anything_shipped_stops_an_automatic_production_deploy(self):
+        self.past(dict(action='deploy', site='lat-prod', commit=self.released, result='succeeded', partial=False))
+        self.commit('feature (#1)')
+        self.commit('another ticket (#2)')
+        head = self.ready_merge(passed=None)
+        self.preview(head)
+        self.assertEqual(self.deploy_check('preview', head)['verdict'], 'allow')
+        self.ready_merge(passed=None, problem=True)
+        verdict = self.deploy_check('preview', head)
+        self.assertIn('recorded-failure', verdict['reason_kinds'])
+        self.assertIn('problem 1 (甲) is unresolved', self.deploy('preview', head, fail=True))
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(self.deploy_check('dev', head)['verdict'], 'allow')
+        # Shipped before: the finding is on nothing this deploy brings.
+        self.past(dict(action='deploy', site='lat-prod', commit=head, result='succeeded', partial=False))
+        later = self.commit('later (#2)')
+        self.preview(later)
+        self.assertEqual(self.deploy_check('preview', later)['verdict'], 'allow')
+
+    def test_only_the_exact_remote_branch_gives_the_tip(self):
+        head = self.commit('feature (#1)')
+        # ls-remote's pattern matches this ref too, and lists it first.
+        git(self.repo, 'push', '-q', 'origin', f'{head}:refs/aaa/refs/heads/preview')
+        self.assertIn('not the tip of the remote `preview`', self.deploy('preview', head, fail=True))
+        self.preview(self.released)
+        self.assertIn('not the tip of the remote `preview`', self.deploy('preview', head, fail=True))
+
     def test_the_source_switch_picks_the_source_commands_and_needs_install_permission(self):
         flow = dict(FLOW, release_flow=dict(FLOW['release_flow'], production_source=True))
         self.write(self.repo / '.suite-gate.json', json.dumps(flow))
@@ -434,9 +479,21 @@ class Worktree(Case):
                 self.assertIn(reason, self.deploy('preview', self.approved, fail=True))
         self.assertEqual(self.ran(), [])
 
-    def test_a_command_that_built_another_checkout_is_a_failure(self):
+    def test_the_approved_commit_is_checked_out_before_a_command_that_does_not(self):
         git(self.tree, 'checkout', '-q', '--detach', self.head)
         self.shared('')
+        self.deploy('preview', self.approved)
+        self.assertEqual(self.ran(), [f'{self.tree} approved'])
+
+    def test_a_worktree_that_cannot_be_put_at_the_commit_runs_nothing(self):
+        git(self.tree, 'checkout', '-q', '--detach', self.head)
+        lock = self.repo / '.git/worktrees/review-site/index.lock'
+        lock.touch()
+        self.assertIn('not at the approved', self.deploy('preview', self.approved, fail=True))
+        self.assertEqual((self.ran(), self.history()), ([], []))
+
+    def test_a_command_that_leaves_another_checkout_is_a_failure(self):
+        self.shared(f'git checkout -q --detach {self.head} && ')
         self.assertIn('another commit was built', self.deploy('preview', self.approved, fail=True))
         self.assertEqual(self.history()[-1]['result'], 'failed')
 
@@ -511,9 +568,18 @@ class Runbook(Case):
                 self.assertEqual((self.history()[-1]['result'], self.history()[-1]['partial']), ('failed', False))
         self.deploy('main', self.head, '--full', run=self.switch())
         self.assertEqual((self.history()[-1]['result'], self.history()[-1]['partial']), ('succeeded', False))
-        self.deploy('main', self.head, '--full', run=self.switch({}, [], proof=self.head))
+
+    def test_a_reported_commit_stands_for_the_build_but_never_for_the_services(self):
+        for name, images, reason in (('commit only', {}, 'nothing shows which images'),
+                                     ('one service', {'app': self.IDS['app']}, 'not switched: agent')):
+            with self.subTest(name):
+                self.refused(reason, '--full', run=self.switch(images, [], proof=self.head))
+                self.assertEqual(self.history()[-1]['result'], 'failed')
+        self.deploy('main', self.head, '--full', run=self.switch(builds=[], proof=self.head))
+        self.assertEqual(self.history()[-1]['result'], 'succeeded')
         self.site(services=None)
-        self.refused('services does not list', '--full')
+        for proof in (None, self.head):
+            self.refused('services does not list', '--full', run=self.switch(proof=proof))
 
     def test_partial_is_recorded_as_partial_and_is_no_rollback_target(self):
         self.deploy('main', self.head, '--partial', run=self.switch({}, []))
@@ -575,7 +641,7 @@ class Standing(Case):
     def entry(self, action, **extra):
         kinds = extra.pop('kinds', ['allow-false'])
         return (f'{{action = "{action}", ' + ''.join(f'{key} = "{value}", ' for key, value in extra.items())
-                + f'kinds = {json.dumps(kinds)}, source = "D7", at = "2026-12-30T00:00:00+00:00", over = ["project"]}}')
+                + f'kinds = {json.dumps(kinds)}, source = "D7", at = "2026-12-30T00:00:00+00:00"}}')
 
     def stand(self, *entries):
         self.settings(site('one'), site('two'),
@@ -617,8 +683,8 @@ class Standing(Case):
             self.deploy('dev', self.head, '--question', key)
         self.assertIn('部署 dev 到 one', card)
         entry = self.targets()['dev']['always'][1]
-        self.assertEqual({name: entry[name] for name in ('action', 'site', 'kinds', 'source')},
-                         dict(action='deploy', site='one', kinds=['allow-false'], source=key))
+        self.assertRegex(entry.pop('at'), r'\+00:00$')
+        self.assertEqual(entry, dict(action='deploy', site='one', kinds=['allow-false'], source=key))
         self.head = self.ready()
         self.assertEqual(self.verdicts(), dict(merge='allow', push='ask', deploy='allow'))
         self.decision('D-9', ['- grant: project branch-target branch=dev auto_deploy=false'])
@@ -628,6 +694,103 @@ class Standing(Case):
         self.assertIn('closed_at', self.targets()['dev']['always'][1])
         self.assertNotIn('closed_at', self.targets()['dev']['always'][0])
         self.assertEqual(self.verdicts(), dict(merge='allow', push='ask', deploy='ask'))
+
+
+    def close(self, action, *site, fail=False):
+        line = f'branch=dev close={action}' + (f' site={site[0]}' if site else '')
+        self.decision('D-9', [f'- grant: project branch-target {line}'])
+        result = self.grant('--layer', 'project', '--action', 'branch-target', '--branch', 'dev', '--close-always', action,
+                            *(('--site', *site) if site else ()), '--source', 'D-9')
+        self.assertEqual(result.returncode != 0, fail, result.stdout + result.stderr)
+        return result.stderr
+
+    def closed(self):
+        return [(entry['action'], entry.get('site')) for entry in self.targets()['dev']['always'] if 'closed_at' in entry]
+
+    def test_one_standing_yes_is_closed_and_its_siblings_stay(self):
+        self.stand(self.entry('merge'), self.entry('push'), self.entry('deploy', site='one'),
+                   self.entry('deploy', site='two'))
+        self.close('deploy', 'two')
+        self.assertEqual(self.closed(), [('deploy', 'two')])
+        self.assertEqual(set(self.verdicts().values()), {'allow'})
+        self.close('deploy', 'one')
+        self.close('push')
+        self.assertEqual(self.closed(), [('push', None), ('deploy', 'one'), ('deploy', 'two')])
+        self.assertEqual(self.verdicts(), dict(merge='allow', push='ask', deploy='ask'))
+        before = self.project_file.read_bytes()
+        self.assertIn('no open standing yes to push', self.close('push', fail=True))
+        self.assertIn('--site <site> for deploy only', self.close('deploy', fail=True))
+        self.assertIn('--site <site> for deploy only', self.close('merge', 'one', fail=True))
+        self.assertEqual(self.project_file.read_bytes(), before)
+
+    def tables(self):
+        """The same standing yeses written as [[…]] tables, one header quoted, with comments."""
+        self.stand()
+        text = self.project_file.read_text()
+        self.project_file.write_text(text.replace('[branch_targets.preview]', """[[branch_targets.dev.always]]
+# why push stands
+action = "push"
+kinds = [
+  "allow-false",  # the switch
+]
+source = "D7"
+at = "2026-12-30T00:00:00+00:00"
+
+[[branch_targets."dev".always]]
+action = "merge"
+kinds = ["allow-false"]
+source = "D8"
+at = "2026-12-30T00:00:00+00:00"
+
+[branch_targets.preview]"""))
+        self.assertEqual(self.verdicts(), dict(merge='allow', push='allow', deploy='ask'))
+
+    def test_standing_yeses_written_as_table_arrays_are_closed_and_added_to(self):
+        self.tables()
+        others = {name: row for name, row in self.targets().items() if name != 'dev'}
+        self.decision('D-9', ['- grant: project branch-target branch=dev auto_push=false'])
+        result = self.grant('--layer', 'project', '--action', 'branch-target', '--branch', 'dev',
+                            '--set', 'auto_push=false', '--source', 'D-9')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.closed(), [('push', None)])
+        self.assertEqual(self.verdicts(), dict(merge='allow', push='ask', deploy='ask'))
+        self.assertEqual({name: row for name, row in self.targets().items() if name != 'dev'}, others)
+        for comment in ('# why push stands', '# the switch'):
+            self.assertIn(comment, self.project_file.read_text())
+        self.tables()
+        self.close('merge')
+        self.assertEqual(self.closed(), [('merge', None)])
+        self.tables()
+        for number in range(4):
+            self.head = self.commit(f'work {number} (#1)')
+            key = self.asked(f'deploy dev one {self.head}')
+            self.answer(key, 'C' if number == 3 else 'A')
+            self.deploy('dev', self.head, '--question', key)
+        self.assertEqual([entry['action'] for entry in self.targets()['dev']['always']], ['push', 'merge', 'deploy'])
+
+    def test_a_push_to_the_production_branch_is_confirmed_every_time(self):
+        for name, flow, target in (('direct project', None, 'main'), ('release flow', 'stable', 'stable')):
+            with self.subTest(name):
+                registry = {key: value for key, value in FLOW.items() if key != 'release_flow'}
+                if flow:
+                    registry['release_flow'] = dict(FLOW['release_flow'], production=flow)
+                self.write(self.repo / '.suite-gate.json', json.dumps(registry))
+                self.settings(branch('dev', True, True), branch(target))
+                for number in range(4):
+                    self.head = self.commit(f'{name} {number} (#1)')
+                    git(self.repo, 'push', '-q', 'origin', 'dev')  # no branch keeps the earlier registry
+                    self.ready()
+                    if flow:
+                        break  # The flow's own release reason is covered by test_release_flow.
+                    key = self.asked(f'push {target} {self.head}')
+                    text = (self.decisions / f'{key}.md').read_text()
+                    self.assertNotIn('always-option', text)
+                    self.assertIn('每次都要確認', re.search(r'always-never: (.*)', text)[1])
+                    self.answer(key, 'A')
+                # Nor does one written by hand open it.
+                self.settings(branch('dev', True, True), branch(target) + f'always = [{self.entry("push")}]\n')
+                self.assertIn('allow-false', self.check('push', '--branch', target, '--commit', self.head)['reason_kinds'])
+                self.assertIn('(not in effect', self.run_tool('show').stdout)
 
 
 class Grant(Case):

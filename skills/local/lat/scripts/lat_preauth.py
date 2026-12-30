@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
+from functools import lru_cache
 import importlib.util
 import json
 import os
@@ -397,8 +398,8 @@ def branch_target_problems(branch, row, sites, where):
         problems.append(f'{where}: `allow` is no longer used; set {", ".join(SWITCHES.values())}')
     problems += section_problems({key: value for key, value in row.items() if key != 'allow'}, TARGET_KEYS, where)
     problems += window_problems(row, where)
-    if not branch or short_branch(branch) != branch or branch.split() != [branch]:
-        problems.append(f'{where}: name the branch itself, without refs/, a remote or spaces')
+    if short_branch(branch) != branch or not valid_branch(branch):
+        problems.append(f'{where}: name one branch as Git does, without refs/, a remote, spaces or wildcards')
     if ('hours' in row) != ('timezone' in row):
         problems.append(f'{where}: `hours` and `timezone` go together')
     problems += [f'{where}: `{key}` is required (true or false)' for key in SWITCHES.values() if key not in row]
@@ -416,6 +417,32 @@ def branch_target_problems(branch, row, sites, where):
         import lat_preauth_always as standing
         problems += standing.branch_problems(row['always'], where)
     return problems
+
+
+@lru_cache(maxsize=None)
+def valid_branch(name):
+    """Whether Git takes this as one branch's name."""
+    try:
+        return not name.startswith('-') and subprocess.run(
+            ['git', 'check-ref-format', f'refs/heads/{name}'], capture_output=True, timeout=30).returncode == 0
+    except ValueError:  # a NUL character
+        return False
+
+
+def exact_remote_tip(top, remote, branch):
+    """The commit of exactly refs/heads/<branch> on the remote now, or None. ls-remote takes a pattern, so
+    its first line may be another ref."""
+    if not remote:
+        raise RuntimeError('cannot tell which remote to ask: add an `origin` remote')
+    try:
+        result = subprocess.run(['git', '-C', str(top), 'ls-remote', remote, f'refs/heads/{branch}'],
+                                capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'cannot read `{branch}` on {remote}: no answer in 30 seconds') from None
+    if result.returncode:
+        raise RuntimeError(f'cannot read `{branch}` on {remote}: {result.stderr.strip()}')
+    rows = (line.split() for line in result.stdout.splitlines())
+    return next((row[0] for row in rows if row[1:] == [f'refs/heads/{branch}']), None)
 
 
 PUSH_ASKS = 'a push to the production branch always asks the user, so `auto_push` must be false'
@@ -1418,7 +1445,7 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
     try:
         gate, flow, remote = release_flow(top, version)
         main = flow['production'] if flow else None
-        released = gate.remote_tip(top, remote, main) if flow else None
+        released = exact_remote_tip(top, remote, main) if flow else None
         production = [name for name, site in sites.items() if site.get('production')]
         plan.site = row.get('site')
         if not plan.site and len(production) == 1 and (mode == 'hotfix' or mode is None and branch == main):
@@ -1433,12 +1460,13 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
         integrating = branch == (found[0] if found else flow and flow['integration'])
         tips = [git(top, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}')] if integrating else []
         if version not in tips and (remote or not integrating):
-            tips.append(gate.remote_tip(top, remote, branch))
+            tips.append(exact_remote_tip(top, remote, branch))
         tips = [tip for tip in tips if tip]
-        by_main = bool(flow and plan.production and branch_name(main) not in {
+        # A hotfix is a way round only for a site the production branch does not itself deploy to.
+        around = bool(flow and plan.production and branch_name(main) not in {
             branch_name(name) for name, other in branch_targets(layers).items() if other.get('site') == plan.site})
         if mode is None and version not in tips:
-            plan.mode = 'rollback' if deployed else 'hotfix' if by_main and version == released else 'normal'
+            plan.mode = 'rollback' if deployed else 'hotfix' if around and version == released else 'normal'
         short, where = version[:12], f'site `{plan.site}`'
         if plan.mode == 'rollback':
             if not deployed:
@@ -1449,7 +1477,7 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
                    'give a commit of that branch')
             plan.asks.append(('rollback', f'{short} is an earlier version of {where}; deploying it is a rollback'))
         elif plan.mode == 'hotfix':
-            if not by_main:
+            if not around:
                 no(f'--hotfix is for a production site whose branch is not the production branch; {where} is not one',
                    'deploy its branch without --hotfix')
             else:
@@ -1461,7 +1489,8 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
                                                     else f'the remote `{branch}`{now}'),
                    f'deploy the tip of `{branch}`' + ('' if integrating else ', or push the commit there first')
                    + '; an earlier deployed version needs --rollback')
-            if by_main and (released is None or not is_ancestor(top, released, version)):
+            if flow and plan.production and branch_name(branch) != branch_name(main) and (
+                    released is None or not is_ancestor(top, released, version)):
                 no(f'{short} does not contain the latest remote `{main}` (a hotfix may be on it)',
                    f'merge `{main}` into `{flow["integration"]}` (after `git fetch {remote}`) and send it through '
                    f'`{branch}` again')
@@ -2014,6 +2043,10 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                                 command=plan.command)
         if plan.production and version:
             ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
+            if plan.mode != 'rollback':
+                # Every ticket this brings to the site; when that cannot be told, the whole history.
+                without = brought_by(top, version, action, branch, history)[0] or []
+                ask_each(failure_problems(top, version, branch, session, controller, without))
         if plan.source and version:
             ask_each(skill_install_problems(top, layers, load_suite_gate(), version))
     elif source:
@@ -3577,7 +3610,7 @@ def exempt_basis_problem(category, basis, decisions):
 
 def grant_words(layer, action, values):
     words = [layer, action]
-    for key in (*GRANT_KEYS, 'branch', *SWITCHES.values(), *SPEND_KEYS):
+    for key in (*GRANT_KEYS, 'branch', *SWITCHES.values(), 'close', 'site', *SPEND_KEYS):
         if key in values:
             value = values[key]
             words.append(f'{key}=' + (value if isinstance(value, str) else ','.join(value) if isinstance(value, list)
@@ -3673,12 +3706,36 @@ def replace_key(body, index, key, value):
     body[index:stop] = [*kept, *new]
 
 
+def header_pattern(path):
+    return re.compile(r'\s*\.\s*'.join(
+        rf"""(?:{re.escape(part)}|"{re.escape(part)}"|'{re.escape(part)}')""" for part in path))
+
+
+def without_table_array(text, path):
+    """`text` without its [[path]] tables, keeping their comments: the key is about to be written as one
+    value, and TOML takes only one of the two forms."""
+    header, kept, inside = header_pattern(path), [], False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith('['):
+            found = TABLE_ARRAY.match(line)
+            inside = bool(found and header.fullmatch(found[1]))
+        if not inside:
+            kept.append(line)
+        elif comment := line_comment(line):
+            kept.append(comment + '\n')
+    return ''.join(kept)
+
+
+TABLE_ARRAY = re.compile(r'^\s*\[\[\s*([^\[\]]+?)\s*\]\]\s*(?:#.*)?$')
+
+
 def edit_section(text, path, values):
     """Set `values` inside the table named by `path` and leave every other byte of `text` alone;
-    a value of None deletes the key."""
+    a value of None deletes the key. A key written as [[path.key]] tables becomes one value."""
+    for key in values:
+        text = without_table_array(text, (*path, key))
     lines = text.splitlines(keepends=True)
-    header = re.compile(r'\s*\.\s*'.join(
-        rf"""(?:{re.escape(part)}|"{re.escape(part)}"|'{re.escape(part)}')""" for part in path))
+    header = header_pattern(path)
     start = next((index for index, line in enumerate(lines)
                   if (match := TABLE_HEADER.match(line)) and header.fullmatch(match[1])), None)
     if start is None:
@@ -3745,7 +3802,16 @@ BRANCH_TARGET = 'branch-target'
 
 
 def switch_grant(args):
-    """{'branch', the switch: its value} from --branch and --set."""
+    """{'branch', the switch: its value} from --branch and --set, or {'branch', 'close': an action, 'site'}
+    from --close-always."""
+    if args.close_always:
+        if (args.layer != 'project' or args.action != BRANCH_TARGET or not args.branch or args.allow or args.branches
+                or args.set or bool(args.site) != (args.close_always == DEPLOY)):
+            raise Refused(f'one standing yes is closed with --layer project --action {BRANCH_TARGET} --branch '
+                          f'<branch> --close-always <{"|".join(SWITCHES)}>, plus --site <site> for {DEPLOY} only')
+        return {'branch': args.branch, 'close': args.close_always, **({'site': args.site} if args.site else {})}
+    if args.site:
+        raise Refused('--site goes with --close-always')
     key, _, value = (args.set or '').partition('=')
     if args.layer != 'project' or args.action != BRANCH_TARGET or not args.branch or args.allow or args.branches:
         raise Refused(f'a branch switch is written with --layer project --action {BRANCH_TARGET} --branch <branch> '
@@ -3755,9 +3821,8 @@ def switch_grant(args):
     return {'branch': args.branch, key: value == 'true'}
 
 
-def switch_edit(target, top, branch, key, value):
-    """Refuse a switch this branch cannot have; return the standing yeses it leaves, or None when it
-    closes none."""
+def branch_row(target, branch):
+    """The branch's own table in the project file, or a refusal."""
     layer, wrong = file_layer('project', target)
     if wrong:
         raise Refused('; '.join(wrong) + '; fix it by hand first')
@@ -3766,6 +3831,23 @@ def switch_edit(target, top, branch, key, value):
     row = branch_targets([layer]).get(branch)
     if row is None:
         raise Refused(f'[branch_targets] in {target} does not list `{branch}`')
+    return row
+
+
+def standing_edit(target, branch, action, site=None):
+    """The branch's standing yeses with the one for this action (for a deploy, to this site) closed."""
+    from lat_preauth_always import close_action
+    entries = branch_row(target, branch).get('always', [])
+    ended = close_action(entries, action, current_time().isoformat(timespec='seconds'), site)
+    if ended == entries:
+        raise Refused(f'`{branch}` has no open standing yes to {action}' + (f' to `{site}`' if site else ''))
+    return ended
+
+
+def switch_edit(target, top, branch, key, value):
+    """Refuse a switch this branch cannot have; return the standing yeses it leaves, or None when it
+    closes none."""
+    row = branch_row(target, branch)
     if value and key == 'auto_deploy' and 'site' not in row:
         raise Refused(f'`{branch}` has no site, so auto_deploy stays false')
     if value and key == 'auto_push' and releases(top, branch):
@@ -3788,7 +3870,7 @@ def cmd_grant(args):
         raise Refused('spending limits are written with --action spend and --per-case-usd and/or '
                       '--per-month-usd, and take nothing else')
     values = dict(spend)
-    if args.action == BRANCH_TARGET or args.branch or args.set:
+    if args.action == BRANCH_TARGET or args.branch or args.set or args.close_always or args.site:
         values.update(switch_grant(args))
     if args.allow is not None:
         values['allow'] = args.allow == 'true'
@@ -3825,8 +3907,9 @@ def grant_locked(args, top, session, target, values):
     line = ' '.join(grant_words(args.layer, args.action, values))
     if args.action == BRANCH_TARGET:
         table = ('branch_targets', values.pop('branch'))
-        ended = switch_edit(target, top, table[1], *next(iter(values.items())))
-        if ended is not None:
+        if action := values.pop('close', None):
+            values = {'always': standing_edit(target, table[1], action, values.get('site'))}
+        elif (ended := switch_edit(target, top, table[1], *next(iter(values.items())))) is not None:
             values['always'] = ended
             line += ' (closes its standing yeses)'
     if args.layer == 'project' and values.get('allow') is False:  # Told to ask: earlier standing yeses end.
@@ -3970,8 +4053,9 @@ def run_deploy(plan, command, marker, full):
             problems += [reason for _, reason, _ in checkout_problems(plan.folder, version)]
             if full and reported and not proved:
                 problems.append('LAT_RELEASE_PROOF names another commit')
-            if full and (images.exists() or not proved):
-                problems += image_problems(plan, evidence_rows(images), evidence_rows(builds))
+            if full:  # The proof may stand in for the build record, never for the services switched.
+                problems += image_problems(plan, evidence_rows(images),
+                                           None if proved and not builds.exists() else evidence_rows(builds))
         else:
             if plan.settings.get('worktree') and (head := git(plan.folder, 'rev-parse', 'HEAD')) != version:
                 problems.append(f'{plan.folder} was left at {str(head)[:12]}, so another commit was built')
@@ -3996,11 +4080,11 @@ def evidence_rows(path):
 def image_problems(plan, images, builds):
     """Why the images a full runbook deploy started are not proved to be all built from the commit. `images`
     has the `service image image-ID` rows of an images.list, `builds` the `service image-ID commit` rows
-    of the build record."""
+    of the build record, None when LAT_RELEASE_PROOF answers for the build."""
     if not images:
         return ['nothing shows which images were started: write `<service> <image> <image ID>` lines to '
-                'LAT_DEPLOY_IMAGES and the build record, `<service> <image ID> <commit>` lines, to '
-                'LAT_DEPLOY_BUILDS, or the commit to LAT_RELEASE_PROOF']
+                'LAT_DEPLOY_IMAGES, and the build record, `<service> <image ID> <commit>` lines, to '
+                'LAT_DEPLOY_BUILDS or the commit to LAT_RELEASE_PROOF']
     problems = [f'unreadable image line `{" ".join(row)}`' for row in images
                 if len(row) != 3 or not IMAGE_ID.fullmatch(row[2])]
     needed = plan.settings.get('services')
@@ -4014,6 +4098,8 @@ def image_problems(plan, images, builds):
             problems.append(f'`{service}` is listed with two images')
     if missing := [service for service in needed if service not in started]:
         problems.append(f'not switched: {", ".join(missing)}')
+    if builds is None:
+        return problems
     built = {tuple(row) for row in builds}
     if stale := [service for service, image in started.items() if (service, image, plan.version) not in built]:
         problems.append(f'no build record of {plan.version[:12]} for the image of {", ".join(stale)}')
@@ -4422,6 +4508,11 @@ def cmd_do(args):
             # Again, as the notices take time and no answer waives this: the same command, commit and tree.
             if prepared_deploy(args, sid, mode, command) != plan:
                 raise Refused('the deploy settings or the branch changed meanwhile; the command was not run, check again')
+            if plan.settings.get('worktree') and not plan.runbook:
+                # Before the command: whatever it builds from the folder is the approved commit.
+                git(plan.folder, 'checkout', '--quiet', '--detach', plan.version)
+                if wrong := checkout_problems(plan.folder, plan.version):
+                    raise Refused('; '.join(reason for _, reason, _ in wrong) + '; the command was not run')
         if asked_always:
             # Before the action: a write that fails stops it, a failed action does not take it back.
             line = standing.grant(path, offer['scope'], args.workspace or Path.cwd(), top, sid, number)
@@ -4845,6 +4936,9 @@ def register(subparsers):
     sub.add_argument('--branch', help=f'with --action {BRANCH_TARGET}: a branch in [branch_targets]')
     sub.add_argument('--set', metavar='SWITCH=true|false',
                      help=f'with --action {BRANCH_TARGET}: {", ".join(SWITCHES.values())}')
+    sub.add_argument('--close-always', choices=tuple(SWITCHES),
+                     help=f'with --action {BRANCH_TARGET}: close the standing yes to this one action')
+    sub.add_argument('--site', help=f'with --close-always {DEPLOY}: the site of that standing yes')
     sub.add_argument('--allow', choices=('true', 'false'))
     sub.add_argument('--per-case-usd', type=float, help='with --action spend: one charge at most')
     sub.add_argument('--per-month-usd', type=float, help='with --action spend: one Taipei month at most')
