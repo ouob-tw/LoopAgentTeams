@@ -11,6 +11,7 @@ the agent in the current workspace. A failed read of Herdr never stops a launch.
 """
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -356,6 +357,20 @@ def pane_workspace(pane):
         return None
 
 
+def permission_flags(tool):
+    """What starts this client with its approvals off; nothing for agy without host-guard."""
+    from routing import PERMISSION
+    if tool == 'antigravity':
+        # Loaded here: spawn-guard.py imports this module.
+        spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('spawn-guard.py'))
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        if not guard.agy_guarded():
+            say(f'launching agy with approvals on: {guard.AGY_UNGUARDED}')
+            return []
+    return [PERMISSION[tool]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -369,8 +384,11 @@ def main():
     lead.add_argument('--name', help='your own hcom name, when you are an agent')
     lead.add_argument('--tag', default='lead')
     lead.add_argument('--model', help="default: the client's own")
-    lead.add_argument('--skip-permissions', action='store_true',
-                      help="default: the client's own approval setting")
+    approvals = lead.add_mutually_exclusive_group()
+    approvals.add_argument('--ask-approvals', action='store_true',
+                           help='keep the client asking for approval (default: approvals off; '
+                                'agy only while its hooks run host-guard)')
+    approvals.add_argument('--skip-permissions', action='store_true', help=argparse.SUPPRESS)  # the default now
     args = parser.parse_args()
     if args.action == 'ensure':
         space, _, notes = target(args.folder)
@@ -382,13 +400,13 @@ def main():
         parser.error(f'{args.folder} is not a folder')
     from launch import launch
     extra = ['--model', args.model] if args.model else []
-    if args.skip_permissions:
-        extra.append('--yolo' if args.client == 'codex' else '--dangerously-skip-permissions')
+    tool = 'antigravity' if args.client == 'agy' else args.client
+    if not args.ask_approvals:
+        extra += permission_flags(tool)
     prompt = '\n' + args.prompt if args.prompt.startswith('-') else args.prompt
     command = ['hcom', '1', args.client, '--tag', args.tag, '--dir', str(args.folder.resolve()),
                '--go', *(['--name', args.name] if args.name else []), '--hcom-prompt', prompt, *extra]
-    return launch(command, tool='antigravity' if args.client == 'agy' else args.client,
-                  tag=args.tag, event_id=lambda: None, start_watch=lambda after: None)
+    return launch(command, tool=tool, tag=args.tag, event_id=lambda: None, start_watch=lambda after: None)
 
 
 if __name__ == '__main__':
