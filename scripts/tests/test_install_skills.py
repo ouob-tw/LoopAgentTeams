@@ -87,7 +87,8 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         self.env.pop('CLAUDE_CONFIG_DIR', None)
         self.write('scripts/install-skills.py', SCRIPT.read_text())
         self.write('skills/local/three-tier-testing/scripts/suite-gate.py', GATE.read_text())
-        self.write('skills/local/three-tier-testing/scripts/cleanup.py', GATE.with_name('cleanup.py').read_text())
+        for path in (GATE.with_name('cleanup.py'), *GATE.with_name('gate').glob('*.py')):
+            self.write(path.relative_to(REPO), path.read_text())
         self.write('skills/local/alpha/SKILL.md', '---\nname: alpha\ndescription: x\n---\n')
         self.write('skills/local/alpha/tests/test_alpha.py',
                    'import unittest\n\n\nclass T(unittest.TestCase):\n'

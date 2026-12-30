@@ -183,13 +183,17 @@ export function formProblem(form: GrantForm): string | null {
 	return null;
 }
 
-/** The form for turning it on, from the settings in effect; for 修改,
+/** What the goal and the conditions start as when there is no version to change (#1157). */
+export const DEFAULT_GOAL = '完成用戶訊息';
+export const DEFAULT_DONE = '依照用戶說過的話核對需求是否都完成';
+
+/** The form for turning it on, from the settings in effect and the default template; for 修改,
  *  from the version in effect. */
 export function formFor(view: Extract<UnattendedView, { mode: UnattendedMode }>, editing: boolean): GrantForm {
 	const from = editing && view.version ? view.version : null;
 	return {
-		goal: from?.goal ?? '',
-		done: from?.done.join('\n') ?? '',
+		goal: from?.goal ?? DEFAULT_GOAL,
+		done: from?.done.join('\n') ?? DEFAULT_DONE,
 		scope: { ...(from?.scope ?? view.scope) },
 		maxHours: from?.stop.max_hours ?? view.maxHours
 	};

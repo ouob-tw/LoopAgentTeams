@@ -81,8 +81,8 @@
     {"cwd": "skills/local/ui-choice-demo", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/closed-when-done", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/vm", "command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "scripts", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing/scripts/suite-gate.py", "skills/local/three-tier-testing/scripts/cleanup.py"]},
-    {"cwd": "skills/local/lat", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/hcom-spawn/scripts/**", "skills/local/three-tier-testing/scripts/suite-gate.py"]},
+    {"cwd": "scripts", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing/scripts/suite-gate.py", "skills/local/three-tier-testing/scripts/gate/**", "skills/local/three-tier-testing/scripts/cleanup.py"]},
+    {"cwd": "skills/local/lat", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/hcom-spawn/scripts/**", "skills/local/three-tier-testing/scripts/suite-gate.py", "skills/local/three-tier-testing/scripts/gate/**"]},
     {"cwd": "skills/local/lat/tests/panel", "command": "uv run --no-project --with textual==8.2.8 python -m unittest discover", "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"]},
     {"cwd": "skills/local/hcom-spawn", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/lat/scripts/**"]},
     {"cwd": "skills/local/three-tier-testing", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
@@ -532,10 +532,10 @@
     ]
   },
   "cleanup": {"github_repo": "ouob-tw/LoopAgentTeams-work", "label": "test-cleanup"},
-  "remote_checks": {
+  "remote_needs": {
     "board": [
-      "if [ -n \"${CHROME:-}\" ]; then [ -x \"$CHROME\" ]; else [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ] || [ -x /usr/bin/chromium-browser ]; fi",
-      "command -v node"
+      {"check": "if [ -n \"${CHROME:-}\" ]; then [ -x \"$CHROME\" ]; else [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ] || [ -x /usr/bin/chromium-browser ]; fi"},
+      {"check": "command -v node"}
     ]
   }
 }
