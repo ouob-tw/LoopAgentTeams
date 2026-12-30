@@ -1462,9 +1462,10 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
         if version not in tips and (remote or not integrating):
             tips.append(exact_remote_tip(top, remote, branch))
         tips = [tip for tip in tips if tip]
-        # A hotfix is a way round only for a site the production branch does not itself deploy to.
-        around = bool(flow and plan.production and branch_name(main) not in {
-            branch_name(name) for name, other in branch_targets(layers).items() if other.get('site') == plan.site})
+        # A hotfix is a way round only for a site the production branch does not itself deploy to. Names are
+        # compared as Git does: `Main` is not `main`.
+        around = bool(flow and plan.production and main not in {
+            name for name, other in branch_targets(layers).items() if other.get('site') == plan.site})
         if mode is None and version not in tips:
             plan.mode = 'rollback' if deployed else 'hotfix' if around and version == released else 'normal'
         short, where = version[:12], f'site `{plan.site}`'
@@ -1489,7 +1490,7 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
                                                     else f'the remote `{branch}`{now}'),
                    f'deploy the tip of `{branch}`' + ('' if integrating else ', or push the commit there first')
                    + '; an earlier deployed version needs --rollback')
-            if flow and plan.production and branch_name(branch) != branch_name(main) and (
+            if flow and plan.production and branch != main and (
                     released is None or not is_ancestor(top, released, version)):
                 no(f'{short} does not contain the latest remote `{main}` (a hotfix may be on it)',
                    f'merge `{main}` into `{flow["integration"]}` (after `git fetch {remote}`) and send it through '
@@ -4035,6 +4036,19 @@ ONE_SERVICE = re.compile(r'(?<![\w-])--no-deps(?![\w-])')
 IMAGE_ID = re.compile(r'sha256:[0-9a-f]{64}')
 
 
+def detach_at(folder, version):
+    """Put a site's worktree at exactly `version`, detached, or refuse. An ignored file there that the
+    commit tracks, a local setting say, is never overwritten."""
+    done = subprocess.run(['git', '-C', str(folder), 'checkout', '--quiet', '--no-overwrite-ignore', '--detach', version],
+                          capture_output=True, text=True, timeout=120)
+    wrong = ([f'cannot check out {version[:12]} in {folder}: {" ".join(done.stderr.split())}'] if done.returncode
+             else [reason for _, reason, _ in checkout_problems(folder, version)])
+    if not wrong and git(folder, 'rev-parse', '--symbolic-full-name', 'HEAD') != 'HEAD':
+        wrong = [f'{folder} is still on a branch']
+    if wrong:
+        raise Refused('; '.join(wrong) + '; the command was not run')
+
+
 def run_deploy(plan, command, marker, full):
     """Run the site's command, or the runbook's, bound to the commit; its exit status, or 1 when the command
     ended 0 without the evidence that it deployed that commit."""
@@ -4510,9 +4524,7 @@ def cmd_do(args):
                 raise Refused('the deploy settings or the branch changed meanwhile; the command was not run, check again')
             if plan.settings.get('worktree') and not plan.runbook:
                 # Before the command: whatever it builds from the folder is the approved commit.
-                git(plan.folder, 'checkout', '--quiet', '--detach', plan.version)
-                if wrong := checkout_problems(plan.folder, plan.version):
-                    raise Refused('; '.join(reason for _, reason, _ in wrong) + '; the command was not run')
+                detach_at(plan.folder, plan.version)
         if asked_always:
             # Before the action: a write that fails stops it, a failed action does not take it back.
             line = standing.grant(path, offer['scope'], args.workspace or Path.cwd(), top, sid, number)

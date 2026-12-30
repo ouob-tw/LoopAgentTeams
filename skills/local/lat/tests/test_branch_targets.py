@@ -335,6 +335,19 @@ class Command(Case):
         self.preview(merged)
         self.deploy('preview', merged)
 
+    def test_a_branch_that_differs_from_main_only_in_case_must_contain_main_too(self):
+        text = self.project_file.read_text().replace(branch('main'), branch('main', to='lat-prod', full=True)
+                                                     + branch('Main', deploy=True, to='lat-prod', full=True))
+        self.project_file.write_text(text)
+        old = self.commit('feature (#1)')
+        git(self.repo, 'push', '-q', 'origin', f'{old}:refs/heads/Main')
+        self.assertEqual(self.deploy_check('Main', old)['verdict'], 'allow')
+        fix = self.hotfix()
+        git(self.repo, 'push', '-q', 'origin', f'{fix}:refs/heads/main')
+        git(self.repo, 'switch', '-q', 'dev')
+        self.assertIn('does not contain the latest remote `main`', self.deploy('Main', old, fail=True))
+        self.assertEqual(self.ran(), [])
+
     def test_an_open_finding_on_anything_shipped_stops_an_automatic_production_deploy(self):
         self.past(dict(action='deploy', site='lat-prod', commit=self.released, result='succeeded', partial=False))
         self.commit('feature (#1)')
@@ -489,7 +502,26 @@ class Worktree(Case):
         git(self.tree, 'checkout', '-q', '--detach', self.head)
         lock = self.repo / '.git/worktrees/review-site/index.lock'
         lock.touch()
-        self.assertIn('not at the approved', self.deploy('preview', self.approved, fail=True))
+        self.assertIn('cannot check out', self.deploy('preview', self.approved, fail=True))
+        # Nor on a branch that is at the commit already: it could move under the command.
+        lock.unlink()
+        git(self.tree, 'checkout', '-q', '-b', 'review', self.approved)
+        lock.touch()
+        self.assertIn('cannot check out', self.deploy('preview', self.approved, fail=True))
+        self.assertEqual((self.ran(), self.history()), ([], []))
+        lock.unlink()
+        self.deploy('preview', self.approved)
+        self.assertEqual(git(self.tree, 'rev-parse', '--symbolic-full-name', 'HEAD'), 'HEAD')
+
+    def test_an_ignored_local_file_the_commit_tracks_is_left_alone(self):
+        old = self.commit('tracked setting', 'local.conf')
+        self.preview(old)
+        git(self.repo, 'rm', '-q', 'local.conf')
+        self.write(self.repo / '.gitignore', '.lat/\n.worktrees/\nlocal.conf\n')
+        git(self.tree, 'checkout', '-q', '--detach', self.commit('ignored now', 'app.txt'))
+        (self.tree / 'local.conf').write_bytes(b'mine\n')
+        self.assertIn('local.conf', self.deploy('preview', old, fail=True))
+        self.assertEqual((self.tree / 'local.conf').read_bytes(), b'mine\n')
         self.assertEqual((self.ran(), self.history()), ([], []))
 
     def test_a_command_that_leaves_another_checkout_is_a_failure(self):
