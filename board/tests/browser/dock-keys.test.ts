@@ -327,20 +327,69 @@ test('the largest text, the keyboard down: the keys give the screen its least he
 	expect((await rect('.dock .keys-area')).height).toBeGreaterThanOrEqual(120);
 }, TEST_MS);
 
-test('a focus the page gives the box itself, as a voice transcript does, leaves the keys showing; a tap in the box does not', async () => {
-	await visit({ scripts: [keyboardModel(320)] });
+test('a focus the page gives the box itself, with no keyboard coming up (a voice transcript on a phone), leaves the keys showing', async () => {
+	await visit();
 	await tap('.dock .keys-toggle');
 	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
 	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
 	await sleep(300);
 	expect({ keys: await keysShown(), pressed: await pressed() }).toEqual({ keys: true, pressed: 'true' });
-	await tab.eval(`document.activeElement.blur()`);
-	await tab.until(`window.keyboardShown() === 0`, 'the keyboard down');
-	await sleep(300);
-	await tap('.dock .message-box textarea');
-	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the keys gone');
+}, TEST_MS);
+
+test('whatever brings the keyboard up while the keys show puts them away, even a focus the page gives itself', async () => {
+	await visit({ scripts: [keyboardModel(320)] });
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await tab.until(`window.keyboardShown() === 320 && !document.querySelector('.dock .keys-pane')`, 'the keyboard up, the keys away');
 	expect(await pressed()).toBe('false');
 }, TEST_MS);
+
+for (const keyboardFirst of [false, true]) {
+	test(`${keyboardFirst ? 'the keys shown from the keyboard' : 'the keys shown with the keyboard down'}: the 直打 switch gives the line back with its box typed in, the keys gone before the keyboard is up`, async () => {
+		await visit({ scripts: [keyboardModel(320)] });
+		if (keyboardFirst) {
+			await tab.pointerClick('.dock .message-box textarea');
+			await tab.until(`window.keyboardShown() === 320`, 'the keyboard up');
+			await sleep(200);
+		}
+		await tap('.dock .keys-toggle');
+		await tab.until(`!!document.querySelector('.dock .keys-pane') && window.keyboardShown() === 0`, 'the keys, the keyboard down');
+		await tab.eval(`(() => { window.both = 0; const look = () => { if (document.querySelector('.dock .keys-pane') && window.keyboardShown() > 0) window.both++; requestAnimationFrame(look); }; look(); })()`);
+		await tap('.direct-switch');
+		await tab.until(`window.keyboardShown() === 320`, 'the keyboard up');
+		await sleep(200);
+		expect({ keys: await keysShown(), pressed: await pressed(), both: await tab.eval(`window.both`) }).toEqual({ keys: false, pressed: 'false', both: 0 });
+		expect(await typingIn()).toContain('direct-box');
+	}, TEST_MS);
+}
+
+test('Alt+M and ⌫ send alt+m and backspace once each, bring no keyboard, and the keys stay', async () => {
+	await visit({ scripts: [keyboardModel(320)] });
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	await still('.dock .keys-area');
+	await tap('.dock .keys-pane .row:nth-child(3) button:nth-child(1)');
+	await tap('.dock .keys-pane button[aria-label="Backspace"]');
+	await tab.until(`window.sentKeys.length >= 2`, 'the keys sent');
+	await sleep(KEYBOARD_MS + 100);
+	expect(await tab.eval(`window.sentKeys`)).toEqual([{ key: 'alt+m' }, { key: 'backspace' }]);
+	expect({ keys: await keysShown(), typing: await typingIn(), keyboard: await tab.eval(`window.keyboardShown()`) }).toEqual({ keys: true, typing: null, keyboard: 0 });
+}, TEST_MS);
+
+for (const [width, height, size] of [[360, 780, 'usual'], [390, 844, 'usual'], [360, 780, 'largest'], [390, 844, 'largest'], [820, 1180, 'usual']] as const) {
+	test(`${width} wide, ${size} text: every key of the panel is there, at least 44px each way, its label on one line and whole`, async () => {
+		await visit({ width, height, scripts: size === 'largest' ? LARGEST : [] });
+		await tap('.dock .keys-toggle');
+		await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+		await still('.dock .keys-area');
+		const keys = await tab.eval<{ name: string; width: number; height: number; over: number }[]>(`[...document.querySelectorAll('.dock .keys-pane button')].map((key) => { const r = key.getBoundingClientRect(); return { name: key.getAttribute('aria-label') ?? key.innerText, width: r.width, height: r.height, over: key.scrollWidth - key.clientWidth }; })`);
+		expect(keys.map((key) => key.name)).toEqual(['Tab', '⇧Tab', 'Ctrl+C', '1', '2', 'Enter', 'Ctrl+Enter', '3', '4', 'Alt+M', 'Backspace', 'Shift', '↑', 'Esc', '←', '↓', '→']);
+		for (const key of keys) {
+			expect({ name: key.name, small: Math.min(key.width, key.height) < 44, over: key.over > 0 }).toEqual({ name: key.name, small: false, over: false });
+		}
+	}, TEST_MS);
+}
 
 test('typing in another box of the page puts the line away, and the keys with it: they never show alone', async () => {
 	await visit({ scripts: [keyboardModel(320)] });
