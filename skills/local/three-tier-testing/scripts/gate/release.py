@@ -19,7 +19,8 @@ from .common import (
 from .config import (
     REGISTRY_NAME, base_registry, include_patterns, is_registered_suite, load_registry,
     read_full_suites, read_release_flow, suite_cwd)
-from .fingerprint import content_tree, digest, fingerprint, full_suite_envversion, suite_key, suite_scope
+from .fingerprint import (
+    content_tree, digest, fingerprint, full_suite_envversion, stored_tree, suite_key, suite_scope)
 from .shell import normalize_command
 from .storage import _last_durations, read_records, record_fingerprint, reusable_record, with_state
 
@@ -423,7 +424,7 @@ def lacking_folder_suites(root, registry, folders, commit=None):
     installer and LAT's install-host check use this function.
     """
     suites = read_full_suites(registry)
-    tree = content_tree(root, include_patterns(registry), commit)
+    tree = stored_tree(root, include_patterns(registry), commit)
     records = list(reversed(read_records()))
     lacking = []
     for folder in folders:

@@ -82,6 +82,17 @@ REAPED_RESULTS = ('exited after SIGTERM', 'killed')
 REAP_WAIT_SECONDS = 12.0
 
 
+def ended_by_signal(code, interrupted=False):
+    """Whether a signal, not the command itself, ended it: only then can the reaper have done it."""
+    return interrupted or code < 0 or code >= 128
+
+
+def reaped_records(code, cwd, since, until, *, interrupted=False):
+    """What the reaper ended under cwd during a run that exited with code. A command that ended
+    by itself (a pass, or a plain test failure such as exit 1) never reads or waits for its log."""
+    return reaped_after_failure(cwd, since, until) if ended_by_signal(code, interrupted) else []
+
+
 def reaped_after_failure(cwd, since, until):
     try:
         wait = float(os.environ.get('SUITE_GATE_REAP_WAIT', REAP_WAIT_SECONDS))
@@ -863,8 +874,7 @@ class Gate(Offload):
         named = self.extra.get('selected_tests') if info and self.template else None
         timed_out = self.timed_out and self.timed_out_report(
             scan, [dir_relative(t, info['rel_cwd']) for t in named or []])
-        reaped = ([] if self.remote else reaped_during(self.cwd, started_at, ended_at)
-                  if code == 0 else reaped_after_failure(self.cwd, started_at, ended_at))
+        reaped = [] if self.remote else reaped_records(code, self.cwd, started_at, ended_at)
         duration = round(seconds, 1)
         host = self.remote.host if self.remote else None
         environment = self.remote.environment if self.remote else None

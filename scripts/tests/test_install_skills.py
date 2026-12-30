@@ -112,7 +112,7 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
     def record(self, reusable=True, **extra):
         """A ledger record of the alpha suite on the repo's current content."""
         with mock.patch.dict(os.environ, self.env, clear=True):
-            tree = gate.content_tree(self.repo)
+            tree = gate.stored_tree(self.repo)
         self.state.mkdir(exist_ok=True)
         with open(self.state / 'ledger.jsonl', 'a') as ledger:
             ledger.write(json.dumps({'fingerprint': 'f' + tree, 'tree': tree, 'command': SUITE,
