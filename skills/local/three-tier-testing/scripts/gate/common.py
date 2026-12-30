@@ -10,7 +10,6 @@ import importlib.util
 import math
 import os
 import re
-import shlex
 import signal
 import sys
 from datetime import datetime, timezone
@@ -121,6 +120,7 @@ def post_merge_command():
 
 
 def affected_command():
+    import shlex
     return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'affected'])
 
 
@@ -207,6 +207,7 @@ def commits_ahead(root, commit):
 
 
 def gate_command(text, flags=()):
+    import shlex
     return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'run', *flags, '--', text])
 
 

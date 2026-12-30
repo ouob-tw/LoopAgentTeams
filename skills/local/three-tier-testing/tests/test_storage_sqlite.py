@@ -481,8 +481,107 @@ class CleanupScopeTests(GateCase):
         self.assertIn('not a registered full suite', refused.stderr)
 
 
+class EstimatePlanTests(StoreCase):
+    """What `estimate` remembers of a commit is never wrong: it equals the answer worked out anew."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q')
+        (self.repo / 'web').mkdir()
+        (self.repo / 'web/app.txt').write_text('one')
+        self.register({'command': 'echo web', 'cwd': 'web'})
+        self.commit()
+
+    def register(self, *suites, **more):
+        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': suites, **more}))
+
+    def commit(self):
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'change')
+
+    def plan(self, revision='HEAD'):
+        """The plan, checked against the fingerprints a pre-push check works out."""
+        with contextlib.chdir(self.repo):
+            root, common, commit = gate.locate(revision)
+            plan = gate.suites_of_commit(root, common, commit)
+        registry = gate.release_registry(self.repo, commit)
+        suites = gate.read_full_suites(registry)
+        self.assertEqual([(p['cwd'], p['command'], p['fingerprint'], p['profile_key']) for p in plan],
+                         [(s['cwd'], s['command'], gate.suite_fingerprint(self.repo, registry, s, commit),
+                           gate.suite_key(self.repo, s)) for s in suites])
+        return plan
+
+    def worked_out(self):
+        """How many suites one plan() has to fingerprint beyond those of its own check."""
+        wrapped = unittest.mock.Mock(wraps=gate.suite_fingerprint)
+        with unittest.mock.patch.object(gate, 'suite_fingerprint', wrapped):
+            suites = len(self.plan())
+        return wrapped.call_count - suites
+
+    def test_a_commit_is_worked_out_once(self):
+        self.assertEqual([self.worked_out() for _ in range(3)], [1, 0, 0])
+
+    def test_uncommitted_changes_do_not_count_and_a_new_commit_does(self):
+        first = self.plan()
+        (self.repo / 'web/app.txt').write_text('two')
+        self.register({'command': 'echo other'}, {'command': 'echo web', 'cwd': 'web'})
+        self.assertEqual(self.plan(), first, 'the commit is what is pushed')
+        self.commit()
+        second = self.plan()
+        self.assertEqual([p['command'] for p in second], ['echo other', 'echo web'])
+        self.assertEqual(self.plan('HEAD^'), first)
+
+    def test_a_registry_that_adds_work_tree_files_is_never_remembered(self):
+        self.register({'command': 'echo web', 'cwd': 'web'}, fingerprint_include=['.env.test'])
+        (self.repo / '.gitignore').write_text('.env.test\n')
+        (self.repo / '.env.test').write_text('A=1')
+        self.commit()
+        first = self.plan()
+        (self.repo / '.env.test').write_text('A=2')
+        self.assertNotEqual(self.plan(), first)
+
+    def test_a_commit_without_a_registry_follows_the_work_tree(self):
+        (self.repo / '.suite-gate.json').unlink()
+        self.commit()
+        for command in ('echo a', 'echo b'):
+            self.register({'command': command})
+            self.assertEqual([p['command'] for p in self.plan()], [command])
+
+    def test_a_linked_suite_directory_other_code_and_another_repository_are_worked_out_again(self):
+        self.plan()
+        (self.repo / 'web').rename(self.repo / 'real')
+        (self.repo / 'web').symlink_to('real')
+        self.plan()
+        (self.repo / 'web').unlink()
+        (self.repo / 'real').rename(self.repo / 'web')
+        self.assertEqual(self.worked_out(), 0)
+        with unittest.mock.patch.object(gate, 'gate_code', lambda: 'another version'):
+            self.assertEqual(self.worked_out(), 1)
+        git(self.tmp, 'clone', '-q', str(self.repo), str(self.tmp / 'clone'))
+        git(self.tmp / 'clone', 'worktree', 'add', '-q', '--detach', str(self.tmp / 'tree'))
+        (self.repo).rename(self.tmp / 'moved')
+        (self.tmp / 'tree').rename(self.repo)
+        git(self.tmp / 'clone', 'worktree', 'repair', str(self.repo))
+        self.assertEqual(self.worked_out(), 1, 'the same path and commit in another repository')
+
+    def test_an_unknown_revision_is_refused(self):
+        with contextlib.chdir(self.repo):
+            for revision in ('nope', '--all', '-x'):
+                with self.subTest(revision), contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(gate.cmd_estimate(revision), 2)
+                    self.assertIn('unknown commit', said.getvalue())
+        with contextlib.chdir(self.tmp), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(gate.cmd_estimate(None), 2)
+            self.assertIn('no .suite-gate.json', said.getvalue())
+
+
+@unittest.skipUnless(os.environ.get('SUITE_GATE_RUN_BENCHMARK') == '1',
+                     'set SUITE_GATE_RUN_BENCHMARK=1 for the dedicated timing run')
 class BenchmarkTests(StoreCase):
-    """The limits of ouob-tw/LoopAgentTeams-work#1143, on this project's registry and history."""
+    """The limits of ouob-tw/LoopAgentTeams-work#1143, on this project's registry and history.
+    Whole processes, one warm-up and then the median of five; run it on a host with little load."""
     RECORDS = {'run': 7000, 'affected': 6000, 'affected-summary': 4000, 'reuse': 3000}
 
     def fill(self, repo):
@@ -538,24 +637,16 @@ class BenchmarkTests(StoreCase):
         self.assertEqual(len(gate.read_records()), 20000)
         return time.perf_counter() - started
 
-    QUIET_START_MS = 15  # `python3 -c pass` takes 12 to 13 ms on this project's host when it is quiet
-
-    def median_ms(self, limit, repo, *args):
-        """(median of five whole processes after a warm-up, whether the host was quiet, the output).
-        Other work on the host only adds time, so a median over the limit is measured again and
-        the lowest one counts; a bare Python start beside each run tells how busy the host was."""
-        bare = ['/usr/bin/python3', '-c', 'pass']
-        command = ['/usr/bin/python3', str(SCRIPT), *args]
+    def median_ms(self, repo, *args):
+        """(median of five runs after a warm-up, the last output)."""
+        bare, command = ['/usr/bin/python3', '-c', 'pass'], ['/usr/bin/python3', str(SCRIPT), *args]
         self.timed(command, repo)
-        found = []
-        while len(found) < 12 and (not found or min(found)[0] > limit):
-            rounds = [(self.timed(bare, repo)[0], *self.timed(command, repo)) for _ in range(5)]
-            found.append((statistics.median(r[1] for r in rounds), statistics.median(r[0] for r in rounds)))
-        best, start = min(found)
-        print(f'\n{args[0]}: median {best:.1f} ms (limit {limit}; bare start {start:.1f} ms; '
-              f'{len(found)} round(s): {", ".join(f"{m:.0f}" for m, _ in found)}), load {os.getloadavg()[0]:.0f}',
-              file=sys.stderr)
-        return best, start <= self.QUIET_START_MS, rounds[-1][2]
+        runs = [self.timed(command, repo) for _ in range(5)]
+        starts = [self.timed(bare, repo)[0] for _ in range(5)]
+        median = statistics.median(ms for ms, _ in runs)
+        print(f'\n{args[0]}: median {median:.1f} ms of {", ".join(f"{ms:.1f}" for ms, _ in runs)}; bare Python start '
+              f'{statistics.median(starts):.1f} ms; load {os.getloadavg()[0]:.1f}', file=sys.stderr)
+        return median, runs[-1][1]
 
     def timed(self, command, repo):
         started = time.perf_counter()
@@ -573,19 +664,15 @@ class BenchmarkTests(StoreCase):
             state['locks'] = {str(n): holder(id=str(n)) for n in range(4)}
             state['waiters'] += [holder(id=str(n), kind='slot', seq=n) for n in range(4, 7)]
         gate.with_state(hold)
-        estimate, estimate_quiet, text = self.median_ms(100, repo, 'estimate', '--commit', 'HEAD')
-        status, status_quiet, shown = self.median_ms(50, repo, 'status', '--json')
+        estimate, text = self.median_ms(repo, 'estimate', '--commit', 'HEAD')
+        status, shown = self.median_ms(repo, 'status', '--json')
         print(f'status prints {len(shown.encode()) / 1024:.1f} KB; the switch of 20000 records took {switch:.1f} s',
               file=sys.stderr)
         self.assertEqual((text.count(': already passed'), text.count(': about ')), (8, 8), text)
         self.assertEqual((len(json.loads(shown)['running']), len(json.loads(shown)['records'])), (4, 10))
         self.assertLessEqual(len(shown.encode()), 100 * 1024)
-        for name, found, limit, quiet in (('estimate', estimate, 100, estimate_quiet),
-                                          ('status', status, 50, status_quiet)):
-            # Ten times the limit still catches a return to reading the whole history.
-            self.assertLessEqual(found, limit if quiet else limit * 10, name)
-            if found > limit:
-                self.skipTest(f'UNPROVEN: {name} took {found:.0f} ms, over its limit of {limit} ms, on a busy host')
+        self.assertLessEqual(estimate, 100)
+        self.assertLessEqual(status, 50)
 
 
 if __name__ == '__main__':

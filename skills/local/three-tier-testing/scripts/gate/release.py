@@ -1,28 +1,22 @@
-"""What may be released: passing suites, the release flow, the pre-push hook and the estimate."""
+"""What may be released: passing suites, the release flow and the pre-push hook."""
 
-import copy
-import hashlib
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
-import time
-from datetime import datetime
 from pathlib import Path
 
 from .common import (
-    SCRIPT, SCRIPTS, common_dir, fmt_seconds, gate_command, git, git_paths, glob_match, rel_cwd, repo_root,
+    SCRIPT, common_dir, gate_command, git, git_paths, glob_match, rel_cwd, repo_root,
     warn, write_file)
 from .config import (
     REGISTRY_NAME, base_registry, include_patterns, is_registered_suite, load_registry,
     read_full_suites, read_release_flow, suite_cwd)
-from .fingerprint import content_tree, digest, fingerprint, full_suite_envversion, suite_key, suite_scope
+from .fingerprint import content_tree, digest, fingerprint, full_suite_envversion, suite_scope
 from .shell import normalize_command
-from .storage import (
-    StateNotReady, database, estimate_plan, last_pass_duration, read_records, record_fingerprint, reusable_record,
-    runs_of, with_state)
+from .storage import read_records, record_fingerprint, reusable_record, runs_of
 
 SH_SHEBANG = re.compile(r'#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh)(?:\s.*)?')
 
@@ -235,87 +229,6 @@ def rerun_refused(cwd, argv, rerun, purpose):
         return ('not run: this suite failed on this content. It may be rerun once, with why: '
                 'suite-gate.py run --purpose release --rerun "<why>" -- <the same command>')
     return None
-
-
-def suites_of_commit(root, commit):
-    """[{name, fingerprint, profile_key}] of the full suites a push of commit needs. Remembered
-    while nothing but the commit and the gate's own code can change it: the registry is the
-    commit's own and adds no work tree files."""
-    def work_out(registry):
-        return [{'name': f"{suite['cwd']}: {suite['command']}", 'profile_key': suite_key(root, suite),
-                 'fingerprint': suite_fingerprint(root, registry, suite, commit)}
-                for suite in read_full_suites(registry)]
-
-    def fixed():
-        registry = base_registry(root, commit)
-        return work_out(registry) if isinstance(registry, dict) and not include_patterns(registry) else None
-    code = hashlib.sha256()
-    for name in ('common', 'config', 'shell', 'fingerprint', 'release'):
-        code.update((SCRIPTS / 'gate' / f'{name}.py').read_bytes())
-    plan = estimate_plan(json.dumps([str(root), commit, code.hexdigest()]), fixed)
-    return work_out(release_registry(root, commit)) if plan is None else plan
-
-
-def has_registry(root):
-    """Whether the work tree has a readable registry, without the affected-test map files."""
-    try:
-        return isinstance(json.loads((root / REGISTRY_NAME).read_text()), dict)
-    except (OSError, ValueError):
-        return False
-
-
-def cmd_estimate(commit):
-    """The expected wait for a preview: the last passing duration of each full suite still to
-    run, after the runs holding or waiting for a slot now."""
-    try:
-        with database():
-            return _estimate(commit)
-    except StateNotReady as exc:
-        warn(str(exc))
-        return 2
-
-
-def _estimate(commit):
-    root = repo_root(Path.cwd())
-    if not root or not has_registry(root):
-        warn(f'estimate: no {REGISTRY_NAME} in this Git work tree')
-        return 2
-    commit = git(['rev-parse', '--verify', '--quiet', (commit or 'HEAD') + '^{commit}'], root).stdout.strip()
-    if not commit:
-        warn('estimate: unknown commit')
-        return 2
-    total, unknown = 0, 0
-    for suite in suites_of_commit(root, commit):
-        if reusable_record(suite['fingerprint']):
-            print(f"{suite['name']}: already passed")
-            continue
-        seconds = last_pass_duration(key=suite['profile_key'])
-        if seconds is not None:
-            total += seconds
-            print(f"{suite['name']}: about {fmt_seconds(seconds)}")
-        else:
-            unknown += 1
-            print(f"{suite['name']}: no passing record, time unknown")
-    running, waiting = with_state(lambda state: copy.deepcopy((state['slots'], state['waiters'])))
-    held = [(h, last_pass_duration(command=h.get('command'))) for h in running]
-    queued = [last_pass_duration(command=h.get('command')) for h in waiting]
-    queue_unknown = any(t is None for _, t in held) or None in queued
-    queue = (max((max(0, t - (time.time() - h.get('since', time.time()))) for h, t in held
-                  if t is not None), default=0) + sum(t or 0 for t in queued))
-    counts = f'queued now: {len(running)} running, {len(waiting)} waiting'
-    if queue_unknown:
-        print(f'{counts}, their time cannot be estimated (no passing record)')
-    else:
-        print(f'{counts}, about {fmt_seconds(queue)}')
-    if (unknown or queue_unknown) and not total + queue:
-        print('expected wait: cannot be estimated, no passing record of the earlier times')
-        return 0
-    from zoneinfo import ZoneInfo
-    done = datetime.fromtimestamp(time.time() + total + queue, ZoneInfo('Asia/Taipei'))
-    print(f'expected wait: up to {fmt_seconds(total + queue)}, ready about {done:%H:%M} Asia/Taipei'
-          + (f' (plus {unknown} suite(s) with unknown time)' if unknown else '')
-          + (' (plus queued runs with unknown time)' if queue_unknown else ''))
-    return 0
 
 
 def pushed_commits(root, lines):
