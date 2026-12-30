@@ -3,6 +3,8 @@
    "tests": ["board/tests/server/unattended.test.ts", "board/tests/browser/unattended-page.test.ts"]},
   {"paths": ["board/src/lib/board/unattended.ts", "board/src/lib/board/unattended-ui.svelte.ts", "board/src/lib/server/unattended.ts", "board/src/routes/api/unattended/**", "board/src/lib/server/sent-log.ts", "board/src/lib/server/board.ts", "board/src/lib/server/model.ts"],
    "tests": ["board/tests/server/unattended.test.ts", "board/tests/browser/unattended-page.test.ts"]},
+  {"paths": ["board/src/lib/board/unattended.ts", "board/tests/unit/unattended.test.ts"],
+   "tests": ["board/tests/unit/unattended.test.ts"]},
   {"paths": ["board/src/lib/components/Unattended*.svelte", "board/src/lib/components/Settings.svelte", "board/src/lib/components/CommandLine.svelte", "board/src/lib/components/ControllerHeader.svelte", "board/src/lib/components/RosterCard.svelte"],
    "tests": ["board/tests/browser/unattended-page.test.ts"]}
 ]}
