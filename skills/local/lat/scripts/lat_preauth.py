@@ -2474,6 +2474,12 @@ def user_objection(decisions, top, action, branch, commit):
     return None
 
 
+def cmd_objection(args):
+    top = Path(args.workspace or Path.cwd())
+    print(json.dumps({'objection': user_objection(args.decisions, top, args.action, args.branch, args.commit)}))
+    return 0
+
+
 def advisor_blocker(action_line, workspace, sid, decisions, controller=None):
     """Why only the user may approve this action now, or None when two advisors' yes is enough."""
     words = action_line.split() + [None, None]
@@ -3563,7 +3569,7 @@ def record_release(args, top, sid, question_path):
         raise Refused(f'a hotfix needs a passing independent final review of {args.commit[:12]} on '
                       'the work ledger before it is approved; the user\'s answer does not waive it: '
                       + '; '.join(reason for _, reason, _ in lacking))
-    if gate.release_approved(where, args.commit, args.branch):
+    if gate.release_approved(where, args.commit, args.branch, user_objection):
         return
     if not question_path or settled_by_advisors(question_path):
         raise Refused(f'a push to `{args.branch}` needs the user\'s own answer: ask and use --question')
@@ -4156,6 +4162,13 @@ def register(subparsers):
     sub.add_argument('--cannot-fix', metavar='WHY',
                      help='no agent can fix the reasons, or the user agreed to an exception: escalate now, '
                           'so that a question with this action shows the user every reason')
+    sub = commands.add_parser('objection', parents=[common],
+                              help="the suite gate's pre-push hook: whether a later answer ends an "
+                                   'earlier yes to this action (JSON)')
+    sub.add_argument('--decisions', required=True, help='folder of the decision records')
+    sub.add_argument('--action', required=True, choices=BRANCH_ACTIONS)
+    sub.add_argument('--branch', required=True)
+    sub.add_argument('--commit', required=True)
     commands.add_parser('show', parents=[common],
                         help='effective settings and where each value came from')
     sub = commands.add_parser('grant', parents=[common],
@@ -4218,7 +4231,7 @@ def register(subparsers):
     sub.add_argument('remote')
     sub.add_argument('url', nargs='?')
 
-COMMANDS = dict(check=cmd_check, show=cmd_show, grant=cmd_grant, report=cmd_report,
+COMMANDS = dict(check=cmd_check, objection=cmd_objection, show=cmd_show, grant=cmd_grant, report=cmd_report,
                 do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push, 'book-spend': cmd_spend, 'release-spend': cmd_spend})
 
 
