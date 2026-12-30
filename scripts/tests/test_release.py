@@ -298,5 +298,154 @@ class ReleaseTests(unittest.TestCase):
         self.ran('publish', LAT_RELEASE_COMMIT=first, LAT_RELEASE_PROOF=str(proof))
         self.assertEqual(proof.read_text().split(), [first])
 
+
+    def bind(self, branch, legacy=('7100 port',), more=''):
+        """Move the project to [branch_targets], with `branch` shipping to the production site."""
+        self.write('.lat/preauth.toml', f"""version = 1
+integration_branch = "dev"
+[sites.prod]
+url = "https://prod.example"
+production = true
+deploy = "true {{commit}}"
+rollback = "true {{commit}}"
+legacy_targets = {json.dumps(list(legacy))}
+[branch_targets.{branch}]
+auto_merge = false
+auto_push = false
+auto_deploy = false
+site = "prod"
+require_full_suite = true
+{more}""")
+
+    def past(self, *entries):
+        self.write('.lat/deploy-history.jsonl', ''.join(json.dumps(entry) + '\n' for entry in entries))
+
+    def push(self, commit, branch):
+        self.git('push', '-qf', 'origin', f'{commit}:refs/heads/{branch}')
+
+    def refused(self, reason, *args, **env):
+        result = self.release(*args, **env)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(reason, result.stderr)
+
+    def test_the_release_branch_is_the_one_bound_to_the_production_site(self):
+        first = self.version('one')
+        self.push(first, 'main')
+        for branch in ('preview', 'main'):  # LoopAgentTeams, Morari
+            with self.subTest(branch):
+                self.bind(branch)
+                tip = self.version(f'{branch}-tip')
+                self.push(tip, branch)
+                ahead = self.version(f'{branch}-ahead')
+                self.assertIn(f'release branch: {branch}', self.ran('status'))
+                for commit in (first, ahead):
+                    self.refused(f'not the tip of the remote `{branch}`', 'publish', '--commit', commit)
+                self.ran('publish')
+                self.assertEqual(self.running(), (f'{branch}-tip',) * 3)
+                self.switch(False)
+                self.git('commit', '-qam', 'off')
+                self.refused('is off', 'publish', '--commit', tip)
+                self.switch(True)
+                self.git('commit', '-qam', 'on')
+
+    def test_a_preview_without_the_hotfix_on_main_is_not_published(self):
+        self.bind('preview')
+        old = self.version('one')
+        self.push(old, 'main')
+        self.push(old, 'preview')
+        self.git('switch', '-qc', 'hotfix/1-x')
+        fix = self.version('fix')
+        self.git('switch', '-q', 'dev')
+        self.push(fix, 'main')
+        self.refused('does not contain the latest remote `main`', 'publish')
+        self.refused('--hotfix', 'publish', '--commit', fix)
+        self.refused('--hotfix', 'publish', '--commit', fix, LAT_RELEASE_MODE='hotfix')  # not from `do`
+        self.refused('--hotfix', 'publish', '--commit', fix, LAT_RELEASE_COMMIT=fix, LAT_RELEASE_MODE='normal')
+        self.refused('not the tip of the remote `main`', 'publish', '--commit', old, LAT_RELEASE_COMMIT=old,
+                     LAT_RELEASE_MODE='hotfix')
+        self.assertFalse(self.releases.exists())
+        self.ran('publish', '--commit', fix, LAT_RELEASE_COMMIT=fix, LAT_RELEASE_MODE='hotfix')
+        self.assertEqual(self.running(), ('fix',) * 3)
+        done = dict(action='deploy', site='prod', result='succeeded', partial=False)
+        # The preview before the hotfix is not in it, and is still what to go back to.
+        self.past(dict(done, commit=old), dict(done, commit=fix))
+        self.assertIn(f'rollback target: {old}', self.ran('status'))
+        self.ran('rollback', '--commit', old)
+        self.assertEqual(self.running(), ('one',) * 3)
+        self.git('merge', '-q', '--no-edit', 'hotfix/1-x')
+        self.push('dev', 'preview')
+        self.ran('publish')
+        self.assertEqual(self.running(), ('fix',) * 3)
+
+    def test_after_a_diverging_hotfix_the_release_before_it_is_the_rollback_target(self):
+        self.bind('preview')
+        base = self.version('base')
+        self.push(base, 'main')
+        waiting = self.version('feature')
+        self.push(waiting, 'preview')
+        self.ran('publish')
+        self.git('switch', '-qc', 'hotfix/1-x', base)
+        fix = self.version('fix')
+        self.git('switch', '-q', 'dev')
+        self.push(fix, 'main')
+        self.ran('publish', '--commit', fix, LAT_RELEASE_COMMIT=fix, LAT_RELEASE_MODE='hotfix')
+        done = dict(action='deploy', site='prod', result='succeeded', partial=False)
+        self.past(dict(done, commit=waiting), dict(done, commit=fix))
+        self.assertIn(f'rollback target: {waiting}', self.ran('status'))
+        self.ran('rollback', '--commit', waiting)
+        self.assertEqual(self.running(), ('feature',) * 3)
+
+    def test_only_full_deploys_to_the_production_site_may_be_rolled_back_to(self):
+        names = ('new', 'legacy', 'null', 'missing', 'elsewhere', 'other-target', 'partial', 'old-partial',
+                 'failed', 'old-failed', 'never')
+        commits = {name: self.version(name) for name in names}
+        self.push(self.version('now'), 'preview')
+        self.push(commits['never'], 'main')
+        new, old = dict(action='deploy', site='prod', result='succeeded', partial=False), dict(
+            action='deploy-prod', target='7100 port', result='succeeded')
+        entries = {'new': new, 'legacy': old, 'null': dict(old, target=None),
+                   'missing': {key: value for key, value in old.items() if key != 'target'},
+                   'elsewhere': dict(new, site='lat-preview'), 'other-target': dict(old, target='7110 port'),
+                   'partial': dict(new, partial=True), 'old-partial': dict(old, partial=True),
+                   'failed': dict(new, result='failed'), 'old-failed': dict(old, result='failed')}
+        self.past(*(dict(entry, commit=commits[name][:12]) for name, entry in entries.items()))
+        self.bind('preview')
+        for on in (True, False):
+            self.switch(on)
+            self.git('commit', '-qam', f'switch {on}', '--allow-empty')
+            for name in names[4:]:
+                with self.subTest(name, source=on):
+                    self.refused('was not released to production', 'rollback', '--commit', commits[name])
+            for name in names[:4]:
+                with self.subTest(name, source=on):
+                    self.ran('rollback', '--commit', commits[name])
+                    self.assertEqual((self.repo / 'board/build/index.js').read_text(), name)
+        # With a second production site an entry without a target belongs to neither.
+        self.bind('preview', more="""[sites.second]
+url = "https://second.example"
+production = true
+deploy = "true {commit}"
+rollback = "true {commit}"
+""")
+        self.refused('was not released to production', 'rollback', '--commit', commits['null'])
+        self.ran('rollback', '--commit', commits['legacy'])
+
+    def test_settings_that_do_not_say_what_ships_stop_the_release(self):
+        self.push(self.version('one'), 'main')
+        self.bind('preview', more="""[branch_targets.main]
+auto_merge = false
+auto_push = false
+auto_deploy = false
+site = "prod"
+require_full_suite = true
+""")
+        self.refused('cannot tell which branch', 'publish')
+        self.bind('preview', more='surprise = 1\n')
+        self.refused('surprise', 'publish')
+        self.write('.lat/preauth.toml', '[broken')
+        self.refused('malformed TOML', 'publish')
+        self.assertFalse(self.releases.exists())
+
+
 if __name__ == '__main__':
     unittest.main()
