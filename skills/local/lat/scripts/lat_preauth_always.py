@@ -2,7 +2,10 @@
 
 `always` in an action's project-layer table lists entries: the branch or deploy target, the reason
 kinds the card showed, the question the user answered, and when it was closed. Only `preauth do`
-writes one, from the user's own answer to that question; the board closes it."""
+writes one, from the user's own answer to that question; the board closes it.
+
+A project with [branch_targets] keeps them in the branch's own table instead: each entry names its
+action, and for a deploy the site. Read, an entry carries its branch either way."""
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -10,20 +13,21 @@ import re
 
 import lat_preauth as preauth
 
-ACTIONS = (*preauth.BRANCH_ACTIONS, *preauth.DEPLOY_ACTIONS)
+ACTIONS = (*preauth.BRANCH_ACTIONS, *preauth.DEPLOY_ACTIONS, preauth.DEPLOY)
 NEEDED, DAYS = 3, 30
 # What a standing yes may let through, in the card's words. Every other kind keeps asking.
 KINDS = {'unset': '沒有預先授權設定', 'allow-false': '設定寫明要問', 'branch-list': '分支不在允許清單',
          'missing-record': '審查或驗收紀錄不齊', 'no-ticket': '提交沒有本專案的票號'}
 NEVER = '這次有不能長期放過的項目（例如測試或驗收失敗、未處理的問題，或無法確認這次部署包含哪些提交）'
 ACTION_WORDS = {'merge': '合併到', 'push': '推送', 'deploy-test': '部署測試站', 'deploy-preview': '部署預覽站',
-                'deploy-prod': '部署正式站'}
+                'deploy-prod': '部署正式站', 'deploy': '部署'}
 # The user's own channels, the board's voice assistant included: the user speaks each answer. The
 # other services answer through an agent (ANSWER_SOURCES in the panel).
 OWN_CHANNELS = ('面板', '聊天', '看板語音')
 PHRASE = r'不要再問(?:我)?(?:了)?\s*[。.！!]?'
 FIELDS = {'branch': str, 'target': str, 'kinds': list, 'source': str, 'at': str, 'over': list,
           'closed_at': str}
+PLACE = ('branch', 'target', 'site')
 
 
 def problems(entries, where):
@@ -31,20 +35,35 @@ def problems(entries, where):
         return [f'{where}: `always` must be a list']
     found = []
     for entry in entries:
-        kinds = entry.get('kinds') if isinstance(entry, dict) else None
-        if (not isinstance(entry, dict) or ('branch' in entry) == ('target' in entry)
-                or any(type(value) is not FIELDS.get(key) for key, value in entry.items())
-                or not {'kinds', 'source', 'at'} <= entry.keys()
-                or not all(isinstance(kind, str) and kind in KINDS for kind in kinds)
-                or any(layer not in ('project', 'global') for layer in entry.get('over', []))
-                or any(preauth.parse_time(entry[key]) is None for key in ('at', 'closed_at') if key in entry)):
+        if not isinstance(entry, dict) or ('branch' in entry) == ('target' in entry) or malformed(entry, FIELDS):
             found.append(f'{where}: an `always` entry takes one of branch and target, plus kinds (of '
                          f'{", ".join(KINDS)}), source and at')
     return found
 
 
+def malformed(entry, fields):
+    return (any(type(value) is not fields.get(key) for key, value in entry.items())
+            or not {'kinds', 'source', 'at'} <= entry.keys()
+            or not all(isinstance(kind, str) and kind in KINDS for kind in entry['kinds'])
+            or any(layer not in ('project', 'global') for layer in entry.get('over', []))
+            or any(preauth.parse_time(entry[key]) is None for key in ('at', 'closed_at') if key in entry))
+
+
+def branch_problems(entries, where):
+    """Problems with the `always` of one [branch_targets.<branch>]."""
+    fields = {**{key: kind for key, kind in FIELDS.items() if key not in (*PLACE, 'over')}, 'action': str, 'site': str}
+    if not isinstance(entries, list):
+        return [f'{where}: `always` must be a list']
+    return [f'{where}: an `always` entry takes action (merge, push or deploy), site for a deploy only, kinds (of '
+            f'{", ".join(KINDS)}), source and at' for entry in entries
+            if not isinstance(entry, dict) or entry.get('action') not in list(preauth.SWITCHES)
+            or ('site' in entry) != (entry['action'] == preauth.DEPLOY) or malformed(entry, fields)]
+
+
 def place(action, branch, target):
-    """The part of an entry that says where it applies."""
+    """The part of an entry that says where it applies; the target of `deploy` is a site."""
+    if action == preauth.DEPLOY:
+        return {'branch': branch, 'site': target or ''}
     return {'branch': branch} if action in preauth.BRANCH_ACTIONS else {'target': target or ''}
 
 
@@ -52,31 +71,51 @@ def at_place(entries, where):
     return next((entry for entry in entries if where.items() <= entry.items()), None)
 
 
-def listed(layers, action):
+def listed(layers, action, branch=None):
+    if preauth.branch_targets(layers) is not None and action in preauth.SWITCHES:
+        row = preauth.section(layers[0], ('branch_targets', branch or '')) or {}
+        return [dict(entry, branch=branch) for entry in row.get('always', []) if entry['action'] == action]
     section = preauth.section(layers[0], ('actions', action)) if layers[0].present else None
     return (section or {}).get('always', [])
 
 
-def current_target(layers, action):
+def current_target(layers, action, branch=None):
+    if action == preauth.DEPLOY:
+        return (preauth.section(layers[0], ('branch_targets', branch or '')) or {}).get('site', '')
     return preauth.deploy_target(preauth.action_settings(layers, action)) or ''
 
 
-def in_force(layers, action, branch):
-    """The open entry for this action here. It lets through only the reasons it `covers`."""
+def always_asks(layers, action, branch):
+    """Whether a push to this branch releases, which no standing yes of a project with [branch_targets]
+    covers: the user confirms each one."""
+    return (action == 'push' and bool(branch) and preauth.branch_targets(layers) is not None
+            and preauth.releases(Path(layers[0].location).parent.parent, branch))
+
+
+def in_force(layers, action, branch, site=None):
+    """The open entry for this action here. It lets through only the reasons it `covers`. A hotfix may go to
+    a `site` that is not its branch's own."""
     if action not in ACTIONS:
         return None
-    entry = at_place(listed(layers, action), place(action, branch, current_target(layers, action)))
-    return entry if entry and 'closed_at' not in entry else None
+    entry = at_place(listed(layers, action, branch),
+                     place(action, branch, site or current_target(layers, action, branch)))
+    return entry if entry and 'closed_at' not in entry and not always_asks(layers, action, branch) else None
 
 
 def covers(entry, kind, layer=None):
     """Whether the card behind the entry showed this kind of reason and, for a setting that says to ask,
-    that layer's."""
-    return kind in entry['kinds'] and (kind != 'allow-false' or layer in entry.get('over', []))
+    that layer's. An entry of a branch (it names its `action`) answers to that branch's one switch."""
+    return kind in entry['kinds'] and (kind != 'allow-false' or 'action' in entry or layer in entry.get('over', []))
 
 
 def in_effect(layers, action, entry):
     """Whether the entry gives the permission under the present settings."""
+    if preauth.branch_targets(layers) is not None and action in preauth.SWITCHES:
+        if always_asks(layers, action, entry['branch']):
+            return False
+        allow = preauth.branch_settings(layers, action, entry['branch'])['allow']
+        return (allow[0] or covers(entry, 'allow-false', allow[1])) and (
+            'site' not in entry or entry['site'] == current_target(layers, action, entry['branch']))
     settings = preauth.action_settings(layers, action)
     allow, branches = settings.get('allow'), settings.get('branches')
     allowed = covers(entry, 'unset') if allow is None else allow[0] or covers(entry, 'allow-false', allow[1])
@@ -86,8 +125,16 @@ def in_effect(layers, action, entry):
                         entry['branch'] in map(preauth.short_branch, branches[0]) or covers(entry, 'branch-list'))
 
 
+def state(layers, action, entry):
+    """What `show` adds to an entry that gives no permission now."""
+    if 'closed_at' in entry:
+        return f' (closed {entry["closed_at"]})'
+    return '' if in_effect(layers, action, entry) else (
+        ' (not in effect: the settings now ask for a reason its card did not show)')
+
+
 def describe(action, entry):
-    where = entry.get('branch') or entry.get('target')
+    where = ' '.join(filter(None, map(entry.get, PLACE)))
     return (f'always {action}{f" {where}" if where else ""} from project (source {entry["source"]}), covers '
             f'{", ".join(entry["kinds"])}')
 
@@ -95,23 +142,33 @@ def describe(action, entry):
 def scope(action_line, workspace, sid, controller=None):
     """(what a standing yes to this action would cover, None) or (None, why it is never offered, in
     Chinese): a dry run of the check with the entry in place must allow the action."""
-    words = action_line.split() + [None, None]
-    action = words[0]
+    action, branch, site, commit = preauth.split_action(action_line)
     if action not in ACTIONS:
         return None, '這個動作不提供長期自動同意'
-    branch, commit = words[1:3] if action in preauth.BRANCH_ACTIONS else (None, words[1])
     run = dict(branch=branch, commit=commit, workspace=workspace, session=sid, controller=controller)
     try:
-        layers = preauth.load_layers(workspace)[0]
+        layers, wrong, _, _ = preauth.load_layers(workspace)
+        if wrong:
+            return None, NEVER
+        switched = preauth.branch_targets(layers)
+        if switched is not None and branch not in switched:
+            return None, '這個分支不在分支設定裡，沒有地方記長期自動同意'
+        if site and site != current_target(layers, action, branch):
+            return None, '急修直接部署正式站，每次都要確認'
+        if always_asks(layers, action, branch):
+            return None, '推送正式分支，每次都要確認'
         held = in_force(layers, action, branch) or {}
         kinds = list(dict.fromkeys([*held.get('kinds', []), *preauth.evaluate(action, **run)['reason_kinds']]))
         if 'release' in kinds:
             return None, '有發布流程的專案推送正式分支，每次都要確認'
         if set(kinds) - KINDS.keys():
             return None, NEVER
-        entry = dict(place(action, branch, current_target(layers, action)), kinds=kinds)
-        asks = [layer.name for layer in layers if 'allow-false' in kinds
-                and (preauth.section(layer, ('actions', action)) or {}).get('allow') is False]
+        entry = dict(place(action, branch, current_target(layers, action, branch)), kinds=kinds)
+        asks = [layer.name for layer in layers if (preauth.section(layer, ('actions', action)) or {}).get('allow') is False]
+        if switched is not None:
+            asks = ['project']  # the only layer with branch switches
+        if 'allow-false' not in kinds:
+            asks = []
         if over := list(dict.fromkeys([*held.get('over', []), *asks])):
             entry['over'] = over
         if preauth.evaluate(action, standing=dict(entry, source='-'), **run)['verdict'] != 'allow':
@@ -136,7 +193,7 @@ def with_option(card, found, workspace):
     while more := re.match(r'\n[^\S\n]+\S.*', body[at:]):  # the option's own explanation
         at += more.end()
     project = preauth.shared_lat_dir(preauth.project_folder(workspace)).parent.name
-    where = found.get('branch') or found.get('target') or ''
+    where = ' 到 '.join(filter(None, map(found.get, PLACE)))
     over = [name for layer, name in (('project', '專案'), ('global', '全域')) if layer in found.get('over', [])]
     lines = [f'- {letter}. {lat_ask.ALWAYS}',
              f'  範圍：專案 {project}，{ACTION_WORDS[found["action"]]}{f" {where}" if where else ""}',
@@ -184,7 +241,8 @@ def answers(decisions, top, where, action):
                 home = Path(elsewhere[1]) if elsewhere else folder.parent.parent
                 if preauth.shared_lat_dir(home).resolve() != lat.resolve():
                     continue
-                target = '' if 'branch' in where else card_target(path, header, top, action, found[2])
+                target = preauth.read_action_site(path) if 'site' in where else (
+                    '' if 'branch' in where else card_target(path, header, top, action, found[2]))
                 if target is not None and place(action, preauth.short_branch(found[1]), target) != where:
                     continue
                 text, stamp = preauth.answer_line(path, header)
@@ -214,11 +272,12 @@ def answers(decisions, top, where, action):
 def repeated(decisions, workspace, found):
     """Whether the user said yes to this NEEDED times in a row within DAYS, since any no and since the
     standing yes here was last closed."""
-    where = {key: found[key] for key in ('branch', 'target') if key in found}
+    where = {key: found[key] for key in PLACE if key in found}
     top = preauth.repo_top(workspace)
     yeses, noes = answers(decisions, top, where, found['action'])
     since = preauth.current_time() - timedelta(days=DAYS)
-    closed = closed_time(at_place(listed(preauth.load_layers(workspace)[0], found['action']), where))
+    entries = listed(preauth.load_layers(workspace)[0], found['action'], found.get('branch'))
+    closed = closed_time(at_place(entries, where))
     kept = [yes for yes in yeses if yes[0] >= since and (closed is None or yes[0] > closed)
             and all(preauth.answered_later(yes, no) for no in noes)]
     return len(kept) >= NEEDED
@@ -257,7 +316,7 @@ def refusal(path, offer, action, branch, workspace):
     if answered_with(path) not in OWN_CHANNELS:
         return '答覆是代送的，長期自動同意只能由使用者本人選'
     layers = preauth.load_layers(workspace)[0]
-    where = place(action, branch, current_target(layers, action))
+    where = place(action, branch, current_target(layers, action, branch))
     if found.get('action') != action or not where.items() <= found.items():
         return '部署目標或分支和卡片寫的不同'
     header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
@@ -275,7 +334,7 @@ def grant(path, found, workspace, top, session, number):
     log it like any grant. Returns the line written, or None when it is already there or was closed after that
     answer. Raises when it cannot be written, so the action does not run."""
     action, source = found['action'], path.stem
-    where = {key: found[key] for key in ('branch', 'target') if key in found}
+    where = {key: found[key] for key in PLACE if key in found}
     target = preauth.shared_lat_dir(preauth.project_folder(workspace)) / 'preauth.toml'
     header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
     answered = preauth.answer_time(preauth.answer_line(path, header)[1], False)
@@ -284,14 +343,20 @@ def grant(path, found, workspace, top, session, number):
         layer, wrong = preauth.file_layer('project', target)
         if wrong:
             raise preauth.Refused('; '.join(wrong))
-        entries = list((preauth.section(layer, ('actions', action)) or {}).get('always', []))
+        table = ('actions', action)
+        if preauth.branch_targets([layer]) is not None:
+            table = ('branch_targets', where.pop('branch'))
+            where['action'] = action
+            if preauth.section(layer, table) is None:
+                raise preauth.Refused(f'[branch_targets] in {target} no longer lists `{table[1]}`')
+        entries = list((preauth.section(layer, table) or {}).get('always', []))
         old = at_place(entries, where)
         closed = closed_time(old)
         if closed and answered <= closed:
             return None
         entry = dict(where, kinds=list(found['kinds']), source=source,
                      at=preauth.current_time().isoformat(timespec='seconds'))
-        if found.get('over'):
+        if found.get('over') and table[0] == 'actions':
             entry['over'] = list(found['over'])
         if old and not closed:
             entry['kinds'] = list(dict.fromkeys([*old['kinds'], *entry['kinds']]))
@@ -300,8 +365,8 @@ def grant(path, found, workspace, top, session, number):
             if {**entry, 'source': 0, 'at': 0} == {**old, 'source': 0, 'at': 0}:
                 return None
         entries = [item for item in entries if item is not old] + [entry]
-        before, written = preauth.write_file_layer(target, ('actions', action), {'always': entries})
-        line = f'project {describe(action, entry)}'
+        before, written = preauth.write_file_layer(target, table, {'always': entries})
+        line = f'project {describe(action, dict(found, **entry))}'
         try:
             preauth.append_record(top, session, number,
                                   dict(kind='grant', grant=line, source=source, file=str(target)))
@@ -316,3 +381,10 @@ def close(entries, places, at):
     An entry stays, so the count of yeses starts again from its closing time."""
     return [dict(entry, closed_at=at) if 'closed_at' not in entry
             and (places is None or entry.get('branch', entry.get('target')) in places) else entry for entry in entries]
+
+
+def close_action(entries, action, at, site=None):
+    """A branch's `entries` with the open ones for this action, or only for its deploys to `site`, closed;
+    the others stay as they are."""
+    return [dict(entry, closed_at=at) if entry['action'] == action and 'closed_at' not in entry
+            and site in (None, entry.get('site')) else entry for entry in entries]
