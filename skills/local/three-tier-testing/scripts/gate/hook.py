@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 
 from .common import (
-    SCRIPT, affected_command, gate_command, post_merge_command, pre_merge_command, write_file)
-from .config import is_mapped, load_registry, read_full_suites
+    SCRIPT, affected_command, gate_command, post_merge_command, pre_merge_command, warn, write_file)
+from .config import MAP_DIR, REGISTRY_NAME, is_mapped, load_registry, read_full_suites
 from .shell import (
     SHELLS, UnreadableShellInput, _gate_variables, _reads_stdin_script, _shell_body_index,
     _simple_commands, _stdin_heredoc, is_full_suite, split_commands)
@@ -71,14 +71,15 @@ def _wrap_suites(text, cwd, registry, wrap):
     return ''.join(parts) + text[last:]
 
 
-def gate_rewrite(text, cwd, wrap=gate_command):
+def gate_rewrite(text, cwd, wrap=gate_command, registry=None):
     """The command to run instead of text, or None when text runs no full suite outside
     `suite-gate.py run`. wrap turns a suite's text into what replaces it."""
     try:
         commands = [words for words in split_commands(text) if not _is_gate_run(words)]
         if not commands:
             return None
-        registry = load_registry(cwd) or {}
+        if registry is None:
+            registry = load_registry(cwd) or {}
         if not is_full_suite(' ; '.join(shlex.join(words) for words in commands), cwd, registry):
             return None
         rewritten = _wrap_suites(text, cwd, registry, wrap)
@@ -113,27 +114,62 @@ def timing_note(final, registry):
             'It is recorded, and a pass on the same content is reused after the merge.')
 
 
-def registered_suites(cwd):
+def registered_suites(cwd, registry=None):
     try:
-        return bool(read_full_suites(load_registry(cwd) or {}))
+        if registry is None:
+            registry = load_registry(cwd) or {}
+        return bool(read_full_suites(registry))
     except ValueError:
         return False
 
 
+def _hook_registry(cwd):
+    """Locate a worktree (including a .git file) without running Git."""
+    for root in (cwd, *cwd.parents):
+        if (root / '.git').exists():
+            path = root / REGISTRY_NAME
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                data = None
+            except (OSError, ValueError, RecursionError) as exc:
+                warn(f'ignoring unreadable registry {path}: {exc}')
+                data = None
+            return root, data if isinstance(data, dict) else {}
+    return None, {}
+
+
+def _has_map_files(root):
+    if root is not None:
+        try:
+            with os.scandir(root / MAP_DIR) as entries:
+                return any(entry.name.endswith('.json') and entry.is_file() for entry in entries)
+        except OSError:
+            pass
+    return False
+
+
 def cmd_hook():
-    try:
-        payload = json.load(sys.stdin)
-        text = shell_text(payload.get('tool_input', {}).get('command', ''))
-        cwd = payload.get('cwd') or os.getcwd()
-    except (ValueError, AttributeError):
-        return 0  # nothing to read; never leave the agent stuck
-    cwd = cwd if os.path.isdir(cwd) else os.getcwd()
-    rewrite = text.strip() and gate_rewrite(text, cwd)
+    """Compatibility entry for suite-gate.py hook and existing forwarders."""
+    import runpy
+
+    entry = runpy.run_path(str(HOOK_SCRIPT))
+    return entry['main'](check_hook)
+
+
+def check_hook(command, cwd):
+    text = shell_text(command)
+    if not text.strip():
+        return 0
+    cwd = Path(cwd) if isinstance(cwd, str) and cwd and '\x00' not in cwd else Path.cwd()
+    cwd = (cwd if cwd.is_dir() else Path.cwd()).resolve()
+    root, registry = _hook_registry(cwd)
+    rewrite = gate_rewrite(text, cwd, registry=registry)
     if not rewrite:
         return 0
-    if is_mapped(load_registry(cwd) or {}):
-        affected = gate_rewrite(text, cwd, lambda _suite: affected_command())
-        full = gate_rewrite(text, cwd, lambda suite: gate_command(suite, REASON_FLAGS))
+    if is_mapped(registry) or _has_map_files(root):
+        affected = gate_rewrite(text, cwd, lambda _suite: affected_command(), registry)
+        full = gate_rewrite(text, cwd, lambda suite: gate_command(suite, REASON_FLAGS), registry)
         print('Blocked: this project has an affected-test map, so a branch runs only the '
               'tests its change affects, not the full suite. Run this instead:\n'
               f'  {affected}\n'
@@ -145,7 +181,7 @@ def cmd_hook():
               'is merged, run the affected tests of the whole batch instead:\n'
               f'  {post_merge_command()}\n'
               'The purpose is recorded with the result.\n'
-              + timing_note('the tests it affects', load_registry(cwd))
+              + timing_note('the tests it affects', registry)
               + _variable_gate_hint(text), file=sys.stderr)
         return 2
     print('Blocked: this runs a full test suite outside the suite gate. Run this instead; '
@@ -158,14 +194,17 @@ def cmd_hook():
           'Add --rerun "<reason>" after `run` only when the gate reports an earlier pass and '
           'you have a concrete reason to run again. To run only some tests, name the files '
           'or a filter.'
-          + (('\n' + timing_note('the registered full suites', load_registry(cwd)))
-             if registered_suites(cwd) else '')
+          + (('\n' + timing_note('the registered full suites', registry))
+             if registered_suites(cwd, registry) else '')
           + _variable_gate_hint(text), file=sys.stderr)
     return 2
 
 
-HOOK_COMMAND = shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'hook'])
+HOOK_SCRIPT = SCRIPT.with_name('suite-gate-hook.py')
+HOOK_COMMAND = shlex.join(['python3', str(HOOK_SCRIPT)])
 GROUP_NAME = 'suite-gate'
+
+
 def is_hook_handler(handler):
     if not isinstance(handler, dict) or not isinstance(handler.get('command'), str):
         return False
@@ -173,8 +212,10 @@ def is_hook_handler(handler):
         words = shlex.split(handler['command'])
     except ValueError:
         return False
-    return any(os.path.basename(word) == SCRIPT.name for word in words) \
-        and words[-1:] == ['hook']
+    if len(words) == 2 and os.path.basename(words[0]) == 'python3':
+        return os.path.basename(words[1]) == HOOK_SCRIPT.name
+    return words[-1:] == ['hook'] and any(
+        os.path.basename(word) == SCRIPT.name for word in words[:-1])
 
 
 def settings_path(client, claude_settings, codex_home):
