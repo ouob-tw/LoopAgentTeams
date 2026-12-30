@@ -3048,6 +3048,14 @@ class RetiredPreCommitTests(GateCase):
                 self.assertIn('No changes', again.stdout)
                 self.assertEqual(self.hook.read_bytes(), (before + after).encode())
 
+    def test_a_block_naming_the_gate_by_any_plain_absolute_path_goes(self):
+        for path in ('/skills/suite-gate.py', '/my skills/suite-gate.py', "/it's here/suite-gate.py", '/技能/suite-gate.py'):
+            with self.subTest(path):
+                self.install('#!/bin/sh\n' + self.BLOCK.replace('/skills/suite-gate.py', shlex.quote(path)) + 'lint\n')
+                result = self.uninstall()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.hook.read_text(), '#!/bin/sh\nlint\n')
+
     def test_a_block_saved_with_other_line_ends_goes_too(self):
         crlf = self.BLOCK.replace('\n', '\r\n')
         begin, *_, end = self.BLOCK.splitlines(True)
@@ -3085,7 +3093,7 @@ class RetiredPreCommitTests(GateCase):
                 self.assertFalse(self.hook.exists())
 
     def test_what_it_cannot_tell_apart_is_left_unchanged(self):
-        begin, *_, end = self.BLOCK.splitlines(True)
+        begin, added, run, end = self.BLOCK.splitlines(True)
         cases = {'no end': '#!/bin/sh\n' + begin + 'echo mine\n', 'no begin': '#!/bin/sh\necho mine\n' + end,
                  'reversed': end + 'echo mine\n' + begin, 'twice': self.BLOCK + 'echo mine\n' + self.BLOCK,
                  # The inner markers were changed or lost: the outer two must not take the lint line.
@@ -3099,6 +3107,18 @@ class RetiredPreCommitTests(GateCase):
                  'own line inside': self.BLOCK.replace(end, 'lint || exit 1\n' + end),
                  'own comment inside': self.BLOCK.replace(end, '# why we lint\n' + end),
                  'changed command': self.BLOCK.replace('uv run', 'lint && uv run'),
+                 'a second command': self.BLOCK.replace(end, run.replace('/skills/', '/project/tools/') + end),
+                 'the command twice': self.BLOCK.replace(run, run * 2),
+                 'no command': self.BLOCK.replace(run, ''),
+                 'its comment twice': self.BLOCK.replace(added, added * 2),
+                 'its comment after the command': self.BLOCK.replace(added + run, run + added),
+                 **{f'the project\'s own script as {path}': self.BLOCK.replace('/skills/suite-gate.py', path) for path in (
+                     '"$(git rev-parse --show-toplevel)/tools/suite-gate.py"', '"`pwd`/suite-gate.py"', '"$PWD"/suite-gate.py',
+                     '/$TOOLS/suite-gate.py', "'/$TOOLS/suite-gate.py'", 'tools/suite-gate.py', './suite-gate.py', 'suite-gate.py',
+                     '~/suite-gate.py', '/tools/*/suite-gate.py', '"/tools/suite-gate.py"', '/tools/my-suite-gate.py')},
+                 'more after the command': self.BLOCK.replace('exit 1', 'exit 1; lint'),
+                 'a command that goes on': self.BLOCK.replace('exit 1', 'exit 1 \\'),
+                 'indented command': self.BLOCK.replace('uv run', '  uv run'),
                  'not text': b'#!/bin/sh\n' + self.BLOCK.encode() + b'\xff\xfe\n'}
         for name, text in cases.items():
             with self.subTest(name):

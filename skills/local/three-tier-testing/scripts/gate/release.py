@@ -568,17 +568,24 @@ RETIRED_HOOK = 'pre-commit'
 EMPTY_SHELLS = ('#!/bin/sh', '#!/usr/bin/env sh', '#!/bin/bash', '#!/usr/bin/env bash')
 
 
-def is_retired_line(line):
-    """Whether an earlier gate wrote this line of its pre-commit block."""
-    if line in ('', HOOK_CREATED.rstrip(),
-                '# Added by suite-gate.py install-pre-commit; remove with uninstall-pre-commit.'):
-        return True
-    try:
-        words = shlex.split(line)
-    except ValueError:
+def is_retired_block(lines):
+    """Whether these lines are exactly what an earlier gate wrote between its pre-commit markers:
+    its comments and one command that names the gate by a plain absolute path. Blank lines
+    do not count."""
+    lines = [line for line in lines if line]
+    if lines[:1] == [HOOK_CREATED.rstrip()]:
+        lines = lines[1:]
+    if len(lines) != 2 or lines[0] != ('# Added by suite-gate.py install-pre-commit; '
+                                       'remove with uninstall-pre-commit.'):
         return False
-    return (len(words) == 9 and words[:4] == ['uv', 'run', '--no-project', 'python']
-            and os.path.basename(words[4]) == SCRIPT.name and words[5:] == [RETIRED_HOOK, '||', 'exit', '1'])
+    try:
+        path = shlex.split(lines[1])[4]
+    except (ValueError, IndexError):
+        return False
+    # Written out again and compared, so nothing the shell would expand passes for the gate.
+    command = shlex.join(['uv', 'run', '--no-project', 'python', path, RETIRED_HOOK]) + ' || exit 1'
+    return (lines[1] == command and os.path.isabs(path) and os.path.basename(path) == SCRIPT.name
+            and '$' not in path and '`' not in path)
 
 
 def updated_hook(text, action, hook='pre-push'):
@@ -591,9 +598,9 @@ def updated_hook(text, action, hook='pre-push'):
     if marks and [plain[i] for i in marks] != [begin, end]:
         raise ValueError('the suite-gate block is broken; inspect the hook')
     block_lines = plain[marks[0] + 1:marks[1]] if marks else []
-    if hook == RETIRED_HOOK and not all(map(is_retired_line, block_lines)):
-        raise ValueError('the suite-gate block holds lines suite-gate did not write, so it was left '
-                         'unchanged; move them out of the block, then run this again')
+    if hook == RETIRED_HOOK and marks and not is_retired_block(block_lines):
+        raise ValueError('the suite-gate block is not as suite-gate wrote it, so it was left unchanged; '
+                         'move your own lines out of it or remove the block by hand')
     # Only a file this installer created is removed; any other keeps all its own lines.
     created = HOOK_CREATED.rstrip() in block_lines
     if action == 'uninstall':
