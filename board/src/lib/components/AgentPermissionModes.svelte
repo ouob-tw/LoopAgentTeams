@@ -5,6 +5,7 @@
 	import { AGENT_BUSY_REASON, AGENT_SWITCH_UNFINISHED_TEXT, restartActivityText } from '#lib/board/models.ts';
 	import {
 		AGY_MODE_LABEL,
+		AGY_SKIP,
 		permissionKey,
 		CLAUDE_MODE_LABEL,
 		CODEX_MODE_LABEL,
@@ -74,7 +75,9 @@
 		const { id: target, name } = agent;
 		const result = await agentControl.switchPermission(client, target, mode);
 		const done =
-			client === 'codex'
+			mode === AGY_SKIP
+				? result.restarted ? `已重新啟動 ${name}，現在會跳過確認。` : `${name} 已經是跳過確認。`
+				: client === 'codex'
 				? `已切換 ${name} 的權限，等它接回並跑完確認的一回合。`
 				: result.restarted
 					? `已重新啟動 ${name} 並加上 ${label(mode)}，等它接回。`

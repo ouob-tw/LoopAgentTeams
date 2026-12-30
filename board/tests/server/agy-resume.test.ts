@@ -146,7 +146,7 @@ test('without host-guard one that skipped approvals is refused, and one that did
 
 for (const [what, says, reason] of [
 	['in another mode', { mode: 'auto' }, '「自動」，原本是「計畫」'],
-	['skipping approvals it did not skip', { skip: true }, '會跳過權限確認，和原本不同']
+	['skipping approvals it did not skip', { skip: true }, '會跳過權限確認，和預期不同']
 ] as [string, object, string][]) {
 	test(`one that comes back ${what} is closed again without the message`, async () => {
 		await closed([], {});
@@ -1703,6 +1703,59 @@ test('1098 refuses to pause or exit a client after its guard is removed', async 
 	expect(calls('r')).toEqual([]);
 });
 
+const skipApprovals = () => r8Request(fixture, cookie, '/api/agents/permission', { session, client: 'agy', mode: 'skip-approvals' });
+
+test('an agy that asks is restarted once with its approvals off, its mode and model kept', async () => {
+	const old = await switchableAgy();
+	expect(await agyPermission()).toMatchObject({ skip: false, modes: expect.arrayContaining([expect.objectContaining({ id: 'skip-approvals', reason: null, restart: expect.any(String) })]) });
+	const results = await Promise.all([skipApprovals(), skipApprovals()]);
+	for (const result of results) expect(result).toMatchObject({ ok: true });
+	expect(results[0]).toMatchObject({ entry: { state: 'done', to: { model: null, effort: null, permission: 'skip-approvals' } } });
+	expect(existsSync(`/proc/${old.pid}`)).toBe(false);
+	expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+	expect(given()).toEqual([[SKIP]]);
+	expect(typed()).toEqual([]);
+	const said = JSON.parse(readFileSync(join(fixture.dir, 'usage', session + '.json'), 'utf8')).agy;
+	expect(said).toMatchObject({ mode: 'plan', skip: true, sandbox: false, settings: false });
+	await fixture.refresh(cookie);
+	const after = await agyPermission();
+	expect(after).toMatchObject({ skip: true });
+	expect(after.modes.map((mode: { id: string }) => mode.id)).not.toContain('skip-approvals');
+}, 25_000);
+
+test('approvals stay on, and the agy open, over a draft or without host-guard', async () => {
+	const old = await switchableAgy();
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	herdrChanges({ screens: { ...herdr.screens, [pane]: [agyScreen('留著草稿')] } });
+	expect(await skipApprovals()).toMatchObject({ ok: false, reason: expect.stringContaining('還沒送出的文字') });
+	herdrChanges({ screens: herdr.screens });
+	guardAgy(home, false);
+	expect((await agyPermission()).modes.at(-1)).toMatchObject({ id: 'skip-approvals', reason: expect.stringContaining('host-guard') });
+	expect(await skipApprovals()).toMatchObject({ ok: false, reason: expect.stringContaining('host-guard') });
+	expect(old.exitCode).toBeNull();
+	expect(prompts().filter((call) => call[3] === '/exit')).toEqual([]);
+	expect(calls('stop')).toEqual([]);
+	expect(calls('r')).toEqual([]);
+}, 25_000);
+
+test('a replacement that still asks is closed again, not taken as switched', async () => {
+	await switchableAgy();
+	const hcom = JSON.parse(readFileSync(join(fixture.dir, 'hcom.json'), 'utf8'));
+	fixture.setHcom({ ...hcom, agyClient: { skip: false } });
+	expect(await skipApprovals()).toMatchObject({ ok: false, reason: expect.stringContaining('不會跳過權限確認') });
+}, 25_000);
+
+for (const boundary of ['switch reserved', 'exit verified', 'after dispatch']) {
+	test(`turning approvals off cut short at ${boundary} is continued with them off`, async () => {
+		await switchableAgy();
+		await crashAt(boundary, skipApprovals);
+		expect(await agentSwitch({ model: null, effort: null })).toMatchObject({ ok: true, entry: { state: 'done' } });
+		expect(prompts().filter((call) => call[3] === '/exit')).toHaveLength(1);
+		expect(given()).toEqual([[SKIP]]);
+		expect(JSON.parse(readFileSync(join(fixture.dir, 'usage', session + '.json'), 'utf8')).agy).toMatchObject({ mode: 'plan', skip: true });
+	}, 55_000);
+}
+
 const crashMark = (name: string) => join(peerDir, `crash-${name}.json`);
 
 async function crashAt(boundary: string, begin: () => Promise<unknown>): Promise<void> {
@@ -2182,7 +2235,7 @@ test('agy permission preview shows the recorder mode and skip independently with
 	expect(await agyPermission()).toMatchObject({
 		client: 'agy', current: 'request-review', skip: false, terminal: 'clear',
 		modes: [
-			{ id: 'request-review' }, { id: 'accept-edits' }, { id: 'auto' }, { id: 'plan' }
+			{ id: 'request-review' }, { id: 'accept-edits' }, { id: 'auto' }, { id: 'plan' }, { id: 'skip-approvals' }
 		]
 	});
 	expect(modeKeys()).toEqual([]);

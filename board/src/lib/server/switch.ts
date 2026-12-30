@@ -357,7 +357,7 @@ export function completedAgySwitch(board: Board, sessionId: string, choice: Mode
 	const now = config.now();
 	const done = readSwitches(readLines(config.stateDir, now), sessionId, now, config.launchWaitMs).find((entry) =>
 		entry.agyFinishedAt && Date.parse(entry.agyFinishedAt) > requestedAt &&
-		(!chose(choice) || (entry.to.model === choice.model && entry.to.effort === choice.effort && !choice.permission))
+		(!chose(choice) || (entry.to.model === choice.model && entry.to.effort === choice.effort && (entry.to.permission ?? null) === (choice.permission ?? null)))
 	);
 	return done ? respondLogged(board, done.id, { reason: null }, null) : null;
 }
@@ -410,7 +410,7 @@ async function switchAgy(board: Board, target: SwitchTarget, entry: SentSwitch, 
 		});
 		if (restart.alreadySet) return {
 			status: 200,
-			body: { ok: true, reason: AGY_ALREADY_SET_TEXT, alreadySet: entry.to, entry: null, abandon: null, logError: null }
+			body: { ok: true, reason: entry.to.permission ? '它已經是跳過確認，沒有重新啟動。' : AGY_ALREADY_SET_TEXT, alreadySet: entry.to, entry: null, abandon: null, logError: null }
 		};
 		if (logged && restart.reason) {
 			const logError = step(board, entry.id, { error: restart.reason });

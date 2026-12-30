@@ -4,7 +4,7 @@
 import type { ActingVia, SentEntry } from './answers.ts';
 import type { RestartActivity } from './types.ts';
 import type { LaunchClient } from './launch.ts';
-import { CLAUDE_MODE_LABEL, CODEX_MODE_LABEL, codexPermissionArgs, isCodexMode, type CodexMode } from './permissions.ts';
+import { AGY_SKIP, AGY_SKIP_LABEL, CLAUDE_MODE_LABEL, CODEX_MODE_LABEL, codexPermissionArgs, isCodexMode, type AgySkip, type CodexMode } from './permissions.ts';
 import { wakeSettingsApplied } from './wake.ts';
 
 export interface ClientOptions {
@@ -40,9 +40,9 @@ export const DEFAULT_MODEL_OPTIONS: ModelOptions = {
 export interface ModelChoice {
 	model: string | null;
 	effort: string | null;
-	/** A Codex mode, or Claude's bypass permissions: a restart that adds what turns it on, for a
+	/** A Codex mode, Claude's bypass permissions or agy's approvals off: a restart that adds what turns it on, for a
 	 *  session started without it (`permission-switch.ts`). */
-	permission?: CodexMode | ClaudeBypass | null;
+	permission?: CodexMode | ClaudeBypass | AgySkip | null;
 }
 
 export type ClaudeBypass = 'bypassPermissions';
@@ -54,7 +54,9 @@ export const chose = (choice: ModelChoice | undefined | null): choice is ModelCh
 
 /** Whether the choice holds only values the lists offer this client; a permission mode only Codex's three. */
 export function offered(options: ClientOptions, choice: ModelChoice, client?: string): boolean {
-	if (choice.permission && !(client === 'codex' ? isCodexMode(choice.permission) : client === 'claude' && choice.permission === 'bypassPermissions')) return false;
+	if (choice.permission && !(client === 'codex' ? isCodexMode(choice.permission)
+		: client === 'claude' ? choice.permission === 'bypassPermissions'
+		: client === 'agy' && choice.permission === AGY_SKIP)) return false;
 	return (choice.model === null || options.models.includes(choice.model)) && (choice.effort === null || options.efforts.includes(choice.effort));
 }
 
@@ -396,7 +398,7 @@ export const settingsText = (settings: Partial<ModelChoice> | null | undefined) 
 /** A choice as a switch shows it: what it changes, and that the rest is kept. */
 export const choiceText = (choice: ModelChoice) =>
 	choice.permission
-		? `權限 ${isCodexMode(choice.permission) ? CODEX_MODE_LABEL[choice.permission] : CLAUDE_MODE_LABEL[choice.permission]}`
+		? `權限 ${isCodexMode(choice.permission) ? CODEX_MODE_LABEL[choice.permission] : choice.permission === AGY_SKIP ? AGY_SKIP_LABEL : CLAUDE_MODE_LABEL[choice.permission]}`
 		: `模型 ${choice.model ?? '保持目前'}・思考強度 ${choice.effort ?? '保持目前'}`;
 
 /** Settings sent: what was chosen, and the effort carried with a new model, not chosen (none

@@ -318,6 +318,13 @@ export type AgyMode = keyof typeof AGY_MODE_LABEL;
 export const AGY_MODES = Object.keys(AGY_MODE_LABEL) as AgyMode[];
 export const isAgyMode = (value: unknown): value is AgyMode => typeof value === 'string' && Object.hasOwn(AGY_MODE_LABEL, value);
 export type PermissionClient = 'claude' | 'codex' | 'agy';
+/** Not one of agy's own modes: the approvals-off launch flag, which only a restart can add. */
+export const AGY_SKIP = 'skip-approvals';
+export type AgySkip = typeof AGY_SKIP;
+export const AGY_SKIP_LABEL = '跳過確認';
+export const AGY_SKIP_RESTART_NOTE = '跳過確認：會關閉並重新啟動這個 Agent，同一段對話接回，之後執行指令不再詢問';
+export const AGY_SKIP_UNGUARDED_REASON = '危險指令防護（host-guard）沒有啟用，不能改成跳過確認；請先安裝 agy 的防護';
+export const AGY_SKIP_UNLINKED_REASON = '這個 Agent 沒有連上 HCOM，不能重新啟動成跳過確認；請先恢復通訊';
 export const permissionKey = (client: PermissionClient, id: string) => `${client}:${id}`;
 
 /** Output below agy's approval legend. Null when the screen does not show that approval UI. */
@@ -372,7 +379,7 @@ export interface PermissionStatus {
 	/** Why no switch is offered at all, whatever the mode (the board's own pane); null otherwise. */
 	blocked: string | null;
 	/** The modes, each with why it cannot be picked (null when it can), and for Claude's
-	 *  bypass permissions that a pick restarts the agent to reach it. */
+	 *  bypass permissions and agy's approvals off that a pick restarts the agent to reach it. */
 	modes: { id: string; label: string; reason: string | null; restart?: string }[];
 }
 
