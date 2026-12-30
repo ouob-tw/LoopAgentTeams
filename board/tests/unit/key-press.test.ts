@@ -82,3 +82,10 @@ test("the 按鍵面板's Shift: Tab, Enter and the arrows have a pair, named in 
 	// Herdr gives some programs a plain Enter for it.
 	for (const key of ['shift+enter', 'shift+esc', 'shift+a', 'shift+', 'shift+ctrl+c']) expect(NAMED_KEY.test(key)).toBe(false);
 });
+
+test("the 按鍵面板's Alt+M and ⌫ send alt+m and backspace, recorded as Alt+M and Backspace", () => {
+	const panel = KEY_PANEL.rows.flat();
+	const sent = ['Alt+M', '⌫'].map((label) => panel.find((entry) => entry.label === label)?.input);
+	expect(sent).toEqual([{ key: 'alt+m' }, { key: 'backspace' }]);
+	expect(countKeys(sent as KeyInput[]).map((entry) => entry.kind)).toEqual(['Alt+M', 'Backspace']);
+});

@@ -1,6 +1,7 @@
 <script lang="ts">
 	// The phone's dock while a 終端分頁 is open: the command line, and under it the 按鍵面板 while the 按鍵
-	// button on the line's second row has it shown. The keys show where the on-screen keyboard is: they
+	// button on the line's second row has it shown. The keys show where the on-screen keyboard is, and only one of the two
+	// is ever there: whatever brings the keyboard up puts the keys away. They
 	// never bring it up, as showing them takes the focus from the box, and were it up, they take its place,
 	// the line staying where it was. Were it down, the dock grows upward by the keys. Where they do not all
 	// fit they scroll. The button again, or a tap in the box, gives the line back: the box that was typed in
@@ -74,6 +75,8 @@
 	$effect(() => {
 		if (room > 0) heldWidth = untrack(() => window.innerWidth);
 	});
+	/** Whether the focus in this element may have the on-screen keyboard up. */
+	const types = (at: Element | null) => at instanceof HTMLTextAreaElement || at instanceof HTMLInputElement || (at instanceof HTMLElement && at.isContentEditable);
 	/** The keys show: the focus leaves the box, and the keyboard with it. */
 	function toKeys() {
 		const at = document.activeElement;
@@ -93,7 +96,7 @@
 		} else if (!typing && !waiting) room = 0;
 		typedIn = typing || (waiting && inBox) ? (at as HTMLTextAreaElement) : null;
 		keyPanel.shown = true;
-		if (!(at instanceof HTMLElement) || !root?.contains(at)) return;
+		if (!(at instanceof HTMLElement) || !(root?.contains(at) || types(at))) return;
 		// 直打's box: a word still being composed there was chosen, and 直打 goes on.
 		if (directTyping.on && at.classList.contains('direct-box')) directTyping.leaveForKeys(at);
 		else at.blur();
@@ -119,16 +122,31 @@
 	function down(event: PointerEvent) {
 		tapped = { box: event.target instanceof HTMLTextAreaElement ? event.target : null, at: event.timeStamp };
 	}
-	/** A tap in a box of the line while the keys show: that box has the focus already, and the keyboard
-	 *  comes up for it. A focus the page gives it itself (a voice transcript, a chosen skill) is not one. */
-	function focused(event: FocusEvent) {
-		if (!keyPanel.shown || !(event.target instanceof HTMLTextAreaElement) || !line?.contains(event.target)) return;
-		if (tapped.box !== event.target || event.timeStamp - tapped.at > TAP_FOCUS_MS) return;
+	/** The keyboard is up, or coming: the keys give it its place. */
+	function giveWay() {
 		directTyping.backFromKeys();
 		typedIn = null;
 		keyPanel.shown = false;
 		waitForKeyboard();
 	}
+	/** A box of the line focused while the keys show, by a tap in it or by the 直打 switch: the keyboard
+	 *  comes up for it. A focus the page gives it itself (a voice transcript, a chosen skill) brings none
+	 *  up on a phone, and leaves the keys. */
+	function focused(event: FocusEvent) {
+		// 直打's box moving the focus out and back by itself, as it may while the keys take it, is neither.
+		if (directTyping.rereading || !keyPanel.shown || !(event.target instanceof HTMLTextAreaElement) || !line?.contains(event.target)) return;
+		const taps = tapped.box === event.target && event.timeStamp - tapped.at <= TAP_FOCUS_MS;
+		if (taps || keyboardShown || event.target.classList.contains('direct-box')) giveWay();
+	}
+	// However else the keyboard comes up while the keys show. Only its coming up: while the keys take its
+	// place it is still up for a moment, and one still on its way up then has no box to type in.
+	let keyboardWas = false;
+	$effect(() => {
+		const up = keyboardShown;
+		const came = up && !keyboardWas;
+		keyboardWas = up;
+		if (came) untrack(() => keyPanel.shown && types(document.activeElement) && giveWay());
+	});
 	/** With the keyboard down the keys take room from the screen above: where that leaves it shorter than
 	 *  its least height, its last lines would go under the dock, so the keys give that room back and
 	 *  scroll. The least the keys keep is two rows. */
@@ -231,9 +249,9 @@
 	}
 </script>
 
-{#snippet key(label: string, input: KeyInput, extra = '', grow: number | null = null)}
+{#snippet key(label: string, input: KeyInput, extra = '', grow: number | null = null, name: string | undefined = undefined)}
 	{@const unpaired = shift && shiftInput(input) === null}
-	<button type="button" class="key {extra}" style:flex-grow={grow} disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
+	<button type="button" class="key {extra}" aria-label={name} style:flex-grow={grow} disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
 <svelte:window onpagehide={() => directTyping.leave()} onresize={resized} />
@@ -252,7 +270,7 @@
 						{#each KEY_PANEL.rows as row, index (index)}
 							<div class="row">
 								{#each row as entry (entry.label)}
-									{@render key(entry.label, entry.input, '', entry.grow)}
+									{@render key(entry.label, entry.input, '', entry.grow, entry.name)}
 								{/each}
 							</div>
 						{/each}
@@ -404,14 +422,24 @@
 		grid-column: 3;
 		grid-row: 2;
 	}
-	/* Wide enough for its text size to hold all the keys side by side (a tablet): the cross beside the rows. */
-	@container (min-width: 24.5em) {
+	/* Wide enough for its text size to hold all the keys side by side, each 44px or more (a tablet, or a
+	   phone on its side): the cross beside the rows. Alt+M and ⌫ stand one over the other at the end of
+	   the two rows, so the keys are no taller: a phone on its side has no height for a third row. */
+	@container (min-width: 35em) {
 		.keys-pane {
 			flex-direction: row;
 			align-items: flex-start;
 		}
 		.rows {
+			display: grid;
 			flex: 1;
+			grid-template-columns: minmax(0, 1fr) 4.5em;
+		}
+		.row:nth-child(3) {
+			grid-column: 2;
+			grid-row: 1 / span 2;
+			flex-direction: column;
+			height: auto;
 		}
 		.cross {
 			grid-template-columns: repeat(3, 2.75rem);

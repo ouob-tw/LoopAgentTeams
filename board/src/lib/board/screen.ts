@@ -41,12 +41,13 @@ export const SHIFT_ENTER = '\x1b[13;2u';
 /** Ctrl+Enter, typed the same way: Herdr has no name for it. */
 export const CTRL_ENTER = '\x1b[13;5u';
 
-/** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right, with Esc in the
+/** The 按鍵面板's keys: three rows at the left, the four arrows as a cross at the right, with Esc in the
  *  cross's top-right corner. Its Shift, which sends nothing itself, is in the other corner (DockKeys).
  *  Each key's `grow` is its share of its row; the shares fit every label on a 390-wide phone and keep the
- *  number keys as wide as before Ctrl+Enter was added (#851). */
+ *  number keys as wide as before Ctrl+Enter was added (#851). Alt+M and ⌫ have a row of their own, so no
+ *  other key gets narrower. A `name` is read out where the label is only a sign. */
 export const KEY_PANEL: {
-	rows: { label: string; input: KeyInput; grow: number }[][];
+	rows: { label: string; input: KeyInput; grow: number; name?: string }[][];
 	corner: { label: string; input: KeyInput };
 	arrows: { up: KeyInput; left: KeyInput; down: KeyInput; right: KeyInput };
 } = {
@@ -63,6 +64,10 @@ export const KEY_PANEL: {
 			{ label: 'Ctrl+Enter', input: { text: CTRL_ENTER }, grow: 2.1 },
 			{ label: '3', input: { text: '3' }, grow: 0.8 },
 			{ label: '4', input: { text: '4' }, grow: 0.8 }
+		],
+		[
+			{ label: 'Alt+M', input: { key: 'alt+m' }, grow: 1 },
+			{ label: '⌫', input: { key: 'backspace' }, grow: 1, name: 'Backspace' }
 		]
 	],
 	corner: { label: 'Esc', input: { key: 'esc' } },
