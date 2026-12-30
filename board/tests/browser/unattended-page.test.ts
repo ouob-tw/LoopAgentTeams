@@ -1,6 +1,7 @@
 // Unattended mode in two real browsers on one built board, the real helper and lat-unattended: the
 // settings dialog's global and project settings, the options menu's 無人模式 part, the form drawer
-// (cancel writes nothing, a blank goal cannot be sent, 確認開啟 grants), the status card's badge,
+// (prefilled with the default template; cancel writes nothing, a blank goal or condition cannot be
+// sent, 確認開啟 grants), the status card's badge,
 // goal line, details and 修改, the roster's 無人 mark, and 關掉, each reaching the other browser
 // without a reload within a few seconds (PAGES_MS); 更新中 on the card and the roster while a write is under way,
 // taken off with the mode kept when it is refused. At 1280 and 390 wide nothing scrolls sideways and every button, checkbox row and
@@ -161,7 +162,7 @@ test.skipIf(!CHROME)('the settings dialog sets the global mode, delegations, tim
 	for (const tab of [a, b]) await tab.eval(`document.querySelector('${DIALOG}').close()`);
 }, 90_000);
 
-test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a blank goal cannot be sent, 確認開啟 grants', async () => {
+test.skipIf(!CHROME)('the options menu opens the prefilled form; cancel writes nothing, a blank goal or condition cannot be sent, 確認開啟 grants', async () => {
 	const [a, b] = [browsers[0].tab, browsers[1].tab];
 	await a.until(`${MARK} === ''`, 'manual');
 	await a.eval(`document.querySelector('.cmd button[aria-label="選項"]').click()`);
@@ -177,10 +178,15 @@ test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a 
 	const rect = await a.eval<{ right: number; top: number; bottom: number; width: number }>(`(() => { const r = document.querySelector('${DRAWER}').getBoundingClientRect(); return { right: r.right, top: r.top, bottom: r.bottom, width: r.width }; })()`);
 	expect(rect).toEqual({ right: 1280, top: 0, bottom: 800, width: 520 });
 	expect(await a.eval(SMALL(DRAWER))).toEqual([]);
-	expect(await a.eval(`[...document.querySelectorAll('${DRAWER} :is(input[type="text"], textarea)')].map((box) => box.value)`)).toEqual(['', '']);
+	expect(await a.eval(`[...document.querySelectorAll('${DRAWER} :is(input[type="text"], textarea)')].map((box) => box.value)`)).toEqual(['完成用戶訊息', '依照用戶說過的話核對需求是否都完成']);
+	// Ready to send as it is.
+	expect(await a.eval(`${button(DRAWER, '確認開啟')}.disabled`)).toBe(false);
 	// The delegations and time limit from the settings: the first one is off there.
 	expect(await a.eval(`[...document.querySelectorAll('${DRAWER} fieldset input[type="checkbox"]:not(:disabled)')].map((box) => box.checked).join()`)).toBe('false,true,true');
 	expect(await a.eval(`document.querySelector('${DRAWER} input[type="number"]').value`)).toBe('8');
+	// The same untouched form on a phone.
+	await shot(a, '390-drawer-new', { phone: true, back: WIDE });
+	await shot(a, '390-drawer-new-button', { phone: true, box: `${DRAWER} button[type="submit"]`, back: WIDE });
 
 	await a.eval(`${button(DRAWER, '取消')}.click()`);
 	await a.until(`!document.querySelector('${DRAWER}')`, 'the drawer closed');
@@ -194,6 +200,10 @@ test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a 
 	await a.until(`document.querySelector('${DRAWER} button[type="submit"]').disabled`, 'the send button off');
 	expect(await a.eval<string>(`document.querySelector('${DRAWER} .why').innerText`)).toContain('還沒寫這一輪的目標');
 	await save(a, '1280-drawer-blank-goal');
+	await a.eval(`(() => { for (const [box, value] of [['input[type="text"]', '#577'], ['textarea', '']]) { const node = document.querySelector('${DRAWER} ' + box); node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
+	await a.until(`document.querySelector('${DRAWER} .why')?.innerText.includes('怎麼算做完')`, 'the blank conditions said');
+	expect(await a.eval(`document.querySelector('${DRAWER} button[type="submit"]').disabled`)).toBe(true);
+	await a.eval(`(() => { const box = document.querySelector('${DRAWER} textarea'); box.value = '#577、#578 都合併進開發分支\\n測試全過'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 	await a.eval(`(() => { const box = document.querySelector('${DRAWER} input[type="text"]'); box.value = '#577 按鈕字改「儲存」、#578 修錯字'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 	// Refused first: 更新中 in the roster, then manual again, the roster card not moving at any point.
 	const manual = await a.eval(ROSTER_PLACES);
