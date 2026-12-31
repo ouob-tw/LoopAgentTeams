@@ -1,6 +1,7 @@
 // The voice assistant's general tool against the pass rules (#1121), which requests are one change,
 // and what each route's answer counts as.
 import { expect, test } from 'bun:test';
+import { STEER_REASON } from '../../src/lib/board/agent-actions.ts';
 import { effectOf, OPERATION_FIELDS, operationKind, VOICE_ACTIONS } from '../../src/lib/server/voice-actions.ts';
 import { resultOf, ROUTE_RULES, type SourceRecord } from '../../src/lib/server/voice-results.ts';
 import { PASS_RULES } from '../../src/lib/server/pass-rules.ts';
@@ -48,6 +49,7 @@ const ROUTES: Record<string, [SourceRecord, Case[]]> = {
 	'POST /api/agents/send': ['sent-log', ACTED],
 	'POST /api/agents/keys': ['sent-log', [['done', 200, { ok: true, results: ['sent', 'sent'], logError: null }], ['partly', 502, { ok: false, reason: '第 2 個沒有送出', results: ['sent', 'failed'] }], ['unknown', 502, { ok: false, reason: '可能已經送進去', results: ['uncertain', 'skipped'] }], ['failed', 409, { ok: false, reason: '沒有送出', results: ['skipped'] }]]],
 	'POST /api/agents/interrupt': ['sent-log', ACTED],
+	'POST /api/agents/steer': ['sent-log', [...ACTED, ['partly', 502, { ok: false, reason: STEER_REASON.leftInInput }], ['unknown', 502, { ok: false, reason: STEER_REASON.unconfirmed }]]],
 	'POST /api/agents/close': ['sent-log', ACTED],
 	'POST /api/agents/closed/resume': ['sent-log', [['partly', 200, { ok: true, reason: 'hcom 回報仍在啟動' }], ['partly', 200, { ok: true, reason: null }], ['failed', 409, { ok: false, reason: '已經不在清單上' }]]],
 	'POST /api/agents/agy-confirm': ['none', LOGLESS],

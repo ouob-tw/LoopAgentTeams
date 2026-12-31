@@ -23,6 +23,7 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/agents/send': 'session',
 	'POST /api/agents/keys': 'session',
 	'POST /api/agents/interrupt': 'session',
+	'POST /api/agents/steer': 'session',
 	'POST /api/agents/model': 'session',
 	'POST /api/agents/model/abandon': 'session',
 	'POST /api/agents/pause': 'session',

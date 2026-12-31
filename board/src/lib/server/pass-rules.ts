@@ -92,6 +92,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/agents/send': ['pass', '傳話給 Agent'],
 	'POST /api/agents/keys': ['pass', '對 Agent 按鍵'],
 	'POST /api/agents/interrupt': ['pass', '中斷 Agent'],
+	'POST /api/agents/steer': ['pass', '插隊 Agent 的列隊訊息'],
 	'POST /api/agents/close': ['pass', '關閉 Agent'],
 	'POST /api/agents/closed/resume': ['pass', '接回已關閉的 Agent'],
 	'POST /api/agents/model': ['pass', '換 Agent 模型'],

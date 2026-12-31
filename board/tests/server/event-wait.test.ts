@@ -88,6 +88,7 @@ test('closed for its event task: a message is refused and nothing is typed anywh
 	expect(await post(s, '/api/agents/send', { session: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/interrupt', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/keys', KEYS)).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/steer', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/pause', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/unpause', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/model', { session: 'session-ctrl', model: null, effort: 'high' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });

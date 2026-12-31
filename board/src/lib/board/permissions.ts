@@ -142,13 +142,26 @@ function claudeEmptyFrame(frame: ReturnType<typeof claudeInputFrame>): boolean {
 		!claudeOverlay(frame.lines.slice(frame.bottom + 1));
 }
 
-/** Whether the screen shows an empty input box (or exactly the prefix just typed into agy).
- *  A box not recognised, or containing other text, may hold a draft. */
-export function inputBoxEmpty(client: string, screen: string, expectedAgyInput = ''): boolean {
+/** What Claude shows in an empty input box while messages wait in its queue. */
+const CLAUDE_QUEUED_HINT = /^❯\s+Press up to edit queued messages$/;
+
+/** Whether the box holds only that hint: it is drawn in the colour of the `❯` before it, while the
+ *  same words typed are not. A screen without colours cannot tell them apart. */
+function claudeQueuedHintFrame(screen: string): boolean {
+	const frame = claudeInputFrame(screen);
+	if (!frame || frame.bottom !== frame.top + 2 || !CLAUDE_QUEUED_HINT.test(frame.lines[frame.top + 1].trim())) return false;
+	const inks = new Set(screenLines(screen)[frame.top + 1].filter((run) => run.text.trim()).map((run) => run.style));
+	return inks.size === 1 && !inks.has('') && !claudeOverlay(frame.lines.slice(frame.bottom + 1));
+}
+
+/** Whether the screen shows an empty input box. A box not recognised, or containing other text, may
+ *  hold a draft. With `allowQueuedHint`, for 插隊 only, a Claude box with its queue hint is empty too;
+ *  `screen` then needs its colour codes. */
+export function inputBoxEmpty(client: string, screen: string, { allowQueuedHint = false }: { allowQueuedHint?: boolean } = {}): boolean {
 	const runs = client === 'codex' ? screenLines(screen) : null;
 	const lines = runs ? runs.map((row) => row.map((part) => part.text).join('')) : screen.split('\n');
-	if (client === 'claude') return claudeEmptyFrame(claudeInputFrame(screen));
-	if (client === 'agy') return agyInputText(screen) === expectedAgyInput;
+	if (client === 'claude') return claudeEmptyFrame(claudeInputFrame(screen)) || (allowQueuedHint && claudeQueuedHintFrame(screen));
+	if (client === 'agy') return agyInputText(screen) === '';
 	if (client !== 'codex') return false;
 	// At the line's start: a marker in a longer draft is indented under the box's first line.
 	const box = lines.findLastIndex((line) => line.startsWith('›'));

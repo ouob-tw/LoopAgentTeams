@@ -1,11 +1,13 @@
 // A controller's or another agent's conversation history: which client and session an ID stands for, and
 // a live feed that re-reads the client's record file whenever it changes, and a Claude
 // status-line controller's usage file whenever the status line rewrites it.
-import type { TranscriptUpdate } from '../board/transcript.ts';
+import { isSteerClient, parseQueuedMessages, STEER_CLIENTS, type QueuedMessage } from '../board/queued-messages.ts';
+import type { TranscriptPage, TranscriptUpdate } from '../board/transcript.ts';
 import { everyController } from '../board/types.ts';
 import { usageFrom, type Usage } from '../board/usage.ts';
 import type { Board } from './board.ts';
 import { readTranscript } from './helper.ts';
+import { readPaneScreen } from './herdr.ts';
 import { exceptionFields, log } from './log.ts';
 import { withRelayed } from './relayed.ts';
 import { readAgyUsage, readStatusLineUsage, usagePath } from './usage.ts';
@@ -15,6 +17,8 @@ import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 const RETRY_MS = 4_000;
 /** A revert may create a rollout in another date directory, outside the current file watch. */
 const CODEX_DISCOVERY_MS = 1_000;
+/** How often the client's queue is read off its screen: no event tells that it changed. */
+const QUEUE_MS = 1_000;
 
 /** The client and session of a controller the roster lists, active or ended, or a bound one off it;
  *  null for any other ID. */
@@ -51,6 +55,8 @@ interface Follower {
 	subscribers: Set<Subscriber>;
 	/** The update last sent, for a page that opens later. */
 	sent: TranscriptUpdate | null;
+	/** Read the client's queue again now. */
+	readQueueSoon: () => void;
 	close: () => void;
 }
 const followers = new WeakMap<Board, Map<string, Follower>>();
@@ -83,7 +89,7 @@ export function followTranscript(
 		const created: Follower = {
 			subscribers: new Set(),
 			sent: null,
-			close: startFollower(board, source, (update) => {
+			...startFollower(board, source, (update) => {
 				created.sent = update;
 				// A page closed by another one's push during this round gets nothing more.
 				for (const each of [...created.subscribers]) if (created.subscribers.has(each)) deliver(each, update, source);
@@ -98,6 +104,28 @@ export function followTranscript(
 		own.close();
 		if (shared.get(key) === own) shared.delete(key);
 	};
+}
+
+/** Have the queue of this agent read again at once, for the pages open on its conversation: 插隊 was pressed. */
+export function readQueueSoon(board: Board, sessionId: string): void {
+	const shared = followers.get(board);
+	for (const client of STEER_CLIENTS) shared?.get(`${client}\0${sessionId}`)?.readQueueSoon();
+}
+
+/** The messages waiting in the client's queue now; none when it is in no pane or its screen cannot
+ *  be read: the conversation shows without them. */
+async function queueNow(board: Board, { client, sessionId }: { client: string; sessionId: string }, page: TranscriptPage | null): Promise<QueuedMessage[]> {
+	if (!isSteerClient(client)) return [];
+	try {
+		const agent = (await board.current()).agents.find((candidate) => candidate.id === sessionId && candidate.client === client);
+		if (!agent?.inHerdr) return [];
+		const screen = await readPaneScreen(board.config, agent.herdr.pane);
+		if ('reason' in screen) return [];
+		const deliveredTexts = page?.items.flatMap((item) => (item.kind === 'user' ? [item.text] : []));
+		return parseQueuedMessages(client, screen.text, { deliveredTexts }).items;
+	} catch {
+		return [];
+	}
 }
 
 /** One page's push; a page that throws must not keep the update from the others. */
@@ -115,7 +143,7 @@ function startFollower(
 	board: Board,
 	source: { client: string; sessionId: string },
 	push: (update: TranscriptUpdate) => void
-): () => void {
+): Pick<Follower, 'readQueueSoon' | 'close'> {
 	const { config } = board;
 	let closed = false;
 	const abort = new AbortController();
@@ -131,6 +159,10 @@ function startFollower(
 	const statusLine = source.client === 'claude' || source.client === 'agy';
 	let usage: Usage | null = null;
 	let usageDebounce: ReturnType<typeof setTimeout> | undefined;
+	let queuedMessages: QueuedMessage[] = [];
+	let readingQueue = false;
+	let queueAgain = false;
+	let queueTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const watcher = createSourceWatcher(() => {
 		debounce ??= setTimeout(() => {
@@ -151,13 +183,30 @@ function startFollower(
 	function send(): void {
 		if (!latest) return;
 		// The permission mode is the record's, read with the page.
-		const update: TranscriptUpdate =
-			latest.ok && statusLine ? { ok: true, page: { ...latest.page, usage: usageFrom({ ...usage, permission: latest.page.usage?.permission }) } } : latest;
+		const update: TranscriptUpdate = latest.ok
+			? { ok: true, page: { ...latest.page, ...(statusLine && { usage: usageFrom({ ...usage, permission: latest.page.usage?.permission }) }), queuedMessages } }
+			: latest;
 		const text = JSON.stringify(update);
 		if (text !== last) {
 			last = text;
 			push(update);
 		}
+	}
+
+	async function readQueue(): Promise<void> {
+		if (closed) return;
+		if (readingQueue) return void (queueAgain = true);
+		readingQueue = true;
+		clearTimeout(queueTimer);
+		const now = await queueNow(board, source, latest?.ok ? latest.page : null);
+		readingQueue = false;
+		if (closed) return;
+		queuedMessages = now;
+		send();
+		if (queueAgain) {
+			queueAgain = false;
+			void readQueue();
+		} else queueTimer = setTimeout(() => void readQueue(), QUEUE_MS);
 	}
 
 	async function read(): Promise<void> {
@@ -193,6 +242,8 @@ function startFollower(
 		const retryMs = result.ok ? config.fallbackMs : RETRY_MS;
 		timer = setTimeout(() => void read(), source.client === 'codex' ? Math.min(retryMs, CODEX_DISCOVERY_MS) : retryMs);
 		send();
+		// A message this record now has is no longer in the queue. Starts the queue's own reads too.
+		if (isSteerClient(source.client)) void readQueue();
 		if (again) {
 			again = false;
 			void read();
@@ -200,13 +251,15 @@ function startFollower(
 	}
 
 	void read();
-	return () => {
+	const close = () => {
 		closed = true;
 		abort.abort();
 		clearTimeout(debounce);
 		clearTimeout(usageDebounce);
 		clearTimeout(timer);
+		clearTimeout(queueTimer);
 		watcher.close();
 		usageWatcher?.close();
 	};
+	return { readQueueSoon: () => void readQueue(), close };
 }

@@ -1,0 +1,279 @@
+// 插隊 (`POST /api/agents/steer`): each client's own shortcut into its pane and never Esc, nothing
+// pressed when nothing waits, over a draft, on an unread screen or once the time is up; and the
+// queue the conversation's stream carries. Herdr and hcom are fakes; the screens are the clients' own
+// (`tests/fixtures/queued-messages.ts`).
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { STEER_REASON, type AgentAction, type SteerResponse } from '../../src/lib/board/agent-actions.ts';
+import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
+import { AGY_FIRST, AGY_MERGED, AGY_SECOND, AGY_SECOND_SENT, agyScreen, CLAUDE_EMPTY_BOX, CLAUDE_TYPED_HINT_BOX, claudeMessage, claudeScreen, codexScreen, FIRST, SECOND } from '../fixtures/queued-messages.ts';
+import { jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
+
+let fixture: Fixture;
+let cookie: string;
+
+const OWN = 'wA:p-s-board';
+const pane = (client: string) => `wA:p-s-${client}`;
+const CTRL_ENTER = '\x1b[13;5u';
+const QUEUED = {
+	claude: claudeScreen([claudeMessage(FIRST, 'queued'), claudeMessage(SECOND, 'queued')]),
+	codex: codexScreen([FIRST, SECOND]),
+	// With Antigravity's own hint in its empty input box.
+	agy: agyScreen([AGY_FIRST, AGY_SECOND], '\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[38;5;8mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[0m')
+};
+const SENT = {
+	claude: claudeScreen([claudeMessage(FIRST, 'sent'), claudeMessage(SECOND, 'sent')], { queued: false, box: CLAUDE_EMPTY_BOX }),
+	codex: codexScreen([FIRST]),
+	agy: agyScreen([AGY_FIRST, AGY_SECOND_SENT, '  ⎿  Sending to agent...'])
+};
+/** Codex with the latest message taken back into its input box. */
+const RECALLED = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND[0]}`);
+
+beforeAll(async () => {
+	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN } });
+	cookie = await fixture.login();
+});
+afterAll(() => fixture.cleanup());
+beforeEach(async () => {
+	fixture.list([]);
+	fixture.setHcom({ agents: [] });
+	setHerdr();
+	await fixture.refresh(cookie);
+});
+
+function setHerdr(extra: object = {}) {
+	const agents = [...Object.keys(QUEUED).map((client) => [client, `s-${client}`]), ['claude', 's-board'], ['gemini', 's-gemini']].map(([agent, session]) => ({
+		agent,
+		agent_session: { kind: 'id', value: session },
+		agent_status: 'working',
+		cwd: `/projects/${session}`,
+		pane_id: `wA:p-${session}`,
+		tab_id: `wA:t-${session}`,
+		workspace_id: 'wA'
+	}));
+	writeFileSync(
+		join(fixture.dir, 'herdr.json'),
+		JSON.stringify({
+			agents,
+			workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+			tabs: agents.map((agent) => ({ tab_id: agent.tab_id, workspace_id: 'wA', label: 'tab' })),
+			screens: { ...screens(QUEUED), [OWN]: [QUEUED.claude], [pane('gemini')]: [QUEUED.claude] },
+			...extra
+		})
+	);
+}
+const screens = (shown: Partial<Record<string, string>>) => Object.fromEntries(Object.entries({ ...QUEUED, ...shown }).map(([client, screen]) => [pane(client), [screen]]));
+/** What was typed into any pane. */
+const typed = (): string[][] => jsonLines(join(fixture.dir, 'herdr-calls.jsonl'));
+/** Run it and give what it typed. */
+async function typedBy<T>(act: () => Promise<T>): Promise<[T, string[][]]> {
+	const before = typed().length;
+	const result = await act();
+	return [result, typed().slice(before)];
+}
+
+async function steer(body: object, as: string | undefined = cookie): Promise<{ status: number; body: SteerResponse }> {
+	const response = await fixture.fetch('/api/agents/steer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: as });
+	return { status: response.status, body: await response.json() };
+}
+const sentLog = () => readFileSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), 'utf8');
+const logged = (): AgentAction => jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')).at(-1);
+
+test('it needs a logged-in device and a well-formed request', async () => {
+	const [, keys] = await typedBy(async () => {
+		expect((await steer({ session: 's-claude' }, '')).status).toBe(401);
+		for (const body of [{}, { session: '' }, { session: 3 }, { session: 's-claude', expectedText: 3 }]) expect((await steer(body)).status).toBe(400);
+	});
+	expect(keys).toEqual([]);
+});
+
+test.each([
+	['claude', [['pane', 'send-text', pane('claude'), CTRL_ENTER]], ['Ctrl+Enter']],
+	['agy', [['pane', 'send-keys', pane('agy'), 'alt+m']], ['Alt+M']]
+] as const)('%s gets its own shortcut once, and it is done when its queue is gone from the screen', async (client, expected, kinds) => {
+	setHerdr({ inputSteps: { [pane(client)]: [{ action: `${expected[0][0]} ${expected[0][1]} ${expected[0][3]}`, screen: SENT[client] }] } });
+	const [sent, keys] = await typedBy(() => steer({ session: `s-${client}` }));
+	expect(sent).toMatchObject({ status: 200, body: { ok: true, reason: null } });
+	expect(sent.body.alreadyDelivered).toBeUndefined();
+	expect(keys).toEqual(expected.map((call) => [...call]));
+	expect(logged()).toMatchObject({ action: 'steer', agentId: `s-${client}`, route: 'herdr', pane: pane(client), text: null, ok: true, keys: kinds.map((kind) => ({ kind, count: 1 })) });
+	expect(sentLog()).not.toContain('ROW13');
+});
+
+test('Codex gets Shift+← and then Enter, for the latest message only', async () => {
+	setHerdr({
+		inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: RECALLED }, { action: 'pane send-keys enter', screen: SENT.codex }] }
+	});
+	// The page may have read it wrapped at another width.
+	const [sent, keys] = await typedBy(() => steer({ session: 's-codex', expectedText: SECOND.join(' ') }));
+	expect(sent).toMatchObject({ status: 200, body: { ok: true, reason: null, entry: { action: 'steer', ok: true } } });
+	expect(keys).toEqual([
+		['pane', 'send-keys', pane('codex'), 'shift+left'],
+		['pane', 'send-keys', pane('codex'), 'enter']
+	]);
+});
+
+test('nothing waiting any more is no failure, and presses nothing', async () => {
+	setHerdr({ screens: screens({ ...SENT, codex: codexScreen([]) }) });
+	for (const client of ['claude', 'codex', 'agy']) {
+		const [sent, keys] = await typedBy(() => steer({ session: `s-${client}`, expectedText: 'gone' }));
+		expect([client, sent.status, sent.body.ok, sent.body.alreadyDelivered]).toEqual([client, 200, true, true]);
+		expect(keys).toEqual([]);
+		expect(logged()).toMatchObject({ action: 'steer', ok: true, alreadyDelivered: true, route: null });
+	}
+});
+
+test('a screen that cannot be read is a failure, never "already delivered"', async () => {
+	setHerdr({ screens: {} });
+	const [gone, none] = await typedBy(() => steer({ session: 's-claude' }));
+	expect(gone.status).toBe(502);
+	expect(gone.body.ok).toBe(false);
+	expect(gone.body.reason).toContain('not found');
+	expect(gone.body.alreadyDelivered).toBeUndefined();
+	expect(none).toEqual([]);
+	// A queue whose messages ran off the top of the screen.
+	setHerdr({ screens: screens({ claude: claudeScreen([claudeMessage(SECOND, 'queued')]).split('\n').slice(4).join('\n') }) });
+	const [unread, keys] = await typedBy(() => steer({ session: 's-claude' }));
+	expect(unread).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.unreadable } });
+	expect(keys).toEqual([]);
+});
+
+test('a draft in the input box is refused, and so is a Codex queue whose latest message is another', async () => {
+	setHerdr({
+		screens: screens({
+			claude: claudeScreen([claudeMessage(SECOND, 'queued')], { box: CLAUDE_TYPED_HINT_BOX }),
+			codex: codexScreen([FIRST], '\x1b[1m›\x1b[0m a draft'),
+			agy: agyScreen([AGY_SECOND], '> a draft')
+		})
+	});
+	for (const client of ['claude', 'codex', 'agy']) {
+		const [sent, keys] = await typedBy(() => steer({ session: `s-${client}` }));
+		expect([client, sent.status, sent.body.reason]).toEqual([client, 409, STEER_REASON.draft]);
+		expect(keys).toEqual([]);
+	}
+	setHerdr();
+	const [changed, keys] = await typedBy(() => steer({ session: 's-codex', expectedText: FIRST.join('\n') }));
+	expect(changed).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.targetChanged, entry: { action: 'steer', ok: false } } });
+	expect(keys).toEqual([]);
+});
+
+test("the board's own pane, another client and an agent Herdr does not list are refused", async () => {
+	const [, keys] = await typedBy(async () => {
+		expect(await steer({ session: 's-board' })).toMatchObject({ status: 409, body: { reason: STEER_REASON.ownPane } });
+		expect(await steer({ session: 's-gemini' })).toMatchObject({ status: 400, body: { reason: STEER_REASON.unsupported } });
+		expect((await steer({ session: 's-nobody' })).status).toBe(409);
+	});
+	expect(keys).toEqual([]);
+});
+
+test('Codex: Enter that fails or gets no answer leaves the message in the input box, and says so', async () => {
+	for (const failure of [{ exit: 1, stderr: JSON.stringify({ error: { code: 'pane_not_found', message: 'x' } }) }, { signal: 'SIGKILL' }]) {
+		setHerdr({ failSeries: { 'pane send-keys': [null, failure] } });
+		const [sent, keys] = await typedBy(() => steer({ session: 's-codex' }));
+		expect(sent).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.leftInInput, entry: { keys: [{ kind: 'Shift+←', count: 1 }] } } });
+		expect(keys.map((call) => call[3])).toEqual(['shift+left', 'enter']);
+	}
+	// The first key failing stops there.
+	setHerdr({ failSeries: { 'pane send-keys': [{ exit: 1, stderr: JSON.stringify({ error: { code: 'pane_not_found', message: 'x' } }) }] } });
+	const [failed, keys] = await typedBy(() => steer({ session: 's-codex' }));
+	expect(failed.status).toBe(502);
+	expect(failed.body.reason).toStartWith(STEER_REASON.keyFailed);
+	expect(keys).toHaveLength(1);
+});
+
+test('a result the screen never shows is told as not known, within five seconds', async () => {
+	const began = performance.now();
+	const [[claude, codex], keys] = await typedBy(() => {
+		// Codex keeps the message in its input box although both keys were taken.
+		setHerdr({ inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: RECALLED }] } });
+		return Promise.all([steer({ session: 's-claude' }), steer({ session: 's-codex' })]);
+	});
+	expect(performance.now() - began).toBeLessThan(5_500);
+	expect(claude).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.unconfirmed } });
+	expect(codex).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.leftInInput } });
+	expect(keys).toHaveLength(3);
+}, 15_000);
+
+test('once the time is up no key is pressed, however late the screen or its turn in the queue comes', async () => {
+	setHerdr({ slowMs: { 'pane read': 5_600 } });
+	const began = performance.now();
+	const [slow, keys] = await typedBy(async () => {
+		const sent = await steer({ session: 's-agy' });
+		expect(performance.now() - began).toBeLessThan(5_500);
+		await sleep(1_500);
+		return sent;
+	});
+	expect(slow).toMatchObject({ status: 504, body: { ok: false, reason: STEER_REASON.timedOut, entry: { action: 'steer', ok: false } } });
+	expect(keys).toEqual([]);
+
+	// Behind an earlier send to the same agent that takes longer than that.
+	setHerdr({ slowMs: { 'agent prompt': 6_500 } });
+	const before = typed().length;
+	const send = fixture.fetch('/api/agents/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: 's-codex', text: 'hello' }), cookie });
+	await until(() => typed().length > before, 5_000, 'the send to start');
+	const [waited, late] = await typedBy(async () => {
+		const sent = await steer({ session: 's-codex' });
+		await send;
+		await until(() => logged().action === 'steer' && logged().agentId === 's-codex' && logged().error === STEER_REASON.timedOut, 5_000, 'the attempt to be logged');
+		return sent;
+	});
+	expect(waited).toMatchObject({ status: 504, body: { ok: false, reason: STEER_REASON.timedOut } });
+	expect(late).toEqual([]);
+}, 30_000);
+
+/** An open conversation's updates. */
+function follow(session: string) {
+	const updates: TranscriptUpdate[] = [];
+	const abort = new AbortController();
+	void (async () => {
+		const response = await fixture.fetch(`/api/agents/transcript/events?session=${session}`, { cookie, signal: abort.signal });
+		const reader = response.body!.getReader();
+		const decoder = new TextDecoder();
+		let buffer = '';
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (done) return;
+			buffer += decoder.decode(value, { stream: true });
+			let end: number;
+			while ((end = buffer.indexOf('\n\n')) >= 0) {
+				const block = buffer.slice(0, end);
+				buffer = buffer.slice(end + 2);
+				if (block.startsWith('event: transcript')) updates.push(JSON.parse(block.split('\ndata: ')[1]));
+			}
+		}
+	})().catch(() => {});
+	const queue = () => {
+		const update = updates.at(-1);
+		return update?.ok ? update.page.queuedMessages?.map((item) => item.text) : undefined;
+	};
+	return { updates, queue, close: () => abort.abort() };
+}
+
+test("the conversation's stream carries the queue as the screen changes, and none when the screen cannot be read", async () => {
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	const record = (texts: string[]) =>
+		writeFileSync(join(fixture.dir, 'transcripts', 's-agy.jsonl'), texts.map((text) => JSON.stringify({ kind: 'user', time: '2026-12-31T05:44:27.000Z', text }) + '\n').join(''));
+	record(['earlier']);
+	const page = follow('s-agy');
+	try {
+		const first = AGY_FIRST.slice(2);
+		await until(() => page.queue()?.length === 2, 5_000, 'both waiting messages');
+		expect(page.queue()).toEqual([first, 'ROW13_SECOND. Reply with SECOND_OK after t...']);
+		expect(page.updates.at(-1)).toMatchObject({ ok: true, page: { queuedMessages: [{ steerable: false, steerScope: 'all' }, { steerable: true, steerScope: 'all' }] } });
+
+		// Both sent as one input, and a third waits right below them.
+		record(['earlier', AGY_MERGED]);
+		const began = performance.now();
+		setHerdr({ screens: screens({ agy: agyScreen([AGY_FIRST, AGY_SECOND_SENT, '▸ third (alt+m to send immediately)']) }) });
+		await until(() => page.queue()?.join() === 'third', 5_000, 'only the third');
+		expect(performance.now() - began).toBeLessThan(2_500);
+
+		setHerdr({ screens: {} });
+		await until(() => page.queue()?.length === 0, 5_000, 'no queue without a screen');
+		const last = page.updates.at(-1)!;
+		expect(last.ok && last.page.items.length).toBe(2);
+	} finally {
+		page.close();
+	}
+});
