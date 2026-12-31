@@ -23,7 +23,7 @@ import {
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
-import { afterStop, busyNow, emptyForSteer, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
+import { afterStop, busyNow, EXIT_WAIT_MS, inputForSteer, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyHeld, agyPermissionRecovery, findAgy, reconcileAgyOperation, recoverAgyPermission } from './agy-resume.ts';
 import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyInput } from './agy-input.ts';
@@ -354,7 +354,8 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };
 					// As shown, to the letter: wrapped anew at another width, it cannot be told from another one.
 					if (client === 'codex' && expectedText !== undefined && expectedText !== latest.text) return { route: null, reason: STEER_REASON.targetChanged };
-					return emptyForSteer(client, screen.text) ? null : { route: null, reason: STEER_REASON.draft };
+					const box = inputForSteer(client, screen.text);
+					return box === 'empty' ? null : { route: null, reason: box === 'draft' ? STEER_REASON.draft : STEER_REASON.inputUnreadable };
 				};
 
 				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
@@ -398,7 +399,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 						return done(STEER_REASON.leftInInput);
 					}
 					if (stopped) return stopped;
-					return done(act.unsure ? STEER_REASON.unconfirmed : `${STEER_REASON.keyFailed}（${act.reason}）`);
+					return done(act.unsure ? STEER_REASON.unconfirmed : STEER_REASON.keyFailed);
 				}
 				while (!over()) {
 					await sleep(Math.min(STEER_CHECK_MS, Math.max(0, left())));
@@ -411,7 +412,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					}
 					const after = parseQueuedMessages(client, now.text).items;
 					if (!latestLeft(before, after) || (!after.length && queueShown(client, now.text))) late = STEER_REASON.unconfirmed;
-					else if (emptyForSteer(client, now.text)) return done(null);
+					else if (inputForSteer(client, now.text) === 'empty') return done(null);
 					else late = STEER_REASON.leftInInput;
 				}
 				return done(late);

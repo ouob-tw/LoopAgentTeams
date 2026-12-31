@@ -179,7 +179,7 @@ test('Codex: Enter that fails or gets no answer leaves the message in the input 
 	setHerdr({ failSeries: { 'pane send-keys': [{ exit: 1, stderr: JSON.stringify({ error: { code: 'pane_not_found', message: 'x' } }) }] } });
 	const [failed, keys] = await typedBy(() => steer({ session: 's-codex' }));
 	expect(failed.status).toBe(502);
-	expect(failed.body.reason).toStartWith(STEER_REASON.keyFailed);
+	expect(failed.body.reason).toBe(STEER_REASON.keyFailed);
 	expect(keys).toHaveLength(1);
 });
 
@@ -200,8 +200,24 @@ test('Codex without rules around its input box: a message of two paragraphs is t
 	// A box whose text could not be read back is not touched.
 	setHerdr({ screens: screens({ codex: queued.replace('gpt-6.1 high · ~/projects/alpha', 'gpt-6.1 high · 5h 12%') }) });
 	const [refused, none] = await typedBy(() => steer({ session: 's-codex' }));
-	expect(refused).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.draft } });
+	expect(refused).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.inputUnreadable } });
 	expect(none).toEqual([]);
+});
+
+test('an input box that cannot be made out is said to be so, not to hold a draft', async () => {
+	const unframed = (screen: string) => screen.split('\n').filter((line) => !line.includes('────')).join('\n');
+	setHerdr({
+		screens: screens({
+			claude: unframed(claudeScreen([claudeMessage(SECOND, 'queued')])),
+			codex: codexScreen([FIRST]).replace('gpt-6.1 high · ~/projects/alpha', 'gpt-6.1 high · 5h 12%'),
+			agy: unframed(agyScreen([AGY_SECOND]))
+		})
+	});
+	for (const client of ['claude', 'codex', 'agy']) {
+		const [sent, keys] = await typedBy(() => steer({ session: `s-${client}` }));
+		expect([client, sent.status, sent.body.reason]).toEqual([client, 409, STEER_REASON.inputUnreadable]);
+		expect(keys).toEqual([]);
+	}
 });
 
 test('Codex: Enter is withheld when the input box does not show the message that was taken back', async () => {

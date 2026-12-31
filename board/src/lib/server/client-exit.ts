@@ -3,7 +3,7 @@
 // input box is empty, and a Claude shows that box, not a dialog, with no background subagents left.
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { agyInputFrame, agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
+import { agyInputFrame, agyInputText, claudeDraftShown, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
 import { codexComposer, type SteerClient } from '../board/queued-messages.ts';
 import { screenLines } from '../board/screen.ts';
 import type { Board } from './board.ts';
@@ -188,13 +188,21 @@ export async function notEmptyNow(board: Board, client: string, pane: string, ag
 	return { kind: atInput ? 'draft' : 'unknown', why };
 }
 
-/** Whether 插隊's keys would find the input box empty, on a screen read with its colour codes: one
- *  that shows only the client's own hint is, Claude's hint about its queue too. */
-export function emptyForSteer(client: SteerClient, screen: string): boolean {
-	// Codex's box must also be one its text can be read from, or a message taken back would stay there.
-	if (client !== 'agy') return inputBoxEmpty(client, screen, { allowQueuedHint: true }) && (client !== 'codex' || codexComposer(screen) === '');
+/** What 插隊's keys would find in the input box, on a screen read with its colour codes. A box that
+ *  shows only the client's own hint is empty, Claude's hint about its queue too; `unreadable` when
+ *  neither that nor a draft can be told. */
+export function inputForSteer(client: SteerClient, screen: string): 'empty' | 'draft' | 'unreadable' {
+	if (client === 'claude') return inputBoxEmpty(client, screen, { allowQueuedHint: true }) ? 'empty' : claudeDraftShown(screen) ? 'draft' : 'unreadable';
+	if (client === 'codex') {
+		// Its box must be one its text can be read from, or a message taken back would stay there.
+		const text = codexComposer(screen);
+		if (text) return 'draft';
+		return text === '' && inputBoxEmpty(client, screen) ? 'empty' : 'unreadable';
+	}
 	const input = agyInputText(screenLines(screen).map((line) => line.map((run) => run.text).join('')).join('\n'));
-	return input === '' || (input !== null && agyInputStyle(screen, input) === 'empty');
+	if (input === null) return 'unreadable';
+	const kind = input === '' ? 'empty' : agyInputStyle(screen, input);
+	return kind === 'unknown' ? 'unreadable' : kind;
 }
 
 /** Detection drops the dim style that distinguishes the Codex hint from identical typed words. */

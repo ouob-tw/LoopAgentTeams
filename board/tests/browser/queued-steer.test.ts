@@ -119,11 +119,21 @@ test.skipIf(!CHROME)('a draft in the input box is refused with its reason, and t
 	await shot(tab, 'refused-390', { phone: true, box: '.detail li.queued', back: { width: 1280, height: 900 } });
 }, TEST_MS);
 
-test.skipIf(!CHROME)('no answer from the board reads as unconfirmed', async () => {
+const UNCERTAIN = '無法確認插隊結果，重試前請先查看終端分頁。';
+/** The steer request fails at once, or never answers until the page gives it up. */
+const stubSteer = (answer: string) =>
+	`(() => { const fetch = window.fetch; window.fetch = (input, init) => String(input).includes('/api/agents/steer') ? ${answer} : fetch(input, init); })()`;
+
+test.skipIf(!CHROME).each([
+	['offline', `Promise.reject(new TypeError('offline'))`],
+	['hanging', `new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))`]
+])('an %s request reads as uncertain and frees the button within 5 s', async (_, answer) => {
 	await open('one', 1);
-	await tab.eval(`(() => { const fetch = window.fetch; window.fetch = (input, init) => String(input).includes('/api/agents/steer') ? Promise.reject(new TypeError('offline')) : fetch(input, init); })()`);
+	await tab.eval(stubSteer(answer));
+	const began = performance.now();
 	await tab.eval(`${BUTTON}.click()`);
-	await tab.until(`${TOASTS}.includes('已送出插隊但尚未確認生效，重試前請先查看終端分頁。')`, 'the unconfirmed toast');
+	await tab.until(`${TOASTS}.includes('${UNCERTAIN}') && !${BUTTON}.disabled`, 'the uncertain toast', 8_000);
+	expect(performance.now() - began).toBeLessThan(6_000);
 }, TEST_MS);
 
 test.skipIf(!CHROME).each([

@@ -12,7 +12,7 @@ import { AGY_MODE_LABEL, AGY_OFFERED_MODES, permissionKey, type PermissionClient
 /** No answer came back, so the action may or may not have been done. */
 const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒有執行；再試之前請先看操作紀錄。';
 
-const STEER_GIVE_UP_MS = 10_000;
+const STEER_GIVE_UP_MS = 5_000;
 /** How long a started 接回 reads as under way without the board saying so. */
 const ASKED_KEPT_MS = 10_000;
 /** How long the confirmation of a resumed agy may take before its result is called unknown. */
@@ -112,13 +112,13 @@ class AgentControl {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ session: agentId, expectedText }),
-			// The board answers in 5 s; past twice that the button is not held any longer.
+			// The button is held no longer than this, whether or not the board has answered.
 			signal: AbortSignal.timeout(STEER_GIVE_UP_MS)
 		});
 		if (!result.ok && result.kind !== 'network' && result.unpaired) return { ok: false, reason: '這台裝置已不是登入狀態，沒有執行。' };
 		void this.load(agentId);
 		const answer = (result.ok ? result.value : result.kind === 'network' ? null : result.body) as SteerResponse | null | undefined;
-		if (typeof answer?.ok !== 'boolean') return { ok: false, reason: STEER_REASON.unconfirmed, unknown: true };
+		if (typeof answer?.ok !== 'boolean') return { ok: false, reason: STEER_REASON.transportUncertain, unknown: true };
 		return { ok: answer.ok, reason: answer.reason, ...(answer.alreadyDelivered && { alreadyDelivered: true as const }) };
 	}
 
