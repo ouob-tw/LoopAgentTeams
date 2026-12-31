@@ -340,7 +340,7 @@ def grant(path, found, workspace, top, session, number):
     header = path.read_text(encoding='utf-8').split('\n## ', 1)[0]
     answered = preauth.answer_time(preauth.answer_line(path, header)[1], False)
     with preauth.locked(preauth.session_lock(top, session)), \
-            preauth.locked(target.with_name(f'.{target.name}.lock')):
+            preauth.settings_lock(target):
         layer, wrong = preauth.file_layer('project', target)
         if wrong:
             raise preauth.Refused('; '.join(wrong))
