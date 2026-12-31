@@ -144,6 +144,33 @@ class MigrateTests(V2Case):
         self.assertIn('commit it first', self.fails('migrate'))
         self.assertEqual(self.file().read_bytes(), edited)
 
+    def test_map_files_are_not_read_through_a_link_or_from_a_pipe(self):
+        folder, outside = self.repo / '.suite-gate.d', self.tmp / 'shared'
+        outside.mkdir()
+        (outside / 'rule.json').write_text('{"map": []}')
+        self.write(self.OLD, 'old')
+        before = self.file().read_bytes()
+
+        def refused(text):
+            for command in ('migrate', 'compact-map'):
+                for flags in ((), ('--preview',)):
+                    self.assertIn(text, self.fails(command, *flags))
+            self.assertEqual(self.file().read_bytes(), before)
+        folder.symlink_to(outside)
+        refused('.suite-gate.d is a symbolic link')
+        folder.unlink()
+        folder.symlink_to(self.tmp / 'gone')
+        refused('.suite-gate.d is a symbolic link')
+        folder.unlink()
+        folder.mkdir()
+        (folder / 'rule.json').symlink_to(outside / 'rule.json')
+        refused('rule.json is a symbolic link')
+        (folder / 'rule.json').unlink()
+        os.mkfifo(folder / 'rule.json')  # reading it would wait for a writer that never comes
+        refused('rule.json is not a regular file')
+        (folder / 'rule.json').unlink()
+        self.ok('migrate')
+
     def test_a_directory_without_an_affected_command_stays_without_one(self):
         old = {'full_suites': [{'cwd': '.', 'command': 'pytest'}, {'cwd': 'web', 'command': 'bun test'}],
                'affected': {'commands': {'.': 'pytest {tests}'}, 'map': [{'paths': ['a'], 'tests': ['web/a']}]}}
@@ -216,7 +243,7 @@ class ReadTests(V2Case):
         self.touch('src/util.py')
         self.touch('web/src/page.ts')
         self.ok('affected', '--base', 'HEAD')
-        self.assertEqual(self.ran(), [('.', ['-q', 'tests/test_app.py', 'tests/test_util.py']),
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py', 'tests/test_util.py', '-q']),
                                       ('web', ['run', 'tests/page.test.ts'])])
         self.log.unlink()
         registry['suites'][0]['affected_command'] = f'echo "$PWD own {{tests}}" >> {self.log}'
@@ -228,23 +255,57 @@ class ReadTests(V2Case):
         self.write(registry, 'nothing to go by')
         self.assertIn('give the suites affected_command', self.fails('affected', '--base', 'HEAD~1'))
 
+    def test_pytest_runs_every_chosen_file_whatever_options_the_suite_has(self):
+        """With the real pytest and pytest-cov, whose bare `--cov` takes a path that follows it."""
+        python = self.tmp / 'venv/bin/python'
+        made = subprocess.run(f'uv venv -q {self.tmp}/venv && uv pip install -q -p {python} pytest pytest-cov',
+                              shell=True, capture_output=True, text=True, timeout=50)
+        if made.returncode:
+            self.skipTest(f'pytest-cov cannot be installed here: {made.stderr[-200:]}')
+        for name in ('app', 'util'):
+            self.touch(f'tests/test_{name}.py', f'def test_it():\n    open({str(self.log)!r}, "a").write("{name}\\n")\n')
+        for options in ('tests --cov', '--cov', '-ra tests', '--disable-warnings tests', '--cov -q tests/test_app.py'):
+            with self.subTest(options):
+                _, template = gate.affected_template(f'{python} -m pytest {options}')
+                self.log.write_text('')
+                command = template.replace('{tests}', 'tests/test_app.py tests/test_util.py')
+                done = subprocess.run(command, shell=True, cwd=self.repo, env=self.env, capture_output=True, text=True,
+                                      timeout=50)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.log.read_text().split(), ['app', 'util'])
+
+    def test_a_suite_with_reporting_options_needs_no_affected_command(self):
+        for command in ('pytest -ra tests', 'pytest --disable-warnings tests', 'pytest tests --cov'):
+            with self.subTest(command):
+                amap = gate.read_map(gate.parse_registry(json.dumps({
+                    'version': 2, 'suites': [{'command': command}],
+                    'affected': {'map': [{'paths': ['src/*'], 'tests': ['tests/a.py']}]}})))
+                self.assertEqual(list(amap['commands']), ['.'])
+
     def test_what_a_suite_command_becomes_for_chosen_files(self):
         for command, expected in {
                 'pytest': ('.', 'pytest {tests}'),
                 'A=1 timeout 60 uv run --with "x>=1" pytest tests/unit tests/integration -q -m "not slow" -n 4':
-                    ('.', 'A=1 timeout 60 uv run --with "x>=1" pytest -q -m "not slow" -n 4 {tests}'),
+                    ('.', 'A=1 timeout 60 uv run --with "x>=1" pytest {tests} -q -m "not slow" -n 4'),
                 'uv run --no-project python -m unittest discover -s tests -v':
-                    ('tests', 'uv run --no-project python -m unittest -v {tests}'),
+                    ('tests', 'uv run --no-project python -m unittest {tests} -v'),
                 'python3 -m unittest discover -t . -s tests -p "test_*.py"': ('.', 'python3 -m unittest {tests}'),
                 'python -m unittest': ('.', 'python -m unittest {tests}'),
-                'bun test --timeout 30000 ./tests': ('.', 'bun test --timeout 30000 {tests}'),
-                'bunx vitest run --coverage': ('.', 'bunx vitest run --coverage {tests}'),
-                'npx jest --ci': ('.', 'npx jest --ci --runTestsByPath {tests}'),
+                'bun test --timeout 30000 ./tests': ('.', 'bun test {tests} --timeout 30000'),
+                'bunx vitest run --coverage': ('.', 'bunx vitest run {tests} --coverage'),
+                'npx jest --ci': ('.', 'npx jest --runTestsByPath {tests} --ci'),
+                'pytest tests --cov': ('.', 'pytest {tests} --cov'),
+                'pytest --cov src tests': ('.', 'pytest {tests} --cov src'),
+                'pytest --cov -k "not slow" tests': ('.', 'pytest {tests} --cov -k "not slow"'),
+                'pytest -ra tests': ('.', 'pytest {tests} -ra'),
+                'pytest --disable-warnings tests': ('.', 'pytest {tests} --disable-warnings'),
+                'pytest -qn 4 -rfE -p no:x tests': ('.', 'pytest {tests} -qn 4 -rfE -p no:x'),
                 # What cannot be told for sure is left to an affected_command.
                 'make test': None, 'npm test': None, 'playwright test': None, 'go test ./...': None,
                 'pytest tests > out.txt': None, 'pytest # all': None, 'cd web && pytest': None, 'pytest | tail': None,
                 'pytest $OPTIONS': None, 'pytest --ds settings tests': None, 'pytest --lf': None,
-                'uv run --directory tools pytest': None, 'bun test -t name': None, 'pytest -- tests': None,
+                'uv run --directory tools pytest': None, 'bun test -t name': None, 'bun test -tname': None,
+                'vitest watch': None, 'python -m unittest discover -stests': None, 'pytest -- tests': None,
                 './env/bin/python -m unittest discover -s tests': None,
                 'python -m unittest discover -s ../tests': None}.items():
             with self.subTest(command):

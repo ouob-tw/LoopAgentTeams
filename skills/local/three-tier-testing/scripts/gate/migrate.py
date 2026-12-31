@@ -43,6 +43,16 @@ def _need_regular(root, names):
             raise ValueError(f'{path} is not a regular file')
 
 
+def _map_names(root):
+    """The map files as paths from root, all safe to read: no link to follow, no pipe to wait on."""
+    folder = root / MAP_DIR
+    if folder.is_symlink() or folder.exists() and not folder.is_dir():
+        raise ValueError(f'{folder} is a symbolic link or no folder; replace it with a real folder first')
+    names = [f'{MAP_DIR}/{path.name}' for path in map_files(root)]
+    _need_regular(root, names)
+    return names
+
+
 def _need_committed(root, contents):
     """Refuse unless HEAD holds exactly these contents ({path: bytes}) as regular files."""
     _need_regular(root, contents)
@@ -194,6 +204,7 @@ def cmd_migrate(repo, preview=False):
     root = _root(repo)
     path = root / REGISTRY_NAME
     _need_regular(root, [REGISTRY_NAME])
+    _map_names(root)  # read below, to compare what both versions select
     original = path.read_bytes()
     old = parse_registry(original.decode())
     if isinstance(old, dict) and old.get('config_error'):
@@ -308,8 +319,8 @@ def _map_of(root):
 def cmd_compact_map(repo, preview=False):
     root = _root(repo)
     folder = root / MAP_DIR
-    _need_regular(root, [REGISTRY_NAME, *(f'{MAP_DIR}/{path.name}' for path in map_files(root))])
-    before = {path.name: path.read_bytes() for path in map_files(root)}
+    _need_regular(root, [REGISTRY_NAME])
+    before = {Path(name).name: (root / name).read_bytes() for name in _map_names(root)}
     if not before:
         print(f'No changes: {folder} has no map files')
         return 0

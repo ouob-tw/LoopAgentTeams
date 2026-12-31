@@ -486,12 +486,16 @@ def _is_targeted(runner, args):
 # tell an option's value from a path. Runners that take no list of test files are left out.
 PLAIN_FLAGS = {
     'pytest': {'--strict-markers', '--strict-config', '--no-header', '--no-summary', '--exitfirst', '--verbose',
-               '--quiet', '--no-cov', '--showlocals'},
+               '--quiet', '--no-cov', '--showlocals', '--disable-warnings', '--disable-pytest-warnings',
+               '--cache-clear', '--cov-append', '--cov-branch', '--runxfail', '--full-trace', '--setup-show',
+               '--doctest-modules', '--ff', '--failed-first', '--nf', '--new-first', '--strict'},
     'unittest': {'--verbose', '--quiet', '--failfast', '--buffer', '--catch', '--locals'},
     'bun-test': {'--bail', '--coverage', '--only', '--todo', '--parallel'},
-    'vitest': {'--run', '--coverage', '--no-coverage', '--silent'},
+    'vitest': {'--run', '--coverage', '--no-coverage'},
     'jest': {'--ci', '--coverage', '--runInBand', '-i', '--silent', '--verbose', '--passWithNoTests', '--no-cache'}}
 SHORT_FLAGS = {'pytest': 'qvxsl', 'unittest': 'qvfbc'}
+# Short pytest options with a value, which may follow in the same word: `-ra`, `-n4`, `-qn 4`.
+PYTEST_VALUE = re.compile(r'-[qvxsl]*[rnpcoWmk](.*)', re.S)
 MOVES = ('--directory', '--cwd', '--chdir', '-C')  # a launcher that runs the tests elsewhere
 
 
@@ -518,7 +522,8 @@ def affected_template(command):
     runner = 'unittest' if discover else runner
     if runner not in PLAIN_FLAGS or words[first:] != args \
             or any(word.split('=', 1)[0] in MOVES for word in words[:first]) \
-            or runner == 'vitest' and args[:1] and args[0] in ('bench', 'related', 'list', 'dev', 'init'):
+            or runner == 'vitest' and (words[first - 1] == 'watch' or args[:1] and args[0] in (
+                'bench', 'related', 'list', 'dev', 'init')):
         return None
     drop, folders, i = ([first - 1] if discover else []), {}, first
     while i < len(words):
@@ -532,9 +537,13 @@ def affected_template(command):
                 drop.append(i)
             if i < len(words) and name not in ('-p', '--pattern'):
                 folders['top' if 't' in name.strip('-')[:1] else 'start'] = words[i].split('=', 1)[-1]
-        elif runner == 'pytest' and name in ('-m', '-k') or name in rules['value']:
-            i += '=' not in word
-        elif name in rules['filter']:
+        elif runner == 'pytest' and (short := PYTEST_VALUE.fullmatch(word)):
+            i += not short[1]
+        elif name in rules['value']:
+            # The source of `--cov` may be left out.
+            i += '=' not in word and not (name == '--cov' and words[i + 1:i + 2] and words[i + 1].startswith('-'))
+        elif name in rules['filter'] or not word.startswith('--') and word[:2] in rules['filter'] \
+                or discover and word[:2] in ('-s', '-t'):
             return None
         elif word.startswith('-') and word != '-':
             known = name in PLAIN_FLAGS[runner] or '=' in word or re.fullmatch(
@@ -552,12 +561,14 @@ def affected_template(command):
     if not re.fullmatch(r'[\w./-]+', folder) or folder.startswith('/') or '..' in folder.split('/') \
             or folder.strip('./') and any('/' in word and not word.startswith('/') for word in words[:first]):
         return None
+    # Straight behind the runner: at the end, `--cov` or another option would take the first path.
+    at = spans[first - 1 - discover][1]
     text = command
     for index in sorted((d for d in drop if d < len(spans)), reverse=True):
         start, end = spans[index][0], spans[index][1]
         text = text[:start].rstrip() + text[end:]
     # Jest reads a path as a pattern, in which `[id].test.ts` would not find its own file.
-    return folder, text.rstrip() + (' --runTestsByPath' if runner == 'jest' else '') + ' {tests}'
+    return folder, text[:at] + (' --runTestsByPath' if runner == 'jest' else '') + ' {tests}' + text[at:].rstrip()
 
 
 def _normalize_words(words):
