@@ -1,5 +1,6 @@
 """The helper's board commands: listing, answering and notifying. HCOM is stubbed, files are disposable."""
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -766,6 +767,251 @@ class QuestionsTests(BoardTestCase):
         result = self.board("questions", "--questions", self.questions, code=1)
         self.assertEqual(result["status"], "error")
         self.assertIn("duplicate question ID: Q3", result["reason"])
+
+
+class BranchTableTests(BoardTestCase):
+    """The branch switches, standing yeses and site locks of a project with [branch_targets] (#1154)."""
+
+    SETTINGS = """# my notes
+version = 1
+
+[actions.push]
+allow = true  # left over
+
+[actions.appearance]
+allow = true
+
+[sites.shared]
+url = "https://shared.example"
+deploy = "true {commit}"
+rollback = "true {commit}"
+
+[sites.prod]
+url = "https://prod.example"
+production = true
+deploy = "true {commit}"
+rollback = "true {commit}"
+
+[branch_targets.dev]
+auto_merge = true  # fast lane
+auto_push = false
+auto_deploy = true
+site = "shared"
+require_full_suite = false
+always = [
+  {action = "push", kinds = ["allow-false"], source = "D1", at = "2026-12-24T00:00:00+00:00"},
+  {action = "merge", kinds = ["no-ticket"], source = "D2", at = "2026-12-24T00:00:00+00:00"},
+  {action = "push", kinds = ["allow-false"], source = "D0", at = "2026-12-20T00:00:00+00:00", closed_at = "2026-12-21T00:00:00+00:00"},
+]
+
+[branch_targets.preview]
+auto_merge = true
+auto_push = true
+auto_deploy = false
+site = "shared"
+require_full_suite = true
+
+[branch_targets.main]
+auto_merge = false
+auto_push = false
+auto_deploy = false
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.root / "project-a"
+        subprocess.run(["git", "init", "-q", "-b", "dev", self.project], check=True)
+        self.env["LAT_BOARD_STATE_DIR"] = str(self.root / "board-state")
+        self.file = self.project / ".lat/preauth.toml"
+        self.file.write_text(self.SETTINGS)
+        self.locks = self.project / ".lat/site-locks.json"
+
+    def read(self):
+        return self.board("preauth-read", "--workspace", self.project)
+
+    def write(self, changes, sha=None, code=0, layer="project"):
+        sha = sha or self.read()["layers"][layer]["sha256"]
+        return self.board("preauth-write", "--layer", layer, "--workspace", self.project,
+                          "--expected-sha256", sha, "--changes", json.dumps(changes), code=code)
+
+    def operate(self, code=0, **changes):
+        """A lock operation, which names no settings file."""
+        return self.board("preauth-write", "--layer=project", "--workspace", self.project,
+                          "--changes", json.dumps(changes), code=code)
+
+    def lock(self, **sites):
+        entry = dict(status="locked", branch="preview", commit="a" * 40, revision=7,
+                     locked_at="2026-12-30T00:00:00+00:00", locked_by="luna")
+        self.locks.write_text(json.dumps({
+            name: dict(entry, site=name, **value) if isinstance(value, dict) else value
+            for name, value in sites.items()}))
+
+    def test_read_gives_the_branch_table_and_leaves_other_projects_as_they_were(self):
+        self.lock(shared={})
+        found = self.read()
+        self.assertEqual((found["schema_mode"], found["problems"]), ("branch_targets", []))
+        layer = found["layers"]["project"]
+        self.assertEqual(layer["sites"], {"shared": {"url": "https://shared.example", "production": False},
+                                          "prod": {"url": "https://prod.example", "production": True}})
+        dev, main = layer["branch_targets"]["dev"], layer["branch_targets"]["main"]
+        self.assertEqual({key: dev[key] for key in ("site", "require_full_suite", "auto_merge", "auto_push",
+                                                    "auto_deploy", "push_always_asks")},
+                         dict(site="shared", require_full_suite=False, auto_merge=True, auto_push=False,
+                              auto_deploy=True, push_always_asks=False))
+        self.assertEqual([(entry["action"], entry["source"], entry["in_effect"]) for entry in dev["always"]],
+                         [("push", "D1", True), ("merge", "D2", True)])
+        self.assertEqual((main["site"], main["push_always_asks"]), (None, True))
+        self.assertEqual(list(found["site_locks"]["sites"]), ["shared"])
+        self.assertEqual(found["site_locks"]["sites"]["shared"]["revision"], 7)
+        self.file.write_text("[actions.push]\nallow = true\n")
+        old = self.read()
+        self.assertEqual((old["schema_mode"], old["site_locks"]), ("legacy", None))
+        self.assertNotIn("branch_targets", old["layers"]["project"])
+
+    def test_a_switch_changes_only_its_line_and_off_ends_that_standing_yes(self):
+        self.write({"branch_targets": {"preview": {"auto_deploy": True}}})
+        text = self.file.read_text()
+        rest = "\n".join(line for line in text.splitlines() if not line.startswith("source = \"board:"))
+        self.assertEqual(rest + "\n", self.SETTINGS.replace(
+            'auto_push = true\nauto_deploy = false', 'auto_push = true\nauto_deploy = true'))
+        # Off already: pressing it again still ends the yes that let the push through.
+        done = self.write({"branch_targets": {"dev": {"auto_push": False}}})
+        rows = done["settings"]["layers"]["project"]["branch_targets"]
+        self.assertEqual([entry["source"] for entry in rows["dev"]["always"]], ["D2"])
+        self.assertIn("# my notes", self.file.read_text())
+        self.write({"close_branch_always": {"branch": "dev", "action": "merge"}})
+        self.assertEqual(self.read()["layers"]["project"]["branch_targets"]["dev"]["always"], [])
+        self.assertTrue(self.read()["layers"]["project"]["branch_targets"]["dev"]["auto_merge"])
+
+    def test_a_switch_the_branch_cannot_have_or_an_older_read_writes_nothing(self):
+        for changes in ({"branch_targets": {"main": {"auto_push": True}}},
+                        {"branch_targets": {"main": {"auto_deploy": True}}},
+                        {"branch_targets": {"new": {"auto_merge": True}}},
+                        {"branch_targets": {"dev": {"auto_merge": "yes"}}},
+                        {"branch_targets": {"dev": {"site": "prod"}}},
+                        {"branch_targets": {"dev": {"auto_merge": None}}},
+                        {"branch_targets": []}, {"branch_targets": {"dev": None}},
+                        {"close_branch_always": {"branch": "new", "action": "push"}},
+                        {"close_branch_always": {"branch": "dev"}},
+                        # One bad part refuses the whole save, the good part with it.
+                        *({"branch_targets": {"preview": {"auto_deploy": True}}, **bad} for bad in (
+                            {"close_branch_always": None}, {"close_branch_always": []},
+                            {"close_branch_always": {"branch": "dev", "action": None}},
+                            {"close_branch_always": {"branch": "dev", "action": "push", "site": "shared"}},
+                            {"actions": None}, {"actions": {"appearance": None}}, {"spend": None},
+                            {"advisor": None}, {"unlock_site": None}, {"surprise": 1})),
+                        {"actions": {"push": {"allow": False}}},
+                        {"unlock_site": {"site": "shared", "expected_revision": 1},
+                         "branch_targets": {"dev": {"auto_merge": False}}}):
+            with self.subTest(changes):
+                self.assertEqual(self.write(changes, code=1)["status"], "invalid")
+                self.assertEqual(self.file.read_text(), self.SETTINGS)
+        self.assertEqual(self.write({"branch_targets": {"dev": {"auto_merge": False}}}, layer="global",
+                                    code=1)["status"], "invalid")
+        old = self.read()["layers"]["project"]["sha256"]
+        self.write({"actions": {"appearance": {"allow": False}}})
+        after = self.file.read_text()
+        self.assertEqual(self.write({"branch_targets": {"dev": {"auto_merge": False}}}, sha=old,
+                                    code=1)["status"], "conflict")
+        self.assertEqual(self.file.read_text(), after)
+        self.file.write_text("[actions.push]\nallow = true\n")
+        self.assertEqual(self.write({"branch_targets": {"dev": {"auto_merge": True}}}, code=1)["status"], "invalid")
+
+    def test_several_standing_yeses_to_one_action_are_told_apart_and_end_together(self):
+        entry = 'kinds = ["allow-false"], source = "{}", at = "2026-12-25T00:00:00+00:00"}},\n  '
+        more = ''.join('{action = "push", ' + entry.format(source) for source in ("D14", "D14"))
+        several = self.SETTINGS.replace("always = [\n  ", "always = [\n  " + more).replace(
+            "[branch_targets.preview]\n", "[branch_targets.preview]\nalways = [{action = \"push\", "
+            + entry.format("D9").strip().rstrip(",") + "]\n")
+        for changes in ({"close_branch_always": {"branch": "dev", "action": "push"}},
+                        {"branch_targets": {"dev": {"auto_push": False}}}):
+            with self.subTest(changes):
+                self.file.write_text(several)
+                rows = self.read()["layers"]["project"]["branch_targets"]
+                self.assertEqual([entry["source"] for entry in rows["dev"]["always"]], ["D14", "D14", "D1", "D2"])
+                self.assertEqual(len({entry["id"] for row in rows.values() for entry in row["always"]}), 5)
+                rows = self.write(changes)["settings"]["layers"]["project"]["branch_targets"]
+                self.assertEqual([entry["source"] for entry in rows["dev"]["always"]], ["D2"])
+                self.assertEqual([entry["source"] for entry in rows["preview"]["always"]], ["D9"])
+
+    def test_a_write_that_cannot_be_read_back_is_not_called_unwritten(self):
+        other = Path(self.env["XDG_CONFIG_HOME"]) / "lat/preauth.toml"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        sha = self.read()["layers"]["project"]["sha256"]
+        other.chmod(0)
+        self.addCleanup(other.chmod, 0o600)
+        done = self.write({"branch_targets": {"dev": {"auto_push": True}}}, sha=sha, code=1)
+        self.assertEqual(done["status"], "unread")
+        self.assertIn("已寫入", done["reason"])
+        self.assertNotIn("沒有寫入", done["reason"])
+        self.assertIn("auto_push = true\nauto_deploy = true", self.file.read_text())
+        # Refused before the write, it is still said to be unwritten.
+        self.assertEqual(self.write({"branch_targets": {"main": {"auto_push": True}}}, code=1,
+                                    sha=hashlib.sha256(self.file.read_bytes()).hexdigest())["status"], "invalid")
+
+    def test_the_old_branch_settings_of_a_project_are_only_to_look_at(self):
+        old = """[actions.merge]
+allow = true
+branches = ["dev"]
+always = [{branch = "dev", kinds = ["no-ticket"], source = "D1", at = "2026-12-24T00:00:00+00:00"}]
+"""
+        self.file.write_text(old)
+        for action in ("merge", "push", "deploy-test", "deploy-preview", "deploy-prod"):
+            for wanted in ({"allow": False}, {"allow": None}, {"close": ["dev"]}, {"branches": ["main"]},
+                           {"target": "x"}, {}):
+                with self.subTest(action=action, wanted=wanted):
+                    refused = self.write({"actions": {action: wanted, "appearance": {"allow": True}}}, code=1)
+                    self.assertEqual(refused["status"], "invalid")
+                    self.assertEqual(self.file.read_text(), old)
+        self.write({"actions": {"install-host": {"allow": True}, "appearance": {"allow": False}}})
+        self.assertTrue(self.file.read_text().startswith(old))
+        # The defaults for such projects stay the user's to set.
+        self.write({"actions": {"merge": {"allow": True, "branches": ["dev"]}}}, layer="global")
+
+    def test_unlocking_needs_the_revision_that_is_there(self):
+        self.lock(shared={}, other={})
+        before = self.locks.read_bytes()
+        stale = self.operate(unlock_site={"site": "shared", "expected_revision": 6}, code=1)
+        self.assertEqual((stale["status"], stale["site_locks"]["sites"]["shared"]["revision"]), ("conflict", 7))
+        for given in ({"site": "shared"}, {"site": "shared", "expected_revision": True},
+                      {"site": "shared", "expected_revision": "7"}, None):
+            self.assertEqual(self.operate(unlock_site=given, code=1)["status"], "invalid")
+        self.assertEqual(self.operate(unlock_site={"site": "../x", "expected_revision": 7}, code=1)["status"],
+                         "invalid")
+        self.assertEqual(self.locks.read_bytes(), before)
+        done = self.operate(unlock_site={"site": "shared", "expected_revision": 7})
+        self.assertIsNone(done["settings"]["site_locks"]["sites"]["shared"]["status"])
+        self.assertEqual(list(json.loads(self.locks.read_text())), ["other"])
+        again = self.operate(unlock_site={"site": "shared", "expected_revision": 7}, code=1)
+        self.assertEqual(again["status"], "conflict")
+        self.assertEqual(self.file.read_text(), self.SETTINGS)
+
+    def test_repair_and_reset_need_the_fingerprint_of_the_damaged_file(self):
+        self.lock(shared="damaged", other={})
+        sha = self.read()["site_locks"]["file_sha256"]
+        self.assertTrue(self.read()["site_locks"]["sites"]["shared"]["corrupt"])
+        self.lock(shared="damaged", other={"revision": 8})
+        kept = self.locks.read_bytes()
+        stale = self.operate(repair_site_lock={"site": "shared", "expected_file_sha256": sha}, code=1)
+        self.assertEqual(stale["status"], "conflict")
+        self.assertEqual(self.locks.read_bytes(), kept)
+        self.operate(repair_site_lock={"site": "shared", "expected_file_sha256": stale["site_locks"]["file_sha256"]})
+        self.assertEqual({name: entry["revision"] for name, entry in json.loads(self.locks.read_text()).items()},
+                         {"other": 8})
+        sound = self.read()["site_locks"]["file_sha256"]
+        reset = dict(confirm=True, expected_file_sha256=sound)
+        self.assertEqual(self.operate(reset_corrupt_locks=reset, code=1)["status"], "conflict")
+        self.locks.write_text("{broken")
+        stale = self.operate(reset_corrupt_locks=reset, code=1)
+        self.assertEqual((stale["status"], stale["site_locks"]["file_corrupt"]), ("conflict", True))
+        self.assertEqual(self.locks.read_text(), "{broken")
+        reset["expected_file_sha256"] = stale["site_locks"]["file_sha256"]
+        self.assertEqual(self.operate(reset_corrupt_locks=dict(reset, confirm=False), code=1)["status"], "invalid")
+        done = self.operate(reset_corrupt_locks=reset)
+        self.assertFalse(done["settings"]["site_locks"]["file_corrupt"])
+        [backup] = self.locks.parent.glob("site-locks.json.corrupt.*")
+        self.assertEqual(backup.read_text(), "{broken")
 
 
 class AnsweredTests(BoardTestCase):

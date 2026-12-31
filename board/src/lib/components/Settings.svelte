@@ -91,7 +91,8 @@
 		void push.load();
 		void models.load();
 		void preauth.opened().then(() => {
-			if (anchor) void preauth.reveal(anchor);
+			if (anchor === 'unattended') unattended.reveal();
+			else if (anchor) void preauth.reveal(anchor);
 		});
 	}
 

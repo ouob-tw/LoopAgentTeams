@@ -5,16 +5,25 @@ import json
 from pathlib import Path
 import tomllib
 
-from lat_preauth import (ACTIONS, BRANCH_ACTIONS, Refused, action_settings, advisor_settings,
-                         board_writes_path, edit_section, file_layer, global_path, load_layers,
-                         locked, project_folder, restore, section, shared_lat_dir, toml_value,
-                         validate, write_text_atomic)
-from lat_preauth_always import close
+from lat_preauth import (ACTIONS, BRANCH_ACTIONS, SUPERSEDED, SWITCHES, Refused, action_settings,
+                         advisor_settings, board_writes_path, branch_targets, edit_section, file_layer,
+                         global_path, load_layers, locked, project_folder, releases, restore,
+                         section, shared_lat_dir, toml_value, validate, write_text_atomic)
+from lat_preauth_always import close_action, in_effect
+from lat_site_locks import LockRefused, ProjectLocks
 import lat_spend
 
 from lat_unattended_start import INITIAL
 
 ADVISOR_LISTS = ('may_settle', 'must_ask')
+BRANCH_CHANGES = {'branch_targets', 'close_branch_always'}
+# Each acts on the lock file, not on a settings file, and names what the user saw of it.
+LOCK_CHANGES = {'unlock_site': {'site': str, 'expected_revision': int},
+                'repair_site_lock': {'site': str, 'expected_file_sha256': str},
+                'reset_corrupt_locks': {'confirm': bool, 'expected_file_sha256': str}}
+LOCK_REASONS = {'not-locked': '這個站點已經沒有驗收鎖', 'busy': '這個站點正在部署或解鎖，未變更，請稍後再試',
+                'file-corrupt': '鎖檔已損毀，未變更', 'entry-corrupt': '這個站點的鎖已損毀，未解除',
+                'not-corrupt': '鎖已恢復正常，未變更'}
 
 
 def digest(layer):
@@ -64,20 +73,55 @@ def spend_values(layer, is_global):
     return {key: value / 100 for key, value in found.items() if value is not None}
 
 
+def usable(layer):
+    return layer.present and not layer.problems
+
+
 def board_view(layer):
     """One layer as the board edits it; no settings when its file has errors."""
-    usable = layer.present and not layer.problems
     return dict(spend=spend_values(layer, layer.name == 'global') if not layer.problems else {},
                 path=layer.location, exists=layer.present, sha256=digest(layer),
                 problems=layer.problems,
                 actions={name: section(layer, ('actions', name)) or {} for name in ACTIONS}
-                if usable else {},
-                advisor=(section(layer, ('advisor',)) or {}) if usable else {})
+                if usable(layer) else {},
+                advisor=(section(layer, ('advisor',)) or {}) if usable(layer) else {})
+
+
+def main_checkout(layer):
+    """The folder that holds the project's .lat."""
+    return Path(layer.location).parent.parent
+
+
+def branch_view(layers, problems):
+    """{branch: its row as the board shows it}, with the standing yeses still open."""
+    found = {}
+    for branch, row in branch_targets(layers).items():
+        # The place in the file tells apart several yeses to one action.
+        entries = {place: dict(entry, branch=branch) for place, entry in enumerate(row.get('always', []))
+                   if 'closed_at' not in entry}
+        found[branch] = dict(
+            site=row.get('site'), require_full_suite=row.get('require_full_suite'),
+            **{switch: row[switch] for switch in SWITCHES.values()},
+            **{key: row[key] for key in ('hours', 'timezone') if key in row},
+            push_always_asks=releases(main_checkout(layers[0]), branch),
+            always=[dict(id=f"{branch}/{entry['action']}/{place}",
+                         action=entry['action'], site=entry.get('site'), kinds=entry['kinds'],
+                         source=entry['source'], at=entry['at'],
+                         in_effect=not problems and in_effect(layers, entry['action'], entry))
+                    for place, entry in entries.items()])
+    return found
+
+
+def site_locks_view(layers, top, root):
+    """The locks of a project with [branch_targets]; None for any other."""
+    if root is None or branch_targets(layers) is None:
+        return None
+    return ProjectLocks(layers, top, root).state()
 
 
 def board_settings(workspace=None):
     """Each layer's own settings and the merged result; the project layer needs a workspace."""
-    layers, problems, _, root = load_layers(workspace)
+    layers, problems, top, root = load_layers(workspace)
     def origin_of(found):
         return {key: dict(value=value, layer=name, source=source)
                 for key, (value, name, source) in found.items()}
@@ -85,8 +129,15 @@ def board_settings(workspace=None):
     views = dict(project=board_view(layers[0]), **{'global': board_view(layers[1])})
     if root is None:
         del views['project']
+    elif usable(layers[0]) and branch_targets(layers) is not None:
+        views['project'].update(
+            sites={name: dict(url=site['url'], production=site.get('production', False))
+                   for name, site in (section(layers[0], ('sites',)) or {}).items()},
+            branch_targets=branch_view(layers, problems))
     # A file with errors makes every check ask, so nothing it says is in effect.
     return dict(status='ok', layers=views, problems=problems, spend=lat_spend.summary(),
+                schema_mode='legacy' if branch_targets(layers) is None else 'branch_targets',
+                site_locks=site_locks_view(layers, top, root),
                 effective=dict(actions={}, advisor={}) if problems else dict(
                     actions={name: origin_of(action_settings(layers, name)) for name in ACTIONS},
                     advisor=origin_of(advisor_settings(layers))),
@@ -128,52 +179,85 @@ def board_allow(value):
     return value
 
 
+def board_switch(value):
+    if type(value) is not bool:
+        raise Refused('自動化開關必須是 true 或 false')
+    return value
+
+
 def board_amount(value):
     if type(value) not in (int, float) or not 0 <= value <= 1_000_000:
         raise Refused('花費上限必須是 0 以上的金額')
     return value
 
 
-def board_target(value):
-    if not isinstance(value, str):
-        raise Refused('測試環境必須是文字')
-    return value.strip() or None
+def branch_edits(layer, data, changes, checkout):
+    """Edits for {branch_targets: {branch: {switch: bool}}} and close_branch_always: {branch, action}.
+    Turning a switch off, also one that is off, closes that action's standing yeses on that branch."""
+    rows = data.get('branch_targets')
+    switched = changes.get('branch_targets', {})
+    if layer != 'project' or rows is None:
+        raise Refused('這個專案沒有分支部署表')
+    if not isinstance(switched, dict):
+        raise Refused('改動格式不對')
+    edits, at = {}, datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+    def row_of(branch):
+        if branch not in rows:
+            raise Refused(f'分支部署表沒有 {branch}')
+        return rows[branch]
+
+    def end(branch, action):
+        table = ('branch_targets', branch)
+        before = edits.get(table, {}).get('always', row_of(branch).get('always', []))
+        after = close_action(before, action, at)
+        if after != before:
+            edits.setdefault(table, {})['always'] = after
+        return after != before
+
+    for branch, wanted in switched.items():
+        row = row_of(branch)
+        values = board_section_edits(row, wanted, dict.fromkeys(SWITCHES.values(), board_switch), branch)
+        if values.get('auto_deploy') and 'site' not in row:
+            raise Refused(f'{branch} 沒有部署站點，不能自動部署')
+        if values.get('auto_push') and releases(checkout, branch):
+            raise Refused(f'推送正式分支 {branch} 一律要問，不能改成自動')
+        if values:
+            edits[('branch_targets', branch)] = values
+        for action, switch in SWITCHES.items():
+            if wanted.get(switch) is False:
+                end(branch, action)
+    if 'close_branch_always' in changes:
+        closing = changes['close_branch_always']
+        if not isinstance(closing, dict) or closing.keys() != {'branch', 'action'} \
+                or not isinstance(closing['branch'], str) or closing['action'] not in list(SWITCHES):
+            raise Refused('改動格式不對')
+        end(closing['branch'], closing['action'])
+    return edits
 
 
-def board_edits(layer, data, changes, spend=None):
+def board_edits(layer, data, changes, spend=None, checkout=None):
     """Turn the board's {actions: {name: {key: value or null}}, advisor: {…}} into edits holding
     only what differs from the file. It offers only what the board may set on this layer."""
-    if not isinstance(changes, dict) or changes.keys() - {'actions', 'advisor', 'spend'}:
+    if not isinstance(changes, dict) or changes.keys() - {
+            'actions', 'advisor', 'spend', *BRANCH_CHANGES}:
         raise Refused('改動格式不對')
-    edits = {}
+    edits = branch_edits(layer, data, changes, checkout) if changes.keys() & BRANCH_CHANGES else {}
     actions = changes.get('actions', {})
     if not isinstance(actions, dict):
         raise Refused('改動格式不對')
     for action, wanted in actions.items():
         if action not in ACTIONS:
             raise Refused(f'{action} 不能預先授權')
+        if layer == 'project' and action in SUPERSEDED:
+            raise Refused(f'這個專案改用分支部署表，{action} 的舊設定不生效' if 'branch_targets' in data else
+                          f'專案的 {action} 舊設定僅供檢視，要修改請主控處理')
         cleaners = dict(allow=board_allow)
         if action in BRANCH_ACTIONS:
             cleaners['branches'] = lambda value: board_list(value, '分支名稱', single_word=True)
-        if action == 'deploy-test' and layer == 'project':
-            cleaners['target'] = board_target
         current = data.get('actions', {}).get(action, {})
-        closing = wanted.get('close') if isinstance(wanted, dict) else None
-        if closing is not None:
-            wanted = {key: value for key, value in wanted.items() if key != 'close'}
-            if layer != 'project' or not isinstance(closing, list) or not all(isinstance(x, str) for x in closing):
-                raise Refused('自動同意只能在專案設定逐項關閉')
         if values := board_section_edits(current, wanted, cleaners, action):
             edits[('actions', action)] = values
-        if layer == 'project' and wanted.get('allow') is False:
-            closing = None  # Told to ask: every earlier standing yes of this action ends.
-        elif not closing:
-            continue
-        if 'always' in current:
-            at = datetime.now(timezone.utc).isoformat(timespec='seconds')
-            entries = close(current.get('always', []), closing, at)
-            if entries != current.get('always', []):
-                edits.setdefault(('actions', action), {})['always'] = entries
     if 'advisor' in changes:
         if layer != 'global':
             raise Refused('參謀範圍只能在全域設定修改')
@@ -206,17 +290,52 @@ def unattended_settings(projects):
             'projects': list(found.values())}
 
 
+def lock_write(layer, workspace, changes):
+    """Release, repair or reset the site locks as the user saw them. A refusal because they are no longer so
+    is a conflict and brings the present ones."""
+    [name] = changes
+    given, fields = changes[name], LOCK_CHANGES[name]
+    if layer != 'project' or not isinstance(given, dict) or given.keys() != fields.keys() or any(
+            type(given[key]) is not kind for key, kind in fields.items()) or given.get('confirm') is False:
+        return dict(status='invalid', reason='沒有變更：驗收鎖的操作格式不對', problems=[])
+    layers, _, top, root = load_layers(workspace)
+    if root is None:
+        return dict(status='invalid', reason=f'沒有變更：{workspace} 不是專案資料夾', problems=[])
+    locks = ProjectLocks(layers, top, root)
+    try:
+        if name == 'unlock_site':
+            locks.unlock(given['site'], given['expected_revision'], 'the board')
+        elif name == 'repair_site_lock':
+            locks.repair(given['site'], given['expected_file_sha256'], 'the board')
+        else:
+            locks.reset(given['expected_file_sha256'], 'the board')
+    except LockRefused as error:
+        stale = '驗收鎖已更新為新版本，未解除' if name == 'unlock_site' else '鎖檔已更新，未覆蓋'
+        reason = stale if error.code == 'stale' else LOCK_REASONS.get(error.code)
+        return dict(status='conflict' if reason else 'invalid', reason=reason or f'沒有變更：{error}',
+                    problems=[], site_locks=locks.state())
+    except (OSError, ValueError) as error:
+        return dict(status='error', reason=f'未完成：{error}', problems=[], site_locks=locks.state())
+    return dict(status='ok', changes=[], settings=board_settings(workspace))
+
+
 def board_write(layer, workspace, expected_sha256, changes, *, unattended=False):
+    if not unattended and isinstance(changes, dict) and len(changes) == 1 and changes.keys() <= LOCK_CHANGES.keys():
+        return lock_write(layer, workspace, changes)
     if unattended and (not isinstance(changes, dict) or not changes or changes.keys() - INITIAL.keys()):
         return dict(status='refused', reason=f'--changes must set some of {", ".join(INITIAL)}')
     try:
         target = global_path() if layer == 'global' else shared_lat_dir(project_folder(workspace)) / 'preauth.toml'
         with locked(target.with_name(f'.{target.name}.lock')):
             result = save(layer, target, expected_sha256, changes, unattended)
+            if result['status'] == 'ok' and not unattended:
+                # Read before anyone else may write: its hash must be of this write, not of a later one.
+                try:
+                    result['settings'] = board_settings(workspace)
+                except (ValueError, OSError) as error:
+                    return dict(status='unread', reason=f'已寫入，但無法讀回設定（{error}），請重新載入', problems=[])
     except (ValueError, OSError) as error:
         return dict(status='invalid', reason=f'沒有寫入：{error}', problems=[])
-    if result['status'] == 'ok' and not unattended:
-        result['settings'] = board_settings(workspace)
     return result
 
 
@@ -239,13 +358,13 @@ def save(layer, target, expected_sha256, changes, unattended):
         diff = {k: v for k, v in changes.items() if v != current.get(k) or type(v) != type(current.get(k))}
         edits = {('unattended',): diff} if diff else {}
     else:
-        edits = board_edits(layer, original, changes, spend_values(loaded, layer == 'global'))
+        edits = board_edits(layer, original, changes, spend_values(loaded, layer == 'global'), main_checkout(loaded))
     if not edits:
         return dict(status='ok', changes=[])
     stamp = f'board:{datetime.now(timezone.utc).isoformat(timespec="seconds")}'
     def closed_by(table, entries):
-        before = original.get('actions', {}).get(table[-1], {}).get('always', [])
-        return [entry.get('branch') or entry.get('target') or table[-1] for entry in entries if entry not in before]
+        before = original.get(table[0], {}).get(table[-1], {}).get('always', [])
+        return [entry['action'] for entry in entries if entry not in before]
     listed = [dict(section='.'.join(table), key=k, value=v, **(
                   dict(closed=closed_by(table, v)) if k == 'always' else {}))
               for table, values in edits.items() for k, v in values.items()]

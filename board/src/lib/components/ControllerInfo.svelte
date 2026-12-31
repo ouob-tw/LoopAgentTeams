@@ -265,7 +265,7 @@
 		{:else if id === 'sent'}
 			<SentLog {controller} onjump={jump} />
 		{:else if id === 'preauth'}
-			{#key controller.id}<ControllerPreauth bind:this={preauth} controller={controller.id} />{/key}
+			{#key controller.id}<ControllerPreauth bind:this={preauth} controller={controller.id} unattended={controller.unattended} />{/key}
 		{:else if agent}
 			<AgentLog {agent} />
 		{/if}

@@ -1,6 +1,6 @@
 // What the settings form sends: only the keys it changes, with null deleting a key.
 import { expect, test } from 'bun:test';
-import { changesFrom, formFrom, outcomeOf, revertedForm, standingOf, valueOf, type PreauthLayer } from '../../src/lib/board/preauth.ts';
+import { changesFrom, formFrom, outcomeOf, lockEnd, lockLook, resetEnd, revertedForm, standingOf, valueOf, type PreauthLayer, type SiteLock, type SiteLocks } from '../../src/lib/board/preauth.ts';
 
 const layer: PreauthLayer = {
 	path: '/x',
@@ -41,15 +41,13 @@ test('hand-written spaces in a list are not an edit', () => {
 	expect(changesFrom(handWritten, formFrom(handWritten), 'global')).toEqual({});
 });
 
-test('the test environment is the project form\'s, and [advisor] only the global form\'s', () => {
+test('a project form leaves the test environment alone, and [advisor] is only the global form\'s', () => {
 	const project: PreauthLayer = { ...layer, actions: { 'deploy-test': { allow: true, target: 'stage' } }, advisor: { may_settle: [' hand written '] } };
 	const form = formFrom(project);
-	expect(form.target).toBe('stage');
 	expect(changesFrom(project, form, 'project')).toEqual({});
-	form.target = '  ';
 	form.actions['deploy-test'].allow = 'inherit';
 	form.may_settle.push('不會送出');
-	expect(changesFrom(project, form, 'project')).toEqual({ actions: { 'deploy-test': { allow: null, target: null } } });
+	expect(changesFrom(project, form, 'project')).toEqual({ actions: { 'deploy-test': { allow: null } } });
 	expect(changesFrom(project, form, 'global').actions?.['deploy-test']).toEqual({ allow: null });
 });
 
@@ -133,7 +131,7 @@ test('spending limits send the changed amount; emptying deletes, and text that i
 	expect(changesFrom(limited, form, 'project').spend?.per_month_usd).toBe('abc');
 });
 
-test('a standing yes shows while it counts, and only its own place is sent when closed (#1071)', () => {
+test('a standing yes shows while it counts, as its card said (#1071)', () => {
 	const entry = { kinds: ['unset'], source: 'D12', at: '2026-12-24T00:00:00+00:00' };
 	const main = { ...entry, branch: 'main' };
 	const dev = { ...entry, branch: 'dev', closed_at: '2026-12-24T01:00:00+00:00' };
@@ -150,10 +148,25 @@ test('a standing yes shows while it counts, and only its own place is sent when 
 	const stage = project([{ ...entry, target: 'stage' }]);
 	expect(outcomeOf('deploy-test', { always: stage, target: project('stage') })).toEqual({ asks: false, text: '不問直接做', note: '自動同意', fromGlobal: false });
 	expect(outcomeOf('deploy-test', { always: stage, target: project('other') }).asks).toBe(true);
+});
 
-	const file: PreauthLayer = { ...layer, actions: { merge: { always: [main, dev] } }, advisor: {} };
-	const form = formFrom(file);
-	form.actions.merge.close.push('main');
-	expect(changesFrom(file, form, 'project')).toEqual({ actions: { merge: { close: ['main'] } } });
-	expect(changesFrom(file, form, 'global')).toEqual({});
+test('a site lock reads as what it is, and is ended by naming what was read of it', () => {
+	const held: SiteLock = { shared: true, status: 'locked', branch: 'preview', commit: 'abcdef0123', revision: 7, locked_at: '', locked_by: 'luna', last_error: null, corrupt: false, error: null };
+	const free: SiteLock = { ...held, status: null, branch: null, commit: null, revision: null };
+	const damaged: SiteLock = { ...free, corrupt: true, error: 'why' };
+	const file = (lock: SiteLock, more: Partial<SiteLocks> = {}): SiteLocks => ({ file_sha256: 'f', file_corrupt: false, file_error: null, sites: { shared: lock, alone: { ...held, shared: false } }, ...more });
+	const seen = (lock: SiteLock, more?: Partial<SiteLocks>) => [lockLook(lock, file(lock, more))?.state, lockEnd('shared', lock, file(lock, more))?.change];
+	const unlock = { unlock_site: { site: 'shared', expected_revision: 7 } };
+	expect(seen(held)).toEqual(['locked', unlock]);
+	expect(seen({ ...held, status: 'deploying' })).toEqual(['deploying', unlock]);
+	expect(seen({ ...held, status: 'deploying', last_error: 'exit 1' })).toEqual(['failed', unlock]);
+	expect(seen(damaged)).toEqual(['entry', { repair_site_lock: { site: 'shared', expected_file_sha256: 'f' } }]);
+	expect(seen(free)).toEqual([undefined, undefined]);
+	// Damaged as a whole, only the whole file can be reset; unreadable, not even that.
+	expect(seen(free, { file_corrupt: true })).toEqual(['file', undefined]);
+	const reset = resetEnd(file(free, { file_corrupt: true }));
+	expect(reset?.change).toEqual({ reset_corrupt_locks: { confirm: true, expected_file_sha256: 'f' } });
+	expect(reset?.what[0]).toBe('受影響的共用站點：shared');
+	expect(resetEnd(file(free, { file_corrupt: true, file_sha256: null }))).toBeNull();
+	expect(resetEnd(file(held))).toBeNull();
 });

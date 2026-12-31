@@ -61,14 +61,14 @@
 	ul {
 		margin: 0.4rem 0;
 		padding-left: 1.1rem;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		overflow-wrap: anywhere;
 	}
 	pre {
 		margin: 0;
 		max-height: 12rem;
 		overflow: auto;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.saved {
 		position: fixed;
@@ -81,6 +81,6 @@
 		background: var(--surface);
 		border: 1px solid var(--ok);
 		border-radius: var(--radius-pill);
-		font-size: max(0.85rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 </style>

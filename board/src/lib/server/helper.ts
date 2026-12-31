@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { ledgerFrom, type LedgerRounds, type LedgerView } from '../board/ledger.ts';
 import { forgetEvidence, linkEvidence } from './ledger-evidence.ts';
 import type { HelperController, HelperQuestion } from '../board/types.ts';
-import type { PreauthSettings } from '../board/preauth.ts';
+import type { PreauthSettings, SiteLocks } from '../board/preauth.ts';
 import type { ActingVia, ConsentClass } from '../board/answers.ts';
 import { fixedModel, type CurrentSettings } from '../board/models.ts';
 import type { TranscriptItem, TranscriptPage } from '../board/transcript.ts';
@@ -609,18 +609,21 @@ export interface PreauthWrite {
 	current: string | null;
 	toUndo: string[];
 	settings: PreauthSettings | null;
+	/** The site locks there are now, after an operation on them was refused. */
+	siteLocks: SiteLocks | null;
 }
 
-/** Write the changed keys to one layer, unless its file is no longer the one with this hash. */
+/** Write the changed keys to one layer, unless its file is no longer the one with this hash. An
+ *  operation on a site lock names what it saw of the lock instead, and gives no hash. */
 export async function writePreauth(
 	config: BoardConfig,
-	write: { layer: 'global' | 'project'; workspace: string | null; sha256: string; changes: unknown }
+	write: { layer: 'global' | 'project'; workspace: string | null; sha256: string | null; changes: unknown }
 ): Promise<PreauthWrite> {
 	const written = await run(config, [
 		'preauth-write',
 		`--layer=${write.layer}`,
 		...(write.workspace ? [`--workspace=${write.workspace}`] : []),
-		`--expected-sha256=${write.sha256}`,
+		...(write.sha256 ? [`--expected-sha256=${write.sha256}`] : []),
 		`--changes=${JSON.stringify(write.changes)}`
 	]);
 	const parsed = parseJsonOutput<{
@@ -630,6 +633,7 @@ export async function writePreauth(
 		current?: unknown;
 		to_undo?: unknown;
 		settings?: unknown;
+		site_locks?: unknown;
 	} | null>(written, '輔助工具的輸出不是預期的格式');
 	const payload = parsed.ok ? parsed.value : null;
 	const texts = (value: unknown) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []);
@@ -640,7 +644,8 @@ export async function writePreauth(
 		problems: texts(payload?.problems),
 		current: textOrNull(payload?.current),
 		toUndo: texts(payload?.to_undo),
-		settings: isPreauthSettings(payload?.settings) ? payload.settings : null
+		settings: isPreauthSettings(payload?.settings) ? payload.settings : null,
+		siteLocks: typeof payload?.site_locks === 'object' ? (payload.site_locks as SiteLocks | null) : null
 	};
 }
 

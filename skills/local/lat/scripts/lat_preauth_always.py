@@ -199,6 +199,7 @@ def with_option(card, found, workspace):
              f'  範圍：專案 {project}，{ACTION_WORDS[found["action"]]}{f" {where}" if where else ""}',
              f'  自動放過：{"、".join(KINDS[kind] for kind in found["kinds"])}',
              *([f'  優先於{"與".join(over)}設定的「要問」'] if over else []),
+             '  要關閉請告訴主控' if preauth.branch_targets(preauth.load_layers(workspace)[0]) is None else
              '  可在看板的預先授權頁關閉']
     return card[:at] + '\n' + '\n'.join(lines) + card[at:], letter
 

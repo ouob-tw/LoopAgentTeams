@@ -231,7 +231,7 @@ def _build_parser():
     preauth_write = board_commands.add_parser("preauth-write")
     preauth_write.add_argument("--layer", required=True, choices=("global", "project"))
     preauth_write.add_argument("--workspace", type=Path)
-    preauth_write.add_argument("--expected-sha256", required=True)
+    preauth_write.add_argument("--expected-sha256", help="of the settings file; a site lock operation needs none")
     preauth_write.add_argument("--changes", required=True)
     unattended = board_commands.add_parser("unattended")
     unattended.add_argument("--workspace", type=Path, action="append", default=[])
