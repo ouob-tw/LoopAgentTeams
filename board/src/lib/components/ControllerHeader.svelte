@@ -3,6 +3,7 @@
 	// A controller's header: one line of who and where it stands
 	// with its latest phase (the details behind a disclosure, its duty first), its unattended mode while
 	// it is on, and, while it runs, its context use, quota, prompt cache and permission mode in small print.
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { lastSegment } from '#lib/board/agents.ts';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import { onMount } from 'svelte';
@@ -44,13 +45,14 @@
 
 	const progress = $derived(restartActivityText(controller.restartActivity));
 	const place = $derived(controller.herdrPlace ?? undefined);
+	const closing = $derived(agentClosing.closing(controller.id));
 </script>
 
 <article class="profile">
 	<header>
 		<span class="status"><StatusMark status={progress ? 'working' : terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} decorative={!!(progress || agyTerminalLabel(terminal))} />{progress ?? agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]}</span>
-		<h2>{controller.project}</h2>
-		<span class="handle" title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
+		<h2 class:closing-name={closing}>{controller.project}</h2>
+		<span class="handle" class:closing-name={closing} title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
 		{#if controller.paused}<span class="chip"><HcomBadge hcom="paused" /></span>{/if}
 		<button type="button" class="more" aria-expanded={details} onclick={toggleDetails}>
 			詳細資料<span class="chevron" class:open={details}><ChevronDown size="1em" /></span>

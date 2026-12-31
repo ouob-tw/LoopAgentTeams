@@ -55,7 +55,7 @@
 
 <VoiceHead title={name} />
 {#if folded}
-	<ScreenBar status="closed" text="已關閉" {name} warnings={[]} bind:unfolded />
+	<ScreenBar status="closed" text="已關閉" {name} closing={false} warnings={[]} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
 <article class="profile" data-closed-agent={agent.id} data-left={'left' in agent || undefined}>

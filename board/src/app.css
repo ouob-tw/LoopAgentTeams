@@ -208,6 +208,11 @@ select:disabled {
 	text-decoration: line-through;
 }
 
+/* The name of an agent or controller whose close is under way, wherever it shows. */
+.closing-name {
+	text-decoration: line-through;
+}
+
 /* Markdown rendered by `renderMarkdown`: the block keeps the size and colour of where it sits. */
 .md {
 	overflow-wrap: anywhere;

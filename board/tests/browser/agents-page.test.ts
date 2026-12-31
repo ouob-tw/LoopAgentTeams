@@ -534,6 +534,80 @@ for (const width of [1280, 390]) {
 	}, TEST_MS);
 }
 
+/** Keep every close request waiting in the page until `window.refuseClose()` answers it as a
+ *  refusal, so what shows while it is under way can be looked at. */
+const HOLD_CLOSE = `{ const send = window.fetch; const held = []; window.fetch = (input, init) => String(input).endsWith('/api/agents/close') ? new Promise((resolve) => held.push(resolve)) : send(input, init); window.closeHeld = () => held.length; window.refuseClose = () => held.splice(0).forEach((resolve) => resolve(new Response(JSON.stringify({ ok: false, reason: 'pane went away' }), { status: 409, headers: { 'content-type': 'application/json' } }))); }`;
+/** The names matching `selector`, as `struck` or `plain`; empty when the page has none. */
+const names = (selector: string) => tab.eval<string[]>(`[...document.querySelectorAll(${JSON.stringify(selector)})].map((node) => getComputedStyle(node).textDecorationLine.includes('line-through') ? 'struck' : 'plain')`);
+const ROSTER_NAMES = '.people [data-controller="lead"] :is(.project, .handle)';
+const LIST_NAMES = (id: string) => `.inbox [data-agent="${id}"] .card-name > span`;
+const HEADER_NAMES = '.detail .profile header :is(h2, .handle)';
+const BAR_NAMES = '.topbar .whose > :is(strong, .handle)';
+async function expectNames(selector: string, state: 'struck' | 'plain') {
+	const found = await names(selector);
+	expect({ selector, found }).toEqual({ selector, found: found.map(() => state) });
+	expect(found.length).toBeGreaterThan(0);
+}
+
+for (const width of [1280, 390]) {
+	for (const [id, client] of [
+		['s-lead', 'claude controller'],
+		['s-plain', 'codex'],
+		['s-agy', 'agy']
+	] as const) {
+		test.skipIf(!CHROME)(`${width}px: while a ${client} closes, its name is struck through on the list, the roster, its page and the bar, also from another page; a refusal restores it`, async () => {
+			const controller = id === 's-lead';
+			const places = [LIST_NAMES(id), ...(controller ? [ROSTER_NAMES] : [])];
+			const own = [HEADER_NAMES, ...(width < 761 ? [BAR_NAMES] : [])];
+			await freshTabs();
+			if (client === 'agy') {
+				setHerdr([...AGENTS, herdrAgent(id, { client })]);
+				await fixture.refresh(cookie);
+			}
+			await visit(width);
+			await tab.eval(HOLD_CLOSE);
+			await openTab();
+			await tab.until(`!!document.querySelector('.inbox [data-agent="${id}"]')`, 'the list');
+			await openAgent(id);
+			await tab.until(`!!document.querySelector('.detail [data-action="close"]')`, 'its page');
+			for (const place of [...places, ...own]) await expectNames(place, 'plain');
+			await click('.detail [data-action="close"]');
+			await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the confirmation');
+			await click('.detail [data-action="confirm-close"]');
+			await tab.until('window.closeHeld() === 1', 'the close under way');
+			expect(await tab.eval(`document.querySelector('.detail [data-action="close"]').innerText`)).toBe('關閉中…');
+			for (const place of [...places, ...own]) await expectNames(place, 'struck');
+			expect(await tab.eval(FITS)).toBe(true);
+			for (const theme of ['dark', 'light']) {
+				await tab.eval(`document.documentElement.dataset.theme = '${theme}'`);
+				await shot(tab, `closing-${id}-page-${width}-${theme}`);
+				if (width < 761) {
+					await tab.eval(`history.back()`);
+					await tab.until(`!location.search.includes('${id}')`, 'the list again');
+					await shot(tab, `closing-${id}-list-${width}-${theme}`);
+					await openAgent(id);
+					await tab.until(`location.search.includes('${id}')`, 'its page again');
+				}
+			}
+
+			// Another page open: what still shows of the closing one stays struck, the other is not.
+			await openAgent('s-other');
+			await tab.until(`document.querySelector('.detail .profile header')?.innerText.includes('分頁-s-other')`, "the other agent's page");
+			for (const place of places) await expectNames(place, 'struck');
+			for (const place of own) await expectNames(place, 'plain');
+			await shot(tab, `closing-${id}-elsewhere-${width}`);
+
+			await tab.eval('window.refuseClose()');
+			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('pane went away')`, 'the reason');
+			for (const place of places) await expectNames(place, 'plain');
+			// Back on its page, the header is restored too.
+			await openAgent(id);
+			await tab.until(`location.search.includes('${id}') && !!document.querySelector('.detail [data-action="close"]')`, 'its page again');
+			for (const place of own) await expectNames(place, 'plain');
+		}, TEST_MS);
+	}
+}
+
 test.skipIf(!CHROME)('a close Herdr refuses says why and leaves the agent on its page; a controller\'s confirmation says it can be woken', async () => {
 	rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
 	const stderr = JSON.stringify({ error: { code: 'pane_not_found', message: 'pane went away' } });
@@ -646,6 +720,21 @@ test.skipIf(!CHROME)("an idle controller's information page closes it as the 所
 		const mark = `document.querySelector('.detail .profile .mark')`;
 		expect(await tab.eval(`${mark}.dataset.status`)).toBe('closed');
 		expect(await tab.eval(`getComputedStyle(${mark}).transform`)).not.toBe('none');
+		await tab.eval(HOLD_CLOSE);
+		await click('.detail [data-action="close"]');
+		await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the confirmation to take the card off');
+		await click('.detail [data-action="confirm-close"]');
+		await tab.until('window.closeHeld() === 1', 'the card close under way');
+		expect(await tab.eval(`document.querySelector('.detail [data-action="confirm-close"]').innerText`)).toBe('關閉中…');
+		await expectNames(HEADER_NAMES, 'struck');
+		await expectNames('.people [data-controller="idol"] :is(.project, .handle)', 'struck');
+		await tab.eval('window.refuseClose()');
+		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('pane went away')`, 'the reason');
+		await expectNames(HEADER_NAMES, 'plain');
+		await tab.eval('window.beforeNavigate = true');
+		await tab.send('Page.reload');
+		await tab.boardStarted({ started: `!window.beforeNavigate && ${BOARD_STARTED}`, what: 'the board again' });
+		await tab.until(`!!document.querySelector('.detail [data-action="close"]')`, 'the close again');
 		await click('.detail [data-action="close"]');
 		await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the confirmation to take the card off');
 		await click('.detail [data-action="confirm-close"]');

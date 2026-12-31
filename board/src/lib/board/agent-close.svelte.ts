@@ -41,11 +41,18 @@ class AgentClosing {
 	/** Close it; once closed it leaves the list, so the notice is what shows the result. */
 	async close(agent: KnownAgent): Promise<void> {
 		const { id, name } = agent;
+		await this.during(id, async () => {
+			const result = await agentControl.close(id);
+			toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已關閉 ${name}。${result.reason ?? ''}` : (result.reason ?? '關閉失敗'));
+		});
+	}
+
+	/** Run a close of `id`, marking it as under way meanwhile; one already under way is not repeated. */
+	async during(id: string, close: () => Promise<void>): Promise<void> {
 		if (this.#closing[id]) return;
 		this.#closing[id] = true;
 		try {
-			const result = await agentControl.close(id);
-			toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已關閉 ${name}。${result.reason ?? ''}` : (result.reason ?? '關閉失敗'));
+			await close();
 		} finally {
 			delete this.#closing[id];
 		}
