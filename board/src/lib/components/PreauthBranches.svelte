@@ -1,8 +1,7 @@
 <script lang="ts">
 	// The branch table of a project with [branch_targets]: where each branch deploys, what it does
 	// without asking, and the acceptance lock of a site that several branches share. A switch saves at
-	// one press; ending a lock takes two.
-	import Check from '@lucide/svelte/icons/check';
+	// one press, and 要問 pressed again ends the standing yeses there; ending a lock takes two.
 	import FileWarning from '@lucide/svelte/icons/file-warning';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Lock from '@lucide/svelte/icons/lock';
@@ -10,6 +9,7 @@
 	import type { PreauthEditor } from '#lib/board/preauth-editor.svelte.ts';
 	import { ALWAYS_KINDS, SWITCHES, lockEnd, lockLook, resetEnd, type BranchTarget, type SiteLock, type SiteLocks } from '#lib/board/preauth.ts';
 	import LockRelease from './LockRelease.svelte';
+	import PreauthAllow from './PreauthAllow.svelte';
 
 	let { editor }: { editor: PreauthEditor } = $props();
 
@@ -34,27 +34,19 @@
 
 {#snippet switchOf(branch: string, row: BranchTarget, { key, action, label }: (typeof SWITCHES)[number])}
 	{@const sent = editor.switching[`${branch} ${key}`]}
-	{@const on = sent ?? row[key]}
 	{#if action === 'push' && row.push_always_asks}
 		<span class="fixed"><Lock size="1em" aria-hidden="true" />一律要問</span>
 	{:else if action === 'deploy' && !row.site}
 		<span class="fixed" aria-label="無部署站點">—</span>
 	{:else}
-		<button
-			type="button"
-			class="switch"
-			class:on
-			role="switch"
-			data-switch={key}
-			aria-label={`${branch} ${label}`}
-			aria-checked={on}
-			aria-busy={sent !== undefined}
-			disabled={sent !== undefined}
-			onclick={() => editor.setSwitch(branch, key, !row[key])}
-		>
-			<span class="track" aria-hidden="true"><span class="knob">{#if on}<Check size="0.9rem" strokeWidth={3} />{/if}</span></span>
-			<span aria-hidden="true">{on ? '自動' : '要問'}</span>
-		</button>
+		<PreauthAllow
+			label={`${branch} ${label}`}
+			choices={['allow', 'ask']}
+			words={{ allow: '自動' }}
+			value={(sent ?? row[key]) ? 'allow' : 'ask'}
+			busy={sent !== undefined}
+			onpick={(choice) => editor.setSwitch(branch, key, choice === 'allow')}
+		/>
 	{/if}
 	{#each row.always.filter((entry) => entry.action === action) as entry (entry.id)}
 		<div class="always" data-always={entry.id}>
@@ -145,6 +137,8 @@
 		font-weight: 400;
 	}
 	a {
+		min-height: 44px;
+		align-content: center;
 		color: var(--accent);
 	}
 	.url {
@@ -181,57 +175,6 @@
 		min-height: 44px;
 		color: var(--muted);
 		white-space: nowrap;
-	}
-	.switch {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0;
-		border: 0;
-		background: none;
-		color: var(--text);
-		white-space: nowrap;
-	}
-	/* On is a filled track with a ticked knob on the right, off an outline with it on the left, each
-	   with its word: told apart without colour. */
-	.track {
-		box-sizing: border-box;
-		position: relative;
-		flex: none;
-		width: 2.8rem;
-		height: 1.6rem;
-		border: 2px solid var(--muted);
-		border-radius: var(--radius-pill);
-	}
-	.knob {
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		display: grid;
-		place-items: center;
-		width: calc(1.6rem - 8px);
-		height: calc(1.6rem - 8px);
-		border-radius: 50%;
-		background: var(--muted);
-		color: var(--ok);
-	}
-	.on .track {
-		border-color: var(--ok);
-		background: var(--ok);
-	}
-	.on .knob {
-		right: 2px;
-		left: auto;
-		background: var(--bg);
-	}
-	.switch[aria-busy='true'] {
-		cursor: progress;
-	}
-	/* While it is on its way it shows where it is going, not a struck-out button. */
-	td .switch.switch:disabled {
-		border: 0;
-		opacity: 0.6;
-		text-decoration: none;
 	}
 	.always {
 		display: flex;
@@ -297,7 +240,7 @@
 	}
 
 	/* Narrow, each branch is a block with one line per switch. */
-	@container (max-width: 640px) {
+	@container (max-width: 700px) {
 		table,
 		tbody,
 		tr,

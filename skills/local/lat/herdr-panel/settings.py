@@ -9,7 +9,7 @@ from lat_preauth import (ACTIONS, BRANCH_ACTIONS, SUPERSEDED, SWITCHES, Refused,
                          advisor_settings, board_writes_path, branch_targets, edit_section, file_layer,
                          global_path, load_layers, locked, project_folder, releases, restore,
                          section, shared_lat_dir, toml_value, validate, write_text_atomic)
-from lat_preauth_always import close, close_action, in_effect
+from lat_preauth_always import close_action, in_effect
 from lat_site_locks import LockRefused, ProjectLocks
 import lat_spend
 
@@ -189,17 +189,11 @@ def board_amount(value):
     return value
 
 
-def board_target(value):
-    if not isinstance(value, str):
-        raise Refused('測試環境必須是文字')
-    return value.strip() or None
-
-
 def branch_edits(layer, data, changes, checkout):
     """Edits for {branch_targets: {branch: {switch: bool}}} and close_branch_always: {branch, action}.
     Turning a switch off, also one that is off, closes that action's standing yeses on that branch."""
     rows = data.get('branch_targets')
-    switched, closing = changes.get('branch_targets', {}), changes.get('close_branch_always')
+    switched = changes.get('branch_targets', {})
     if layer != 'project' or rows is None:
         raise Refused('這個專案沒有分支部署表')
     if not isinstance(switched, dict):
@@ -231,7 +225,8 @@ def branch_edits(layer, data, changes, checkout):
         for action, switch in SWITCHES.items():
             if wanted.get(switch) is False:
                 end(branch, action)
-    if closing is not None:
+    if 'close_branch_always' in changes:
+        closing = changes['close_branch_always']
         if not isinstance(closing, dict) or closing.keys() != {'branch', 'action'} \
                 or not isinstance(closing['branch'], str) or closing['action'] not in list(SWITCHES):
             raise Refused('改動格式不對')
@@ -252,30 +247,15 @@ def board_edits(layer, data, changes, spend=None, checkout=None):
     for action, wanted in actions.items():
         if action not in ACTIONS:
             raise Refused(f'{action} 不能預先授權')
-        if layer == 'project' and action in SUPERSEDED and 'branch_targets' in data:
-            raise Refused(f'這個專案改用分支部署表，{action} 的舊設定不生效')
+        if layer == 'project' and action in SUPERSEDED:
+            raise Refused(f'這個專案改用分支部署表，{action} 的舊設定不生效' if 'branch_targets' in data else
+                          f'專案的 {action} 舊設定僅供檢視，要修改請主控處理')
         cleaners = dict(allow=board_allow)
         if action in BRANCH_ACTIONS:
             cleaners['branches'] = lambda value: board_list(value, '分支名稱', single_word=True)
-        if action == 'deploy-test' and layer == 'project':
-            cleaners['target'] = board_target
         current = data.get('actions', {}).get(action, {})
-        closing = wanted.get('close') if isinstance(wanted, dict) else None
-        if closing is not None:
-            wanted = {key: value for key, value in wanted.items() if key != 'close'}
-            if layer != 'project' or not isinstance(closing, list) or not all(isinstance(x, str) for x in closing):
-                raise Refused('自動同意只能在專案設定逐項關閉')
         if values := board_section_edits(current, wanted, cleaners, action):
             edits[('actions', action)] = values
-        if layer == 'project' and wanted.get('allow') is False:
-            closing = None  # Told to ask: every earlier standing yes of this action ends.
-        elif not closing:
-            continue
-        if 'always' in current:
-            at = datetime.now(timezone.utc).isoformat(timespec='seconds')
-            entries = close(current.get('always', []), closing, at)
-            if entries != current.get('always', []):
-                edits.setdefault(('actions', action), {})['always'] = entries
     if 'advisor' in changes:
         if layer != 'global':
             raise Refused('參謀範圍只能在全域設定修改')
@@ -346,10 +326,11 @@ def board_write(layer, workspace, expected_sha256, changes, *, unattended=False)
         target = global_path() if layer == 'global' else shared_lat_dir(project_folder(workspace)) / 'preauth.toml'
         with locked(target.with_name(f'.{target.name}.lock')):
             result = save(layer, target, expected_sha256, changes, unattended)
+            if result['status'] == 'ok' and not unattended:
+                # Read before anyone else may write: its hash must be of this write, not of a later one.
+                result['settings'] = board_settings(workspace)
     except (ValueError, OSError) as error:
         return dict(status='invalid', reason=f'沒有寫入：{error}', problems=[])
-    if result['status'] == 'ok' and not unattended:
-        result['settings'] = board_settings(workspace)
     return result
 
 
@@ -378,8 +359,7 @@ def save(layer, target, expected_sha256, changes, unattended):
     stamp = f'board:{datetime.now(timezone.utc).isoformat(timespec="seconds")}'
     def closed_by(table, entries):
         before = original.get(table[0], {}).get(table[-1], {}).get('always', [])
-        return [entry.get('branch') or entry.get('target') or entry.get('action') or table[-1]
-                for entry in entries if entry not in before]
+        return [entry['action'] for entry in entries if entry not in before]
     listed = [dict(section='.'.join(table), key=k, value=v, **(
                   dict(closed=closed_by(table, v)) if k == 'always' else {}))
               for table, values in edits.items() for k, v in values.items()]

@@ -131,7 +131,7 @@ test('spending limits send the changed amount; emptying deletes, and text that i
 	expect(changesFrom(limited, form, 'project').spend?.per_month_usd).toBe('abc');
 });
 
-test('a standing yes shows while it counts, and only its own place is sent when closed (#1071)', () => {
+test('a standing yes shows while it counts, as its card said (#1071)', () => {
 	const entry = { kinds: ['unset'], source: 'D12', at: '2026-12-24T00:00:00+00:00' };
 	const main = { ...entry, branch: 'main' };
 	const dev = { ...entry, branch: 'dev', closed_at: '2026-12-24T01:00:00+00:00' };
@@ -148,12 +148,6 @@ test('a standing yes shows while it counts, and only its own place is sent when 
 	const stage = project([{ ...entry, target: 'stage' }]);
 	expect(outcomeOf('deploy-test', { always: stage, target: project('stage') })).toEqual({ asks: false, text: '不問直接做', note: '自動同意', fromGlobal: false });
 	expect(outcomeOf('deploy-test', { always: stage, target: project('other') }).asks).toBe(true);
-
-	const file: PreauthLayer = { ...layer, actions: { merge: { always: [main, dev] } }, advisor: {} };
-	const form = formFrom(file);
-	form.actions.merge.close.push('main');
-	expect(changesFrom(file, form, 'project')).toEqual({ actions: { merge: { close: ['main'] } } });
-	expect(changesFrom(file, form, 'global')).toEqual({});
 });
 
 test('a site lock reads as what it is, and is ended by naming what was read of it', () => {

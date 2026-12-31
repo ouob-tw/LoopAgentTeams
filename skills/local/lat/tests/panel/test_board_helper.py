@@ -892,6 +892,13 @@ auto_deploy = false
                         {"branch_targets": []}, {"branch_targets": {"dev": None}},
                         {"close_branch_always": {"branch": "new", "action": "push"}},
                         {"close_branch_always": {"branch": "dev"}},
+                        # One bad part refuses the whole save, the good part with it.
+                        *({"branch_targets": {"preview": {"auto_deploy": True}}, **bad} for bad in (
+                            {"close_branch_always": None}, {"close_branch_always": []},
+                            {"close_branch_always": {"branch": "dev", "action": None}},
+                            {"close_branch_always": {"branch": "dev", "action": "push", "site": "shared"}},
+                            {"actions": None}, {"actions": {"appearance": None}}, {"spend": None},
+                            {"advisor": None}, {"unlock_site": None}, {"surprise": 1})),
                         {"actions": {"push": {"allow": False}}},
                         {"unlock_site": {"site": "shared", "expected_revision": 1},
                          "branch_targets": {"dev": {"auto_merge": False}}}):
@@ -908,6 +915,25 @@ auto_deploy = false
         self.assertEqual(self.file.read_text(), after)
         self.file.write_text("[actions.push]\nallow = true\n")
         self.assertEqual(self.write({"branch_targets": {"dev": {"auto_merge": True}}}, code=1)["status"], "invalid")
+
+    def test_the_old_branch_settings_of_a_project_are_only_to_look_at(self):
+        old = """[actions.merge]
+allow = true
+branches = ["dev"]
+always = [{branch = "dev", kinds = ["no-ticket"], source = "D1", at = "2026-12-24T00:00:00+00:00"}]
+"""
+        self.file.write_text(old)
+        for action in ("merge", "push", "deploy-test", "deploy-preview", "deploy-prod"):
+            for wanted in ({"allow": False}, {"allow": None}, {"close": ["dev"]}, {"branches": ["main"]},
+                           {"target": "x"}, {}):
+                with self.subTest(action=action, wanted=wanted):
+                    refused = self.write({"actions": {action: wanted, "appearance": {"allow": True}}}, code=1)
+                    self.assertEqual(refused["status"], "invalid")
+                    self.assertEqual(self.file.read_text(), old)
+        self.write({"actions": {"install-host": {"allow": True}, "appearance": {"allow": False}}})
+        self.assertTrue(self.file.read_text().startswith(old))
+        # The defaults for such projects stay the user's to set.
+        self.write({"actions": {"merge": {"allow": True, "branches": ["dev"]}}}, layer="global")
 
     def test_unlocking_needs_the_revision_that_is_there(self):
         self.lock(shared={}, other={})

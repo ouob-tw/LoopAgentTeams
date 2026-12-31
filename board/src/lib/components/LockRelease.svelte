@@ -22,7 +22,7 @@
 		sending = false;
 		asked = null;
 		if (result.state === 'done') outcome = { text: done, ok: true, reread: false };
-		else if (result.state === 'refused') outcome = { text: result.reason, ok: false, reread: false };
+		else if (result.state === 'refused') outcome = { text: result.reason, ok: false, reread: result.reread };
 		else outcome = { text: unknown, ok: false, reread: true };
 	}
 

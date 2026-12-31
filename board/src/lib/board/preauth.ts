@@ -154,8 +154,7 @@ export interface PreauthSettings {
 }
 
 export interface PreauthForm {
-	/** `close`: the branches or targets whose standing yes is being closed. */
-	actions: Record<string, { allow: AllowChoice; branches: string[]; close: string[] }>;
+	actions: Record<string, { allow: AllowChoice; branches: string[] }>;
 	may_settle: string[];
 	must_ask: string[];
 	/** As typed; empty is unset. */
@@ -164,7 +163,7 @@ export interface PreauthForm {
 
 /** What a save sends: only changed keys, where null deletes the key. */
 export interface PreauthChanges {
-	actions?: Record<string, { allow?: boolean | null; branches?: string[] | null; close?: string[] }>;
+	actions?: Record<string, { allow?: boolean | null; branches?: string[] | null }>;
 	advisor?: { may_settle?: string[] | null; must_ask?: string[] | null };
 	/** A string is what was typed and is no amount: the helper refuses it and says so. */
 	spend?: Partial<Record<SpendKey, number | string | null>>;
@@ -236,7 +235,7 @@ export function formFrom(layer: PreauthLayer): PreauthForm {
 	const choice = (allow: boolean | undefined): AllowChoice => (allow === undefined ? 'inherit' : allow ? 'allow' : 'ask');
 	return {
 		actions: Object.fromEntries(
-			PREAUTH_ACTIONS.map(({ name }) => [name, { allow: choice(layer.actions[name]?.allow), branches: [...(layer.actions[name]?.branches ?? [])], close: [] }])
+			PREAUTH_ACTIONS.map(({ name }) => [name, { allow: choice(layer.actions[name]?.allow), branches: [...(layer.actions[name]?.branches ?? [])] }])
 		),
 		may_settle: [...(layer.advisor.may_settle ?? [])],
 		must_ask: [...(layer.advisor.must_ask ?? [])],
@@ -263,7 +262,6 @@ export function changesFrom(layer: PreauthLayer, form: PreauthForm, scope: Preau
 		if (allow !== saved.allow) action.allow = allow ?? null;
 		const list = branches ? changedList(saved.branches, edited.branches) : undefined;
 		if (list !== undefined) action.branches = list;
-		if (scope === 'project' && edited.close.length) action.close = [...edited.close];
 		if (Object.keys(action).length) (changes.actions ??= {})[name] = action;
 	}
 	if (scope === 'global') {
@@ -339,7 +337,6 @@ export function revertedForm(saved: PreauthForm, sent: PreauthForm, now: Preauth
 	for (const { name } of PREAUTH_ACTIONS) {
 		if (!same(sent.actions[name].allow, now.actions[name].allow)) form.actions[name].allow = now.actions[name].allow;
 		if (!same(sent.actions[name].branches, now.actions[name].branches)) form.actions[name].branches = now.actions[name].branches;
-		if (!same(sent.actions[name].close, now.actions[name].close)) form.actions[name].close = now.actions[name].close;
 	}
 	for (const { key } of SPEND_FIELDS) if (sent.spend[key] !== now.spend[key]) form.spend[key] = now.spend[key];
 	form.may_settle = revertedList(saved.may_settle, sent.may_settle, now.may_settle);

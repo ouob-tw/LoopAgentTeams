@@ -2,7 +2,7 @@
 // made. The form follows the file when it loads or saves, so a change made elsewhere meanwhile is
 // refused at saving rather than lost.
 import { request } from './api.ts';
-import { changesFrom, formFrom, revertedForm, type AllowChoice, type PreauthForm, type PreauthLayer, type PreauthScope, type BranchSwitch, type LockChange, type PreauthSettings, type SiteLocks, type SwitchAction, type TableChange } from './preauth.ts';
+import { SWITCHES, changesFrom, formFrom, revertedForm, type AllowChoice, type PreauthForm, type PreauthLayer, type PreauthScope, type BranchSwitch, type LockChange, type PreauthSettings, type SiteLocks, type SwitchAction, type TableChange } from './preauth.ts';
 
 export interface PreauthRefusal {
 	reason?: string;
@@ -15,7 +15,14 @@ export interface PreauthRefusal {
 const SAVED_MARK_MS = 2_000;
 /** No answer by then counts as none; the write may still have gone through. */
 const ANSWER_MS = 10_000;
+/** With less than this left of it, a press still waiting its turn is not sent any more. */
+const LEAST_MS = 500;
 const UNCONFIRMED = '未能確認是否已寫入，請重新載入。';
+const UNSENT = '前一項還沒有回應，這項未送出，請再按一次。';
+
+/** How ending a lock went. `refused`: with why, and whether the locks shown may be out of date.
+ *  `unknown`: it may have been done. */
+export type LockOutcome = { state: 'done' | 'unknown' } | { state: 'refused'; reason: string; reread: boolean };
 
 /** Saves of the global file, which change what a controller's page shows as in effect. */
 export const globalFile = $state({ saves: 0 });
@@ -33,7 +40,8 @@ export class PreauthEditor {
 	/** A save went through a moment ago. */
 	savedMark = $state(false);
 	#saving = false;
-	#again = false;
+	/** When the first change made during a save runs out of time; null while there is none. */
+	#again: number | null = null;
 	#saves = 0;
 	#markTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -59,12 +67,49 @@ export class PreauthEditor {
 		return turn;
 	}
 
-	#put(changes: unknown, sha256?: string) {
+	/** As #inTurn, for a press: the time runs from the press, its wait included. Null when it ran out before
+	 *  its turn; it is not sent later then. */
+	#timely<T>(job: (until: number) => Promise<T>): Promise<T | null> {
+		const until = performance.now() + ANSWER_MS;
+		let waiting = true;
+		const tooLate = new Promise<null>((resolve) => {
+			setTimeout(() => {
+				if (!waiting) return;
+				waiting = false;
+				resolve(null);
+			}, ANSWER_MS);
+		});
+		const turn = this.#inTurn(async () => {
+			const go = waiting && until - performance.now() >= LEAST_MS;
+			waiting = false;
+			return go ? job(until) : null;
+		});
+		return Promise.race([turn, tooLate]);
+	}
+
+	/** The hash each of this page's own writes left, by the one it was made on. */
+	#written = new Map<string, string>();
+
+	#wrote(before: string, after: string | undefined) {
+		if (!after || after === before) return;
+		this.#written.set(before, after);
+		this.#written.delete(after);
+	}
+
+	/** The hash for a change made while the page showed `seen`: past this page's own writes since, but
+	 *  not past anyone else's, which the page may have read but the user had not seen. */
+	#latest(seen: string): string {
+		let sha256 = seen;
+		for (let next = this.#written.get(sha256); next; next = this.#written.get(sha256)) sha256 = next;
+		return sha256;
+	}
+
+	#put(changes: unknown, until: number, sha256?: string) {
 		return request<PreauthSettings>(this.#url, {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ layer: this.scope, controller: this.#controller, sha256, changes }),
-			signal: AbortSignal.timeout(ANSWER_MS)
+			signal: AbortSignal.timeout(Math.max(1, Math.round(until - performance.now())))
 		});
 	}
 
@@ -89,14 +134,15 @@ export class PreauthEditor {
 		this.#markTimer = setTimeout(() => (this.savedMark = false), SAVED_MARK_MS);
 	}
 
+	/** An answer without a body is no board's: what is between may give up on a write that went through. */
 	#refused(result: { kind: string; body?: unknown }, noAnswer: string) {
-		this.refusal = result.kind === 'http' ? ((result.body as PreauthRefusal | null) ?? {}) : { reason: noAnswer };
+		this.refusal = (result.kind === 'http' && (result.body as PreauthRefusal | null)) || { reason: noAnswer };
 	}
 
 	/** Read the file again, dropping any text not yet saved. */
 	async reload() {
 		this.busy = true;
-		const result = await this.#inTurn(() => request<PreauthSettings>(this.#url));
+		const result = await this.#inTurn(() => request<PreauthSettings>(this.#url, { signal: AbortSignal.timeout(ANSWER_MS) }));
 		this.busy = false;
 		if (result.ok) this.#show(result.value);
 		else if (!result.unpaired) this.#refused(result, '讀不到設定，請檢查網路後再試。');
@@ -126,11 +172,6 @@ export class PreauthEditor {
 		if (!edited) return;
 		// An unset global reads as 要問 already: pressing it says nothing new.
 		if (this.scope === 'global' && choice === 'ask' && edited.allow === 'inherit') return;
-		// 要問 also ends the standing yeses, even where the setting said so already.
-		if (this.scope === 'project' && choice === 'ask') {
-			const open = (this.layer?.actions[action]?.always ?? []).filter((entry) => !entry.closed_at);
-			edited.close = open.map((entry) => entry.branch ?? entry.target ?? '');
-		}
 		edited.allow = choice;
 		void this.save();
 	}
@@ -142,46 +183,49 @@ export class PreauthEditor {
 		void this.save();
 	}
 
-	/** Close the standing yes of an action at one branch or target. */
-	closeAlways(action: string, place: string) {
-		const edited = this.form?.actions[action];
-		if (!edited || edited.close.includes(place)) return;
-		edited.close = [...edited.close, place];
-		void this.save();
-	}
-
 	/** Save what differs from the file. Saves run one at a time, each naming the hash the one before
 	 *  it left, so quick changes do not refuse one another. A refusal puts back what it sent; a change
 	 *  made meanwhile still gets its own try, and a later success does not hide the refusal. */
 	async save() {
+		const until = performance.now() + ANSWER_MS;
 		if (this.#saving) {
-			this.#again = true;
+			this.#again ??= until;
 			return;
 		}
 		this.#saving = true;
-		await this.#inTurn(() => this.#saveAll());
+		await this.#inTurn(() => this.#saveAll(until));
 		this.#saving = false;
 		// Changed after the last look, while the turn was ending.
-		if (this.#again) void this.save();
+		if (this.#again !== null) void this.save();
 	}
 
-	async #saveAll() {
+	async #saveAll(first: number) {
 		let refusal: PreauthRefusal | null = null;
+		let next: number | null = first;
 		do {
-			this.#again = false;
+			const until: number = next;
+			this.#again = null;
 			const changes = this.#changes();
-			if (!this.layer || !Object.keys(changes).length) continue;
+			if (!this.layer || !Object.keys(changes).length) break;
+			if (until - performance.now() < LEAST_MS) {
+				this.form = formFrom(this.layer);
+				refusal ??= this.refusal ?? { reason: UNSENT };
+				break;
+			}
 			this.#saves++;
 			// A mark left from the last save must not stand beside this one's failure.
 			this.savedMark = false;
 			const sent = $state.snapshot(this.form)!;
-			const result = await this.#put(changes, this.layer.sha256);
+			const before = this.layer.sha256;
+			const result = await this.#put(changes, until, before);
+			next = this.#again;
 			if (!result.ok) {
 				this.form = revertedForm(formFrom(this.layer), sent, $state.snapshot(this.form)!);
 				if (!result.unpaired) this.#refused(result, UNCONFIRMED);
 				refusal = this.refusal;
 				continue;
 			}
+			this.#wrote(before, result.value.layers[this.scope]?.sha256);
 			// Text typed while this was on its way stays in the form for its own save.
 			if (JSON.stringify(this.form) === JSON.stringify(sent)) {
 				this.#show(result.value);
@@ -192,7 +236,7 @@ export class PreauthEditor {
 			}
 			if (this.scope === 'global') globalFile.saves++;
 			this.#mark();
-		} while (this.#again);
+		} while (next !== null);
 		this.refusal ??= refusal;
 	}
 
@@ -201,9 +245,13 @@ export class PreauthEditor {
 	/** Standing yeses being closed, by `<branch> <action>`. */
 	closing = $state<Record<string, true>>({});
 
+	/** Pressing 要問 also ends the standing yeses, even where the switch is off already. */
 	async setSwitch(branch: string, key: BranchSwitch, on: boolean) {
 		const id = `${branch} ${key}`;
-		if (id in this.switching) return;
+		const row = this.layer?.branch_targets?.[branch];
+		const { action } = SWITCHES.find((item) => item.key === key)!;
+		if (!row || id in this.switching) return;
+		if (row[key] === on && (on || !row.always.some((entry) => entry.action === action))) return;
 		this.switching[id] = on;
 		await this.#change({ branch_targets: { [branch]: { [key]: on } } });
 		delete this.switching[id];
@@ -217,34 +265,48 @@ export class PreauthEditor {
 		delete this.closing[id];
 	}
 
-	#change(change: TableChange) {
-		return this.#inTurn(async () => {
+	async #change(change: TableChange) {
+		const seen = this.layer?.sha256;
+		if (!seen) return;
+		const sent = await this.#timely(async (until) => {
 			this.#saves++;
 			this.savedMark = false;
-			const result = await this.#put(change, this.layer?.sha256);
+			const before = this.#latest(seen);
+			const result = await this.#put(change, until, before);
 			if (result.ok) {
+				this.#wrote(before, result.value.layers[this.scope]?.sha256);
 				this.#take(result.value);
 				this.#mark();
 			} else if (!result.unpaired) {
 				this.#refused(result, UNCONFIRMED);
 			}
+			return true;
 		});
+		// What went before it may have left its own reason, which says more.
+		if (!sent) this.refusal ??= { reason: UNSENT };
 	}
 
-	/** Release, repair or reset a site lock. `refused`: nothing changed, and the locks shown are the
-	 *  present ones when the answer brought them. `unknown`: no answer, so it may have been done. */
-	changeLock(change: LockChange): Promise<{ state: 'done' | 'unknown' } | { state: 'refused'; reason: string }> {
-		return this.#inTurn(async () => {
+	/** Release, repair or reset a site lock. Only the locks shown change with it: the settings read with
+	 *  the answer may hold someone else's change, which an edit on its way here must still run into. */
+	async changeLock(change: LockChange): Promise<LockOutcome> {
+		const outcome = await this.#timely(async (until): Promise<LockOutcome> => {
 			this.#saves++;
-			const result = await this.#put(change);
+			const result = await this.#put(change, until);
+			const showLocks = (site_locks: SiteLocks | null | undefined) => {
+				if (site_locks && this.settings) this.settings = { ...this.settings, site_locks };
+				return !!site_locks;
+			};
 			if (result.ok) {
-				this.#take(result.value);
+				showLocks(result.value.site_locks);
 				return { state: 'done' };
 			}
-			if (result.kind !== 'http') return { state: 'unknown' };
-			const body = result.body as (PreauthRefusal & { site_locks?: SiteLocks }) | null;
-			if (body?.site_locks && this.settings) this.settings = { ...this.settings, site_locks: body.site_locks };
-			return { state: 'refused', reason: body?.reason ?? body?.message ?? '未變更，請重新讀取狀態' };
+			const body = result.kind === 'http' ? (result.body as (PreauthRefusal & { site_locks?: SiteLocks }) | null) : null;
+			const fresh = showLocks(body?.site_locks);
+			const reason = body?.reason ?? body?.message;
+			// A server error without the locks, or an answer that is not the board's, tells nothing of what was done.
+			if (!reason || (!fresh && (result.status ?? 0) >= 500)) return { state: 'unknown' };
+			return { state: 'refused', reason, reread: !fresh };
 		});
+		return outcome ?? { state: 'refused', reason: UNSENT, reread: false };
 	}
 }

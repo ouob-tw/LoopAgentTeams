@@ -110,8 +110,11 @@ test.skipIf(!CHROME)('without a branch table the old branch settings are only to
 }, 60_000);
 
 const branch = (name: string) => `${SECTION}.querySelector('tbody[data-branch="${name}"]')`;
-const toggle = (name: string, key: string) => `${branch(name)}.querySelector('[data-switch="${key}"]')`;
-const on = (name: string, key: string) => `${toggle(name, key)}?.getAttribute('aria-checked') === 'true'`;
+const LABELS: Record<string, string> = { auto_merge: '自動合併', auto_push: '自動推送', auto_deploy: '自動部署' };
+/** One of the two buttons of a branch's switch. */
+const pick = (name: string, key: string, value: 'allow' | 'ask') => `${branch(name)}.querySelector('[aria-label="${name} ${LABELS[key]}"] button.${value}')`;
+const on = (name: string, key: string) => `(${pick(name, key, 'allow')}?.getAttribute('aria-pressed') === 'true')`;
+const sending = `!!${SECTION}.querySelector('[aria-busy="true"]')`;
 const lockText = (name: string) => `${branch(name)}.querySelector('.lock').innerText.replace(/\\s+/g, ' ')`;
 const press = async (tab: Tab, scope: string, label: string) => {
 	await tab.until(`!!${button(scope, label)} && !${button(scope, label)}.disabled`, label);
@@ -151,7 +154,7 @@ test.skipIf(!CHROME)('a branch table: two parts, a switch saves at one press, an
 	expect(await tab.eval(`${branch('dev')}.querySelector('a').href`)).toBe('https://lat-preview.example.net/');
 	expect(await tab.eval(`${branch('release/1.0')}.innerText`)).toMatch(/lat\.example\.net[^]*正式站[^]*整套測試/);
 	expect(await tab.eval(`${branch('main')}.innerText`)).toMatch(/無部署站點（里程碑）[^]*一律要問[^]*—/);
-	expect(await tab.eval(`[...${branch('main')}.querySelectorAll('button')].length`)).toBe(1);
+	expect(await tab.eval(`[...${branch('main')}.querySelectorAll('button')].map((b) => b.innerText.replace(/\\s+/g, ''))`)).toEqual(['✓自動', '?要問']);
 	expect(await tab.eval(lockText('dev'))).toBe('驗收中 preview abcdef0 結束驗收／解鎖');
 	// Wide enough, the branches are rows of one table.
 	await both(tab, 'preauth-branches', 'tbody[data-branch="dev"]', { wide: { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false } });
@@ -167,11 +170,11 @@ test.skipIf(!CHROME)('a branch table: two parts, a switch saves at one press, an
 	await tab.eval(`${standing}.querySelector('button').click()`);
 	await tab.until(`!${standing}`, 'the yes closed', 2_000);
 	expect(await tab.eval(on('dev', 'auto_push'))).toBe(false);
-	await tab.eval(`${toggle('dev', 'auto_push')}.click()`);
-	await tab.until(`${on('dev', 'auto_push')} && !${toggle('dev', 'auto_push')}.disabled && ${SAVED}`, 'the switch saved', 2_000);
+	await tab.eval(`${pick('dev', 'auto_push', 'allow')}.click()`);
+	await tab.until(`${on('dev', 'auto_push')} && !${sending} && ${SAVED}`, 'the switch saved', 2_000);
 	// Two at once: neither refuses the other.
-	await tab.eval(`${toggle('preview', 'auto_deploy')}.click(); ${toggle('release/1.0', 'auto_merge')}.click()`);
-	await tab.until(`${on('preview', 'auto_deploy')} && ${on('release/1.0', 'auto_merge')} && !${SECTION}.querySelector('[data-switch]:disabled')`, 'both saved');
+	await tab.eval(`${pick('preview', 'auto_deploy', 'allow')}.click(); ${pick('release/1.0', 'auto_merge', 'allow')}.click()`);
+	await tab.until(`${on('preview', 'auto_deploy')} && ${on('release/1.0', 'auto_merge')} && !${sending}`, 'both saved');
 	const text = readFileSync(projectFile, 'utf8');
 	expect(text).toContain('auto_merge = true  # fast lane\nauto_push = true\n');
 	expect(text).toMatch(/source = "D12", at = "[^"]+", closed_at = /);
@@ -191,30 +194,118 @@ test.skipIf(!CHROME)('a switch that is refused, or gets no answer, goes back and
 	const tab = await openTab();
 	await tab.until(on('dev', 'auto_merge'), 'the table');
 	writeFileSync(projectFile, `${BRANCH_TABLE}# changed elsewhere\n`);
-	await tab.eval(`${toggle('dev', 'auto_merge')}.click()`);
-	expect(await tab.eval(`${toggle('dev', 'auto_merge')}.disabled && !(${on('dev', 'auto_merge')})`)).toBe(true);
+	await tab.eval(`${pick('dev', 'auto_merge', 'ask')}.click()`);
+	expect(await tab.eval(`${pick('dev', 'auto_merge', 'ask')}.disabled && !${on('dev', 'auto_merge')}`)).toBe(true);
 	await tab.until(`${on('dev', 'auto_merge')} && (${alertText}).includes('設定檔已被改過')`, 'put back', 2_000);
 	await both(tab, 'preauth-switch-409', '[role="alert"]');
 	await press(tab, SECTION, '重新載入');
 	await tab.until(`(${alertText}) === ''`, 'read again');
 	// Now not allowed any more: the site was taken out by hand, and the page read before that.
 	await answerWith(tab, 422, { status: 'invalid', reason: '沒有寫入：dev 沒有部署站點，不能自動部署' });
-	await tab.eval(`${toggle('preview', 'auto_deploy')}.click()`);
+	await tab.eval(`${pick('preview', 'auto_deploy', 'allow')}.click()`);
 	await tab.until(`(${alertText}).includes('不能自動部署') && !(${on('preview', 'auto_deploy')})`, 'the 422 put back', 2_000);
 	await press(tab, SECTION, '重新載入');
 	await tab.until(`(${alertText}) === ''`, 'read again');
 	// No answer within ten seconds.
 	await neverAnswer(tab);
-	await tab.eval(`${toggle('dev', 'auto_merge')}.click()`);
+	await tab.eval(`${pick('dev', 'auto_merge', 'ask')}.click()`);
 	await tab.until(`(${alertText}).includes('未能確認是否已寫入')`, 'the time limit', 12_000);
 	expect(await tab.eval(on('dev', 'auto_merge'))).toBe(true);
 	await press(tab, SECTION, '重新載入');
-	await tab.until(`(${alertText}) === '' && !${toggle('dev', 'auto_merge')}.disabled`, 'read again');
+	await tab.until(`(${alertText}) === '' && !${sending}`, 'read again');
 	expect(readFileSync(projectFile, 'utf8')).toBe(`${BRANCH_TABLE}# changed elsewhere\n`);
 }, 90_000);
 
+test.skipIf(!CHROME)('要問 pressed on a switch that is off already ends the standing yes there, and only there (#1154)', async () => {
+	writeFileSync(globalFile, GLOBAL);
+	writeFileSync(projectFile, BRANCH_TABLE.replace('always = [', 'always = [{action = "merge", kinds = ["no-ticket"], source = "D13", at = "2026-12-24T00:00:00+00:00"}, '));
+	setLocks({});
+	const tab = await openTab();
+	const open = `[...${SECTION}.querySelectorAll('[data-always]')].map((e) => e.dataset.always).join()`;
+	await tab.until(`${open} === 'dev/merge,dev/push'`, 'both yeses');
+	expect(await tab.eval(on('dev', 'auto_push'))).toBe(false);
+	await tab.pointerClick(`tbody[data-branch="dev"] [aria-label="dev 自動推送"] button.ask`);
+	await tab.until(`${open} === 'dev/merge' && !${sending}`, 'the yes ended', 2_000);
+	expect(await tab.eval(on('dev', 'auto_push'))).toBe(false);
+	const text = readFileSync(projectFile, 'utf8');
+	expect(text).toContain('auto_push = false');
+	expect(text).toMatch(/source = "D13", at = "[^"]+"\}/);
+	expect(text).toMatch(/source = "D12", at = "[^"]+", closed_at = /);
+	// With nothing left to end, pressing it again writes nothing.
+	await tab.eval(`${pick('dev', 'auto_push', 'ask')}.click()`);
+	expect(await tab.eval(sending)).toBe(false);
+	expect(readFileSync(projectFile, 'utf8')).toBe(text);
+}, 60_000);
+
+test.skipIf(!CHROME)('two switches pressed while the connection hangs both go back within ten seconds, and the waiting one is never sent (#1154)', async () => {
+	writeFileSync(globalFile, GLOBAL);
+	writeFileSync(projectFile, BRANCH_TABLE);
+	setLocks({});
+	const tab = await openTab();
+	await tab.until(on('dev', 'auto_merge'), 'the table');
+	// Only the first hangs: were the second sent late, it would reach the file.
+	await neverAnswer(tab);
+	const pressed = performance.now();
+	await tab.eval(`${pick('dev', 'auto_merge', 'ask')}.click(); ${pick('preview', 'auto_deploy', 'allow')}.click()`);
+	expect(await tab.eval(`!${on('dev', 'auto_merge')} && ${on('preview', 'auto_deploy')}`)).toBe(true);
+	await tab.until(`!${sending} && ${on('dev', 'auto_merge')} && !${on('preview', 'auto_deploy')}`, 'both put back', 11_500);
+	expect(performance.now() - pressed).toBeLessThan(11_500);
+	expect(await tab.eval(alertText)).toContain('未能確認是否已寫入');
+	await Bun.sleep(1_500);
+	expect(readFileSync(projectFile, 'utf8')).toBe(BRANCH_TABLE);
+}, 60_000);
+
+test.skipIf(!CHROME)('a lock ended on an old page does not let an edit there undo a change made elsewhere (#1154)', async () => {
+	writeFileSync(globalFile, GLOBAL);
+	writeFileSync(projectFile, BRANCH_TABLE);
+	setLocks({ shared: siteLock('shared') });
+	const tab = await openTab();
+	await press(tab, branch('dev'), '結束驗收／解鎖');
+	const elsewhere = BRANCH_TABLE.replace('[actions.install-host]\nallow = true', '[actions.install-host]\nallow = false');
+	expect(elsewhere).not.toBe(BRANCH_TABLE);
+	writeFileSync(projectFile, elsewhere);
+	await tab.eval(`(() => { const real = window.fetch; window.fetch = async (path, init) => { if (init?.method !== 'PUT') return real(path, init); window.fetch = real; const answer = await real(path, init); await new Promise((go) => (window.letGo = go)); return answer; }; })()`);
+	await press(tab, branch('dev'), '確認解鎖');
+	await tab.until(`!!window.letGo`, 'the answer held back');
+	// Both wait behind it: an edit of the form, and a switch.
+	await tab.eval(`${allow('appearance', 'allow')}.click(); ${pick('dev', 'auto_merge', 'ask')}.click()`);
+	await tab.eval(`window.letGo()`);
+	await tab.until(`(${lockText('dev')}) === '已解鎖' && (${alertText}).includes('設定檔已被改過') && !${sending}`, 'unlocked, and the edits refused');
+	expect(await tab.eval(`${allow('appearance', 'allow')}.getAttribute('aria-pressed')`)).toBe('false');
+	expect(await tab.eval(on('dev', 'auto_merge'))).toBe(true);
+	expect(readFileSync(projectFile, 'utf8')).toBe(elsewhere);
+}, 60_000);
+
+test.skipIf(!CHROME)('a lock answer that does not tell what was done says so, and one without the present locks offers to read them (#1154)', async () => {
+	writeFileSync(globalFile, GLOBAL);
+	writeFileSync(projectFile, BRANCH_TABLE);
+	setLocks({ shared: siteLock('shared') });
+	const tab = await openTab();
+	const dev = branch('dev');
+	for (const [status, body, said] of [
+		[502, '<html>Bad Gateway</html>', '未確認解鎖結果'],
+		[504, '', '未確認解鎖結果'],
+		[500, JSON.stringify({ status: 'error', reason: '輔助工具逾時' }), '未確認解鎖結果'],
+		[422, JSON.stringify({ status: 'invalid', reason: '沒有變更：操作格式不對' }), '沒有變更：操作格式不對']
+	] as const) {
+		await press(tab, dev, '結束驗收／解鎖');
+		await answerWith(tab, status, body);
+		await press(tab, dev, '確認解鎖');
+		await tab.until(`!!${dev}.querySelector('.outcome')`, String(status), 2_000);
+		expect(await tab.eval(`${dev}.querySelector('.outcome').innerText.replace(/\\s+/g, ' ')`)).toBe(`${said} 重新讀取狀態`);
+		expect(await tab.eval(lockText('dev'))).toStartWith('驗收中 preview abcdef0');
+		if (status === 502) await both(tab, 'preauth-unlock-unknown', 'tbody[data-branch="dev"] .lock');
+		await press(tab, dev, '重新讀取狀態');
+		await tab.until(`!${dev}.querySelector('.outcome')`, 'read again');
+	}
+	// A switch that a gateway gave up on may have been written, too.
+	await answerWith(tab, 502, '<html>Bad Gateway</html>');
+	await tab.eval(`${pick('dev', 'auto_merge', 'ask')}.click()`);
+	await tab.until(`(${alertText}).includes('未能確認是否已寫入') && ${on('dev', 'auto_merge')}`, 'the switch put back', 2_000);
+}, 60_000);
+
 /** The page's next save is answered with this, or never, in place of the board's answer. */
-const answerWith = (tab: Tab, status: number, body: object) => tab.eval(`(() => { const real = window.fetch; window.fetch = (path, init) => { if (init?.method !== 'PUT') return real(path, init); window.fetch = real; return Promise.resolve(new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status} })); }; })()`);
+const answerWith = (tab: Tab, status: number, body: object | string) => tab.eval(`(() => { const real = window.fetch; window.fetch = (path, init) => { if (init?.method !== 'PUT') return real(path, init); window.fetch = real; return Promise.resolve(new Response(${JSON.stringify(typeof body === 'string' ? body : JSON.stringify(body))}, { status: ${status} })); }; })()`);
 const neverAnswer = (tab: Tab) => tab.eval(`(() => { const real = window.fetch; window.fetch = (path, init) => { if (init?.method !== 'PUT') return real(path, init); window.fetch = real; return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason))); }; })()`);
 
 test.skipIf(!CHROME)('a site lock is ended in two presses; one renewed meanwhile stays and is shown (#1154)', async () => {
@@ -281,7 +372,7 @@ test.skipIf(!CHROME)('a damaged lock is repaired alone, a damaged lock file is r
 	expect(readFileSync(lockFile(), 'utf8')).toBe('{}\n');
 }, 90_000);
 
-test.skipIf(!CHROME)('a standing yes names its branch, source and what it lets through, and closing it leaves the others (#1071)', async () => {
+test.skipIf(!CHROME)('the old standing yes of a project without a branch table is shown with its source and reasons, and has no button (#1071, #1154)', async () => {
 	const entry = (branch: string, source: string) => `{branch = "${branch}", kinds = ["unset", "missing-record"], source = "${source}", at = "2026-12-24T00:00:00+00:00"}`;
 	writeFileSync(globalFile, '');
 	writeFileSync(projectFile, `[actions.merge]\nalways = [${entry('main', 'D12')}, ${entry('release/1.0', 'D13')}]\n`);
@@ -290,11 +381,9 @@ test.skipIf(!CHROME)('a standing yes names its branch, source and what it lets t
 	await tab.until(`${ALWAYS}.length === 2`, 'both entries');
 	const shown = await tab.eval(`${ALWAYS}.map((tr) => tr.innerText.replace(/\\s+/g, ' ')).join(' | ')`);
 	for (const words of ['main 來自 D12', 'release/1.0 來自 D13', '不問直接做', '自動放過：沒有預先授權設定、審查或驗收紀錄不齊']) expect(shown).toContain(words);
-	await tab.eval(`${SECTION}.querySelector('button[aria-label="關閉自動同意：合併 main"]').click()`);
-	await tab.until(`${ALWAYS}.length === 1`, 'the closed entry gone');
-	expect(await tab.eval(`${ALWAYS}[0].innerText`)).toContain('release/1.0');
-	expect(readFileSync(projectFile, 'utf8')).toMatch(/source = "D12", at = "[^"]+", closed_at = "[^"]+"\}, \{branch = "release\/1\.0"/);
-	expect(await tab.eval(alertText)).toBe('');
+	expect(await tab.eval(`${ALWAYS}.flatMap((tr) => [...tr.querySelectorAll('button')]).length`)).toBe(0);
+	expect(await tab.eval(`[...${SECTION}.querySelectorAll('button')].some((b) => b.innerText.includes('關閉'))`)).toBe(false);
+	await both(tab, 'preauth-legacy-standing', 'tr.always');
 }, 60_000);
 
 test.skipIf(!CHROME)('外觀修改 offers 沿用全域 on the project layer and saves each choice to [actions.appearance]', async () => {

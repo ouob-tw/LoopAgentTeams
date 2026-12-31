@@ -75,10 +75,7 @@
 		<tr class="sub always">
 			<td class="action">自動同意</td>
 			<td data-label="專案">
-				<div class="entry">
-					<span><b>{entry.place || action.label}</b> <small>來自 {entry.source}</small></span>
-					<button aria-label={`關閉自動同意：${action.label} ${entry.place}`.trim()} disabled={form?.actions[action.name].close.includes(entry.place)} onclick={() => editor.closeAlways(action.name, entry.place)}>關閉</button>
-				</div>
+				<span class="entry"><b>{entry.place || action.label}</b> <small>來自 {entry.source}</small></span>
 			</td>
 			<td class="result" data-label="結果">
 				{@render result(entry.inEffect ? '不問直接做' : '會問你', entry.inEffect ? `自動放過：${entry.kinds.map((kind) => ALWAYS_KINDS[kind] ?? kind).join('、')}` : '目前未生效', false, action.name, entry.inEffect ? 'goes' : 'asks')}
@@ -281,23 +278,10 @@
 		display: block;
 	}
 	.entry {
-		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-		justify-content: space-between;
-	}
-	.entry span {
-		min-width: 0;
 		overflow-wrap: anywhere;
 	}
 	.entry b {
 		font-weight: 400;
-	}
-	.entry small {
-		white-space: nowrap;
-	}
-	.entry button {
-		flex: none;
 	}
 	.to-global {
 		padding: 0;

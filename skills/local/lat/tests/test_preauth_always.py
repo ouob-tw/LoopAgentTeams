@@ -1,5 +1,5 @@
 """「以後都自動同意」 (ouob-tw/LoopAgentTeams-work#1071): offered after repeated yeses, written only by the
-user's own answer, limited to what the card showed, closed on the board."""
+user's own answer, limited to what the card showed, closed when the project is told to ask."""
 import json
 import re
 import sys
@@ -10,7 +10,9 @@ from test_preauth import SCRIPTS, WriteCase, git
 from test_preauth_routing import Routing as RoutingCases
 from test_release_flow import FLOW, ReleaseCase as ReleaseCases
 
-sys.path[:0] = [str(SCRIPTS.parent / 'herdr-panel')]
+sys.path[:0] = [str(SCRIPTS.parent / 'herdr-panel'), str(SCRIPTS)]
+import lat_preauth as preauth
+import lat_preauth_always as standing
 OPTION = '以後這類都自動同意'
 ASKS = '[actions.merge]\nallow = false\nbranches = ["dev"]\n'
 
@@ -66,17 +68,28 @@ class Always(WriteCase):
         self.head = self.ready_merge(**ready)
         return self.check('merge', '--branch', branch, '--commit', self.head)
 
-    def board(self, layer='project', action='merge', **changes):
+    def project(self, places=None, **values):
+        """The project's [actions.merge] edited: told to ask, or with `places`, its standing yeses end."""
+        if places or values.get('allow') is False:
+            values['always'] = standing.close(self.entries(), places,
+                                              preauth.current_time().isoformat(timespec='seconds'))
+        if places is None:  # A setting names the answer it came from; a standing yes keeps its own.
+            values['source'] = 'D8'
+        text = self.project_file.read_text() if self.project_file.exists() else ''
+        self.write(self.project_file, preauth.edit_section(text, ('actions', 'merge'), values))
+
+    def board(self, action='merge', **changes):
+        """The user's save in the global settings."""
         import hashlib
-        file = self.project_file if layer == 'project' else self.global_file
+        file = self.global_file
         sha = hashlib.sha256(file.read_bytes() if file.exists() else b'').hexdigest()
-        out = json.loads(self.cli('board', 'preauth-write', '--layer', layer, '--workspace', str(self.repo),
+        out = json.loads(self.cli('board', 'preauth-write', '--layer', 'global', '--workspace', str(self.repo),
                                   '--expected-sha256', sha, '--changes', json.dumps({'actions': {action: changes}}),
                                   script=SCRIPTS.parent / 'herdr-panel/lat_panel.py'))
         self.assertEqual(out['status'], 'ok', out)
 
     def close(self, *places):
-        self.board(close=list(places))
+        self.project(places)
 
     def granted(self):
         self.yes(3)
@@ -96,7 +109,7 @@ class Always(WriteCase):
         before = self.ran()
         key, card = self.question()
         self.assertIn(f'- C. 同意，{OPTION}\n  範圍：專案 repo，合併到 dev\n  自動放過：設定寫明要問\n'
-                      '  優先於全域設定的「要問」\n  可在看板的預先授權頁關閉\n', card)
+                      '  優先於全域設定的「要問」\n  要關閉請告訴主控\n', card)
         self.assertLess(card.index('- B.'), card.index('- C.'))
         self.assertLess(card.index('- C.'), card.index('➡️'))
         self.answer(key, f'C. 同意，{OPTION}')
@@ -317,7 +330,7 @@ class Always(WriteCase):
                                            ('unset', 'global', dict(allow=None), 'unset')):
             with self.subTest(name):
                 files = {path: path.read_text() for path in (self.project_file, self.global_file)}
-                self.board(layer, **changes)
+                self.project(**changes) if layer == 'project' else self.board(**changes)
                 verdict = self.verdict(reviewer=None)
                 self.assertEqual((verdict['verdict'], set(verdict['reason_kinds'])), ('ask', {kind}), verdict)
                 self.do(None, fail=True)
@@ -328,7 +341,7 @@ class Always(WriteCase):
         self.global_file.unlink()
         self.write(self.project_file, '[actions.merge]\nallow = false\nbranches = ["dev"]\n')
         self.granted()  # over the project's own ask; the global layer said nothing
-        self.board('project', allow=None)
+        self.project(allow=None)
         self.assertEqual(self.verdict()['reason_kinds'], ['unset'])
         self.write(self.global_file, ASKS)
         self.assertEqual(self.verdict()['reason_kinds'], ['allow-false'])
@@ -344,8 +357,8 @@ class Always(WriteCase):
                             '## 答覆（r1，面板，2026-10-25T00:00:00+00:00）\n\n- 答覆：A\n- 來源：面板，x\n')
             result = self.run_tool('grant', '--layer', 'project', '--action', 'merge', '--allow', 'false', '--source', 'P1')
             self.assertEqual(result.returncode, 0, result.stderr)
-        for name, again in dict(toggled=lambda: (self.board(allow=True), self.board(allow=False)),
-                                pressed=lambda: self.board(allow=False), grant=by_grant).items():
+        for name, again in dict(toggled=lambda: (self.project(allow=True), self.project(allow=False)),
+                                told=lambda: self.project(allow=False), grant=by_grant).items():
             with self.subTest(name):
                 key, _ = self.question()
                 self.answer(key, 'A 不要再問')
@@ -362,8 +375,8 @@ class Always(WriteCase):
         self.answer(key, 'A 不要再問')
         import time
         time.sleep(1.1)  # whole seconds
-        self.board(allow=True)
-        self.board(allow=False)
+        self.project(allow=True)
+        self.project(allow=False)
         self.assertIn('not shown', self.do(key, fail=True))
         self.assertEqual(self.entries(), [])
 
@@ -416,7 +429,6 @@ class Always(WriteCase):
         key, _ = self.granted()
         self.close('dev')
         self.assertIn('closed', self.run_tool('show').stdout)
-        self.assertIn('關閉 dev', self.run_tool('report').stdout)
         self.assertEqual(self.verdict()['verdict'], 'ask')
         # The old answer does not write it again.
         self.run_tool('do', '--action', 'merge', '--branch', 'dev', '--commit', self.head, '--question', key, '--', 'true')
@@ -447,7 +459,6 @@ class Always(WriteCase):
         self.write(self.project_file, text.replace('always = [', 'always = [{' + other + '}, '))
         self.close('dev')
         self.assertEqual([(e['branch'], 'closed_at' in e) for e in self.entries()], [('main', False), ('dev', True)])
-        self.assertNotIn('board:', self.project_file.read_text())
 
     # The write comes first.
     def test_a_failed_action_keeps_it_and_a_failed_write_stops_the_action(self):

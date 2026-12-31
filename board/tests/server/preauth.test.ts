@@ -180,11 +180,11 @@ test('a listed controller reads and writes its own project file; an unknown one 
 	const url = `/api/preauth?controller=${orin.session_id}`;
 	const read = await (await fixture.fetch(url, { cookie })).json();
 	const put = (body: object) => fixture.fetch('/api/preauth', { method: 'PUT', cookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-	const written = await put({ layer: 'project', controller: orin.session_id, sha256: read.layers.project.sha256, changes: { actions: { 'deploy-test': { allow: true, target: 'stage' } } } });
+	const written = await put({ layer: 'project', controller: orin.session_id, sha256: read.layers.project.sha256, changes: { actions: { 'install-host': { allow: true } } } });
 	expect(written.status).toBe(200);
 	const after = await written.json();
-	expect(after.effective.actions['deploy-test'].target).toMatchObject({ value: 'stage', layer: 'project' });
-	expect(readFileSync(join(orin.workspace, '.lat/preauth.toml'), 'utf8')).toContain('target = "stage"');
+	expect(after.effective.actions['install-host'].allow).toMatchObject({ value: true, layer: 'project' });
+	expect(readFileSync(join(orin.workspace, '.lat/preauth.toml'), 'utf8')).toContain('[actions.install-host]\nallow = true');
 	expect((await fixture.fetch('/api/preauth?controller=nobody', { cookie })).status).toBe(404);
 	expect((await put({ layer: 'project', controller: 'nobody', sha256: read.layers.project.sha256, changes: {} })).status).toBe(404);
 	fixture.setHelper({ output: { controllers: [] }, realPreauth: python });
@@ -201,11 +201,11 @@ test('the controller report lists a board write', async () => {
 });
 
 test('a project file: what it says over the global file, a section emptied by a save, and its errors', async () => {
-	reset('[actions.push]\nallow = false\n\n[actions.deploy-test]\nallow = true\n\n[advisor]\nmay_settle = ["全域的一條"]\n');
+	reset('[actions.push]\nallow = false\n\n[actions.install-host]\nallow = true\n\n[advisor]\nmay_settle = ["全域的一條"]\n');
 	const kira = fixture.bound('delta', 'kira');
 	spawnSync('git', ['init', '-q', '-b', 'dev', kira.workspace]);
 	const projectFile = join(kira.workspace, '.lat/preauth.toml');
-	writeFileSync(projectFile, '# project notes\n[actions.push]\nallow = true\n\n[actions.deploy-test]\nallow = false\ntarget = "stage"\n\n[advisor]\nmay_settle = ["專案的一條"]\n');
+	writeFileSync(projectFile, '# project notes\n[actions.push]\nallow = true\n\n[actions.install-host]\nallow = false\n\n[advisor]\nmay_settle = ["專案的一條"]\n');
 	fixture.setHelper({ output: { controllers: [kira] }, realPreauth: python });
 	await fixture.refresh(cookie);
 	const url = `/api/preauth?controller=${kira.session_id}`;
@@ -218,19 +218,21 @@ test('a project file: what it says over the global file, a section emptied by a 
 	expect(before.project_advisor).toBe(true);
 	expect(before.effective.advisor.may_settle).toMatchObject({ value: ['全域的一條'], layer: 'global' });
 
-	const written = await save(before.layers.project.sha256, { actions: { 'deploy-test': { allow: null, target: null } } });
+	const written = await save(before.layers.project.sha256, { actions: { 'install-host': { allow: null } } });
 	expect(written.status).toBe(200);
 	const after = await written.json();
-	expect(after.effective.actions['deploy-test'].allow).toMatchObject({ value: true, layer: 'global' });
-	expect(after.effective.actions['deploy-test'].target).toBeUndefined();
+	expect(after.effective.actions['install-host'].allow).toMatchObject({ value: true, layer: 'global' });
 	const text = readFileSync(projectFile, 'utf8');
 	expect(text).toContain('# project notes\n[actions.push]\nallow = true\n');
-	expect(text).not.toMatch(/target|allow = false/);
+	expect(text).not.toContain('allow = false');
+	// Its old branch settings are only to look at (#1154).
+	expect((await save(after.layers.project.sha256, { actions: { push: { allow: false } } })).status).toBe(422);
+	expect(readFileSync(projectFile, 'utf8')).toBe(text);
 
 	// Its controller sees the write in its report.
 	writeSession(fixture, { sessionId: 'SESSION-2', workspace: kira.workspace, agent: 'kira' });
 	const report = spawnSync(python, [TOOL, 'preauth', 'report'], { cwd: kira.workspace, encoding: 'utf8', env: { ...fixture.serverEnv(), CLAUDE_CODE_SESSION_ID: 'SESSION-2' } });
-	expect(report.stdout.split('### 設定寫入')[1]).toContain('[actions.deploy-test] allow 移除');
+	expect(report.stdout.split('### 設定寫入')[1]).toContain('[actions.install-host] allow 移除');
 
 	// `[advisor]` in the project file is not refused, but a save may not change it.
 	const refused = await save(after.layers.project.sha256, { advisor: { may_settle: ['x'] } });
@@ -277,6 +279,7 @@ test('a project with a branch table: switches, standing yeses and site locks, ea
 	expect((await send(flip)).status).toBe(400);
 	// An operation on a lock is sent alone.
 	expect((await send({ ...unlock, ...flip })).status).toBe(400);
+	for (const bad of [null, {}, 'dev']) expect((await send({ branch_targets: { preview: { auto_deploy: true } }, close_branch_always: bad }, sha256)).status).toBe(422);
 	expect((await send({ branch_targets: { main: { auto_push: true } } }, sha256)).status).toBe(422);
 	expect((await send({ branch_targets: { main: { auto_deploy: true } } }, sha256)).status).toBe(422);
 	expect(readFileSync(projectFile, 'utf8')).toBe(BRANCH_TABLE);
