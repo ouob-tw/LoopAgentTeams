@@ -204,7 +204,9 @@ class Deploying(Locks):
         lock = self.lock()
         broken = [dict(lock, **change) for change in (
             dict(status='open'), dict(revision='1'), dict(revision=True), dict(revision=0), dict(commit='abc'),
-            dict(branch=''), dict(site='other'), dict(locked_at='2026-12-31T00:00:00'), dict(locked_by=None),
+            dict(branch=''), dict(branch='preview '), dict(branch='pre view'), dict(branch='previww'),
+            dict(branch='dev'), dict(branch='refs/heads/preview'), dict(previous=dict(lock, branch='previww')),
+            dict(site='other'), dict(locked_at='2026-12-31T00:00:00'), dict(locked_by=None),
             dict(locked_at='2026-12-31T00:00:00+08:00'), dict(previous='x'), dict(previous=dict(lock, status='x')))]
         cases = [*((json.dumps({'ai-dev': entry}), '--repair-entry') for entry in (*broken, None, [], 'x', {})),
                  *((text, '--reset-corrupt') for text in ('', '{', '[]', 'null', '"x"', '[' * 100000))]
@@ -218,6 +220,28 @@ class Deploying(Locks):
         self.file.write_bytes(b'{"\xff": 1}')
         self.assertIn('--reset-corrupt', self.deploy('dev', self.head, fail=True))
         self.assertEqual(len(self.ran()), 1)
+
+    def linked(self, make, name):
+        """Have the lock file `name` made another name of a file that must survive."""
+        kept, path = self.root / 'kept.txt', self.repo / '.lat' / name
+        kept.write_text('keep me')
+        path.unlink(missing_ok=True)
+        make(kept, path)
+        yield
+        self.assertEqual(kept.read_text(), 'keep me')
+        path.unlink()
+
+    def test_a_lock_file_that_is_a_link_is_refused_and_its_target_kept(self):
+        lock = self.lock()
+        for make in (os.symlink, os.link):
+            for name in ('site-deploy-ai-dev.lock', 'site-locks.lock'):
+                with self.subTest(make=make.__name__, name=name):
+                    for _ in self.linked(make, name):
+                        self.assertIn('remove it', self.deploy('preview', self.head, fail=True))
+                        for args in (('--expected-revision', str(lock['revision'])), ('--expected-revision', '1'),
+                                     ('--repair-entry', '--expected-sha256', self.sha())):
+                            self.assertEqual(self.unlock('--site', 'ai-dev', *args, code=1)['error'], 'lock-file')
+                    self.assertEqual((len(self.ran()), self.entry()), (1, lock))
 
     def test_the_release_flow_orders_the_branches(self):
         flow = json.loads((self.repo / '.suite-gate.json').read_text())
@@ -276,11 +300,33 @@ class Shipping(Locks):
         self.assertEqual(self.remote_main(), other)
         self.assertEqual(self.entry(), lock)
 
+    def test_a_production_push_keeps_the_protection_of_a_failed_deploy(self):
+        self.settle_shared('false')
+        self.deploy('preview', self.head, fail=True)
+        failed = self.entry()
+        self.assertIn('never finished', self.push(self.head))
+        self.assertEqual(self.remote_main(), self.head)
+        self.assertEqual((self.entry(), failed['status']), (failed, 'deploying'))
+        self.unlock('--site', 'ai-dev', '--expected-revision', str(failed['revision']))
+
+    def test_a_command_that_ships_nothing_keeps_the_lock_of_a_commit_shipped_before(self):
+        shipped = self.head
+        git(self.repo, 'push', '-q', 'origin', f'{shipped}:refs/heads/main')
+        lock = self.lock()
+        newer = self.newer()
+        for command in (('git', 'push', '--dry-run', 'origin', f'{newer}:refs/heads/main'), ('true',)):
+            with self.subTest(command):
+                self.assertIn('did not bring', self.push(newer, *command))
+                self.assertEqual((self.remote_main(), self.entry()), (shipped, lock))
+        self.assertIn('unlocked site ai-dev', self.push(newer))
+        self.assertEqual(self.entries(), {})
+
     def test_a_lock_file_that_cannot_be_used_does_not_fail_the_push(self):
         self.lock()
         good = self.entries()
         for text in ('{', json.dumps({'gone': 3, **good})):
             with self.subTest(text[:20]):
+                git(self.repo, 'push', '-qf', 'origin', f'{self.released}:refs/heads/main')
                 self.file.write_text(text)
                 self.assertIn('site locks were left', self.push(self.head))
         self.assertEqual(self.entries(), {'gone': 3})
@@ -349,6 +395,12 @@ class Unlocking(Locks):
         self.assertIn('revision', refused['state']['sites']['ai-dev']['error'])
         self.assertEqual(self.unlock('--site', 'ai-dev', '--repair-entry', '--expected-sha256', seen)['did'], 'repaired')
         self.assertEqual(self.entries(), {'other': self.OTHER})
+        for holder in ('preview ', 'pre view', 'previww'):
+            with self.subTest(holder=holder):
+                self.file.write_text(json.dumps({'ai-dev': dict(lock, branch=holder), 'other': self.OTHER}))
+                self.unlock('--site', 'ai-dev', '--expected-revision', str(lock['revision']), code=1)
+                self.unlock('--site', 'ai-dev', '--repair-entry', '--expected-sha256', self.sha())
+                self.assertEqual(self.entries(), {'other': self.OTHER})
         # Another page still shows the corrupt entry; meanwhile the preview was deployed again.
         lock = self.lock()
         late = self.unlock('--site', 'ai-dev', '--repair-entry', '--expected-sha256', seen, code=1)

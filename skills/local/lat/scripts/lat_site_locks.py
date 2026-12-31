@@ -15,12 +15,14 @@ each is the time in milliseconds, or one more than the entry's last one when tha
 command that saw an older lock can never release a newer one."""
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 from typing import NamedTuple
 
@@ -45,13 +47,17 @@ class Snapshot(NamedTuple):
     file_sha256: str = None  # of the raw bytes; None when they could not be read
     entries: dict = {}
     file_error: str = None  # why the file as a whole cannot be used
+    stages: tuple = None
 
     def error(self, site):
         """Why this site's entry cannot be used, or None (also when it has none)."""
-        return entry_error(site, self.entries[site]) if site in self.entries else None
+        return entry_error(site, self.entries[site], self.stages) if site in self.entries else None
 
 
-def entry_error(site, entry, snapshot=False):
+def entry_error(site, entry, stages, snapshot=False):
+    """Why the entry is corrupt, or None. With `stages` its holder must be a branch that could have
+    locked a site: one the release flow puts after the first. Any other name has no rank to compare,
+    so it may not decide who deploys."""
     if not isinstance(entry, dict):
         return 'the entry is not an object'
     if entry.get('site') != site:
@@ -65,6 +71,10 @@ def entry_error(site, entry, snapshot=False):
     for key in ('branch', 'locked_by'):
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             return f'`{key}` is missing'
+    if preauth.short_branch(entry['branch']) != entry['branch'] or not preauth.valid_branch(entry['branch']):
+        return '`branch` is not a branch name'
+    if stages and rank(entry['branch'], stages) < 1:
+        return f'`branch` {json.dumps(entry["branch"])} is not a branch that locks a site ({", ".join(stages[1:])})'
     try:
         if datetime.fromisoformat(entry['locked_at']).utcoffset() != timedelta(0):
             raise ValueError
@@ -75,7 +85,7 @@ def entry_error(site, entry, snapshot=False):
     if entry.get('previous') is not None:
         if snapshot:
             return '`previous` has a `previous` of its own'
-        if why := entry_error(site, entry['previous'], snapshot=True):
+        if why := entry_error(site, entry['previous'], stages, snapshot=True):
             return f'`previous`: {why}'
     return None
 
@@ -91,9 +101,31 @@ def rank(branch, stages):
     return stages.index(branch) if branch in stages else -1
 
 
+@contextmanager
+def opened_lock(path):
+    """A lock file open for flock and a note. Refused unless the open file itself is a regular one with no
+    other name: a link would make the note overwrite some other file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        number = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise LockRefused('lock-file', f'{path} is a symbolic link, not a lock file; remove it') from None
+        raise
+    with os.fdopen(number, 'r+b', buffering=0) as stream:
+        found = os.fstat(number)
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+            raise LockRefused('lock-file', f'{path} is not a regular file with one name; remove it')
+        yield stream
+
+
 class SiteLocks:
-    def __init__(self, lat):
+    """`stages` are the release flow's branches in order (lat_preauth.site_stages); None when they cannot
+    be known, and then an entry's holder is checked as a branch name only."""
+
+    def __init__(self, lat, stages=None):
         self.lat = Path(lat)
+        self.stages = stages
         self.path = self.lat / FILE
 
     def read(self):
@@ -110,7 +142,7 @@ class SiteLocks:
             return Snapshot(found, file_error=f'is not valid JSON ({type(error).__name__})')
         if not isinstance(entries, dict):
             return Snapshot(found, file_error='is not a JSON object')
-        return Snapshot(found, entries)
+        return Snapshot(found, entries, stages=self.stages)
 
     def _write(self, entries):
         """Under site-locks.lock. Entries of other sites, corrupt ones too, are kept as they are."""
@@ -118,7 +150,8 @@ class SiteLocks:
 
     @contextmanager
     def _changing(self):
-        with preauth.locked(self.lat / STATE_LOCK):
+        with opened_lock(self.lat / STATE_LOCK) as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
             yield self.read()
 
     @contextmanager
@@ -128,9 +161,8 @@ class SiteLocks:
         if not preauth.SITE_NAME.fullmatch(site):
             raise LockRefused('invalid', f'`{site}` is not a site name')
         path = self.lat / f'site-deploy-{site}.lock'
-        path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + wait
-        with path.open('a+', encoding='utf-8', errors='replace') as stream:
+        with opened_lock(path) as stream:
             while True:
                 try:
                     fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -138,18 +170,17 @@ class SiteLocks:
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
                         stream.seek(0)
-                        who = ' '.join(stream.read(500).split()) or 'another process'
+                        who = ' '.join(stream.read(500).decode('utf-8', 'replace').split()) or 'another process'
                         raise LockRefused('busy', f'site `{site}` is in use by {who}; try again when it '
                                                   'has finished') from None
                     time.sleep(0.05)
             stream.truncate(0)  # Only a note for whoever is refused; the flock is the lock.
-            stream.write(f'{holder} (pid {os.getpid()}, since {now()})\n')
-            stream.flush()
+            stream.write(f'{holder} (pid {os.getpid()}, since {now()})\n'.encode())
             yield
 
     # Deploying
 
-    def problem(self, site, branch, stages, snapshot=None):
+    def problem(self, site, branch, snapshot=None):
         """(why this branch may not deploy to the shared site now, what to do), or None."""
         found = snapshot or self.read()
         if found.file_error:
@@ -159,7 +190,7 @@ class SiteLocks:
         if why := found.error(site):
             return (f'the lock entry of site `{site}` in {self.path} is corrupt: {why}',
                     f'look at it, then run `{repair_command(site, found.file_sha256)}`')
-        entry = found.entries.get(site)
+        entry, stages = found.entries.get(site), self.stages
         if entry is None or entry['branch'] == branch or rank(branch, stages) > rank(entry['branch'], stages):
             return None
         doing = 'is being deployed to' if entry['status'] == DEPLOYING else 'is under acceptance on'
@@ -169,10 +200,10 @@ class SiteLocks:
                 f'wait until that commit is pushed to `{stages[-1]}`, or, once the user ends the acceptance, '
                 f'run `{unlock_command(site, entry["revision"])}`')
 
-    def begin(self, site, branch, commit, by, stages):
+    def begin(self, site, branch, commit, by):
         """Protect the site before its command runs, keeping the lock it had. Call within execution()."""
         with self._changing() as found:
-            if refused := self.problem(site, branch, stages, found):
+            if refused := self.problem(site, branch, found):
                 raise LockRefused('locked', ' → '.join(refused))
             before = found.entries.get(site)
             entry = dict(site=site, status=DEPLOYING, branch=branch, commit=commit, revision=next_revision(before),
@@ -204,8 +235,9 @@ class SiteLocks:
     # Unlocking
 
     def release_shipped(self, shipped, holder, wait=2):
-        """Remove every lock whose commit `shipped(commit)` says production now has. Returns (released
-        entries, reasons why others that might be due were left)."""
+        """Remove every `locked` entry whose commit `shipped(commit)` says production now has. One still
+        `deploying` stays until a retry succeeds or someone unlocks it: nobody knows what runs there.
+        Returns (released entries, reasons why others that might be due were left)."""
         released, left = [], []
         first = self.read()
         if first.file_error:
@@ -224,7 +256,11 @@ class SiteLocks:
                         continue
                     if why := found.file_error or found.error(site):
                         raise ValueError(f'the lock of `{site}` became unreadable: {why}')
-                    if shipped(entry['commit']):
+                    if entry['status'] != LOCKED:
+                        left.append(f'the deploy of `{entry["branch"]}` {entry["commit"][:12]} to `{site}` never '
+                                    'finished, so it stays protected; deploy again or run '
+                                    f'`{unlock_command(site, entry["revision"])}`')
+                    elif shipped(entry['commit']):
                         self._write({key: value for key, value in found.entries.items() if key != site})
                         released.append(entry)
             except (OSError, ValueError) as error:
@@ -340,11 +376,16 @@ def shared_sites(targets):
 def cmd_unlock(args):
     """One JSON object on stdout, whatever happened: `ok`, `did` or `error` and `message`, and the
     `state` there is now. Exit 0 done, 1 refused with nothing changed, 2 the file system failed."""
-    layers, _, _, root = preauth.load_layers(args.workspace or Path.cwd())
+    layers, _, top, root = preauth.load_layers(args.workspace or Path.cwd())
     if root is None:
         raise preauth.Refused(f'{args.workspace or Path.cwd()} is not a project folder')
     shared = shared_sites(preauth.branch_targets(layers))
-    locks = SiteLocks(preauth.shared_lat_dir(root))
+    stages, unknown = None, ''
+    try:
+        stages = preauth.site_stages(top, layers)
+    except (OSError, RuntimeError, ValueError) as error:
+        unknown = str(error)
+    locks = SiteLocks(preauth.shared_lat_dir(root), stages)
     way = (bool(args.site), args.expected_revision is not None, args.repair_entry, args.reset_corrupt,
            args.expected_sha256 is not None)
     done = dict(ok=True, site=args.site)
@@ -353,6 +394,8 @@ def cmd_unlock(args):
         if way == (True, True, False, False, False):
             done.update(did='unlocked', released=locks.unlock(args.site, args.expected_revision, 'an unlock'))
         elif way == (True, False, True, False, True):
+            if unknown:  # Whether the entry's holder is a real one is then not known.
+                raise LockRefused('settings', f'fix the project settings first: {unknown}')
             locks.repair(args.site, args.expected_sha256, 'a lock repair')
             done.update(did='repaired')
         elif way == (False, False, False, True, True):

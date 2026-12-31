@@ -1565,6 +1565,16 @@ class DeployPlan:
         return self.settings.get('production') is True
 
 
+def site_stages(top, layers, ledger=None):
+    """(integration, preview, production): the order in which branches may replace each other on a shared
+    site. Read from the integration branch, so it is today's, whatever commit is deployed."""
+    found = integration_branch(ledger, layers)
+    ref = f'refs/heads/{found[0]}' if found else None
+    flow = release_flow(top, ref if ref and resolve_version(top, ref) else 'HEAD')[1] if top else None
+    flow = flow or dict(integration='dev', preview='preview', production='main')
+    return found[0] if found else flow['integration'], flow['preview'], flow['production']
+
+
 def deploy_plan(top, layers, ledger, branch, commit, mode=None):
     """The DeployPlan. Without a `mode` (a question card names none) a commit that the branch may not
     ship now is read as the rollback or the hotfix it would have to be."""
@@ -1601,13 +1611,12 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
         if version not in tips and (remote or not integrating):
             tips.append(exact_remote_tip(top, remote, branch))
         tips = [tip for tip in tips if tip]
-        plan.stages = (found[0] if found else flow['integration'] if flow else 'dev',
-                       flow['preview'] if flow else 'preview', main or 'main')
+        plan.stages = site_stages(top, layers, ledger)
         import lat_site_locks as site_locks
         if sharing := site_locks.shared_sites(branch_targets(layers)).get(plan.site):
             place = site_locks.rank(branch, plan.stages)
             plan.locks = place > min(site_locks.rank(name, plan.stages) for name in sharing)
-            if held := site_locks.SiteLocks(shared_lat_dir(top)).problem(plan.site, branch, plan.stages):
+            if held := site_locks.SiteLocks(shared_lat_dir(top), plan.stages).problem(plan.site, branch):
                 no(*held)
         # A hotfix is a way round only for a site the production branch does not itself deploy to. Names are
         # compared as Git does: `Main` is not `main`.
@@ -4494,28 +4503,46 @@ def record_release(args, top, sid, question_path):
                        record=str(question_path.resolve()), session=sid))
 
 
-def release_site_locks(args, commit):
-    """After a push `do` ran: when it was to the production branch, unlock the shared sites whose locked
-    commit the remote branch now has. Returns the names; the push stands whatever goes wrong here."""
+def production_tip(args):
+    """(stages, the remote production branch's commit or None) just before `do` pushes to that branch, or
+    the reason why it is not known; None for a push elsewhere. A push may not fail over this."""
+    try:
+        where = repo_top(args.workspace)
+        stages = site_stages(where, load_layers(where)[0])
+        if args.branch != stages[-1]:
+            return None
+        return stages, exact_remote_tip(where, load_suite_gate().default_remote(where), args.branch)
+    except (*DO_ERRORS, RuntimeError) as error:
+        return str(error)
+
+
+def release_site_locks(args, before):
+    """After a push `do` ran: unlock the shared sites whose locked commit it shipped. `before` is
+    production_tip from before the command. A command that ends 0 proves nothing (a dry run does too):
+    the remote branch must have got args.commit since. Returns the sites; the push stands whatever goes
+    wrong here."""
     import lat_site_locks as site_locks
     released, left = [], []
     try:
         where = repo_top(args.workspace)
-        locks = site_locks.SiteLocks(shared_lat_dir(where))
-        if not locks.path.exists():
+        lat = shared_lat_dir(where)
+        if before is None or not site_locks.SiteLocks(lat).path.exists():
             return []
-        _, flow, remote = release_flow(where, commit)
-        if args.branch != (flow['production'] if flow else 'main'):
-            return []
-        tip = exact_remote_tip(where, remote, args.branch)
-        released, left = locks.release_shipped(lambda locked: bool(tip) and is_ancestor(where, locked, tip),
-                                               f'the push to {args.branch}')
+        if isinstance(before, str):
+            raise ValueError(f'the state before the push is not known: {before}')
+        stages, old = before
+        tip = exact_remote_tip(where, load_suite_gate().default_remote(where), args.branch)
+        if (not tip or tip == old or not is_ancestor(where, args.commit, tip)
+                or old and is_ancestor(where, args.commit, old)):
+            raise ValueError(f'this command did not bring {args.commit[:12]} to `{args.branch}` on the remote')
+        released, left = site_locks.SiteLocks(lat, stages).release_shipped(
+            lambda locked: is_ancestor(where, locked, tip), f'the push to {args.branch}')
     except (*DO_ERRORS, RuntimeError) as error:
         left = [str(error)]
     for entry in released:
         print(f'unlocked site {entry["site"]}: {args.branch} on the remote has {entry["commit"][:12]}')
     if left:
-        print(f'lat-preauth: the push succeeded, but site locks were left as they are: {"; ".join(left)}',
+        print(f'lat-preauth: the command ended 0, but site locks were left as they are: {"; ".join(left)}',
               file=sys.stderr)
     return [entry['site'] for entry in released]
 
@@ -4735,7 +4762,7 @@ def do_action(args, held):
                 raise Refused('; '.join(problem[1] for problem in problems) + '; the command was not run')
         if plan:
             import lat_site_locks as site_locks
-            locks = site_locks.SiteLocks(shared_lat_dir(repo_top(args.workspace)))
+            locks = site_locks.SiteLocks(shared_lat_dir(repo_top(args.workspace)), plan.stages)
             by = record.get('agent') or sid
             held.enter_context(locks.execution(plan.site, f'the deploy of {args.branch} {plan.version[:12]} by {by}'))
             # Again, as the notices take time and no answer waives this: the same command, commit and tree.
@@ -4750,8 +4777,9 @@ def do_action(args, held):
             print(f'granted {line}' if line else 'no new standing yes: it is in force already, or the user '
                   'closed it on the board after this answer')
         marker = dict(action=action, branch=args.branch, commit=args.commit, words=command)
+        before = production_tip(args) if action == 'push' else None
         if plan and plan.locks:
-            begun = locks.begin(plan.site, args.branch, plan.version, by, plan.stages)
+            begun = locks.begin(plan.site, args.branch, plan.version, by)
             try:
                 status = run_deploy(plan, command, marker, args.full)
             except Exception as error:  # The lock comes back; the error is reported as without one.
@@ -4778,7 +4806,7 @@ def do_action(args, held):
                       'and scripts/install-skills.py do)', file=sys.stderr)
                 status = 1
     entry['result'] = 'succeeded' if status == 0 else 'failed'
-    if action == 'push' and status == 0 and (unlocked := release_site_locks(args, args.commit)):
+    if action == 'push' and status == 0 and (unlocked := release_site_locks(args, before)):
         entry['unlocked_sites'] = unlocked
     # Deployment history is the next check's safety input, independent of HCOM or round state.
     if deploy:
