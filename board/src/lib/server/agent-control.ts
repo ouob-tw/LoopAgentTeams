@@ -12,6 +12,7 @@ import {
 	AGENT_OWN_PANE_KEYS_REASON,
 	AGENT_OWN_PANE_PAUSE_REASON,
 	AGENT_OWN_PANE_REASON,
+	STEER_DELIVERED_TEXT,
 	STEER_REASON,
 	type AgentAction,
 	type AgentActionKind,
@@ -30,7 +31,7 @@ import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
 import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver, type HeldClient } from './held-conversation.ts';
-import { isSteerClient, parseQueuedMessages, queueShown, type SteerClient } from '../board/queued-messages.ts';
+import { isSteerClient, latestLeft, parseQueuedMessages, queueShown, sameQueuedText, type QueuedMessage, type SteerClient } from '../board/queued-messages.ts';
 import { countKeys, CTRL_ENTER, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { runCommand } from './external.ts';
@@ -340,29 +341,42 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 			const claim = reserveTerminalInput(board.config, agentId, client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			try {
-				const screen = await readPaneScreen(config(), pane);
-				if (over()) return refuse(504, STEER_REASON.timedOut);
-				if ('reason' in screen) return refuse(502, `${screen.reason}，沒有插隊。`);
-				const before = parseQueuedMessages(client, screen.text).items;
-				const latest = before.at(-1);
-				if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };
-				// The page may have read it at another width, wrapped elsewhere.
-				if (client === 'codex' && expectedText !== undefined && unspaced(expectedText) !== unspaced(latest.text)) return { route: null, reason: STEER_REASON.targetChanged };
-				if (!emptyForSteer(client, screen.text)) return { route: null, reason: STEER_REASON.draft };
+				let before: QueuedMessage[] = [];
+				/** Why no key is pressed, on the screen as it is now; null when the first may be. */
+				const look = async (): Promise<ActionResult | null> => {
+					const screen = await readPaneScreen(config(), pane);
+					if (over()) return refuse(504, STEER_REASON.timedOut);
+					if ('reason' in screen) return refuse(502, `${screen.reason}，沒有插隊。`);
+					before = parseQueuedMessages(client, screen.text).items;
+					const latest = before.at(-1);
+					if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };
+					// The page may have read it at another width, wrapped elsewhere.
+					if (client === 'codex' && expectedText !== undefined && !sameQueuedText(expectedText, latest.text)) return { route: null, reason: STEER_REASON.targetChanged };
+					return emptyForSteer(client, screen.text) ? null : { route: null, reason: STEER_REASON.draft };
+				};
 
 				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
 				for (const input of STEER_KEYS[client]) {
-					let refusedLate = false;
-					// Until Herdr answers, the key may have been pressed.
-					if (!pressed.length) late = STEER_REASON.unconfirmed;
-					const act = await sendPaneInput(config(), pane, input, async () => ((refusedLate = over()) ? STEER_REASON.timedOut : null));
+					let stopped: ActionResult | null = null;
+					// Looked at after the voice guard, which reads lists of its own: nothing is waited for
+					// between the screen and the key.
+					const act = await sendPaneInput(config(), pane, input, async () => {
+						if (over()) stopped = refuse(504, STEER_REASON.timedOut);
+						else if (!pressed.length) stopped = await look();
+						// Until Herdr answers, the key may have been pressed.
+						if (!stopped && !pressed.length) late = STEER_REASON.unconfirmed;
+						return stopped && (stopped.reason ?? STEER_DELIVERED_TEXT);
+					});
 					if (act.ok) {
 						pressed.push(input);
 						late = pressed.length < STEER_KEYS[client].length ? STEER_REASON.leftInInput : STEER_REASON.unconfirmed;
 						continue;
 					}
-					if (pressed.length) return done(STEER_REASON.leftInInput);
-					if (refusedLate) return refuse(504, STEER_REASON.timedOut);
+					if (pressed.length) {
+						refused = undefined;
+						return done(STEER_REASON.leftInInput);
+					}
+					if (stopped) return stopped;
 					return done(act.unsure ? STEER_REASON.unconfirmed : `${STEER_REASON.keyFailed}（${act.reason}）`);
 				}
 				while (!over()) {
@@ -375,7 +389,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 						continue;
 					}
 					const after = parseQueuedMessages(client, now.text).items;
-					if (after.length >= before.length && after.at(-1)!.text === latest.text) late = STEER_REASON.unconfirmed;
+					if (!latestLeft(before, after) || (!after.length && queueShown(client, now.text))) late = STEER_REASON.unconfirmed;
 					else if (emptyForSteer(client, now.text)) return done(null);
 					else late = STEER_REASON.leftInInput;
 				}
@@ -401,8 +415,6 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 		readQueueSoon(board, agentId);
 	}
 }
-
-const unspaced = (text: string) => text.replace(/\s+/gu, '');
 
 /** Why an agent listed in Herdr is not closed whatever else is found, or null. */
 function closeRefusal(board: Board, agent: Agent): string | null {

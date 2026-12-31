@@ -1,0 +1,57 @@
+// 插隊 asked for by voice: the voice guard reads Herdr's list before each key, and a draft typed
+// meanwhile must still be seen. Herdr is a socket of the test's own; no command is run.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'bun:test';
+import { STEER_REASON } from '../../src/lib/board/agent-actions.ts';
+import { actingAs } from '../../src/lib/server/acting.ts';
+import { steerAgent } from '../../src/lib/server/agent-control.ts';
+import type { Board } from '../../src/lib/server/board.ts';
+import { loadConfig } from '../../src/lib/server/config.ts';
+import { codexScreen } from '../fixtures/queued-messages.ts';
+
+test('a draft typed while the voice guard reads its list is not sent', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-board-steer-voice-'));
+	const asked: string[] = [];
+	let screen = codexScreen([['later']]);
+	const answers: Record<string, () => object> = {
+		'agent.list': () => {
+			// The first list finds the agent; the second is the guard's.
+			if (asked.filter((method) => method === 'agent.list').length === 2) screen = codexScreen([['later']], '\x1b[1m›\x1b[0m a draft');
+			return { agents: [{ agent: 'codex', agent_session: { kind: 'id', value: 's' }, agent_status: 'working', cwd: '/p', pane_id: 'w:p', tab_id: 'w:t', workspace_id: 'w' }] };
+		},
+		'workspace.list': () => ({ workspaces: [{ workspace_id: 'w', number: 1, label: 'A' }] }),
+		'tab.list': () => ({ tabs: [{ tab_id: 'w:t', workspace_id: 'w', label: 'tab' }] }),
+		'pane.read': () => ({ read: { text: screen } })
+	};
+	const server = createServer((socket) => {
+		socket.on('error', () => {});
+		socket.once('data', (chunk) => {
+			const { id, method } = JSON.parse(chunk.toString());
+			asked.push(method);
+			socket.end(JSON.stringify({ id, result: answers[method]?.() ?? { type: 'ok' } }) + '\n');
+		});
+	});
+	await new Promise<void>((done) => server.listen(join(dir, 'herdr.sock'), done));
+	try {
+		const config = {
+			...loadConfig({ HOME: dir, XDG_STATE_HOME: join(dir, 'state'), XDG_CONFIG_HOME: join(dir, 'config'), LAT_BOARD_STATE_DIR: join(dir, 'board') }),
+			herdrSocket: join(dir, 'herdr.sock'),
+			herdrCommand: ['/nonexistent/herdr'],
+			hcomCommand: ['/nonexistent/hcom'],
+			pausedDir: join(dir, 'paused'),
+			peerStateDir: null
+		};
+		const agent = { id: 's', client: 'codex', name: 'x', inHerdr: true, hcom: 'none', herdr: { pane: 'w:p', tab: 'w:t', workspace: 'w' } };
+		const board = { config, current: async () => ({ agents: [agent] }), automation: { aways: () => new Map() }, agentActed() {} } as unknown as Board;
+		const sent = await actingAs(null, () => steerAgent(board, 's'), 'voice');
+		expect(asked.filter((method) => method.startsWith('pane.send'))).toEqual([]);
+		expect(asked.filter((method) => method === 'agent.list')).toHaveLength(2);
+		expect(sent).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.draft } });
+	} finally {
+		await new Promise<void>((done) => server.close(() => done()));
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 15_000);

@@ -152,10 +152,12 @@ test('a draft in the input box is refused, and so is a Codex queue whose latest 
 		expect([client, sent.status, sent.body.reason]).toEqual([client, 409, STEER_REASON.draft]);
 		expect(keys).toEqual([]);
 	}
-	setHerdr();
-	const [changed, keys] = await typedBy(() => steer({ session: 's-codex', expectedText: FIRST.join('\n') }));
-	expect(changed).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.targetChanged, entry: { action: 'steer', ok: false } } });
-	expect(keys).toEqual([]);
+	setHerdr({ screens: screens({ codex: codexScreen([['review fileA']]) }) });
+	for (const expectedText of ['review file A', 'another']) {
+		const [changed, keys] = await typedBy(() => steer({ session: 's-codex', expectedText }));
+		expect(changed).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.targetChanged, entry: { action: 'steer', ok: false } } });
+		expect(keys).toEqual([]);
+	}
 });
 
 test("the board's own pane, another client and an agent Herdr does not list are refused", async () => {
@@ -193,6 +195,11 @@ test('a result the screen never shows is told as not known, within five seconds'
 	expect(claude).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.unconfirmed } });
 	expect(codex).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.leftInInput } });
 	expect(keys).toHaveLength(3);
+}, 15_000);
+
+test('Codex: another message queued behind one still waiting is no sign that it was sent', async () => {
+	setHerdr({ inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: QUEUED.codex }, { action: 'pane send-keys enter', screen: codexScreen([FIRST, SECOND, ['third']]) }] } });
+	expect(await steer({ session: 's-codex' })).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.unconfirmed } });
 }, 15_000);
 
 test('once the time is up no key is pressed, however late the screen or its turn in the queue comes', async () => {

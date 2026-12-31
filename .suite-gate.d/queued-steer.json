@@ -24,10 +24,13 @@
         "board/src/routes/api/agents/steer/**",
         "board/tests/fixtures/queued-messages.ts",
         "board/tests/fake-herdr.mjs",
-        "board/tests/server/steer.test.ts"
+        "board/tests/server/steer.test.ts",
+        "board/tests/unit/steer-voice.test.ts",
+        "board/src/lib/server/voice-terminal.ts"
       ],
       "tests": [
-        "board/tests/server/steer.test.ts"
+        "board/tests/server/steer.test.ts",
+        "board/tests/unit/steer-voice.test.ts"
       ]
     },
     {

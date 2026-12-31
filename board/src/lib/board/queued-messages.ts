@@ -28,7 +28,7 @@ const DELIVERED_MAX = 20;
 
 const CLAUDE_HINT = /^ {2}⎿\s+Queued\b.*ctrl\+enter/;
 const CODEX_HEADER = /^\s*• Queued follow-up inputs\s*$/;
-const CODEX_HINT = /^\s+\S+ edit last queued message\s*$/;
+const CODEX_HINT = /^ {4}shift\+← edit last queued message$/;
 const AGY_HINT = /^▸\s+(.+?)\s+\(alt\+m to send immediately\)$/;
 const AGY_ROW = /^▸\s+(.+)$/;
 
@@ -70,12 +70,16 @@ function claudeTexts(rows: Row[]): string[] {
 	return texts;
 }
 
+/** The hint under Codex's queue. A message's own line in the same words is in italics. */
+const isCodexHint = (row: Row): boolean => CODEX_HINT.test(row.text) && !inkAt(row, 4).includes('italic');
+
 function codexTexts(rows: Row[]): string[] {
 	const texts: string[] = [];
 	const header = rows.findLastIndex((row) => CODEX_HEADER.test(row.text));
 	if (header < 0) return texts;
-	for (const { text } of rows.slice(header + 1)) {
-		if (CODEX_HINT.test(text)) break;
+	for (const row of rows.slice(header + 1)) {
+		const { text } = row;
+		if (isCodexHint(row)) break;
 		if (text.startsWith('  ↳ ')) texts.push(text.slice(4));
 		else if (texts.length && (text === '' || text.startsWith('    '))) texts[texts.length - 1] += `\n${text.slice(4)}`;
 		else break;
@@ -118,5 +122,20 @@ export function parseQueuedMessages(client: SteerClient, screenAnsi: string, opt
 export function queueShown(client: SteerClient, screenAnsi: string): boolean {
 	const rows = rowsOf(screenAnsi);
 	if (client === 'claude') return claudeHint(rows) >= 0;
-	return rows.some(({ text }) => (client === 'codex' ? CODEX_HEADER.test(text) || CODEX_HINT.test(text) : AGY_HINT.test(text)));
+	return rows.some((row) => (client === 'codex' ? CODEX_HEADER.test(row.text) || isCodexHint(row) : AGY_HINT.test(row.text)));
+}
+
+/** The text with every break and run of spaces as one space: the same message wrapped at another
+ *  width compares equal, other words do not. */
+const words = (text: string) => text.replace(/\s+/gu, ' ').trim();
+export const sameQueuedText = (a: string, b: string): boolean => words(a) === words(b);
+
+/** Whether the latest message of `before` has left the queue, as `after` shows it. Others may have
+ *  come or gone meanwhile, so neither the count nor the latest one tells; of several in the same
+ *  words, one fewer does. */
+export function latestLeft(before: readonly QueuedMessage[], after: readonly QueuedMessage[]): boolean {
+	const latest = before.at(-1);
+	if (!latest) return false;
+	const count = (items: readonly QueuedMessage[]) => items.filter((item) => sameQueuedText(item.text, latest.text)).length;
+	return count(after) < count(before);
 }

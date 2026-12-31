@@ -1,7 +1,7 @@
 // Reading a client's queued messages off its screen, and its input box while messages wait.
 import { expect, test } from 'bun:test';
 import { inputBoxEmpty } from '../../src/lib/board/permissions.ts';
-import { parseQueuedMessages, queueShown, type QueuedMessage } from '../../src/lib/board/queued-messages.ts';
+import { latestLeft, parseQueuedMessages, queueShown, sameQueuedText, type QueuedMessage } from '../../src/lib/board/queued-messages.ts';
 import * as shown from '../fixtures/queued-messages.ts';
 
 const { FIRST, SECOND, claudeMessage, claudeScreen, codexScreen, agyScreen } = shown;
@@ -48,6 +48,34 @@ test('Codex: one queued message, two of them wrapped and with several lines, and
 	expect(parseQueuedMessages('codex', codexScreen([['one', '', 'three']])).items).toEqual(one('one\n\nthree'));
 	expect(parseQueuedMessages('codex', codexScreen([]))).toEqual({ items: [] });
 	expect(queueShown('codex', codexScreen([]))).toBe(false);
+});
+
+test("Codex: a message in the hint's own words is a message", () => {
+	const texts = (messages: string[][]) => parseQueuedMessages('codex', codexScreen(messages)).items.map((item) => item.text);
+	expect(texts([['first'], ['edit last queued message']])).toEqual(['first', 'edit last queued message']);
+	expect(texts([['first'], ['please edit last queued message']])).toEqual(['first', 'please edit last queued message']);
+	expect(texts([['first'], ['shift+← edit last queued message']])).toEqual(['first', 'shift+← edit last queued message']);
+	expect(texts([['first'], ['second', 'shift+← edit last queued message']])).toEqual(['first', 'second\nshift+← edit last queued message']);
+});
+
+test('a message wrapped at another width is the same one; other word breaks are not', () => {
+	expect(sameQueuedText('review\nfile A', 'review file\nA')).toBe(true);
+	expect(sameQueuedText('review file A', 'review fileA')).toBe(false);
+});
+
+test('the latest message has left the queue only when it is itself no longer there', () => {
+	const queue = (...messages: string[]) => parseQueuedMessages('codex', codexScreen(messages.map((text) => [text]))).items;
+	const cases: [string[], string[], boolean][] = [
+		[['A', 'B'], ['A'], true],
+		[['A', 'B'], [], true],
+		[['A', 'B'], ['A', 'C'], true],
+		[['A', 'B'], ['A', 'B', 'C'], false],
+		[['A', 'B'], ['B'], false],
+		[['A', 'B'], ['B', 'C'], false],
+		[['A', 'A'], ['A'], true],
+		[['A', 'A'], ['A', 'A'], false]
+	];
+	for (const [before, after, left] of cases) expect([before, after, latestLeft(queue(...before), queue(...after))]).toEqual([before, after, left]);
 });
 
 test('Antigravity: one queued message, two cut short as the terminal shows them, and none', () => {
