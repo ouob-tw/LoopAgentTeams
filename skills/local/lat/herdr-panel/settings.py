@@ -96,17 +96,19 @@ def branch_view(layers, problems):
     """{branch: its row as the board shows it}, with the standing yeses still open."""
     found = {}
     for branch, row in branch_targets(layers).items():
-        entries = [dict(entry, branch=branch) for entry in row.get('always', []) if 'closed_at' not in entry]
+        # The place in the file tells apart several yeses to one action.
+        entries = {place: dict(entry, branch=branch) for place, entry in enumerate(row.get('always', []))
+                   if 'closed_at' not in entry}
         found[branch] = dict(
             site=row.get('site'), require_full_suite=row.get('require_full_suite'),
             **{switch: row[switch] for switch in SWITCHES.values()},
             **{key: row[key] for key in ('hours', 'timezone') if key in row},
             push_always_asks=releases(main_checkout(layers[0]), branch),
-            always=[dict(id='/'.join(filter(None, (branch, entry['action'], entry.get('site')))),
+            always=[dict(id=f"{branch}/{entry['action']}/{place}",
                          action=entry['action'], site=entry.get('site'), kinds=entry['kinds'],
                          source=entry['source'], at=entry['at'],
                          in_effect=not problems and in_effect(layers, entry['action'], entry))
-                    for entry in entries])
+                    for place, entry in entries.items()])
     return found
 
 

@@ -71,7 +71,7 @@
 	</tr>
 	{#if action.branches}{@render valueRow('分支', action.name, values.branches)}{/if}
 	{#if action.target}{@render valueRow('測試環境', action.name, values.target)}{/if}
-	{#each broken ? [] : standingOf(action.name, values) as entry (entry.place)}
+	{#each broken ? [] : standingOf(action.name, values) as entry, at (at)}
 		<tr class="sub always">
 			<td class="action">自動同意</td>
 			<td data-label="專案">

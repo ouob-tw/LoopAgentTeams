@@ -237,6 +237,34 @@ test.skipIf(!CHROME)('要問 pressed on a switch that is off already ends the st
 	expect(readFileSync(projectFile, 'utf8')).toBe(text);
 }, 60_000);
 
+test.skipIf(!CHROME)('several standing yeses to one action are all shown, and end together by 關閉 or 要問 (#1154)', async () => {
+	const yes = (action: string, source: string) => `{action = "${action}", kinds = ["allow-false"], source = "${source}", at = "2026-12-25T00:00:00+00:00"}, `;
+	const several = BRANCH_TABLE.replace('always = [', `always = [${yes('merge', 'D13')}${yes('push', 'D14')}`);
+	writeFileSync(globalFile, GLOBAL);
+	setLocks({});
+	const push = `${branch('dev')}.querySelector('[data-always="dev/push"]')`;
+	const merge = `${branch('dev')}.querySelector('[data-always="dev/merge"]')`;
+	for (const way of [`${push}.querySelector('button')`, pick('dev', 'auto_push', 'ask')]) {
+		writeFileSync(projectFile, several);
+		const tab = await openTab();
+		await tab.until(`!!${push}`, 'the yeses');
+		expect(await tab.eval(`[...${push}.querySelectorAll('summary')].map((e) => e.innerText)`)).toEqual(['自動同意生效中（來自 D14）', '自動同意生效中（來自 D12）']);
+		// One button, as it ends them all.
+		expect(await tab.eval(`[...${push}.querySelectorAll('button')].map((b) => b.innerText)`)).toEqual(['全部關閉']);
+		await both(tab, 'preauth-several-yeses', '[data-always="dev/push"]');
+		await tab.eval(`${way}.click()`);
+		await tab.until(`!${push} && !${sending}`, 'both ended', 2_000);
+		expect(await tab.eval(`${merge}.innerText`)).toContain('來自 D13');
+		const text = readFileSync(projectFile, 'utf8');
+		for (const source of ['D12', 'D14']) expect(text).toMatch(new RegExp(`source = "${source}", at = "[^"]+", closed_at = `));
+		expect(text).toMatch(/source = "D13", at = "[^"]+"\}/);
+	}
+	// The same in a project without a branch table.
+	writeFileSync(projectFile, `[actions.merge]\nalways = [${['D12', 'D14'].map((source) => `{branch = "main", kinds = ["unset"], source = "${source}", at = "2026-12-24T00:00:00+00:00"}`).join(', ')}]\n`);
+	const tab = await openTab();
+	await tab.until(`${SECTION}.querySelectorAll('tr.always').length === 2`, 'both old yeses');
+}, 60_000);
+
 test.skipIf(!CHROME)('two switches pressed while the connection hangs both go back within ten seconds, and the waiting one is never sent (#1154)', async () => {
 	writeFileSync(globalFile, GLOBAL);
 	writeFileSync(projectFile, BRANCH_TABLE);

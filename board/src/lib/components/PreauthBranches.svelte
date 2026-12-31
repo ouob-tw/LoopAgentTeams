@@ -48,15 +48,21 @@
 			onpick={(choice) => editor.setSwitch(branch, key, choice === 'allow')}
 		/>
 	{/if}
-	{#each row.always.filter((entry) => entry.action === action) as entry (entry.id)}
-		<div class="always" data-always={entry.id}>
-			<details>
-				<summary>{entry.in_effect ? '自動同意生效中' : '自動同意目前未生效'}（來自 {entry.source}）</summary>
-				<p>自動放過：{entry.kinds.map((kind) => ALWAYS_KINDS[kind] ?? kind).join('、')}{#if entry.site}（{entry.site}）{/if}</p>
-			</details>
-			<button aria-label={`關閉自動同意：${branch} ${label}`} disabled={`${branch} ${action}` in editor.closing} onclick={() => editor.closeBranchAlways(branch, action)}>關閉</button>
+	{@const standing = row.always.filter((entry) => entry.action === action)}
+	{#if standing.length}
+		<!-- One button for all of them: they are ended together. -->
+		<div class="always" data-always={`${branch}/${action}`}>
+			<div>
+				{#each standing as entry (entry.id)}
+					<details>
+						<summary>{entry.in_effect ? '自動同意生效中' : '自動同意目前未生效'}（來自 {entry.source}）</summary>
+						<p>自動放過：{entry.kinds.map((kind) => ALWAYS_KINDS[kind] ?? kind).join('、')}{#if entry.site}（{entry.site}）{/if}</p>
+					</details>
+				{/each}
+			</div>
+			<button aria-label={`${standing.length > 1 ? '全部關閉' : '關閉'}自動同意：${branch} ${label}`} disabled={`${branch} ${action}` in editor.closing} onclick={() => editor.closeBranchAlways(branch, action)}>{standing.length > 1 ? '全部關閉' : '關閉'}</button>
 		</div>
-	{/each}
+	{/if}
 {/snippet}
 
 {#if locks}

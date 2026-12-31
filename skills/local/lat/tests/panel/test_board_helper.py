@@ -858,8 +858,8 @@ auto_deploy = false
                                                     "auto_deploy", "push_always_asks")},
                          dict(site="shared", require_full_suite=False, auto_merge=True, auto_push=False,
                               auto_deploy=True, push_always_asks=False))
-        self.assertEqual([(entry["id"], entry["source"], entry["in_effect"]) for entry in dev["always"]],
-                         [("dev/push", "D1", True), ("dev/merge", "D2", True)])
+        self.assertEqual([(entry["action"], entry["source"], entry["in_effect"]) for entry in dev["always"]],
+                         [("push", "D1", True), ("merge", "D2", True)])
         self.assertEqual((main["site"], main["push_always_asks"]), (None, True))
         self.assertEqual(list(found["site_locks"]["sites"]), ["shared"])
         self.assertEqual(found["site_locks"]["sites"]["shared"]["revision"], 7)
@@ -877,7 +877,7 @@ auto_deploy = false
         # Off already: pressing it again still ends the yes that let the push through.
         done = self.write({"branch_targets": {"dev": {"auto_push": False}}})
         rows = done["settings"]["layers"]["project"]["branch_targets"]
-        self.assertEqual([entry["id"] for entry in rows["dev"]["always"]], ["dev/merge"])
+        self.assertEqual([entry["source"] for entry in rows["dev"]["always"]], ["D2"])
         self.assertIn("# my notes", self.file.read_text())
         self.write({"close_branch_always": {"branch": "dev", "action": "merge"}})
         self.assertEqual(self.read()["layers"]["project"]["branch_targets"]["dev"]["always"], [])
@@ -916,6 +916,23 @@ auto_deploy = false
         self.assertEqual(self.file.read_text(), after)
         self.file.write_text("[actions.push]\nallow = true\n")
         self.assertEqual(self.write({"branch_targets": {"dev": {"auto_merge": True}}}, code=1)["status"], "invalid")
+
+    def test_several_standing_yeses_to_one_action_are_told_apart_and_end_together(self):
+        entry = 'kinds = ["allow-false"], source = "{}", at = "2026-12-25T00:00:00+00:00"}},\n  '
+        more = ''.join('{action = "push", ' + entry.format(source) for source in ("D14", "D14"))
+        several = self.SETTINGS.replace("always = [\n  ", "always = [\n  " + more).replace(
+            "[branch_targets.preview]\n", "[branch_targets.preview]\nalways = [{action = \"push\", "
+            + entry.format("D9").strip().rstrip(",") + "]\n")
+        for changes in ({"close_branch_always": {"branch": "dev", "action": "push"}},
+                        {"branch_targets": {"dev": {"auto_push": False}}}):
+            with self.subTest(changes):
+                self.file.write_text(several)
+                rows = self.read()["layers"]["project"]["branch_targets"]
+                self.assertEqual([entry["source"] for entry in rows["dev"]["always"]], ["D14", "D14", "D1", "D2"])
+                self.assertEqual(len({entry["id"] for row in rows.values() for entry in row["always"]}), 5)
+                rows = self.write(changes)["settings"]["layers"]["project"]["branch_targets"]
+                self.assertEqual([entry["source"] for entry in rows["dev"]["always"]], ["D2"])
+                self.assertEqual([entry["source"] for entry in rows["preview"]["always"]], ["D9"])
 
     def test_a_write_that_cannot_be_read_back_is_not_called_unwritten(self):
         other = Path(self.env["XDG_CONFIG_HOME"]) / "lat/preauth.toml"

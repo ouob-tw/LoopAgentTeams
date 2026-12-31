@@ -265,7 +265,7 @@ test('a project with a branch table: switches, standing yeses and site locks, ea
 		fixture.fetch('/api/preauth', { method: 'PUT', ...(device ? { cookie: device } : {}), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ layer: 'project', controller: vega.session_id, sha256, changes }) });
 	const before = await read();
 	expect(before.schema_mode).toBe('branch_targets');
-	expect(before.layers.project.branch_targets.dev).toMatchObject({ auto_push: false, push_always_asks: false, always: [{ id: 'dev/push', source: 'D12', in_effect: true }] });
+	expect(before.layers.project.branch_targets.dev).toMatchObject({ auto_push: false, push_always_asks: false, always: [{ action: 'push', source: 'D12', in_effect: true }] });
 	const { sha256 } = before.layers.project;
 	const unlock = { unlock_site: { site: 'shared', expected_revision: 1798700000001 } };
 	const flip = { branch_targets: { dev: { auto_merge: false } } };
