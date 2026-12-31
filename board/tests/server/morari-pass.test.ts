@@ -176,7 +176,7 @@ test('the agent actions (#874) are open: each reaches its route, which answers a
 	const users = 'POST /api/agents/agy-confirm';
 	expect((await withPass(pass, users.slice(5), { method: 'POST', ...JSON_BODY })).status).toBe(403);
 	const actions = Object.entries(PASS_RULES).filter(([key]) => key !== users && key.startsWith('POST ') && opened.some((path) => `${key.slice(5)}/`.startsWith(`${path}/`)));
-	expect(actions.length).toBe(22);
+	expect(actions.length).toBe(23);
 	for (const [key, [rule]] of actions) {
 		expect([key, rule]).toEqual([key, 'pass']);
 		const path = key.slice(5);

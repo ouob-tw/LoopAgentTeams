@@ -40,6 +40,7 @@
       "tests": [
         "board/tests/server/event-wait.test.ts",
         "board/tests/server/line-agent-pass.test.ts",
+        "board/tests/server/morari-pass.test.ts",
         "board/tests/server/test-login.test.ts",
         "board/tests/unit/voice-actions.test.ts"
       ]
