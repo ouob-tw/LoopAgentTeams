@@ -1,8 +1,0 @@
-{
-  "map": [
-    {
-      "paths": ["board/src/lib/server/demo-share.ts", "board/tests/unit/demo-share.test.ts"],
-      "tests": ["board/tests/unit/demo-share.test.ts"]
-    }
-  ]
-}
