@@ -293,6 +293,16 @@ test('a project with a branch table: switches, standing yeses and site locks, ea
 	const closed = await (await send({ close_branch_always: { branch: 'dev', action: 'push' } }, (await flipped.json()).layers.project.sha256)).json();
 	expect(closed.layers.project.branch_targets.dev.always).toEqual([]);
 
+	// Written, but the answer's settings cannot be read: neither a success nor a refusal.
+	reset();
+	const now = (await read()).layers.project.sha256;
+	chmodSync(file, 0);
+	const unread = await send({ branch_targets: { preview: { auto_deploy: true } } }, now);
+	chmodSync(file, 0o600);
+	expect(unread.status).toBe(500);
+	expect((await unread.json()).reason).toStartWith('已寫入，但無法讀回設定');
+	expect((await read()).layers.project.branch_targets.preview.auto_deploy).toBe(true);
+
 	const stale = await send({ unlock_site: { site: 'shared', expected_revision: 1 } });
 	expect(stale.status).toBe(409);
 	expect((await stale.json()).site_locks.sites.shared).toMatchObject({ status: 'locked', revision: 1798700000001 });
@@ -305,9 +315,9 @@ test('a project with a branch table: switches, standing yeses and site locks, ea
 	expect(repair.status).toBe(409);
 	expect((await send({ repair_site_lock: { site: 'shared', expected_file_sha256: (await repair.json()).site_locks.file_sha256 } })).status).toBe(200);
 	writeFileSync(lockFile, '{broken');
-	const reset = await send({ reset_corrupt_locks: { confirm: true, expected_file_sha256: old } });
-	expect(reset.status).toBe(409);
-	expect((await send({ reset_corrupt_locks: { confirm: true, expected_file_sha256: (await reset.json()).site_locks.file_sha256 } })).status).toBe(200);
+	const cleared = await send({ reset_corrupt_locks: { confirm: true, expected_file_sha256: old } });
+	expect(cleared.status).toBe(409);
+	expect((await send({ reset_corrupt_locks: { confirm: true, expected_file_sha256: (await cleared.json()).site_locks.file_sha256 } })).status).toBe(200);
 	expect(readFileSync(lockFile, 'utf8')).toBe('{}\n');
 	fixture.setHelper({ output: { controllers: [] }, realPreauth: python });
 	await fixture.refresh(cookie);

@@ -113,6 +113,13 @@ export class PreauthEditor {
 		});
 	}
 
+	/** The file as it was just read. This page's writes before it lead nowhere from here: someone may have
+	 *  put an earlier content back, which has its earlier hash. */
+	#read(loaded: PreauthSettings) {
+		this.#written.clear();
+		this.#show(loaded);
+	}
+
 	#show(loaded: PreauthSettings) {
 		this.settings = loaded;
 		this.layer = loaded.layers[this.scope] ?? null;
@@ -144,7 +151,7 @@ export class PreauthEditor {
 		this.busy = true;
 		const result = await this.#inTurn(() => request<PreauthSettings>(this.#url, { signal: AbortSignal.timeout(ANSWER_MS) }));
 		this.busy = false;
-		if (result.ok) this.#show(result.value);
+		if (result.ok) this.#read(result.value);
 		else if (!result.unpaired) this.#refused(result, '讀不到設定，請檢查網路後再試。');
 	}
 
@@ -162,7 +169,7 @@ export class PreauthEditor {
 			this.settings = result.value;
 			this.refusal = null;
 		} else {
-			this.#show(result.value);
+			this.#read(result.value);
 		}
 		return result.ok;
 	}

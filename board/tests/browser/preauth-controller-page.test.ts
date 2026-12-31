@@ -4,7 +4,7 @@
 // dialog, a project [advisor] that is not in effect, broken files, a window only half set, a global
 // change and another controller. Headless Chrome over its DevTools protocol;
 // skipped when the host has no Chrome.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -253,6 +253,36 @@ test.skipIf(!CHROME)('two switches pressed while the connection hangs both go ba
 	expect(await tab.eval(alertText)).toContain('未能確認是否已寫入');
 	await Bun.sleep(1_500);
 	expect(readFileSync(projectFile, 'utf8')).toBe(BRANCH_TABLE);
+}, 60_000);
+
+test.skipIf(!CHROME)('after an earlier file is put back, reading it again lets the next press through; a write that cannot be read back is not called unwritten (#1154)', async () => {
+	writeFileSync(globalFile, GLOBAL);
+	writeFileSync(projectFile, BRANCH_TABLE);
+	setLocks({});
+	const tab = await openTab();
+	await tab.until(on('dev', 'auto_merge'), 'the table');
+	await tab.eval(`${pick('dev', 'auto_merge', 'ask')}.click()`);
+	await tab.until(`!${on('dev', 'auto_merge')} && !${sending}`, 'saved');
+	writeFileSync(projectFile, BRANCH_TABLE);
+	await tab.eval(`${pick('preview', 'auto_deploy', 'allow')}.click()`);
+	await tab.until(`(${alertText}).includes('設定檔已被改過') && !${sending}`, 'the refusal');
+	await press(tab, SECTION, '重新載入');
+	await tab.until(`(${alertText}) === '' && ${on('dev', 'auto_merge')}`, 'the earlier file');
+	await tab.eval(`${pick('dev', 'auto_push', 'ask')}.click()`);
+	await tab.until(`!${SECTION}.querySelector('[data-always]') && !${sending}`, 'the yes ended');
+	expect(await tab.eval(alertText)).toBe('');
+	expect(readFileSync(projectFile, 'utf8')).toMatch(/source = "D12", at = "[^"]+", closed_at = /);
+
+	chmodSync(globalFile, 0);
+	try {
+		await tab.eval(`${pick('preview', 'auto_deploy', 'allow')}.click()`);
+		await tab.until(`(${alertText}).includes('已寫入，但無法讀回設定') && !${sending}`, 'what happened');
+		expect(await tab.eval(alertText)).not.toContain('沒有寫入');
+	} finally {
+		chmodSync(globalFile, 0o600);
+	}
+	await press(tab, SECTION, '重新載入');
+	await tab.until(`(${alertText}) === '' && ${on('preview', 'auto_deploy')}`, 'what was written');
 }, 60_000);
 
 test.skipIf(!CHROME)('a lock ended on an old page does not let an edit there undo a change made elsewhere (#1154)', async () => {

@@ -6,7 +6,7 @@ import { everyController } from '#lib/board/types.ts';
 import type { RequestHandler } from './$types';
 
 // A refusal the page can act on keeps its own status; anything else means the write may not have
-// gone as asked.
+// gone as asked, or went through and could not be read back (`unread`).
 const STATUS: Record<string, number> = { conflict: 409, invalid: 422 };
 
 /** The workspace of a controller the board lists, whose project file is that controller's to edit. */

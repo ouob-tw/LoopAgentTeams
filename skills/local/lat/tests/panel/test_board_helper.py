@@ -1,5 +1,6 @@
 """The helper's board commands: listing, answering and notifying. HCOM is stubbed, files are disposable."""
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -915,6 +916,22 @@ auto_deploy = false
         self.assertEqual(self.file.read_text(), after)
         self.file.write_text("[actions.push]\nallow = true\n")
         self.assertEqual(self.write({"branch_targets": {"dev": {"auto_merge": True}}}, code=1)["status"], "invalid")
+
+    def test_a_write_that_cannot_be_read_back_is_not_called_unwritten(self):
+        other = Path(self.env["XDG_CONFIG_HOME"]) / "lat/preauth.toml"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        sha = self.read()["layers"]["project"]["sha256"]
+        other.chmod(0)
+        self.addCleanup(other.chmod, 0o600)
+        done = self.write({"branch_targets": {"dev": {"auto_push": True}}}, sha=sha, code=1)
+        self.assertEqual(done["status"], "unread")
+        self.assertIn("已寫入", done["reason"])
+        self.assertNotIn("沒有寫入", done["reason"])
+        self.assertIn("auto_push = true\nauto_deploy = true", self.file.read_text())
+        # Refused before the write, it is still said to be unwritten.
+        self.assertEqual(self.write({"branch_targets": {"main": {"auto_push": True}}}, code=1,
+                                    sha=hashlib.sha256(self.file.read_bytes()).hexdigest())["status"], "invalid")
 
     def test_the_old_branch_settings_of_a_project_are_only_to_look_at(self):
         old = """[actions.merge]

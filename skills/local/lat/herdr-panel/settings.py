@@ -328,7 +328,10 @@ def board_write(layer, workspace, expected_sha256, changes, *, unattended=False)
             result = save(layer, target, expected_sha256, changes, unattended)
             if result['status'] == 'ok' and not unattended:
                 # Read before anyone else may write: its hash must be of this write, not of a later one.
-                result['settings'] = board_settings(workspace)
+                try:
+                    result['settings'] = board_settings(workspace)
+                except (ValueError, OSError) as error:
+                    return dict(status='unread', reason=f'已寫入，但無法讀回設定（{error}），請重新載入', problems=[])
     except (ValueError, OSError) as error:
         return dict(status='invalid', reason=f'沒有寫入：{error}', problems=[])
     return result
