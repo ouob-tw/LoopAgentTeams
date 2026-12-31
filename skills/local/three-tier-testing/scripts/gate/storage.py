@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .common import SIGNALS, is_number, now_iso, warn
-from .config import REGISTRY_NAME, load_config, read_full_suites
+from .config import REGISTRY_NAME, load_config, parse_registry, read_full_suites
 from .host import gate_alive, holder_alive, reclaim_leftovers
 
 DATABASE = 'suite-gate.db'
@@ -311,7 +311,7 @@ def _import_state(db):
 def _unit_registered(unit):
     """Whether the main checkout of the unit's project registers this full suite."""
     try:
-        registry = json.loads((Path(unit['project']) / REGISTRY_NAME).read_text())
+        registry = parse_registry((Path(unit['project']) / REGISTRY_NAME).read_text())
         return any((s['cwd'], s['command']) == (unit['rel_cwd'], unit['command'])
                    for s in read_full_suites(registry))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

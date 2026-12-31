@@ -1,4 +1,10 @@
-"""The host config and the project registry (.suite-gate.json with .suite-gate.d), read and checked."""
+"""The host config and the project registry (.suite-gate.json with .suite-gate.d), read and checked.
+
+A registry is written in one of two formats. Version 1 lists the hook patterns (`suites`), the
+full suites and the affected commands apart; version 2 (`"version": 2`) defines each suite once
+under `suites`. parse_registry() turns version 2 into the version 1 shape, so everything else
+reads only that one, also when the commits compared use different formats.
+"""
 
 import json
 import math
@@ -11,6 +17,7 @@ from .common import dir_key, git, repo_root, string_list, warn, warn_once
 
 REGISTRY_NAME = '.suite-gate.json'
 MAP_DIR = '.suite-gate.d'  # more affected.map rules, one file per topic
+MAP_FILES_LIMIT = 20  # above this, loading the registry reminds to run compact-map
 DEFAULTS = {'min_slots': 1, 'max_slots': 8, 'poll_seconds': 1.0, 'report_seconds': 30.0,
             'sample_seconds': 2.0, 'brake_io_high': 40.0, 'brake_io_low': 20.0,
             'brake_cpu_high': 50.0, 'brake_cpu_low': 25.0, 'default_cores': 4.0,
@@ -109,6 +116,154 @@ def remote_hosts(value):
     return hosts
 
 
+SUITE_KEYS = {'name', 'cwd', 'command', 'affected_command', 'affected_cwd', 'hook_patterns', 'derive_hook',
+              'depends_on', 'local_only', 'container', 'remote_needs', 'time_limit_minutes'}
+# NAME=value words before a command; the hook compares commands without them.
+ASSIGNMENTS = re.compile(r"""\s*(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|[^\s'"])*\s+)*""")
+
+
+def parse_registry(text):
+    """The registry in this text, in the version 1 shape. ValueError when it is not JSON; a
+    registry that cannot be understood is returned with `config_error`, which every reader of
+    suites, map or release flow raises."""
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        return data
+    version, suites = data.get('version', 1), data.get('suites')
+    try:
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError(f'version {json.dumps(version)} is not supported (1 or 2)')
+        if version == 2:
+            return _from_v2(data)
+        if isinstance(suites, list) and any(isinstance(s, dict) for s in suites):
+            raise ValueError('suites defines suites, which needs "version": 2')
+        return data
+    except ValueError as exc:
+        kept = {k: data[k] for k in ('version', 'integration_branch', 'release_flow') if k in data}
+        return dict(kept, config_error=f'{REGISTRY_NAME}: {exc}')
+
+
+def check_registry(registry):
+    if registry.get('config_error'):
+        raise ValueError(registry['config_error'])
+
+
+def derived_patterns(command):
+    """The hook patterns that catch this full-suite command, alone and behind a launcher. The
+    first keeps its first word readable, so `bash -c '<body>'` is compared by its body."""
+    text = re.sub(r'[*?[]', r'[\g<0>]', command.strip()[ASSIGNMENTS.match(command.strip()).end():])
+    return [text, '*' + text]
+
+
+def _from_v2(data):
+    for key in ('full_suites', 'heavy', 'remote_checks'):
+        if key in data:
+            raise ValueError(f'{key} is not part of version 2; define each suite once under suites')
+    suites, affected = data.get('suites'), data.get('affected', {})
+    if not isinstance(suites, list) or not suites:
+        raise ValueError('suites must list {"cwd": "<dir>", "command": "..."} entries')
+    if not isinstance(affected, dict) or not isinstance(affected.get('commands', {}), dict):
+        raise ValueError('affected and affected.commands must be objects')
+    commands = {dir_key(d): text for d, text in affected.get('commands', {}).items()}
+    patterns, full, needs, limits = [], [], {}, {}
+    for i, suite in enumerate(suites):
+        where = f'suites[{i}]'
+        _check_suite(suite, where)
+        cwd = dir_key(suite.get('cwd', '.'))
+        if suite.get('derive_hook', True):
+            patterns += derived_patterns(suite['command'])
+        patterns += suite.get('hook_patterns', [])
+        full.append({'cwd': suite.get('cwd', '.'), **{k: suite[k] for k in (
+            'command', 'depends_on', 'local_only', 'container') if k in suite}})
+        if 'affected_command' in suite:
+            directory = dir_key(suite.get('affected_cwd', cwd))
+            if directory in commands:
+                raise ValueError(f'{where}: another affected command already runs in {directory}')
+            commands[directory] = suite['affected_command']
+        needs.setdefault(cwd, []).extend(suite.get('remote_needs', []))
+        if 'time_limit_minutes' in suite and limits.setdefault(
+                cwd, suite['time_limit_minutes']) != suite['time_limit_minutes']:
+            raise ValueError(f'{where}: suites in {cwd} have different time_limit_minutes')
+    result = dict(data, full_suites=full, suites=list(dict.fromkeys(patterns)))
+    if commands:
+        result['affected'] = dict(affected, commands=commands)
+    _add_needs(result, {cwd: listed for cwd, listed in needs.items() if listed})
+    _add_limits(result, limits)
+    release = data.get('release_flow')
+    if isinstance(release, dict) and 'integration' not in release and 'integration_branch' in data:
+        result['release_flow'] = dict(release, integration=data['integration_branch'])
+    return result
+
+
+def _check_suite(suite, where):
+    if not isinstance(suite, dict):
+        raise ValueError(f'{where} must be {{"cwd": "<dir>", "command": "..."}}')
+    if unknown := sorted(set(suite) - SUITE_KEYS):
+        raise ValueError(f'{where} has unknown keys: {", ".join(unknown)}')
+    for key in ('name', 'cwd', 'command', 'affected_command', 'affected_cwd'):
+        if key in suite and (not isinstance(suite[key], str) or not suite[key].strip()):
+            raise ValueError(f'{where}.{key} must be a non-empty string')
+    if 'command' not in suite:
+        raise ValueError(f'{where}.command is missing')
+    if '{tests}' not in suite.get('affected_command', '{tests}'):
+        raise ValueError(f'{where}.affected_command must contain {{tests}}')
+    if 'affected_cwd' in suite and 'affected_command' not in suite:
+        raise ValueError(f'{where}.affected_cwd needs affected_command')
+    for key in ('hook_patterns', 'depends_on'):
+        if key in suite:
+            string_list(suite[key], f'{where}.{key}')
+    for key in ('derive_hook', LOCAL_ONLY_KEY, 'container'):
+        if not isinstance(suite.get(key, True), bool):
+            raise ValueError(f'{where}.{key} must be true or false')
+    if not isinstance(suite.get(REMOTE_NEEDS_KEY, []), list):
+        raise ValueError(f'{where}.{REMOTE_NEEDS_KEY} must be a list')
+    limit = suite.get('time_limit_minutes', 1)
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit < math.inf:
+        raise ValueError(f'{where}.time_limit_minutes must be minutes above 0')
+
+
+def _add_needs(result, needs):
+    if not needs:
+        return
+    top = result.get(REMOTE_NEEDS_KEY, {})
+    if not isinstance(top, dict) or not all(isinstance(listed, list) for listed in top.values()):
+        raise ValueError(f'{REMOTE_NEEDS_KEY} must map directories to lists')
+    merged = dict(top)
+    for cwd, listed in needs.items():
+        merged[cwd] = [*merged.get(cwd, []), *listed]
+    result[REMOTE_NEEDS_KEY] = merged
+
+
+def _add_limits(result, limits):
+    if not limits:
+        return
+    top = result.get('time_limit_minutes', {})
+    merged = {k if k == '*' else dir_key(k): v for k, v in top.items()} if isinstance(top, dict) else {'*': top}
+    for cwd, minutes in limits.items():
+        if merged.setdefault(cwd, minutes) != minutes:
+            raise ValueError(f'time_limit_minutes for {cwd} is set twice with different values')
+    result['time_limit_minutes'] = merged
+
+
+def warn_registry(root, data):
+    """What loading a project's registry reports once: an unusable or outdated setting, and too
+    many map files."""
+    if data.get('config_error'):
+        warn_once(data['config_error'])
+    affected = data.get('affected')
+    if data.get('release_flow') is not None and isinstance(affected, dict) and 'full_suite_share' in affected:
+        warn_once('affected.full_suite_share is deprecated and ignored with release_flow (affected never '
+                  f'starts a full suite there); remove it from {REGISTRY_NAME}')
+    count = len(map_files(root))
+    if count > MAP_FILES_LIMIT:
+        warn_once(f'{MAP_DIR} has {count} map files (more than {MAP_FILES_LIMIT}); merge them by area with '
+                  '`suite-gate.py compact-map`')
+
+
+def map_files(root):
+    return sorted((root / MAP_DIR).glob('*.json'))
+
+
 def load_registry(cwd):
     """The project registry (repo root `.suite-gate.json`) as a dict, or None."""
     root = repo_root(Path(cwd))
@@ -116,7 +271,7 @@ def load_registry(cwd):
         return None
     path = root / REGISTRY_NAME
     try:
-        data = json.loads(path.read_text())
+        data = parse_registry(path.read_text())
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -129,11 +284,12 @@ def load_registry(cwd):
     except (OSError, ValueError) as exc:
         # Still a mapped project: hook and run keep their rules, affected stops on this.
         data['map_error'] = str(exc)
+    warn_registry(root, data)
     return data
 
 
 def add_map_files(root, data):
-    for path in sorted((root / MAP_DIR).glob('*.json')):
+    for path in map_files(root):
         try:
             rules = json.loads(path.read_text()).get('map')
         except AttributeError:
@@ -175,6 +331,7 @@ LOCAL_ONLY_KEY = 'local_only'  # registry: {"paths": [<glob>], "commands": [<pat
 
 
 def read_local_only(registry):
+    check_registry(registry)
     marks = registry.get(LOCAL_ONLY_KEY, {})
     if not isinstance(marks, dict) or set(marks) - {'paths', 'commands'}:
         raise ValueError(f'{LOCAL_ONLY_KEY} must be {{"paths": [...], "commands": [...]}}')
@@ -224,7 +381,7 @@ PREPARE_STEPS = (('bun.lock', ['bun', 'install', '--frozen-lockfile']),
 
 
 def is_mapped(registry):
-    if isinstance(registry, dict) and registry.get('map_error'):
+    if isinstance(registry, dict) and (registry.get('map_error') or registry.get('config_error')):
         return True
     affected = registry.get('affected') if isinstance(registry, dict) else None
     return isinstance(affected, dict) and bool(affected.get('map'))
@@ -233,6 +390,7 @@ def is_mapped(registry):
 def read_map(registry):
     """The checked affected-test map: commands by directory, rules, shared paths, full
     suites and the integration branch. ValueError names the bad field."""
+    check_registry(registry)
     if registry.get('map_error'):
         raise ValueError(registry['map_error'])
     affected = registry['affected']
@@ -257,7 +415,8 @@ def read_map(registry):
                          '"cwd": "<dir>"} entries')
     for i, check in enumerate(checks):
         string_list(check.get('paths'), f'affected.checks[{i}].paths', allow_empty=False)
-    share = affected.get('full_suite_share')
+    # Ignored with release_flow (warn_registry says so).
+    share = affected.get('full_suite_share') if registry.get('release_flow') is None else None
     if share is not None and (isinstance(share, bool) or not isinstance(share, (int, float))
                               or not 0 < share <= 1):
         raise ValueError('affected.full_suite_share must be a number above 0 and at most 1')
@@ -283,6 +442,7 @@ CORE_MISSING = ('release_flow is set but affected.core lists no core tests: add 
 
 def read_release_flow(registry):
     """The registry's release_flow branches, or None. ValueError when bad."""
+    check_registry(registry)
     release = registry.get('release_flow')
     if release is None:
         return None
@@ -299,6 +459,7 @@ def read_release_flow(registry):
 def read_full_suites(registry):
     """The registry's full suites as [{command, cwd}], plus depends_on where declared.
     ValueError when missing or bad."""
+    check_registry(registry)
     suites = registry.get('full_suites')
     if not isinstance(suites, list) or not suites or not all(
             isinstance(s, dict) and isinstance(s.get('command'), str) and s['command'].strip()
@@ -319,7 +480,7 @@ def suite_cwd(root, suite):
 def base_registry(root, base):
     result = git(['show', f'{base}:{REGISTRY_NAME}'], root)
     try:
-        return json.loads(result.stdout) if result.returncode == 0 else None
+        return parse_registry(result.stdout) if result.returncode == 0 else None
     except ValueError:
         return None
 

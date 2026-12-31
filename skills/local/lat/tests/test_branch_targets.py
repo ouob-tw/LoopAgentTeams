@@ -294,9 +294,9 @@ class Command(Case):
         git(self.repo, 'commit', '-qam', 'untested (#1)')
         head = git(self.repo, 'rev-parse', 'HEAD')
         self.assertEqual(self.deploy_check('dev', head)['verdict'], 'fix')
-        with (self.gate_state / 'ledger.jsonl').open('a') as log:
-            log.write(json.dumps(dict(kind='affected-summary', purpose='post-merge', passed=True, base=base,
-                                      tree=git(self.repo, 'rev-parse', 'HEAD^{tree}'), run_id='r', time='1')) + '\n')
+        self.append_gate_record(kind='affected-summary', purpose='post-merge', passed=True, base=base,
+                                tree=git(self.repo, 'rev-parse', 'HEAD^{tree}'), run_id='r',
+                                commit=head, content_changed=False, rerun_only=[])
         self.assertEqual(self.deploy_check('dev', head)['verdict'], 'allow')
         self.preview(head)
         self.assertIn('no passing full-suite record', ' '.join(self.deploy_check('preview', head)['reasons']))

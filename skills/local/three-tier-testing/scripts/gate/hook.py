@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .common import (
     SCRIPT, affected_command, gate_command, post_merge_command, pre_merge_command, warn, write_file)
-from .config import MAP_DIR, REGISTRY_NAME, is_mapped, load_registry, read_full_suites
+from .config import MAP_DIR, REGISTRY_NAME, is_mapped, load_registry, parse_registry, read_full_suites
 from .shell import (
     SHELLS, UnreadableShellInput, _gate_variables, _reads_stdin_script, _shell_body_index,
     _simple_commands, _stdin_heredoc, is_full_suite, split_commands)
@@ -129,12 +129,14 @@ def _hook_registry(cwd):
         if (root / '.git').exists():
             path = root / REGISTRY_NAME
             try:
-                data = json.loads(path.read_text(encoding='utf-8'))
+                data = parse_registry(path.read_text(encoding='utf-8'))
             except FileNotFoundError:
                 data = None
             except (OSError, ValueError, RecursionError) as exc:
                 warn(f'ignoring unreadable registry {path}: {exc}')
                 data = None
+            if isinstance(data, dict) and data.get('config_error'):
+                warn(data['config_error'])
             return root, data if isinstance(data, dict) else {}
     return None, {}
 

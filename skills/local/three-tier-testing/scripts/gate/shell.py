@@ -526,7 +526,10 @@ def _matches_patterns(commands, patterns):
 
 
 def _normalize_pattern(pattern):
-    return _normalize_words([w for c in split_commands(pattern) for w in c])
+    try:
+        return _normalize_words([w for c in split_commands(pattern) for w in c])
+    except UnreadableShellInput:  # one such pattern must not make every command look unreadable
+        return _normalize_words(pattern.split())
 
 
 def normalize_command(argv):

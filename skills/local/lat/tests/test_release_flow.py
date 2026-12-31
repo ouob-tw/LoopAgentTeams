@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from unittest import mock
 
@@ -11,6 +12,7 @@ import test_preauth_routing as routing
 from test_preauth import OWN, WriteCase, git, SCRIPTS
 
 sys.path.insert(0, str(SCRIPTS))
+import _journal  # noqa: E402
 import lat_preauth  # noqa: E402
 
 PREAUTH = ('[actions.push]\nallow = true\nbranches = ["dev", "preview", "main"]\n'
@@ -45,8 +47,12 @@ class ReleaseCase(WriteCase):
     def gate_record(self, commit, **fields):
         gate = lat_preauth.load_suite_gate()
         fingerprint = gate.suite_fingerprint(self.repo, FLOW, FLOW['full_suites'][0], commit)
+        self.append_gate_record(fingerprint=fingerprint, content_changed=False, **fields)
+
+    def append_gate_record(self, **record):
+        """Add one record the way the gate does, to the database it already has."""
         with mock.patch.dict(os.environ, SUITE_GATE_STATE_DIR=str(self.gate_state)):
-            gate.append_record(dict(fingerprint=fingerprint, content_changed=False, **fields))
+            lat_preauth.load_suite_gate().append_record(record)
 
     def passed(self, commit):
         self.gate_record(commit, reusable=True, exit_code=0)
@@ -73,6 +79,99 @@ class ReleaseCase(WriteCase):
     def hotfix(self):
         git(self.repo, 'switch', '-qc', 'hotfix/1-login', self.released)
         return self.commit('fix login (#1)', 'fix.txt')
+
+
+class IntegrationBranchTests(ReleaseCase):
+    """The branch .suite-gate.json names is inherited, and any two settings that name different
+    ones refuse merge, push and deploy (ouob-tw/LoopAgentTeams-work#1146)."""
+
+    def gate_settings(self, version=1, branch='dev', flow='dev'):
+        release = {'preview': 'preview', 'production': 'main', **({'integration': flow} if flow else {})}
+        suites = ({'full_suites': FLOW['full_suites']} if version == 1 else
+                  {'version': 2, 'suites': FLOW['full_suites']})
+        (self.repo / '.suite-gate.json').write_text(json.dumps({
+            **suites, 'release_flow': release, **({'integration_branch': branch} if branch else {})}))
+
+    def round(self, branch):
+        path = self.repo / '.lat/v2/ledgers/r.json'
+        self.session(ledger=str(path))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        doc = dict(workspace=str(self.repo), items=[], reviews=[], problems=[], history=[], titles={},
+                   orchestrator='orch', next_id=1, integration_branch=branch)
+        _journal.append(path, _journal.load(path)[0] if path.exists() else _journal.ZERO, doc, 'fixture')
+        return path
+
+    def preauth(self, branch):
+        self.write(self.project_file, 'version = 1\n' + (f'integration_branch = "{branch}"\n' if branch else ''))
+
+    def test_what_does_not_name_a_branch_inherits_the_gate_setting(self):
+        for version, flow in ((1, 'dev'), (2, None), (2, 'dev')):
+            for ledger, layer in ((None, None), ('dev', None), (None, 'dev'), ('dev', 'dev')):
+                with self.subTest(version=version, flow=flow, ledger=ledger, layer=layer):
+                    self.gate_settings(version, flow=flow)
+                    self.round(ledger)
+                    self.preauth(layer)
+                    verdict = self.check('deploy-test')
+                    self.assertIn('integration branch `dev` from .suite-gate.json integration_branch', verdict['basis'])
+                    self.assertIn('integration_branch = "dev"  ← .suite-gate.json', self.run_tool('show').stdout)
+
+    def test_any_two_that_differ_are_refused_whatever_was_answered(self):
+        head = self.commit('feature (#1)')
+        ran = self.root / 'ran'
+        cases = {  # gate, release_flow, ledger, preauth
+            'gate and flow': ('dev', 'main', None, None), 'gate and ledger': ('dev', None, 'main', None),
+            'gate and preauth': ('dev', None, None, 'main'), 'flow and ledger': (None, 'dev', 'main', None),
+            'flow and preauth': (None, 'dev', None, 'main'), 'ledger and preauth': (None, None, 'dev', 'main'),
+            'the ledger of three': ('dev', 'dev', 'main', 'dev')}
+        for version in (1, 2):
+            for name, (branch, flow, ledger, layer) in cases.items():
+                with self.subTest(name, version=version):
+                    self.gate_settings(version, branch, flow)
+                    self.round(ledger)
+                    self.preauth(layer)
+                    for action, target in (('merge', 'dev'), ('push', 'dev'), ('push', 'main'), ('deploy-test', None)):
+                        where = ('--branch', target) if target else ()
+                        verdict = self.check(action, *where, '--commit', head)
+                        self.assertEqual(verdict['verdict'], 'fix')
+                        self.assertIn('is set to different branches', verdict['reasons'][0])
+                        self.assertEqual(len(verdict['reasons']), 1)
+                        for named in filter(None, (branch, flow, ledger, layer)):
+                            self.assertIn(f'`{named}` in ', verdict['reasons'][0])
+                        done = self.run_tool('do', '--action', action, *where, '--commit', head, '--question', 'D1',
+                                             '--', 'touch', str(ran))
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn('is set to different branches', done.stderr)
+                    if ledger is None:  # `show` reads the settings only
+                        self.assertIn('is set to different branches', self.run_tool('show').stdout)
+        self.assertFalse(ran.exists())
+
+    def test_a_gate_setting_that_cannot_be_read_is_refused(self):
+        head = self.commit('feature (#1)')
+        for text, why in (('{', 'cannot be read'), ('{"integration_branch": 3}', 'must be a branch name')):
+            with self.subTest(why):
+                (self.repo / '.suite-gate.json').write_text(text)
+                verdict = self.check('push', '--branch', 'dev', '--commit', head)
+                self.assertEqual(verdict['verdict'], 'fix')
+                self.assertIn(why, verdict['reasons'][0])
+
+    def test_a_global_default_gives_way_to_the_project_layer_only(self):
+        self.write(self.global_file, 'integration_branch = "main"\n')
+        self.assertIn('is set to different branches', ' '.join(self.check('deploy-test')['reasons']))
+        self.preauth('dev')
+        self.assertNotIn('is set to different branches', ' '.join(self.check('deploy-test')['reasons']))
+
+    def test_the_controller_aligns_a_ledger_that_names_another_branch(self):
+        path = self.round('main')
+        def align(by):
+            return subprocess.run([sys.executable, str(SCRIPTS / 'lat.py'), 'ledger', 'align-branch', '--reason',
+                                   'the project moved to dev', '--by', by, '--ledger', str(path)], cwd=self.repo,
+                                  capture_output=True, text=True)
+        self.assertIn('Only the controller', align('dev').stderr)
+        self.assertIn('is set to different branches', ' '.join(self.check('deploy-test')['reasons']))
+        self.assertEqual(align('orch').returncode, 0)
+        self.assertIn('integration branch `dev` from .suite-gate.json integration_branch',
+                      self.check('deploy-test')['basis'])
+        self.assertIn('already inherits', align('orch').stderr)
 
 
 class Preview(ReleaseCase):

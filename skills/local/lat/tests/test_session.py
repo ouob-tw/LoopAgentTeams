@@ -954,6 +954,11 @@ cat body
             self.assertEqual(result.returncode, 2, command)
             self.assertIn('two separate commands', result.stderr, command)
             self.assertNotIn('preauth do', result.stderr, command)
+        # While the settings disagree on the integration branch, each one they name is guarded.
+        (self.home / '.suite-gate.json').write_text('{"integration_branch": "main"}')
+        self.assertEqual(merge('git merge fix/1').returncode, 2)
+        self.assertEqual(merge('git merge dev', self.home / 'wt').returncode, 0)
+        (self.home / '.suite-gate.json').unlink()
         for command, cwd in (('git checkout -- file && git merge dev', self.home / 'wt'),
                              ('git checkout -q fix/2 && git merge fix/1', self.home / 'wt')):
             self.assertEqual(merge(command, cwd).returncode, 0, command)
