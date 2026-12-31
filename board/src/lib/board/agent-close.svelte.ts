@@ -12,6 +12,10 @@ import type { Agent, KnownAgent } from './types.ts';
 export const AGENT_NOT_IN_HERDR_CLOSE_REASON = '這個 Agent 已不在 Herdr 的清單上，不能關閉。';
 export const AGENT_NO_SESSION_CLOSE_REASON = 'Herdr 還沒回報這個分頁的 session，暫時不能關閉。';
 
+export function isPausedAgyFallback(agent: Agent): boolean {
+	return !agent.inHerdr && agent.pausedUnconfirmed === true && agent.hcom === 'paused' && agent.client === 'agy';
+}
+
 class AgentClosing {
 	/** Agents whose close is under way, by session ID. */
 	#closing = $state<Record<string, boolean>>({});
@@ -26,7 +30,7 @@ class AgentClosing {
 	 *  command closes it. For agy the server can also verify the process holding the conversation. */
 	blocked(agent: Agent): string | null {
 		if (testDevice.locks(agent.id)) return TEST_DEVICE_NOT_OWNED;
-		if (!agent.inHerdr) return AGENT_NOT_IN_HERDR_CLOSE_REASON;
+		if (!agent.inHerdr && !isPausedAgyFallback(agent)) return AGENT_NOT_IN_HERDR_CLOSE_REASON;
 		if (agent.restartActivity) return restartActivityText(agent.restartActivity);
 		if (agent.switch) return AGENT_SWITCH_UNFINISHED_TEXT;
 		if (!agent.id) return AGENT_NO_SESSION_CLOSE_REASON;
