@@ -1614,8 +1614,8 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
         plan.stages = site_stages(top, layers, ledger)
         import lat_site_locks as site_locks
         if sharing := site_locks.shared_sites(branch_targets(layers)).get(plan.site):
-            place = site_locks.rank(branch, plan.stages)
-            plan.locks = place > min(site_locks.rank(name, plan.stages) for name in sharing)
+            plan.locks = site_locks.may_hold(branch, plan.stages) and site_locks.rank(branch, plan.stages) > min(
+                site_locks.rank(name, plan.stages) for name in sharing)
             if held := site_locks.SiteLocks(shared_lat_dir(top), plan.stages).problem(plan.site, branch):
                 no(*held)
         # A hotfix is a way round only for a site the production branch does not itself deploy to. Names are

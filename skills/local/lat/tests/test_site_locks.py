@@ -221,6 +221,19 @@ class Deploying(Locks):
         self.assertIn('--reset-corrupt', self.deploy('dev', self.head, fail=True))
         self.assertEqual(len(self.ran()), 1)
 
+    def test_a_third_branch_outside_the_release_flow_does_not_make_dev_lock_the_site(self):
+        self.project_file.write_text(self.project_file.read_text() + branch('qa', True, True, True, 'ai-dev', False))
+        self.deploy('dev', self.head)
+        self.assertFalse(self.file.exists())
+        lock = self.lock()
+        git(self.repo, 'push', '-q', 'origin', f'{self.head}:refs/heads/qa')
+        for name in ('dev', 'qa'):
+            self.assertIn('is under acceptance', self.deploy(name, self.head, fail=True))
+        self.unlock('--site', 'ai-dev', '--expected-revision', str(lock['revision']))
+        for name in ('qa', 'dev', 'preview'):
+            self.deploy(name, self.head)
+        self.assertEqual(self.entry()['branch'], 'preview')
+
     def linked(self, make, name):
         """Have the lock file `name` made another name of a file that must survive."""
         kept, path = self.root / 'kept.txt', self.repo / '.lat' / name

@@ -73,7 +73,7 @@ def entry_error(site, entry, stages, snapshot=False):
             return f'`{key}` is missing'
     if preauth.short_branch(entry['branch']) != entry['branch'] or not preauth.valid_branch(entry['branch']):
         return '`branch` is not a branch name'
-    if stages and rank(entry['branch'], stages) < 1:
+    if stages and not may_hold(entry['branch'], stages):
         return f'`branch` {json.dumps(entry["branch"])} is not a branch that locks a site ({", ".join(stages[1:])})'
     try:
         if datetime.fromisoformat(entry['locked_at']).utcoffset() != timedelta(0):
@@ -99,6 +99,12 @@ def next_revision(*entries):
 def rank(branch, stages):
     """The branch's place in integration < preview < production; one outside them comes first."""
     return stages.index(branch) if branch in stages else -1
+
+
+def may_hold(branch, stages):
+    """Whether this branch can lock a site: the release flow has it, after its first branch. What a deploy
+    writes and what a reader takes for corrupt both follow from this."""
+    return rank(branch, stages) > 0
 
 
 @contextmanager
