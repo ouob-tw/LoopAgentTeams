@@ -125,17 +125,48 @@ export function queueShown(client: SteerClient, screenAnsi: string): boolean {
 	return rows.some((row) => (client === 'codex' ? CODEX_HEADER.test(row.text) || isCodexHint(row) : AGY_HINT.test(row.text)));
 }
 
-/** The text with every break and run of spaces as one space: the same message wrapped at another
- *  width compares equal, other words do not. */
-const words = (text: string) => text.replace(/\s+/gu, ' ').trim();
-export const sameQueuedText = (a: string, b: string): boolean => words(a) === words(b);
-
 /** Whether the latest message of `before` has left the queue, as `after` shows it. Others may have
  *  come or gone meanwhile, so neither the count nor the latest one tells; of several in the same
- *  words, one fewer does. */
+ *  words, one fewer does. One wrapped anew by a resized pane reads otherwise but has not left, so the
+ *  count must fall both as shown and with its breaks and spaces evened out. */
 export function latestLeft(before: readonly QueuedMessage[], after: readonly QueuedMessage[]): boolean {
-	const latest = before.at(-1);
-	if (!latest) return false;
-	const count = (items: readonly QueuedMessage[]) => items.filter((item) => sameQueuedText(item.text, latest.text)).length;
-	return count(after) < count(before);
+	const latest = before.at(-1)?.text;
+	if (latest === undefined) return false;
+	const even = (text: string) => text.replace(/\s+/gu, ' ').trim();
+	const count = (items: readonly QueuedMessage[], read: (text: string) => string) => items.filter((item) => read(item.text) === read(latest)).length;
+	return [even, (text: string) => text].every((read) => count(after, read) < count(before, read));
+}
+
+const CODEX_RULE = /^─{8,}$/;
+
+/** The text in Codex's input box, wrapped as it shows there, '' for an empty one; null when the box
+ *  is not seen. Without the rules around it, it is read up to the first blank row. */
+export function codexComposer(screenAnsi: string): string | null {
+	const rows = rowsOf(screenAnsi);
+	const first = rows.findLastIndex((row) => row.text === '›' || row.text.startsWith('› '));
+	if (first < 0) return null;
+	const framed = CODEX_RULE.test(rows[first - 1]?.text ?? '');
+	const height = rows.slice(first).findIndex((row) => (framed ? CODEX_RULE.test(row.text) : row.text === ''));
+	if (height < 0) return null;
+	const text = rows.slice(first, first + height).map((row) => row.text.slice(2)).join('\n');
+	// Its hint is dim; the same words typed are not.
+	return text === 'Ask Codex to do anything' && inkAt(rows[first], 2).includes('opacity') ? '' : text.trimEnd();
+}
+
+/** Whether this text in the input box is the queued message taken back into it. The two are wrapped
+ *  at different widths, so a break in either stands for a space, a break or nothing in the other; all
+ *  else must be the same. A queued message cut short with a last row of `…` tells only its beginning. */
+export function isRecalled(queued: string, composer: string): boolean {
+	const cut = queued.endsWith('\n…');
+	const a = cut ? queued.slice(0, -2) : queued;
+	const blank = (char: string | undefined) => char !== undefined && /\s/u.test(char);
+	let i = 0;
+	let j = 0;
+	while (i < a.length && j < composer.length) {
+		if (a[i] === '\n' || composer[j] === '\n') {
+			while (blank(a[i])) i++;
+			while (blank(composer[j])) j++;
+		} else if (a[i++] !== composer[j++]) return false;
+	}
+	return a !== '' && i === a.length && (cut || j === composer.length);
 }

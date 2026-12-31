@@ -12,26 +12,38 @@ import type { Board } from '../../src/lib/server/board.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { codexScreen } from '../fixtures/queued-messages.ts';
 
-test('a draft typed while the voice guard reads its list is not sent', async () => {
+const box = (text: string) => `\x1b[1m›\x1b[0m ${text}`;
+// The first list finds the agent; one more is the guard's before each key.
+test.each([
+	['before the first key', 2, box('a draft'), [], 409, STEER_REASON.draft],
+	['before Enter', 3, box('later and more'), ['shift+left'], 502, STEER_REASON.leftInInput]
+] as const)('what is typed while the voice guard reads its list %s is not sent', async (_, list, typed, keys, status, reason) => {
 	const dir = mkdtempSync(join(tmpdir(), 'lat-board-steer-voice-'));
-	const asked: string[] = [];
+	const asked: { method: string; params: Record<string, unknown> }[] = [];
+	const lists = () => asked.filter(({ method }) => method === 'agent.list').length;
+	const pressed = () => asked.flatMap(({ method, params }) => (method === 'pane.send_keys' ? (params.keys as string[]) : []));
 	let screen = codexScreen([['later']]);
-	const answers: Record<string, () => object> = {
+	const answers: Record<string, (params: Record<string, unknown>) => object | null> = {
 		'agent.list': () => {
-			// The first list finds the agent; the second is the guard's.
-			if (asked.filter((method) => method === 'agent.list').length === 2) screen = codexScreen([['later']], '\x1b[1m›\x1b[0m a draft');
+			if (lists() === list) screen = codexScreen(list === 2 ? [['later']] : [], typed);
 			return { agents: [{ agent: 'codex', agent_session: { kind: 'id', value: 's' }, agent_status: 'working', cwd: '/p', pane_id: 'w:p', tab_id: 'w:t', workspace_id: 'w' }] };
 		},
 		'workspace.list': () => ({ workspaces: [{ workspace_id: 'w', number: 1, label: 'A' }] }),
 		'tab.list': () => ({ tabs: [{ tab_id: 'w:t', workspace_id: 'w', label: 'tab' }] }),
-		'pane.read': () => ({ read: { text: screen } })
+		'pane.read': ({ pane_id, source, format }) => (pane_id === 'w:p' && source === 'recent' && format === 'ansi' ? { read: { text: screen } } : null),
+		'pane.send_keys': ({ pane_id, keys: [key] }: Record<string, any>) => {
+			if (pane_id !== 'w:p') return null;
+			screen = codexScreen([], key === 'shift+left' ? box('later') : undefined);
+			return { type: 'ok' };
+		}
 	};
 	const server = createServer((socket) => {
 		socket.on('error', () => {});
 		socket.once('data', (chunk) => {
-			const { id, method } = JSON.parse(chunk.toString());
-			asked.push(method);
-			socket.end(JSON.stringify({ id, result: answers[method]?.() ?? { type: 'ok' } }) + '\n');
+			const { id, method, params } = JSON.parse(chunk.toString());
+			asked.push({ method, params });
+			const result = answers[method]?.(params);
+			socket.end(JSON.stringify(result ? { id, result } : { id, error: { code: 'invalid_request', message: `unexpected ${method}` } }) + '\n');
 		});
 	});
 	await new Promise<void>((done) => server.listen(join(dir, 'herdr.sock'), done));
@@ -47,9 +59,9 @@ test('a draft typed while the voice guard reads its list is not sent', async () 
 		const agent = { id: 's', client: 'codex', name: 'x', inHerdr: true, hcom: 'none', herdr: { pane: 'w:p', tab: 'w:t', workspace: 'w' } };
 		const board = { config, current: async () => ({ agents: [agent] }), automation: { aways: () => new Map() }, agentActed() {} } as unknown as Board;
 		const sent = await actingAs(null, () => steerAgent(board, 's'), 'voice');
-		expect(asked.filter((method) => method.startsWith('pane.send'))).toEqual([]);
-		expect(asked.filter((method) => method === 'agent.list')).toHaveLength(2);
-		expect(sent).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.draft } });
+		expect(pressed()).toEqual([...keys]);
+		expect(lists()).toBe(list);
+		expect(sent).toMatchObject({ status, body: { ok: false, reason } });
 	} finally {
 		await new Promise<void>((done) => server.close(() => done()));
 		rmSync(dir, { recursive: true, force: true });

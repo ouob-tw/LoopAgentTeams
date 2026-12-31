@@ -31,7 +31,7 @@ import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
 import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver, type HeldClient } from './held-conversation.ts';
-import { isSteerClient, latestLeft, parseQueuedMessages, queueShown, sameQueuedText, type QueuedMessage, type SteerClient } from '../board/queued-messages.ts';
+import { codexComposer, isRecalled, isSteerClient, latestLeft, parseQueuedMessages, queueShown, type QueuedMessage, type SteerClient } from '../board/queued-messages.ts';
 import { countKeys, CTRL_ENTER, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { runCommand } from './external.ts';
@@ -296,6 +296,8 @@ export const STEER_MS = 5_000;
 const STEER_ANSWER_MS = 250;
 /** How far apart the screen is read again for the queue to be gone. */
 const STEER_CHECK_MS = 200;
+/** How long Codex gets to show the message back in its input box. */
+const STEER_RECALL_MS = 1_000;
 
 const STEER_KEYS: Record<SteerClient, KeyInput[]> = {
 	claude: [{ text: CTRL_ENTER }],
@@ -350,19 +352,38 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					before = parseQueuedMessages(client, screen.text).items;
 					const latest = before.at(-1);
 					if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };
-					// The page may have read it at another width, wrapped elsewhere.
-					if (client === 'codex' && expectedText !== undefined && !sameQueuedText(expectedText, latest.text)) return { route: null, reason: STEER_REASON.targetChanged };
+					// As shown, to the letter: wrapped anew at another width, it cannot be told from another one.
+					if (client === 'codex' && expectedText !== undefined && expectedText !== latest.text) return { route: null, reason: STEER_REASON.targetChanged };
 					return emptyForSteer(client, screen.text) ? null : { route: null, reason: STEER_REASON.draft };
 				};
 
 				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
+				/** Codex's input box as it was with the message taken back into it. */
+				let recalled: string | null = null;
+				const composer = async (): Promise<string | null> => {
+					const screen = await readPaneScreen(config(), pane);
+					return 'reason' in screen ? null : codexComposer(screen.text);
+				};
 				for (const input of STEER_KEYS[client]) {
 					let stopped: ActionResult | null = null;
+					if (pressed.length) {
+						// Codex takes a moment to draw it. Anything else in the box is not ours to send.
+						const wait = performance.now() + STEER_RECALL_MS;
+						let shown: string | null = null;
+						while (recalled === null && !over() && performance.now() < wait) {
+							shown = await composer();
+							if (shown !== null && isRecalled(before.at(-1)!.text, shown)) recalled = shown;
+							else await sleep(50);
+						}
+						if (recalled === null) return done(shown === '' ? STEER_REASON.unconfirmed : STEER_REASON.leftInInput);
+					}
 					// Looked at after the voice guard, which reads lists of its own: nothing is waited for
 					// between the screen and the key.
 					const act = await sendPaneInput(config(), pane, input, async () => {
 						if (over()) stopped = refuse(504, STEER_REASON.timedOut);
 						else if (!pressed.length) stopped = await look();
+						// Typed into since: Enter would send that too.
+						else if ((await composer()) !== recalled || over()) stopped = done(STEER_REASON.leftInInput);
 						// Until Herdr answers, the key may have been pressed.
 						if (!stopped && !pressed.length) late = STEER_REASON.unconfirmed;
 						return stopped && (stopped.reason ?? STEER_DELIVERED_TEXT);

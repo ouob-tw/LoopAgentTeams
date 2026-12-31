@@ -28,7 +28,7 @@ const SENT = {
 	agy: agyScreen([AGY_FIRST, AGY_SECOND_SENT, '  ⎿  Sending to agent...'])
 };
 /** Codex with the latest message taken back into its input box. */
-const RECALLED = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND[0]}`);
+const RECALLED = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND.join('\n  ')}`);
 
 beforeAll(async () => {
 	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN } });
@@ -105,8 +105,7 @@ test('Codex gets Shift+← and then Enter, for the latest message only', async (
 	setHerdr({
 		inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: RECALLED }, { action: 'pane send-keys enter', screen: SENT.codex }] }
 	});
-	// The page may have read it wrapped at another width.
-	const [sent, keys] = await typedBy(() => steer({ session: 's-codex', expectedText: SECOND.join(' ') }));
+	const [sent, keys] = await typedBy(() => steer({ session: 's-codex', expectedText: SECOND.join('\n') }));
 	expect(sent).toMatchObject({ status: 200, body: { ok: true, reason: null, entry: { action: 'steer', ok: true } } });
 	expect(keys).toEqual([
 		['pane', 'send-keys', pane('codex'), 'shift+left'],
@@ -152,8 +151,8 @@ test('a draft in the input box is refused, and so is a Codex queue whose latest 
 		expect([client, sent.status, sent.body.reason]).toEqual([client, 409, STEER_REASON.draft]);
 		expect(keys).toEqual([]);
 	}
-	setHerdr({ screens: screens({ codex: codexScreen([['review fileA']]) }) });
-	for (const expectedText of ['review file A', 'another']) {
+	setHerdr({ screens: screens({ codex: codexScreen([['review fileA 把「 」換成底線']]) }) });
+	for (const expectedText of ['review file A 把「 」換成底線', 'review fileA 把「  」換成底線', 'another']) {
 		const [changed, keys] = await typedBy(() => steer({ session: 's-codex', expectedText }));
 		expect(changed).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.targetChanged, entry: { action: 'steer', ok: false } } });
 		expect(keys).toEqual([]);
@@ -171,7 +170,7 @@ test("the board's own pane, another client and an agent Herdr does not list are 
 
 test('Codex: Enter that fails or gets no answer leaves the message in the input box, and says so', async () => {
 	for (const failure of [{ exit: 1, stderr: JSON.stringify({ error: { code: 'pane_not_found', message: 'x' } }) }, { signal: 'SIGKILL' }]) {
-		setHerdr({ failSeries: { 'pane send-keys': [null, failure] } });
+		setHerdr({ failSeries: { 'pane send-keys': [null, failure] }, inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: RECALLED }] } });
 		const [sent, keys] = await typedBy(() => steer({ session: 's-codex' }));
 		expect(sent).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.leftInInput, entry: { keys: [{ kind: 'Shift+←', count: 1 }] } } });
 		expect(keys.map((call) => call[3])).toEqual(['shift+left', 'enter']);
@@ -183,6 +182,16 @@ test('Codex: Enter that fails or gets no answer leaves the message in the input 
 	expect(failed.body.reason).toStartWith(STEER_REASON.keyFailed);
 	expect(keys).toHaveLength(1);
 });
+
+test('Codex: Enter is withheld when the input box does not show the message that was taken back', async () => {
+	const edited = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND.join('\n  ')} and more`);
+	for (const [screen, reason] of [[edited, STEER_REASON.leftInInput], [codexScreen([FIRST]), STEER_REASON.unconfirmed]] as const) {
+		setHerdr({ inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen }] } });
+		const [sent, keys] = await typedBy(() => steer({ session: 's-codex' }));
+		expect(sent).toMatchObject({ status: 502, body: { ok: false, reason } });
+		expect(keys.map((call) => call[3])).toEqual(['shift+left']);
+	}
+}, 10_000);
 
 test('a result the screen never shows is told as not known, within five seconds', async () => {
 	const began = performance.now();
@@ -198,7 +207,7 @@ test('a result the screen never shows is told as not known, within five seconds'
 }, 15_000);
 
 test('Codex: another message queued behind one still waiting is no sign that it was sent', async () => {
-	setHerdr({ inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: QUEUED.codex }, { action: 'pane send-keys enter', screen: codexScreen([FIRST, SECOND, ['third']]) }] } });
+	setHerdr({ inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: RECALLED }, { action: 'pane send-keys enter', screen: codexScreen([FIRST, SECOND, ['third']]) }] } });
 	expect(await steer({ session: 's-codex' })).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.unconfirmed } });
 }, 15_000);
 
@@ -230,11 +239,11 @@ test('once the time is up no key is pressed, however late the screen or its turn
 }, 30_000);
 
 /** An open conversation's updates. */
-function follow(session: string) {
+function follow(session: string, path = `/api/agents/transcript/events?session=${session}`) {
 	const updates: TranscriptUpdate[] = [];
 	const abort = new AbortController();
 	void (async () => {
-		const response = await fixture.fetch(`/api/agents/transcript/events?session=${session}`, { cookie, signal: abort.signal });
+		const response = await fixture.fetch(path, { cookie, signal: abort.signal });
 		const reader = response.body!.getReader();
 		const decoder = new TextDecoder();
 		let buffer = '';
@@ -284,3 +293,35 @@ test("the conversation's stream carries the queue as the screen changes, and non
 		page.close();
 	}
 });
+
+test("a controller's conversation shows with no queue when its pane is missing or cannot be read", async () => {
+	const { session_id: session, ...controller } = fixture.bound('alpha', 'luna', { client: 'claude' });
+	fixture.list([{ session_id: session, ...controller }]);
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: '2026-12-31T05:44:27.000Z', text: 'hello' }) + '\n');
+	const listed = [{ agent: 'claude', agent_session: { kind: 'id', value: session }, agent_status: 'working', cwd: '/projects/alpha', pane_id: 'wA:p-ctrl', tab_id: 'wA:t-ctrl', workspace_id: 'wA' }];
+	const tabs = [{ tab_id: 'wA:t-ctrl', workspace_id: 'wA', label: 'tab' }];
+	const path = `/api/transcript/events?controller=${session}`;
+	// Not in Herdr at all; listed in a pane that is gone; and, to show the stream does read it, readable.
+	for (const [herdr, queue] of [
+		[{ agents: [], tabs: [], screens: {} }, []],
+		[{ agents: listed, tabs, screens: {} }, []],
+		[{ agents: listed, tabs, screens: { 'wA:p-ctrl': [QUEUED.claude] } }, [FIRST.join('\n'), SECOND.join('\n')]]
+	] as const) {
+		setHerdr(herdr);
+		await fixture.refresh(cookie);
+		const reads = () => jsonLines(join(fixture.dir, 'herdr-socket-calls.jsonl')).filter((call: string[]) => call[1] === 'read' && call[2] === 'wA:p-ctrl').length;
+		const before = reads();
+		const page = follow(session, path);
+		try {
+			await until(() => page.updates.length > 0 && page.queue()?.length === queue.length, 5_000, 'the conversation');
+			// Once its pane was asked for twice, a failed read has been told.
+			if (herdr.agents.length) await until(() => reads() >= before + 2, 5_000, 'the pane to be read');
+			expect(page.queue()).toEqual([...queue]);
+			const last = page.updates.at(-1)!;
+			expect(last.ok && last.page.items.length).toBe(1);
+		} finally {
+			page.close();
+		}
+	}
+}, 20_000);

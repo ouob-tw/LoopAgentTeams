@@ -1,7 +1,7 @@
 // Reading a client's queued messages off its screen, and its input box while messages wait.
 import { expect, test } from 'bun:test';
 import { inputBoxEmpty } from '../../src/lib/board/permissions.ts';
-import { latestLeft, parseQueuedMessages, queueShown, sameQueuedText, type QueuedMessage } from '../../src/lib/board/queued-messages.ts';
+import { codexComposer, isRecalled, latestLeft, parseQueuedMessages, queueShown, type QueuedMessage } from '../../src/lib/board/queued-messages.ts';
 import * as shown from '../fixtures/queued-messages.ts';
 
 const { FIRST, SECOND, claudeMessage, claudeScreen, codexScreen, agyScreen } = shown;
@@ -58,9 +58,20 @@ test("Codex: a message in the hint's own words is a message", () => {
 	expect(texts([['first'], ['second', 'shift+← edit last queued message']])).toEqual(['first', 'second\nshift+← edit last queued message']);
 });
 
-test('a message wrapped at another width is the same one; other word breaks are not', () => {
-	expect(sameQueuedText('review\nfile A', 'review file\nA')).toBe(true);
-	expect(sameQueuedText('review file A', 'review fileA')).toBe(false);
+test("Codex's input box is told from its hint, and from the message taken back with anything typed into it", () => {
+	const box = (text: string) => codexComposer(codexScreen([], `\x1b[1m›\x1b[0m ${text}`));
+	expect(codexComposer(codexScreen([]))).toBe('');
+	expect(box('Ask Codex to do anything')).toBe('Ask Codex to do anything');
+	expect(codexComposer('no box')).toBeNull();
+	expect(box('one\n\n  three')).toBe('one\n\nthree');
+	const queued = FIRST.join('\n');
+	// Two columns wider than the queue, it wraps elsewhere.
+	expect(isRecalled(queued, box(FIRST.join(' ').replace('alpha bravo', 'alpha bravo\n '))!)).toBe(true);
+	expect(isRecalled('中文字\n很長', box('中文\n  字很長')!)).toBe(true);
+	for (const other of [`${FIRST.join(' ')} more`, `x${FIRST.join(' ')}`, FIRST.join(' ').replace('juliet', 'juliett'), '']) expect(isRecalled(queued, other)).toBe(false);
+	expect(isRecalled('把「 」換掉', '把「  」換掉')).toBe(false);
+	expect(isRecalled('one\ntwo\n…', 'one\ntwo\nthree')).toBe(true);
+	expect(isRecalled('one\ntwo\n…', 'one\nthree')).toBe(false);
 });
 
 test('the latest message has left the queue only when it is itself no longer there', () => {
@@ -73,7 +84,9 @@ test('the latest message has left the queue only when it is itself no longer the
 		[['A', 'B'], ['B'], false],
 		[['A', 'B'], ['B', 'C'], false],
 		[['A', 'A'], ['A'], true],
-		[['A', 'A'], ['A', 'A'], false]
+		[['A', 'A'], ['A', 'A'], false],
+		[['a  b', 'a b'], ['a b'], false],
+		[['A', 'one two'], ['A', 'one\n    two'], false]
 	];
 	for (const [before, after, left] of cases) expect([before, after, latestLeft(queue(...before), queue(...after))]).toEqual([before, after, left]);
 });
@@ -89,6 +102,18 @@ test('Antigravity: one queued message, two cut short as the terminal shows them,
 	const sent = agyScreen([shown.AGY_FIRST, shown.AGY_SECOND_SENT, '  ⎿  Sending to agent...']);
 	expect(parseQueuedMessages('agy', sent)).toEqual({ items: [] });
 	expect(queueShown('agy', sent)).toBe(false);
+});
+
+test('Antigravity at 75 columns: a long message and one of several lines each show as one row cut short, kept as shown', () => {
+	// The samples' own rows: the inputs were 185 characters, and three lines.
+	const rows = [shown.AGY_FIRST, shown.AGY_SECOND];
+	for (const row of rows) expect(row.length).toBeLessThanOrEqual(75);
+	const { items } = parseQueuedMessages('agy', agyScreen(rows), { deliveredTexts: ['sent before'] });
+	expect(items.map((item) => item.text)).toEqual(['ROW13_FIRST. Reply with FIRST_OK only after the current command: alpha...', 'ROW13_SECOND. Reply with SECOND_OK after t...']);
+	for (const [index, whole] of [FIRST.join(' '), SECOND.join('\n')].entries()) {
+		expect(whole.startsWith(items[index].text.slice(0, -3))).toBe(true);
+		expect(items[index].text).not.toContain('\n');
+	}
 });
 
 test('Antigravity: rows sent together as one input end the queue above a third; the row with the hint always counts', () => {
