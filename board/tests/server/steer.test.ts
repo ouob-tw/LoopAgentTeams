@@ -168,11 +168,14 @@ test("the board's own pane, another client and an agent Herdr does not list are 
 	expect(keys).toEqual([]);
 });
 
-test('Codex: Enter that fails or gets no answer leaves the message in the input box, and says so', async () => {
-	for (const failure of [{ exit: 1, stderr: JSON.stringify({ error: { code: 'pane_not_found', message: 'x' } }) }, { signal: 'SIGKILL' }]) {
+test('Codex: a refused Enter leaves the message in the input box; one with no answer is not known', async () => {
+	for (const [failure, reason] of [
+		[{ exit: 1, stderr: JSON.stringify({ error: { code: 'pane_not_found', message: 'x' } }) }, STEER_REASON.leftInInput],
+		[{ signal: 'SIGKILL' }, STEER_REASON.unconfirmed]
+	] as const) {
 		setHerdr({ failSeries: { 'pane send-keys': [null, failure] }, inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen: RECALLED }] } });
 		const [sent, keys] = await typedBy(() => steer({ session: 's-codex' }));
-		expect(sent).toMatchObject({ status: 502, body: { ok: false, reason: STEER_REASON.leftInInput, entry: { keys: [{ kind: 'Shift+←', count: 1 }] } } });
+		expect(sent).toMatchObject({ status: 502, body: { ok: false, reason, entry: { keys: [{ kind: 'Shift+←', count: 1 }] } } });
 		expect(keys.map((call) => call[3])).toEqual(['shift+left', 'enter']);
 	}
 	// The first key failing stops there.
@@ -222,13 +225,14 @@ test('an input box that cannot be made out is said to be so, not to hold a draft
 
 test('Codex: Enter is withheld when the input box does not show the message that was taken back', async () => {
 	const edited = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND.join('\n  ')} and more`);
-	for (const [screen, reason] of [[edited, STEER_REASON.leftInInput], [codexScreen([FIRST]), STEER_REASON.unconfirmed]] as const) {
+	const unreadable = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND.join('\n  ')}`, false).replace('gpt-6.1 high · ~/projects/alpha', 'gpt-6.1 high · 5h 12%');
+	for (const [screen, reason] of [[edited, STEER_REASON.unconfirmed], [unreadable, STEER_REASON.unconfirmed], [codexScreen([FIRST]), STEER_REASON.unconfirmed]] as const) {
 		setHerdr({ inputSteps: { [pane('codex')]: [{ action: 'pane send-keys shift+left', screen }] } });
 		const [sent, keys] = await typedBy(() => steer({ session: 's-codex' }));
 		expect(sent).toMatchObject({ status: 502, body: { ok: false, reason } });
 		expect(keys.map((call) => call[3])).toEqual(['shift+left']);
 	}
-}, 10_000);
+}, 15_000);
 
 test('a result the screen never shows is told as not known, within five seconds', async () => {
 	const began = performance.now();
