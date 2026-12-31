@@ -1,5 +1,8 @@
 {"map": [
   {"paths": ["skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/scripts/lat_preauth_always.py", "skills/local/lat/scripts/lat_ask.py",
-             "board/scripts/deploy.sh", "skills/local/lat/tests/test_branch_targets.py"],
-   "tests": ["skills/local/lat/tests/test_branch_targets.py"]}
+             "skills/local/lat/scripts/lat_site_locks.py", "board/scripts/deploy.sh", "skills/local/lat/tests/test_branch_targets.py"],
+   "tests": ["skills/local/lat/tests/test_branch_targets.py"]},
+  {"paths": ["skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/scripts/lat_site_locks.py",
+             "skills/local/lat/tests/test_site_locks.py"],
+   "tests": ["skills/local/lat/tests/test_site_locks.py"]}
 ]}

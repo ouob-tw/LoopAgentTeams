@@ -1,6 +1,6 @@
 """LAT 2 pre-authorization, execution, reporting and Git push checks."""
 import argparse
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
@@ -1553,6 +1553,8 @@ class DeployPlan:
     problems: list = field(default_factory=list)
     asks: list = field(default_factory=list)
     basis: list = field(default_factory=list)
+    stages: tuple = ()  # the release flow's branches, first to last
+    locks: bool = False  # a site this branch shares with an earlier one: the deploy locks it (lat_site_locks)
 
     @property
     def runbook(self):
@@ -1561,6 +1563,16 @@ class DeployPlan:
     @property
     def production(self):
         return self.settings.get('production') is True
+
+
+def site_stages(top, layers, ledger=None):
+    """(integration, preview, production): the order in which branches may replace each other on a shared
+    site. Read from the integration branch, so it is today's, whatever commit is deployed."""
+    found = integration_branch(ledger, layers)
+    ref = f'refs/heads/{found[0]}' if found else None
+    flow = release_flow(top, ref if ref and resolve_version(top, ref) else 'HEAD')[1] if top else None
+    flow = flow or dict(integration='dev', preview='preview', production='main')
+    return found[0] if found else flow['integration'], flow['preview'], flow['production']
 
 
 def deploy_plan(top, layers, ledger, branch, commit, mode=None):
@@ -1599,6 +1611,13 @@ def deploy_plan(top, layers, ledger, branch, commit, mode=None):
         if version not in tips and (remote or not integrating):
             tips.append(exact_remote_tip(top, remote, branch))
         tips = [tip for tip in tips if tip]
+        plan.stages = site_stages(top, layers, ledger)
+        import lat_site_locks as site_locks
+        if sharing := site_locks.shared_sites(branch_targets(layers)).get(plan.site):
+            plan.locks = site_locks.may_hold(branch, plan.stages) and site_locks.rank(branch, plan.stages) > min(
+                site_locks.rank(name, plan.stages) for name in sharing)
+            if held := site_locks.SiteLocks(shared_lat_dir(top), plan.stages).problem(plan.site, branch):
+                no(*held)
         # A hotfix is a way round only for a site the production branch does not itself deploy to. Names are
         # compared as Git does: `Main` is not `main`.
         around = bool(flow and plan.production and main not in {
@@ -4484,7 +4503,57 @@ def record_release(args, top, sid, question_path):
                        record=str(question_path.resolve()), session=sid))
 
 
+def production_tip(args):
+    """(stages, the remote production branch's commit or None) just before `do` pushes to that branch, or
+    the reason why it is not known; None for a push elsewhere. A push may not fail over this."""
+    try:
+        where = repo_top(args.workspace)
+        stages = site_stages(where, load_layers(where)[0])
+        if args.branch != stages[-1]:
+            return None
+        return stages, exact_remote_tip(where, load_suite_gate().default_remote(where), args.branch)
+    except (*DO_ERRORS, RuntimeError) as error:
+        return str(error)
+
+
+def release_site_locks(args, before):
+    """After a push `do` ran: unlock the shared sites whose locked commit it shipped. `before` is
+    production_tip from before the command. A command that ends 0 proves nothing (a dry run does too):
+    the remote branch must have got args.commit since. Returns the sites; the push stands whatever goes
+    wrong here."""
+    import lat_site_locks as site_locks
+    released, left = [], []
+    try:
+        where = repo_top(args.workspace)
+        lat = shared_lat_dir(where)
+        if before is None or not site_locks.SiteLocks(lat).path.exists():
+            return []
+        if isinstance(before, str):
+            raise ValueError(f'the state before the push is not known: {before}')
+        stages, old = before
+        tip = exact_remote_tip(where, load_suite_gate().default_remote(where), args.branch)
+        if (not tip or tip == old or not is_ancestor(where, args.commit, tip)
+                or old and is_ancestor(where, args.commit, old)):
+            raise ValueError(f'this command did not bring {args.commit[:12]} to `{args.branch}` on the remote')
+        released, left = site_locks.SiteLocks(lat, stages).release_shipped(
+            lambda locked: is_ancestor(where, locked, tip), f'the push to {args.branch}')
+    except (*DO_ERRORS, RuntimeError) as error:
+        left = [str(error)]
+    for entry in released:
+        print(f'unlocked site {entry["site"]}: {args.branch} on the remote has {entry["commit"][:12]}')
+    if left:
+        print(f'lat-preauth: the command ended 0, but site locks were left as they are: {"; ".join(left)}',
+              file=sys.stderr)
+    return [entry['site'] for entry in released]
+
+
 def cmd_do(args):
+    with ExitStack() as held:
+        return do_action(args, held)
+
+
+def do_action(args, held):
+    """`held` keeps the site of a deploy from its last check until the deploy history has it."""
     top, sid = round_owner(args)
     command = args.run[1:] if args.run[:1] == ['--'] else args.run
     action = args.action
@@ -4664,6 +4733,7 @@ def cmd_do(args):
         raise refusal  # Another controller may have switched branches while the check ran.
     if refusal := conflict_refusal(args.workspace, sid):
         raise refusal  # Nor may an answer or a wait let settings that changed meanwhile through.
+    failures = []
     # A merge runs where its branch was checked: --workspace, else the current folder.
     with tempfile.TemporaryDirectory(prefix='lat-release-') as folder:
         # With the source switch on the command is bound to the approved commit: it gets the
@@ -4691,6 +4761,10 @@ def cmd_do(args):
             if problems:
                 raise Refused('; '.join(problem[1] for problem in problems) + '; the command was not run')
         if plan:
+            import lat_site_locks as site_locks
+            locks = site_locks.SiteLocks(shared_lat_dir(repo_top(args.workspace)), plan.stages)
+            by = record.get('agent') or sid
+            held.enter_context(locks.execution(plan.site, f'the deploy of {args.branch} {plan.version[:12]} by {by}'))
             # Again, as the notices take time and no answer waives this: the same command, commit and tree.
             if prepared_deploy(args, sid, mode, command) != plan:
                 raise Refused('the deploy settings or the branch changed meanwhile; the command was not run, check again')
@@ -4703,9 +4777,25 @@ def cmd_do(args):
             print(f'granted {line}' if line else 'no new standing yes: it is in force already, or the user '
                   'closed it on the board after this answer')
         marker = dict(action=action, branch=args.branch, commit=args.commit, words=command)
-        status = run_deploy(plan, command, marker, args.full) if plan else run_marked(
-            command, marker, cwd=args.workspace if action == 'merge' else project if guarded else worktree,
-            extra=bound)
+        before = production_tip(args) if action == 'push' else None
+        if plan and plan.locks:
+            begun = locks.begin(plan.site, args.branch, plan.version, by)
+            try:
+                status = run_deploy(plan, command, marker, args.full)
+            except Exception as error:  # The lock comes back; the error is reported as without one.
+                locks.fail(begun, f'{type(error).__name__}: {error}')
+                raise
+            try:
+                if status:
+                    locks.fail(begun, f'the deploy of {plan.version[:12]} failed (exit {status})')
+                else:
+                    locks.succeed(begun)
+            except DO_ERRORS as error:
+                failures.append(f'site lock of {plan.site}: {error}; the site stays protected as `deploying`')
+        else:
+            status = run_deploy(plan, command, marker, args.full) if plan else run_marked(
+                command, marker, cwd=args.workspace if action == 'merge' else project if guarded else worktree,
+                extra=bound)
         if bound and status == 0:
             reported = proof.read_text().split() if proof.exists() else []
             if not reported or set(reported) != {args.commit}:
@@ -4716,7 +4806,8 @@ def cmd_do(args):
                       'and scripts/install-skills.py do)', file=sys.stderr)
                 status = 1
     entry['result'] = 'succeeded' if status == 0 else 'failed'
-    failures = []
+    if action == 'push' and status == 0 and (unlocked := release_site_locks(args, before)):
+        entry['unlocked_sites'] = unlocked
     # Deployment history is the next check's safety input, independent of HCOM or round state.
     if deploy:
         history = deploy_history_path(deploy[0])
@@ -4725,6 +4816,7 @@ def cmd_do(args):
                 append_result(history, dict(deploy[1], result=entry['result']))
         except DO_ERRORS as error:
             failures.append(f'deploy history {history}: {error}')
+        held.close()  # Notices can take minutes; the next deploy need not wait for them.
     if notices:
         try:
             entry['notice_after'] = notify(args, f'{action}：{entry["result"]}（{args.commit}）')
@@ -5175,14 +5267,29 @@ def register(subparsers):
     deploy_flags(sub)
     sub.add_argument('run', nargs=argparse.REMAINDER, metavar='command',
                      help='after --: the command to run; not for deploy, whose site names it, unless by runbook')
+    sub = commands.add_parser('site-unlock', parents=[common],
+                              help='release a shared site after its acceptance, or repair the lock file; prints JSON')
+    sub.add_argument('--site', help='the site to unlock or repair')
+    sub.add_argument('--expected-revision', type=int, help='unlock: the revision of the lock you saw')
+    sub.add_argument('--repair-entry', action='store_true', help='remove only the corrupt entry of --site')
+    sub.add_argument('--reset-corrupt', action='store_true',
+                     help='the whole file is corrupt: move it to site-locks.json.corrupt.<UTC> and start anew')
+    sub.add_argument('--expected-sha256', help='repair or reset: file_sha256 of the lock file you saw')
     sub = commands.add_parser('pre-push', help='Git pre-push hook: refuse pushing held commits, '
                                                'and a push by an active controller that `do` '
                                                'did not start (reads the refs on stdin)')
     sub.add_argument('remote')
     sub.add_argument('url', nargs='?')
 
+
+def cmd_site_unlock(args):
+    import lat_site_locks as site_locks
+    return site_locks.cmd_unlock(args)
+
+
 COMMANDS = dict(check=cmd_check, objection=cmd_objection, show=cmd_show, grant=cmd_grant, report=cmd_report,
-                do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push, 'book-spend': cmd_spend, 'release-spend': cmd_spend})
+                do=cmd_do, hold=cmd_hold, **{'pre-push': cmd_pre_push, 'site-unlock': cmd_site_unlock,
+                                                     'book-spend': cmd_spend, 'release-spend': cmd_spend})
 
 
 def dispatch(args):
