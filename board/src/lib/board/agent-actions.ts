@@ -5,9 +5,9 @@ import type { ActingVia } from './answers.ts';
 
 /** What was done: text typed into the agent's input box, its turn interrupted, it closed, its
  *  Herdr tab moved or renamed, it brought back from the 已關閉 section, its HCOM link paused or
- *  resumed, it restarted to link it to HCOM, its board ask answered, its Claude permission mode switched with Shift+Tab, or
- *  a whole Herdr workspace closed from its heading. */
-export type AgentActionKind = 'send' | 'interrupt' | 'close' | 'move' | 'rename' | 'resume' | 'pause' | 'unpause' | 'relink' | 'board-ask' | 'permission' | 'close-workspace' | 'keys' | 'unattended';
+ *  resumed, it restarted to link it to HCOM, its board ask answered, its Claude permission mode switched with Shift+Tab,
+ *  a whole Herdr workspace closed from its heading, or its queued messages sent at once (插隊). */
+export type AgentActionKind = 'send' | 'interrupt' | 'close' | 'move' | 'rename' | 'resume' | 'pause' | 'unpause' | 'relink' | 'board-ask' | 'permission' | 'close-workspace' | 'keys' | 'unattended' | 'steer';
 
 /** A Claude permission switch: the mode its screen showed first (null when it could not be read),
  *  the one asked for, the one it was left in (null when not known), how many times Shift+Tab was
@@ -50,7 +50,9 @@ export interface AgentAction {
 	permission?: PermissionSwitch;
 	/** The test device that did it (`board test-login`); absent for a password device. */
 	testDevice?: { id: string; label: string };
-	/** Set on key presses from the 終端分頁: the kinds typed in and how many, never the text. */
+	/** Set on a 插隊 that found nothing waiting any more: no key was pressed. */
+	alreadyDelivered?: true;
+	/** Set on key presses from the 終端分頁 and on a 插隊: the kinds typed in and how many, never the text. */
 	keys?: KeyCounts;
 	/** Set on an unattended-mode change: the form's request line it answers, none for 關掉. */
 	request?: string;
@@ -84,7 +86,8 @@ export const AGENT_ACTION_LABEL: Record<AgentActionKind, string> = {
 	permission: '切換權限模式',
 	'close-workspace': '關閉工作區',
 	keys: '終端按鍵',
-	unattended: '無人模式'
+	unattended: '無人模式',
+	steer: '插隊'
 };
 
 /** Whether the controller's turn can be interrupted from its page: its own agent entry (same session
@@ -109,6 +112,35 @@ export const AGENT_OWN_PANE_KEYS_REASON = '這個 Agent 所在的 Herdr 窗格�
 
 export const WORKSPACE_OWN_REASON = '看板自己所在的窗格就在這個工作區裡，關閉會連看板一起關掉，不提供關閉。';
 export const WORKSPACE_GONE_REASON = '工作區已不在 Herdr 的清單上';
+
+/** What 插隊 (`POST /api/agents/steer`) answers: `alreadyDelivered` when nothing was waiting any more
+ *  and no key was pressed. `entry` is null only when the time ran out before the attempt was over;
+ *  it is logged once it is. */
+export interface SteerResponse extends Omit<AgentActionResponse, 'entry'> {
+	entry: AgentAction | null;
+	alreadyDelivered?: true;
+}
+
+/** What the operation record says of a 插隊 with nothing left waiting. */
+export const STEER_DELIVERED_TEXT = '訊息已送入，沒有按鍵';
+
+/** Every reason 插隊 itself gives, in one place. */
+export const STEER_REASON = {
+	unsupported: '這個客戶端不支援插隊。',
+	ownPane: '這個 Agent 所在的 Herdr 窗格就是看板自己所在的窗格，沒有插隊。',
+	/** Its queue shows on the screen, but none of its messages can be read off it. */
+	unreadable: '讀不出列隊中的訊息，沒有插隊。',
+	/** Codex: the latest queued message is not the one the page showed. */
+	targetChanged: '最新的列隊訊息已變更，沒有插隊；請確認後再試。',
+	draft: '終端機輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的，沒有插隊。',
+	/** Time ran out before any key was pressed. */
+	timedOut: '逾時，沒有插隊。',
+	keyFailed: '插隊按鍵沒有送出。',
+	/** Codex: taken back into the input box, but not sent from there. */
+	leftInInput: '訊息已移回終端機輸入框，尚未送出；請到終端機查看。',
+	/** The keys were or may have been pressed; what became of the message was not seen. */
+	unconfirmed: '無法確認插隊結果；請到終端機查看。'
+} as const;
 
 /** What closing a workspace takes with it, as the user confirms it. */
 export interface WorkspaceContents {

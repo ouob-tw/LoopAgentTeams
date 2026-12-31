@@ -21,6 +21,7 @@ export const PREVIEW_RULES: Record<string, PreviewRule> = {
 	'POST /api/agents/agy-confirm': 'shared',
 	'POST /api/agents/send': 'shared',
 	'POST /api/agents/interrupt': 'shared',
+	'POST /api/agents/steer': 'shared',
 	'POST /api/agents/close': 'shared',
 	'POST /api/agents/keys': 'shared',
 	'POST /api/agents/screen/recover': 'shared',

@@ -1,6 +1,7 @@
 // A controller's conversation history: the shapes the panel helper's `board transcript` prints,
 // and the rules the page applies to them (joining pages, folding operations into one line).
 import type { CurrentSettings } from './models.ts';
+import type { QueuedMessage } from './queued-messages.ts';
 import { askingTexts } from './question-message.ts';
 import type { ResidentNotice } from './resident-chats.ts';
 import type { AskingMessage, InboxQuestion } from './types.ts';
@@ -51,6 +52,9 @@ export interface TranscriptPage {
 	current?: CurrentSettings | null;
 	/** Context use, quota and prompt cache after the latest turn; only the live feed sends it. */
 	usage?: Usage | null;
+	/** The messages waiting in the client's own queue (列隊), oldest first; only the live feed sends it.
+	 *  Empty also when its screen cannot be read. */
+	queuedMessages?: QueuedMessage[];
 }
 
 /** What the server answers for a page, and pushes for an open information page. */

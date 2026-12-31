@@ -4,7 +4,7 @@
 	// presses from its 終端分頁 (how many of each kind, never the text), interrupts and closes that did not close it, moves and renames of its Herdr tab, resumes from
 	// the 已關閉 section, each made or refused, and its model switches as they stand now, given up ones included.
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
-	import { AGENT_ACTION_LABEL, type AgentAction } from '#lib/board/agent-actions.ts';
+	import { AGENT_ACTION_LABEL, STEER_DELIVERED_TEXT, type AgentAction } from '#lib/board/agent-actions.ts';
 	import { choiceText, settingsText, switchStateText, type SwitchView } from '#lib/board/models.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { formatTime } from '#lib/board/format.ts';
@@ -29,7 +29,7 @@
 	/** A switch whose result is good or still on its way is not shown as a failure. */
 	const switchFailed = (entry: SwitchView) => entry.state !== 'done' && entry.state !== 'resuming' && entry.state !== 'abandoned' &&
 		!(entry.route === 'in-place' && entry.state === 'sent');
-	const DONE_LABEL = { send: '已送出', interrupt: '已送出 Esc', close: '已關閉', move: '已移動', rename: '已改名', resume: '已接回', pause: '已暫停通訊', unpause: '已恢復通訊', relink: '已重新啟動並接回', 'board-ask': '已送出答案', permission: '已切換', 'close-workspace': '已關閉', keys: '已送出', unattended: '已生效' } as const;
+	const DONE_LABEL = { send: '已送出', interrupt: '已送出 Esc', close: '已關閉', move: '已移動', rename: '已改名', resume: '已接回', pause: '已暫停通訊', unpause: '已恢復通訊', relink: '已重新啟動並接回', 'board-ask': '已送出答案', permission: '已切換', 'close-workspace': '已關閉', keys: '已送出', unattended: '已生效', steer: '已插隊' } as const;
 	function routeLabel(entry: AgentAction): string {
 		if (entry.route === 'hcom') {
 			const command = { close: '（hcom kill）', resume: '（hcom r）', pause: '（hcom stop）', relink: '（hcom r）' } as Partial<Record<AgentAction['action'], string>>;
@@ -61,7 +61,7 @@
 							{#if entry.testDevice}<span class="by" title="測試裝置"><FlaskConical size="1em" aria-hidden="true" />{entry.testDevice.label}</span>{/if}
 							<ViaMark via={entry.via} />
 							{#if entry.ok}
-								<span>✓ {DONE_LABEL[entry.action]}</span>
+								<span>✓ {entry.alreadyDelivered ? STEER_DELIVERED_TEXT : DONE_LABEL[entry.action]}</span>
 							{:else}
 								<span class="failed">✗ {entry.error}</span>
 							{/if}

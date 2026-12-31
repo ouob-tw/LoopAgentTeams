@@ -363,7 +363,7 @@ export const OPERATION_FIELDS: Record<string, string> = {
 	'POST /api/asks/answer': '權限請求 {id, decision: allow|deny, reason?}；提問 {id, picks: [{select: [選項序號，從 1 起], other: 布林, text: 其他答案}]}，每題一個；看 board_status 的 agent_prompts',
 	'POST /api/asks/resend': 'id',
 	'POST /api/inbox/read': 'key（board_status 的 unread_reports）', 'POST /api/inbox/unread': 'key',
-	'POST /api/agents/agy-confirm': 'session', 'POST /api/agents/keys': 'session, keys: [{key: "enter"} 或 {text}]',
+	'POST /api/agents/agy-confirm': 'session', 'POST /api/agents/keys': 'session, keys: [{key: "enter"} 或 {text}]', 'POST /api/agents/steer': 'session',
 	'POST /api/agents/model': 'session, model, effort（null 是預設）', 'POST /api/agents/model/abandon': 'session',
 	'POST /api/agents/pause': 'session', 'POST /api/agents/unpause': 'session', 'POST /api/agents/permission': 'session, mode（可用的看 GET /api/agents/permission）',
 	'POST /api/agents/relink': 'session', 'POST /api/agents/screen/recover': 'session',

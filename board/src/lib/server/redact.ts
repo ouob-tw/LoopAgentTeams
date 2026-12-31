@@ -6,7 +6,7 @@
 export const OMITTED = '[omitted]';
 
 /** The request fields that hold the user's own text. */
-const CONTENT_FIELDS = ['text', 'note', 'password', 'code'] as const;
+const CONTENT_FIELDS = ['text', 'expectedText', 'note', 'password', 'code'] as const;
 /** Shorter lines of a multi-line text are too common to take out on their own. */
 const MIN_LINE = 4;
 

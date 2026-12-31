@@ -12,15 +12,18 @@ import {
 	AGENT_OWN_PANE_KEYS_REASON,
 	AGENT_OWN_PANE_PAUSE_REASON,
 	AGENT_OWN_PANE_REASON,
+	STEER_DELIVERED_TEXT,
+	STEER_REASON,
 	type AgentAction,
 	type AgentActionKind,
 	type AgentActionResponse,
-	type PermissionSwitch
+	type PermissionSwitch,
+	type SteerResponse
 } from '../board/agent-actions.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
-import { afterStop, busyNow, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
+import { afterStop, busyNow, emptyForSteer, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyHeld, agyPermissionRecovery, findAgy, reconcileAgyOperation, recoverAgyPermission } from './agy-resume.ts';
 import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyInput } from './agy-input.ts';
@@ -28,10 +31,12 @@ import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
 import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver, type HeldClient } from './held-conversation.ts';
-import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
-import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, readScreen, sendPaneInput, type HerdrAct } from './herdr.ts';
+import { codexComposer, isRecalled, isSteerClient, latestLeft, parseQueuedMessages, queueShown, type QueuedMessage, type SteerClient } from '../board/queued-messages.ts';
+import { countKeys, CTRL_ENTER, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
+import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { runCommand } from './external.ts';
 import { recover, readScreenSoon } from './screen.ts';
+import { readQueueSoon } from './transcript.ts';
 import { closeController as closeLatController } from './helper.ts';
 import { agyPauseForInput, clearOrdinaryPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, linuxBootId, pausedInputRefusal, pausing, readPause, readPauses, rememberAgyPause, supportsPauseExit, writePause, type PauseRecord } from './paused.ts';
 import { reserveTerminalInput } from './peer-records.ts';
@@ -83,7 +88,7 @@ async function inHerdrNow(board: Board, agentId: string): Promise<{ agent: Agent
 }
 
 /** Why a Herdr command did not act, as the page shows it. */
-function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<AgentActionKind, 'move' | 'rename' | 'resume' | 'pause' | 'relink' | 'board-ask' | 'permission' | 'close-workspace' | 'keys' | 'unattended'>): string {
+function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<AgentActionKind, 'move' | 'rename' | 'resume' | 'pause' | 'relink' | 'board-ask' | 'permission' | 'close-workspace' | 'keys' | 'unattended' | 'steer'>): string {
 	if (act.timedOut) {
 		if (action === 'close') return `Herdr 的關閉指令${act.reason}，結果不明；請到 Herdr 查看。`;
 		if (action === 'unpause') return `Herdr 的傳話指令${act.reason}，接回指令可能已經送進去；暫停紀錄保留，重按前請先看它的畫面。`;
@@ -97,8 +102,9 @@ function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<Agen
 
 /** One action on an agent listed in Herdr's list as read now, logged in the sent log either way.
  *  Refused while the agent has a model switch open. Every source is read again first (`listedNow`),
- *  but for `keys`, which reads only Herdr's agent list (`inHerdrNow`): presses come fast, one after another. */
-type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; note?: string; status?: 409; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true; /** When typing `text` began. */ typedAt?: number };
+ *  but for `keys` and `steer`, which read only Herdr's agent list (`inHerdrNow`): presses come fast, one after
+ *  another, and a 插隊 has a few seconds in all. */
+type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; note?: string; status?: 409; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true; /** Nothing was left to 插隊. */ alreadyDelivered?: true; /** When typing `text` began. */ typedAt?: number };
 
 export async function attempt(
 	board: Board,
@@ -109,7 +115,7 @@ export async function attempt(
 	onGone?: (agent: Agent | undefined) => Promise<ActionResult | null>,
 	client?: string
 ): Promise<{ status: number; body: AgentActionResponse; gone: boolean }> {
-	const listed = await (action === 'keys' ? inHerdrNow(board, agentId) : listedNow(board, agentId, client));
+	const listed = await (action === 'keys' || action === 'steer' ? inHerdrNow(board, agentId) : listedNow(board, agentId, client));
 	let status = 409;
 	let route: AgentAction['route'] = null;
 	let reason: string | null;
@@ -118,6 +124,7 @@ export async function attempt(
 	let keys: KeyCounts | undefined;
 	let controllerClosed: true | undefined;
 	let typedAt: number | undefined;
+	let alreadyDelivered: true | undefined;
 	let pane = listed.agent?.herdr.pane ?? null;
 	if ('reason' in listed) {
 		reason = listed.reason;
@@ -132,11 +139,11 @@ export async function attempt(
 	else if (listed.agent.switch) reason = AGENT_SWITCH_UNFINISHED_REASON;
 	else {
 		const done = await act(listed.agent);
-		({ route, reason, note, permission, keys, controllerClosed, typedAt } = done);
+		({ route, reason, note, permission, keys, controllerClosed, typedAt, alreadyDelivered } = done);
 		pane = done.pane ?? pane;
 		// What was typed, when the action itself decided it.
 		text = done.text ?? text;
-		if (route || controllerClosed || note) status = reason ? 502 : 200;
+		if (route || controllerClosed || note || alreadyDelivered) status = reason ? 502 : 200;
 	}
 	const entry: AgentAction = {
 		id: randomUUID(),
@@ -153,6 +160,7 @@ export async function attempt(
 		error: reason,
 		...(controllerClosed && { controllerClosed }),
 		...(permission && { permission }),
+		...(alreadyDelivered && { alreadyDelivered }),
 		...(keys && { keys })
 	};
 	let logError: string | null = null;
@@ -280,6 +288,153 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 	if (!done.body.ok) recover(board, agentId, recovery);
 	else readScreenSoon(board, agentId);
 	return { status: done.status, body: { ...done.body, results, ...(typingMs !== undefined && { typingMs }) } };
+}
+
+/** How long a 插隊 may take from the request to its answer, and how much of that is kept for logging
+ *  and answering: no key is pressed and no screen read after the rest is used up. */
+export const STEER_MS = 5_000;
+const STEER_ANSWER_MS = 250;
+/** How far apart the screen is read again for the queue to be gone. */
+const STEER_CHECK_MS = 200;
+/** How long Codex gets to show the message back in its input box. */
+const STEER_RECALL_MS = 1_000;
+
+const STEER_KEYS: Record<SteerClient, KeyInput[]> = {
+	claude: [{ text: CTRL_ENTER }],
+	agy: [{ key: 'alt+m' }],
+	// The latest message goes back into the input box, and is sent from there into the turn.
+	codex: [{ key: 'shift+left' }, { key: 'enter' }]
+};
+
+/**
+ * 插隊: have the client take its queued messages into the turn it is in now, by its own shortcut, never
+ * Esc. The screen is read again first: nothing waiting is an answer of its own, and nothing is pressed
+ * over a draft, on a screen that cannot be read, or, with Codex, when the latest message is no longer
+ * `expectedText`. It is done once the screen shows it, not once the keys were taken. Queued like a
+ * send; the wait in that queue counts against `STEER_MS` too. The messages' text is not logged.
+ */
+export async function steerAgent(board: Board, agentId: string, expectedText?: string): Promise<{ status: number; body: SteerResponse }> {
+	const until = performance.now() + STEER_MS - STEER_ANSWER_MS;
+	const left = () => until - performance.now();
+	// A timer may fire a little early, so the last moments count as over.
+	const over = () => left() <= 10;
+	const pressed: KeyInput[] = [];
+	/** What to say should time run out now. */
+	let late: string = STEER_REASON.timedOut;
+	/** The status of a refusal, where it is not 409. */
+	let refused: number | undefined;
+	const refuse = (status: number, reason: string): ActionResult => {
+		refused = status;
+		return { route: null, reason };
+	};
+
+	const run = queued(agentId, () =>
+		attempt(board, agentId, 'steer', null, async (agent) => {
+			const { client } = agent;
+			const { pane } = agent.herdr;
+			if (!isSteerClient(client)) return refuse(400, STEER_REASON.unsupported);
+			if (isOwnPane(board.config, pane)) return { route: null, reason: STEER_REASON.ownPane };
+			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
+			/** The board's settings with no more time for Herdr than is left. */
+			const config = () => ({ ...board.config, herdrTimeoutMs: Math.max(1, Math.min(board.config.herdrTimeoutMs, left())) });
+			const refusal = await pausedInputRefusal(config(), agentId, pane, agent.hcom === 'paused' ? client : undefined);
+			if (over()) return refuse(504, STEER_REASON.timedOut);
+			if (refusal) return { route: null, reason: refusal };
+			const claim = reserveTerminalInput(board.config, agentId, client);
+			if ('reason' in claim) return { route: null, reason: claim.reason };
+			try {
+				let before: QueuedMessage[] = [];
+				/** Why no key is pressed, on the screen as it is now; null when the first may be. */
+				const look = async (): Promise<ActionResult | null> => {
+					const screen = await readPaneScreen(config(), pane);
+					if (over()) return refuse(504, STEER_REASON.timedOut);
+					if ('reason' in screen) return refuse(502, `${screen.reason}，沒有插隊。`);
+					before = parseQueuedMessages(client, screen.text).items;
+					const latest = before.at(-1);
+					if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };
+					// As shown, to the letter: wrapped anew at another width, it cannot be told from another one.
+					if (client === 'codex' && expectedText !== undefined && expectedText !== latest.text) return { route: null, reason: STEER_REASON.targetChanged };
+					return emptyForSteer(client, screen.text) ? null : { route: null, reason: STEER_REASON.draft };
+				};
+
+				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
+				/** Codex's input box as it was with the message taken back into it. */
+				let recalled: string | null = null;
+				const composer = async (): Promise<string | null> => {
+					const screen = await readPaneScreen(config(), pane);
+					return 'reason' in screen ? null : codexComposer(screen.text);
+				};
+				for (const input of STEER_KEYS[client]) {
+					let stopped: ActionResult | null = null;
+					if (pressed.length) {
+						// Codex takes a moment to draw it. Anything else in the box is not ours to send.
+						const wait = performance.now() + STEER_RECALL_MS;
+						let shown: string | null = null;
+						while (recalled === null && !over() && performance.now() < wait) {
+							shown = await composer();
+							if (shown !== null && isRecalled(before.at(-1)!.text, shown)) recalled = shown;
+							else await sleep(50);
+						}
+						if (recalled === null) return done(shown === '' ? STEER_REASON.unconfirmed : STEER_REASON.leftInInput);
+					}
+					// Looked at after the voice guard, which reads lists of its own: nothing is waited for
+					// between the screen and the key.
+					const act = await sendPaneInput(config(), pane, input, async () => {
+						if (over()) stopped = refuse(504, STEER_REASON.timedOut);
+						else if (!pressed.length) stopped = await look();
+						// Typed into since: Enter would send that too.
+						else if ((await composer()) !== recalled || over()) stopped = done(STEER_REASON.leftInInput);
+						// Until Herdr answers, the key may have been pressed.
+						if (!stopped && !pressed.length) late = STEER_REASON.unconfirmed;
+						return stopped && (stopped.reason ?? STEER_DELIVERED_TEXT);
+					});
+					if (act.ok) {
+						pressed.push(input);
+						late = pressed.length < STEER_KEYS[client].length ? STEER_REASON.leftInInput : STEER_REASON.unconfirmed;
+						continue;
+					}
+					if (pressed.length) {
+						refused = undefined;
+						return done(STEER_REASON.leftInInput);
+					}
+					if (stopped) return stopped;
+					return done(act.unsure ? STEER_REASON.unconfirmed : `${STEER_REASON.keyFailed}（${act.reason}）`);
+				}
+				while (!over()) {
+					await sleep(Math.min(STEER_CHECK_MS, Math.max(0, left())));
+					if (over()) break;
+					const now = await readPaneScreen(config(), pane);
+					if ('reason' in now) continue;
+					if (client !== 'codex') {
+						if (!queueShown(client, now.text)) return done(null);
+						continue;
+					}
+					const after = parseQueuedMessages(client, now.text).items;
+					if (!latestLeft(before, after) || (!after.length && queueShown(client, now.text))) late = STEER_REASON.unconfirmed;
+					else if (emptyForSteer(client, now.text)) return done(null);
+					else late = STEER_REASON.leftInInput;
+				}
+				return done(late);
+			} finally { claim.release(); }
+		})
+	).then(({ status, body }) => ({
+		status: refused ?? status,
+		body: { ...body, ...(body.entry.alreadyDelivered && { alreadyDelivered: true as const }) }
+	}));
+	// Whatever it still waits for (the queue, another list), the page gets its answer in time.
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<{ status: number; body: SteerResponse }>((resolve) => {
+		timer = setTimeout(() => resolve({ status: 504, body: { ok: false, reason: late, entry: null, logError: null } }), left() + STEER_ANSWER_MS);
+	});
+	try {
+		return await Promise.race([run, timeout]);
+	} finally {
+		clearTimeout(timer);
+		// The race's loser fails unheard.
+		run.catch(() => {});
+		readScreenSoon(board, agentId);
+		readQueueSoon(board, agentId);
+	}
 }
 
 /** Why an agent listed in Herdr is not closed whatever else is found, or null. */

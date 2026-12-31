@@ -20,6 +20,7 @@ export const LINE_PASS_RULES: Record<string, LineRule> = {
 	'POST /api/agents/close': 'no',
 	'POST /api/agents/closed/resume': 'no',
 	'POST /api/agents/interrupt': 'no',
+	'POST /api/agents/steer': 'no',
 	'POST /api/agents/keys': 'no',
 	'GET /api/agents/log': 'no',
 	'GET /api/agents/model': 'no',

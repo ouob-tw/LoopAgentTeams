@@ -3,7 +3,7 @@
 // rule, or one its rule does not recognise, is 結果不明 with what the board said. Each entry also names
 // where the route writes down who made the change: that record then says 看板語音.
 import { lastSegment } from '../board/agents.ts';
-import type { PermissionSwitch } from '../board/agent-actions.ts';
+import { STEER_REASON, type PermissionSwitch } from '../board/agent-actions.ts';
 import type { AnswerResponse } from '../board/answers.ts';
 import type { LaunchResponse } from '../board/launch.ts';
 import { switchStateText } from '../board/models.ts';
@@ -100,6 +100,12 @@ const permission: Rule = (answer) => {
 	if (pressed.outcome === 'reached' || pressed.outcome === 'already') return acted(answer);
 	if (pressed.outcome === 'back') return failed(answer.body.reason ?? '它沒有這個模式');
 	return pressed.outcome === 'stopped' ? unknown(answer.body.reason ?? '切換到一半停下來') : null;
+};
+/** Codex's message may be left in its input box: not sent, but no longer where it was. */
+const steered: Rule = (answer) => {
+	const { reason } = answer.body;
+	if (reason === STEER_REASON.leftInInput) return partly(reason);
+	return reason === STEER_REASON.unconfirmed ? unknown(reason) : acted(answer);
 };
 const keys: Rule = (answer) => {
 	const results: string[] = Array.isArray(answer.body.results) ? answer.body.results : [];
@@ -215,6 +221,7 @@ export const ROUTE_RULES: Record<string, { source: SourceRecord; result: Rule }>
 	'POST /api/agents/send': { source: 'sent-log', result: acted },
 	'POST /api/agents/keys': { source: 'sent-log', result: keys },
 	'POST /api/agents/interrupt': { source: 'sent-log', result: doneSo('已送出中斷，還沒確認它停下來') },
+	'POST /api/agents/steer': { source: 'sent-log', result: steered },
 	'POST /api/agents/close': { source: 'sent-log', result: acted },
 	// It is followed after the answer until it runs.
 	'POST /api/agents/closed/resume': { source: 'sent-log', result: asked(PENDING) },

@@ -177,6 +177,7 @@ test('the pass is refused every route its list does not open, before the route r
 		'POST /api/agents/close',
 		'POST /api/agents/interrupt',
 		'POST /api/agents/keys',
+		'POST /api/agents/steer',
 		'POST /api/agents/model',
 		'POST /api/model',
 		'PUT /api/preauth',

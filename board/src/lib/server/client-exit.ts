@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { agyInputFrame, agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
+import { codexComposer, type SteerClient } from '../board/queued-messages.ts';
 import { screenLines } from '../board/screen.ts';
 import type { Board } from './board.ts';
 import type { ExternalResult } from './external.ts';
@@ -141,8 +142,11 @@ export async function busyNow(board: Board, sessionId: string, pane: string): Pr
  *  treating visible text as a hint, including when it spans several rows. */
 async function styledAgyInput(board: Board, pane: string, input: string): Promise<'empty' | 'draft' | 'unknown'> {
 	const screen = await readPaneScreen(board.config, pane);
-	if ('reason' in screen) return 'unknown';
-	const lines = screenLines(screen.text.trimEnd());
+	return 'reason' in screen ? 'unknown' : agyInputStyle(screen.text, input);
+}
+
+function agyInputStyle(screen: string, input: string): 'empty' | 'draft' | 'unknown' {
+	const lines = screenLines(screen.trimEnd());
 	const plain = lines.map((line) => line.map((run) => run.text).join(''));
 	const frame = agyInputFrame(plain.join('\n'));
 	if (!frame || frame.text !== input) return 'unknown';
@@ -182,6 +186,15 @@ export async function notEmptyNow(board: Board, client: string, pane: string, ag
 	if (inputBoxEmpty(client, screen.text)) return null;
 	const atInput = client === 'claude' && readClaudeScreen(screen.text).mode !== null;
 	return { kind: atInput ? 'draft' : 'unknown', why };
+}
+
+/** Whether 插隊's keys would find the input box empty, on a screen read with its colour codes: one
+ *  that shows only the client's own hint is, Claude's hint about its queue too. */
+export function emptyForSteer(client: SteerClient, screen: string): boolean {
+	// Codex's box must also be one its text can be read from, or a message taken back would stay there.
+	if (client !== 'agy') return inputBoxEmpty(client, screen, { allowQueuedHint: true }) && (client !== 'codex' || codexComposer(screen) === '');
+	const input = agyInputText(screenLines(screen).map((line) => line.map((run) => run.text).join('')).join('\n'));
+	return input === '' || (input !== null && agyInputStyle(screen, input) === 'empty');
 }
 
 /** Detection drops the dim style that distinguishes the Codex hint from identical typed words. */
