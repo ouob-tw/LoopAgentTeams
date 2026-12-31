@@ -31,7 +31,7 @@ Run this skill's scripts with `uv run --no-project python <skill>/scripts/<scrip
 
 ## When to run what
 
-Gate commands are `suite-gate.py` subcommands.
+Gate commands are `suite-gate.py` subcommands. Use the installed gate for shared merge or release evidence. When running checkout code or fixtures, set `SUITE_GATE_STATE_DIR` to a fresh directory under `/tmp`.
 
 | When | Command |
 |---|---|
@@ -53,18 +53,50 @@ Report the passing affected-summary run ID and the fingerprints of the groups it
 
 A suite that holds a slot, here or on another host, is a claim in hcom (`hcom who <host>`) with source `gate:<run id>`. It is valid for 15 minutes and renewed every 5, so after a killed gate it disappears by itself. A failing or hanging hcom costs at most 2 seconds per report and one warning, never the suite. A gate whose state directory is in a temporary folder reports nothing unless `SUITE_GATE_HCOM` names the hcom command to use.
 
+## Project registry
+
+In `.suite-gate.json`, set `version: 2` and declare `integration_branch` once. The work ledger, pre-authorization and release flow inherit it. Resolve reported branch conflicts where they are declared before merging or pushing.
+
+```json
+{
+  "version": 2,
+  "integration_branch": "dev",
+  "suites": [
+    {"cwd": ".", "command": "bun test", "affected_command": "bun test {tests}"}
+  ],
+  "affected": {
+    "core": ["tests/core.test.ts"],
+    "map": [{"paths": ["src/**"], "tests": ["tests/*.test.ts"]}]
+  }
+}
+```
+
+- The gate derives hook patterns and, for supported commands, the affected template from each suite. Set `affected_command` with `{tests}` when derivation is insufficient, `affected_cwd` when it runs elsewhere, and `hook_patterns` for extra command forms.
+- Use suite-level `depends_on`, `local_only` and `container` for content scope and placement. Top-level `fingerprint_include` adds files to fingerprints. Use `affected.shared` for shared paths and `affected.checks` for extra checks.
+- Keep separate `.suite-gate.d/<topic>.json` rules while tickets run in parallel. When the gate warns about more than 20 files, run `compact-map --repo . --preview` to inspect the proposed grouping, then `compact-map --repo .` on a clean checkout to apply it. The tool checks that selection stays equivalent.
+
+## Upgrade shared gate installations
+
+Follow [ADR 0007 decision 4](../../../docs/adr/0007-suite-gate-reservation-admission.md#決定) and coordinate the change with the controllers sharing the host.
+
+1. Pause gate entry points and background timers. Include `run`, `affected`, `status`, `estimate`, client hooks and Git pre-push. Check the process list and wait until old gates and local holders have cleared. Old queries can write shared state.
+2. For each repository with the retired commit hook, run the new script's `uninstall-pre-commit --repo <repo> --preview`. Apply it without `--preview` after checking that the diff removes the gate block and preserves any custom checks. Do this before replacing the old entry points.
+3. Switch all entry points together to the reader that supports both registry versions. Install the client hook with `install --client claude` or `install --client codex`. These clients call the stdlib `suite-gate-hook.py` with system Python. Invoke that script directly with a JSON `PreToolUse` payload on stdin to check a hook. For AGY, account for its adapter's separate launch cost.
+4. While other entries stay paused, run the installed v2 `status --json` once against shared state to trigger its first-open SQLite migration. Verify that the database is readable, the old files are archived and any pending remote jobs remain visible. Resume gate use after those checks.
+5. After the compatible gate and pre-authorization readers are active, preview the project conversion with `migrate --repo . --preview`. Run `migrate --repo .` on the committed v1 registry and commit the converted v2 file. Check the affected selection after any map compaction.
+
 ## Release flow
 
-A registry with `"release_flow": {"integration": "dev", "preview": "preview", "production": "main"}` (`integration` equals `integration_branch`) changes these rules:
+In v2, add `"release_flow": {"preview": "preview", "production": "main"}` to use the release branches. It inherits `integration_branch`.
 
 - `affected` never starts a full suite. Every run that selects tests, or finds a shared or unmapped file, also runs the files in `affected.core` (paths or globs); only identical content reuses their pass. A change that needs no tests runs nothing. Shared and unmapped files are listed in the summary's `trigger_files`. A shared file also runs what the map gives it: the tests of every rule whose `paths` match it, and itself when it is a test. `affected` fails without `affected.map` and `affected.core`.
-- `install-background` sets the timer to 04:30 Asia/Taipei daily with no catch-up, and `background` skips a suite only when the same content already passed. Run `install-background` again after adding or removing `release_flow`.
+- `install-background` with `--repo <project>` sets the timer to 04:30 Asia/Taipei daily with no catch-up, and `background` skips a suite only when the same content already passed. Run `install-background` again after adding or removing `release_flow`.
 
 ## Offloaded test environments
 
 When a project needs a repeatable environment on other hosts, put a Dockerfile and `inputs.txt` in `.suite-gate/env/`. The gate builds on the receiving host using that directory as the build context. In `inputs.txt`, list one repository-relative regular file per line, in hash order. Blank lines and lines starting with `#` are skipped. Use `COPY inputs/<repo-relative-path> …` for listed files. The gate hashes the Dockerfile, the list itself and the listed files in order to select the image. Include build dependencies in these hash inputs.
 
-Include `/bin/sh` in the image and use paths under `/work` in offloaded commands. The gate mounts the synced checkout there, runs as the receiving account's UID and GID, and assigns a temporary home. Mark tests that need host tools or paths `local_only`. Set `"container": false` in the corresponding `full_suites` directory entry to use legacy remote-host execution for that directory. The `local_only` rules take precedence.
+Include `/bin/sh` in the image and use paths under `/work` in offloaded commands. The gate mounts the synced checkout there, runs as the receiving account's UID and GID, and assigns a temporary home. Mark tests that need host tools or paths `local_only`. Set `"container": false` in the corresponding v2 `suites` entry to use legacy remote-host execution for that directory. The `local_only` rules take precedence.
 
 The copy there has one commit of the content sent: no history, tags, other branches or remotes. An entry of `remote_needs` (`{"<dir>": [{"check": ..., "install": ...}]}`) applies to its directory and every directory below it.
 
