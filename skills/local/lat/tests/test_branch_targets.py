@@ -653,10 +653,10 @@ class Worktree(Case):
 
     def test_the_approved_preview_is_built_while_dev_and_the_worktree_are_ahead(self):
         git(self.tree, 'checkout', '-q', '--detach', self.head)
-        self.deploy('preview', self.approved)
-        self.assertEqual(self.ran(), [f'{self.tree} approved'])
         self.deploy('dev', self.head)
-        self.assertEqual(self.ran()[1:], [f'{self.tree} ahead'])
+        self.assertEqual(self.ran(), [f'{self.tree} ahead'])
+        self.deploy('preview', self.approved)
+        self.assertEqual(self.ran()[1:], [f'{self.tree} approved'])
         self.assertEqual(git(self.repo, 'symbolic-ref', '--short', 'HEAD'), 'dev')
 
     def test_a_dirty_or_wrong_worktree_is_refused(self):
