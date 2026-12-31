@@ -70,7 +70,7 @@ class MigrateTests(V2Case):
         'release_flow': {'preview': 'p', 'production': 'x', 'production_source': True},
         'fingerprint_include': ['.env.test'], 'time_limit_minutes': {'web': 20}, 'tiny_lane': {'format_patterns': []},
         'local_only': {'paths': ['a/**'], 'commands': []}, 'remote_needs': {'web': [{'check': 'true'}]},
-        'suites': [{'cwd': '.', 'command': 'make test', 'local_only': True, 'hook_patterns': ['*make test *'],
+        'suites': [{'cwd': '.', 'command': 'make test', 'local_only': True, 'hook_patterns': ['*make test', '*make test *'],
                     'affected_command': 'run {tests}', 'affected_cwd': 'tests'},
                    # `timeout 9 make web` was not blocked before, so nothing is derived for it.
                    {'cwd': 'web', 'command': 'make web', 'depends_on': ['src/**'], 'container': False,
@@ -98,7 +98,7 @@ class MigrateTests(V2Case):
 
     def test_a_registry_git_does_not_hold_or_nobody_could_read_is_left_alone(self):
         self.write(self.OLD)
-        for change, text in (({}, 'commit them first'), ({'full_suites': []}, 'full_suites must list'),
+        for change, text in (({}, 'commit it first'), ({'full_suites': []}, 'full_suites must list'),
                              ({'release_flow': dict(self.OLD['release_flow'], integration='dev')},
                               'release_flow.integration must equal'),
                              ({'version': 3}, 'version 3 is not supported')):
@@ -111,6 +111,7 @@ class MigrateTests(V2Case):
     def test_a_setting_that_would_read_differently_is_named(self):
         for change, name in (
                 (lambda new: new['suites'][0].pop('hook_patterns'), 'hook patterns'),
+                (lambda new: new['suites'][0]['hook_patterns'].append('x'), 'hook patterns'),
                 (lambda new: new['suites'][1].pop('derive_hook'), 'hook patterns'),
                 (lambda new: new['suites'][1].pop('depends_on'), 'full suites'),
                 (lambda new: new['suites'][1].pop('container'), 'suite container and local_only'),
@@ -123,6 +124,34 @@ class MigrateTests(V2Case):
             with self.subTest(name):
                 self.assertIn(name, CONVERT.differences(self.OLD, new, self.repo))
         self.assertEqual(CONVERT.differences(self.OLD, self.NEW, self.repo), [])
+
+    def test_a_link_is_never_followed_and_an_edit_git_would_not_show_is_kept(self):
+        self.write(self.OLD, 'old')
+        outside = self.tmp / 'shared.json'
+        self.file().rename(outside)
+        before = outside.read_bytes()
+        self.file().symlink_to(outside)
+        self.save('a tracked link')
+        for flags in ((), ('--preview',)):
+            self.assertIn('is a symbolic link', self.fails('migrate', *flags))
+        self.assertTrue(self.file().is_symlink())
+        self.assertEqual(outside.read_bytes(), before)
+        self.file().unlink()
+        self.write(self.OLD, 'a file again')
+        git(self.repo, 'update-index', '--assume-unchanged', '.suite-gate.json')
+        self.write(dict(self.OLD, tiny_lane={}))
+        edited = self.file().read_bytes()
+        self.assertIn('commit it first', self.fails('migrate'))
+        self.assertEqual(self.file().read_bytes(), edited)
+
+    def test_a_directory_without_an_affected_command_stays_without_one(self):
+        old = {'full_suites': [{'cwd': '.', 'command': 'pytest'}, {'cwd': 'web', 'command': 'bun test'}],
+               'affected': {'commands': {'.': 'pytest {tests}'}, 'map': [{'paths': ['a'], 'tests': ['web/a']}]}}
+        new, _ = CONVERT.converted(old)
+        self.assertEqual([s.get('derive_affected') for s in new['suites']], [None, False])
+        self.assertEqual(CONVERT.differences(old, new, self.repo), [])
+        del new['suites'][1]['derive_affected']
+        self.assertEqual(CONVERT.differences(old, new, self.repo), ['affected'])
 
     def test_this_project_reads_the_same_as_version_2(self):
         text = (PROJECT / '.suite-gate.json').read_text()
@@ -151,6 +180,84 @@ class ReadTests(V2Case):
                               ("bash -c 'make a \"$HOME\"'", False), ('bun test', False)):
             with self.subTest(text):
                 self.assertEqual(self.blocked(text), blocked)
+
+    def test_a_derived_pattern_does_not_begin_inside_a_word(self):
+        self.write({'version': 2, 'suites': [{'command': 'npm test', 'hook_patterns': ['*just ci']}]})
+        for text, blocked in (('npm test', True), ('timeout 5 npm test', True), ('/usr/bin/npm test', True),
+                              ('cd web && npm test', True), ("bash -c 'npm test'", True), ('pnpm test', False),
+                              ('timeout 5 pnpm test', False), ('xnpm test', False),
+                              ('adjust ci', True)):  # a pattern somebody wrote keeps its meaning
+            with self.subTest(text):
+                self.assertEqual(self.blocked(text), blocked)
+
+    def test_a_broken_entry_leaves_every_guard_in_place(self):
+        good = {'command': './verify', 'hook_patterns': ['*just ci']}
+        for suites in ([good, {'comand': './check-all'}], [dict(good, contaner=False), {'comand': './check-all'}],
+                       [dict(good, hook_patterns='*just ci'), {'comand': './check-all'}]):
+            self.write({'version': 2, 'suites': suites})
+            for text, blocked in (('./verify', True), ('timeout 5 ./verify', True), ('just ci', True), ('pytest', True),
+                                  ('./check-all', True), ('./other', False), ('pytest tests/test_a.py', False)):
+                with self.subTest(text, suites=suites):
+                    result = test_gate.run_hook(text, self.repo, env=self.env)
+                    self.assertEqual(result.returncode == 2, blocked)
+                    self.assertIn('.suite-gate.json: suites[', result.stderr)
+                    self.assertIn('Until it is fixed', result.stderr)
+        self.write({'version': 2, 'suites': [good], 'full_suites': [{'command': './old'}]})
+        self.assertTrue(self.blocked('./verify') and self.blocked('./old'))
+
+    def test_affected_commands_follow_from_the_suite_commands(self):
+        runner = self.tmp / 'bin/pytest'
+        runner.write_text(f'#!/bin/sh\necho "$PWD $*" >> {self.log}\n')
+        runner.chmod(0o755)
+        (self.tmp / 'bin/vitest').symlink_to(runner)
+        registry = self.v2()
+        registry['suites'] = [{'command': 'pytest -q tests'}, {'cwd': 'web', 'command': 'vitest run'}]
+        self.write(registry, 'v2')
+        self.touch('src/util.py')
+        self.touch('web/src/page.ts')
+        self.ok('affected', '--base', 'HEAD')
+        self.assertEqual(self.ran(), [('.', ['-q', 'tests/test_app.py', 'tests/test_util.py']),
+                                      ('web', ['run', 'tests/page.test.ts'])])
+        self.log.unlink()
+        registry['suites'][0]['affected_command'] = f'echo "$PWD own {{tests}}" >> {self.log}'
+        self.write(registry, 'its own command wins')
+        self.touch('src/util.py', 'again')
+        self.ok('affected', '--base', 'HEAD')
+        self.assertEqual(self.ran(), [('.', ['own', 'tests/test_app.py', 'tests/test_util.py'])])
+        registry['suites'] = [{'command': 'make test'}]
+        self.write(registry, 'nothing to go by')
+        self.assertIn('give the suites affected_command', self.fails('affected', '--base', 'HEAD~1'))
+
+    def test_what_a_suite_command_becomes_for_chosen_files(self):
+        for command, expected in {
+                'pytest': ('.', 'pytest {tests}'),
+                'A=1 timeout 60 uv run --with "x>=1" pytest tests/unit tests/integration -q -m "not slow" -n 4':
+                    ('.', 'A=1 timeout 60 uv run --with "x>=1" pytest -q -m "not slow" -n 4 {tests}'),
+                'uv run --no-project python -m unittest discover -s tests -v':
+                    ('tests', 'uv run --no-project python -m unittest -v {tests}'),
+                'python3 -m unittest discover -t . -s tests -p "test_*.py"': ('.', 'python3 -m unittest {tests}'),
+                'python -m unittest': ('.', 'python -m unittest {tests}'),
+                'bun test --timeout 30000 ./tests': ('.', 'bun test --timeout 30000 {tests}'),
+                'bunx vitest run --coverage': ('.', 'bunx vitest run --coverage {tests}'),
+                'npx jest --ci': ('.', 'npx jest --ci --runTestsByPath {tests}'),
+                # What cannot be told for sure is left to an affected_command.
+                'make test': None, 'npm test': None, 'playwright test': None, 'go test ./...': None,
+                'pytest tests > out.txt': None, 'pytest # all': None, 'cd web && pytest': None, 'pytest | tail': None,
+                'pytest $OPTIONS': None, 'pytest --ds settings tests': None, 'pytest --lf': None,
+                'uv run --directory tools pytest': None, 'bun test -t name': None, 'pytest -- tests': None,
+                './env/bin/python -m unittest discover -s tests': None,
+                'python -m unittest discover -s ../tests': None}.items():
+            with self.subTest(command):
+                self.assertEqual(gate.affected_template(command), expected)
+
+    def test_suites_of_one_directory_that_suggest_different_commands_give_none(self):
+        def commands(*suites):
+            return gate.read_map(gate.parse_registry(json.dumps({'version': 2, 'suites': [
+                {'command': c} for c in suites], 'affected': {
+                    'commands': {'x': 'x {tests}'}, 'map': [{'paths': ['a'], 'tests': ['b']}]}})))['commands']
+        self.assertEqual(commands('pytest tests/unit', 'pytest tests/integration'),
+                         {'x': 'x {tests}', '.': 'pytest {tests}'})
+        self.assertEqual(commands('pytest', 'bun test'), {'x': 'x {tests}'})
 
     def test_one_unreadable_suite_command_does_not_block_every_command(self):
         self.write({'version': 2, 'suites': [{'command': 'cat script | sh'}]})
@@ -320,6 +427,39 @@ class CompactMapTests(V2Case):
             (self.folder / f'topic-{n}.json').unlink()
         self.assertNotIn('map files (more than', self.gate('affected', '--base', 'HEAD').stderr)
 
+    def test_files_behind_a_link_are_neither_replaced_nor_deleted(self):
+        outside = self.tmp / 'shared'
+        self.folder.rename(outside)
+        before = {p.name: p.read_bytes() for p in outside.iterdir()}
+        self.folder.symlink_to(outside)
+        self.save('a tracked link to the folder')
+        self.assertIn('.suite-gate.d is a symbolic link', self.fails('compact-map'))
+        self.assertTrue(self.folder.is_symlink())
+        self.assertEqual({p.name: p.read_bytes() for p in outside.iterdir()}, before)
+        self.folder.unlink()
+        self.folder.mkdir()
+        for name, content in before.items():
+            (self.folder / name).write_bytes(content)
+        linked = self.folder / 'topic-3.json'
+        linked.unlink()
+        linked.symlink_to(outside / 'topic-3.json')
+        self.save('one tracked link')
+        self.assertIn('topic-3.json is a symbolic link', self.fails('compact-map'))
+        self.assertEqual(len(self.files()), 25)
+        self.assertEqual({p.name: p.read_bytes() for p in outside.iterdir()}, before)
+
+    def test_an_ignored_or_hidden_edit_stops_the_merge(self):
+        (self.repo / '.gitignore').write_text('.suite-gate.d/new.json\n')
+        self.save('ignore')
+        new = self.folder / 'new.json'
+        new.write_text((self.folder / 'topic-1.json').read_text())
+        self.assertIn('new.json is not in HEAD', self.fails('compact-map'))
+        new.unlink()
+        git(self.repo, 'update-index', '--skip-worktree', '.suite-gate.d/topic-2.json')
+        (self.folder / 'topic-2.json').write_text('{"map": []}')
+        self.assertIn('topic-2.json is not in HEAD', self.fails('compact-map'))
+        self.assertEqual(len(self.files()), 25)
+
     def test_nothing_is_lost_to_a_merge(self):
         extra = self.folder / 'topic-1.json'
         original = extra.read_text()
@@ -328,7 +468,7 @@ class CompactMapTests(V2Case):
         extra.write_text(original)
         (self.folder / 'new.json').write_text(original)
         old = self.files()
-        self.assertIn('commit them first', self.fails('compact-map'))
+        self.assertIn('commit it first', self.fails('compact-map'))
         self.assertEqual(self.files(), old)
 
 

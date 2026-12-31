@@ -611,7 +611,8 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, results=No
     code, failed = 0, []
     # A selected test no command can run must not pass unrun.
     for test, why in homeless:
-        warn(f'  {test}: {why}; add its directory to affected.commands')
+        warn(f'  {test}: {why}; add its directory to affected.commands, or in '
+             'version 2 an affected_command to its suite')
         results.append(group_result('affected', '.', None, 2, tests=[test], not_run=why))
         code = 2
         failed.append(('.', None, [test]))

@@ -951,7 +951,8 @@ def gate_branches(top):
 
 def integration_claims(ledger, layers):
     """Every setting that names the integration branch, as (branch, setting), the authority first:
-    the test gate's settings, the round ledger, then the narrowest pre-authorization layer."""
+    the test gate's settings, the round ledger, then the pre-authorization layers, narrowest first.
+    The project layer does not hide what the global one says."""
     claims = list(layers[0].gate)
     branch = ledger.get('integration_branch') if ledger else None
     if isinstance(branch, str) and branch:
@@ -960,7 +961,6 @@ def integration_claims(ledger, layers):
         # Any other type is a settings problem, which every check reports first.
         if layer.present and isinstance(layer.data.get('integration_branch'), str):
             claims.append((layer.data['integration_branch'], f'{layer.name} integration_branch'))
-            break
     return claims
 
 

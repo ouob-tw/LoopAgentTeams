@@ -7,13 +7,15 @@ only files Git has as committed, so Git is the way back.
 import fnmatch
 import json
 import re
+import stat
+import subprocess
 from pathlib import Path
 
 from .common import dir_key, git, git_paths, glob_match, repo_root, warn, write_file
 from .config import (
-    MAP_DIR, REGISTRY_NAME, add_map_files, derived_patterns, is_mapped, map_files, owning_dir,
+    DERIVE_KEY, MAP_DIR, REGISTRY_NAME, add_map_files, derived_patterns, is_mapped, map_files, owning_dir,
     parse_registry, read_full_suites, read_local_only, read_map, read_release_flow)
-from .shell import _carries_text, _normalize_pattern, split_commands
+from .shell import _carries_text, _normalize_pattern, affected_template, split_commands
 
 MOST_FILES, WANTED_FILES = 15, 12
 LINE = 110
@@ -28,11 +30,28 @@ def _root(repo):
     return root
 
 
-def _need_committed(root, path):
-    result = git(['status', '--porcelain', '--ignored', '--untracked-files=all', '--', path], root)
-    if result.returncode or result.stdout.strip():
-        raise ValueError(f'{path} has changes Git does not hold, so they could not be restored; commit them '
-                         f'first:\n{(result.stdout or result.stderr).rstrip()}')
+def _need_regular(root, names):
+    """Refuse a symbolic link among these paths or the folders above them: Git holds only the
+    link, not the file behind it, which may belong to another project."""
+    for name in names:
+        path = root
+        for part in Path(name).parts:
+            path = path / part
+            if path.is_symlink():
+                raise ValueError(f'{path} is a symbolic link; replace it with the files themselves first')
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError(f'{path} is not a regular file')
+
+
+def _need_committed(root, contents):
+    """Refuse unless HEAD holds exactly these contents ({path: bytes}) as regular files."""
+    _need_regular(root, contents)
+    for name, content in contents.items():
+        listed = git(['ls-tree', 'HEAD', '--', name], root).stdout.split()
+        blob = (subprocess.run(['git', 'cat-file', 'blob', listed[2]], cwd=root, capture_output=True)
+                if listed and listed[0] in ('100644', '100755') else None)
+        if blob is None or blob.returncode or blob.stdout != content:
+            raise ValueError(f'{name} is not in HEAD as it is now, so it could not be restored; commit it first')
 
 
 def layout(value, indent=0):
@@ -54,12 +73,13 @@ def _caught(command, patterns):
     deriving them changes nothing the hook blocks."""
     listed = [p for p in map(_normalize_pattern, patterns) if p]
     named = [p for p in listed if p[0] not in '*?[']
-    plain, launched = (re.sub(r'\[([*?[])\]', r'\1', _normalize_pattern(p)) for p in derived_patterns(command))
+    plain, *launched = (re.sub(r'\[([*?[])\]', r'\1', _normalize_pattern(p)) for p in derived_patterns(command))
     # Text such as `echo ...` is only matched by a pattern that names its first word.
     text = any(_carries_text(words) for words in split_commands(command))
     # The control character stands for any launcher: only a wildcard matches it, at any length.
     return (any(fnmatch.fnmatchcase(plain, p) for p in (named if text else listed))
-            and any(all(fnmatch.fnmatchcase('\x01' * n + launched[1:], p) for n in range(3)) for p in listed))
+            and all(any(all(fnmatch.fnmatchcase('\x01' * n + text[1:], p) for n in range(3)) for p in listed)
+                    for text in launched))
 
 
 def _nearest(pattern, suites):
@@ -91,6 +111,8 @@ def converted(old):
         if pattern not in derived:
             suites[_nearest(pattern, suites)].setdefault('hook_patterns', []).append(pattern)
     result = {'version': 2}
+    if isinstance(old.get('affected'), dict):
+        _keep_underived(old['affected'].get('commands'), suites)
     for key, value in old.items():
         if key == 'suites' or key == 'version':
             continue
@@ -109,6 +131,15 @@ def converted(old):
         else:
             result[key] = value
     return result, notes
+
+
+def _keep_underived(commands, suites):
+    """Mark the suites version 2 would give an affected command that version 1 does not have."""
+    taken = {dir_key(directory) for directory in commands} if isinstance(commands, dict) else set()
+    for suite in suites:
+        derived = affected_template(suite['command'])
+        if derived and dir_key(str(Path(suite['cwd']) / derived[0])) not in taken:
+            suite['derive_affected'] = False
 
 
 def _convert_affected(affected, suites, old, notes):
@@ -138,7 +169,7 @@ def _effective(registry, root):
     """What the gate reads from a registry in the version 1 shape, for comparing two."""
     registry = json.loads(json.dumps(registry))
     add_map_files(root, registry)
-    known = ('version', 'suites', 'heavy', 'remote_checks', 'full_suites', 'affected')
+    known = ('version', 'suites', 'heavy', 'remote_checks', 'full_suites', 'affected', DERIVE_KEY)
     return {'hook patterns': {p for p in registry.get('suites') or [] if isinstance(p, str)},
             'full suites': read_full_suites(registry),
             'suite container and local_only': [(s.get('container'), s.get('local_only', False))
@@ -162,6 +193,7 @@ def differences(old, new, root):
 def cmd_migrate(repo, preview=False):
     root = _root(repo)
     path = root / REGISTRY_NAME
+    _need_regular(root, [REGISTRY_NAME])
     original = path.read_bytes()
     old = parse_registry(original.decode())
     if isinstance(old, dict) and old.get('config_error'):
@@ -178,7 +210,7 @@ def cmd_migrate(repo, preview=False):
     if preview:
         print(text, end='')
         return 0
-    _need_committed(root, REGISTRY_NAME)
+    _need_committed(root, {REGISTRY_NAME: original})
     _replace(path, original, text)
     print(f'Updated {path} to version 2: hook patterns, full suites, affected commands and every other '
           'setting read the same as before. Commit it.')
@@ -276,6 +308,7 @@ def _map_of(root):
 def cmd_compact_map(repo, preview=False):
     root = _root(repo)
     folder = root / MAP_DIR
+    _need_regular(root, [REGISTRY_NAME, *(f'{MAP_DIR}/{path.name}' for path in map_files(root))])
     before = {path.name: path.read_bytes() for path in map_files(root)}
     if not before:
         print(f'No changes: {folder} has no map files')
@@ -301,7 +334,7 @@ def cmd_compact_map(repo, preview=False):
             print(f'{MAP_DIR}/{name}: {len(json.loads(text)["map"])} rules')
         print(f'Preview: {summary}')
         return 0
-    _need_committed(root, MAP_DIR)
+    _need_committed(root, {f'{MAP_DIR}/{name}': content for name, content in before.items()})
     # The new files first: stopped halfway, the map only holds some rules twice.
     for name, text in files.items():
         if name in before:

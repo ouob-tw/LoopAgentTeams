@@ -116,8 +116,8 @@ def remote_hosts(value):
     return hosts
 
 
-SUITE_KEYS = {'name', 'cwd', 'command', 'affected_command', 'affected_cwd', 'hook_patterns', 'derive_hook',
-              'depends_on', 'local_only', 'container', 'remote_needs', 'time_limit_minutes'}
+SUITE_KEYS = {'name', 'cwd', 'command', 'affected_command', 'affected_cwd', 'derive_affected', 'hook_patterns',
+              'derive_hook', 'depends_on', 'local_only', 'container', 'remote_needs', 'time_limit_minutes'}
 # NAME=value words before a command; the hook compares commands without them.
 ASSIGNMENTS = re.compile(r"""\s*(?:[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|[^\s'"])*\s+)*""")
 
@@ -140,7 +140,29 @@ def parse_registry(text):
         return data
     except ValueError as exc:
         kept = {k: data[k] for k in ('version', 'integration_branch', 'release_flow') if k in data}
-        return dict(kept, config_error=f'{REGISTRY_NAME}: {exc}')
+        return dict(kept, suites=_salvaged_patterns(data), config_error=(
+            f'{REGISTRY_NAME}: {exc}. Until it is fixed, the hook blocks what it can still read there and '
+            'every known test runner'))
+
+
+def _salvaged_patterns(data):
+    """The hook patterns still readable in a registry with an error, so that one bad entry does not
+    open the way for the commands the others guard. An entry without a command may have it under a
+    misspelled key."""
+    found = []
+    for key in ('suites', 'full_suites'):
+        for suite in data[key] if isinstance(data.get(key), list) else []:
+            if isinstance(suite, str):
+                found.append(suite)
+            if not isinstance(suite, dict):
+                continue
+            commands = ([suite['command']] if 'command' in suite else
+                        [v for k, v in suite.items() if k not in SUITE_KEYS])
+            if suite.get('derive_hook') is not False:
+                found += [p for c in commands if isinstance(c, str) and c.strip() for p in derived_patterns(c)]
+            extra = suite.get('hook_patterns')
+            found += [p for p in (extra if isinstance(extra, list) else [extra]) if isinstance(p, str)]
+    return list(dict.fromkeys(p for p in found if p.strip()))
 
 
 def check_registry(registry):
@@ -149,10 +171,11 @@ def check_registry(registry):
 
 
 def derived_patterns(command):
-    """The hook patterns that catch this full-suite command, alone and behind a launcher. The
-    first keeps its first word readable, so `bash -c '<body>'` is compared by its body."""
+    """The hook patterns that catch this full-suite command: alone, behind a launcher, or named by
+    its path. None begins inside a word, so `npm test` does not catch `pnpm test`. The first keeps
+    its first word readable, so `bash -c '<body>'` is compared by its body."""
     text = re.sub(r'[*?[]', r'[\g<0>]', command.strip()[ASSIGNMENTS.match(command.strip()).end():])
-    return [text, '*' + text]
+    return [text, '* ' + text, '*/' + text]
 
 
 def _from_v2(data):
@@ -165,7 +188,7 @@ def _from_v2(data):
     if not isinstance(affected, dict) or not isinstance(affected.get('commands', {}), dict):
         raise ValueError('affected and affected.commands must be objects')
     commands = {dir_key(d): text for d, text in affected.get('commands', {}).items()}
-    patterns, full, needs, limits = [], [], {}, {}
+    patterns, full, derive, needs, limits = [], [], [], {}, {}
     for i, suite in enumerate(suites):
         where = f'suites[{i}]'
         _check_suite(suite, where)
@@ -180,6 +203,8 @@ def _from_v2(data):
             if directory in commands:
                 raise ValueError(f'{where}: another affected command already runs in {directory}')
             commands[directory] = suite['affected_command']
+        elif suite.get('derive_affected', True):
+            derive.append({'cwd': cwd, 'command': suite['command']})
         needs.setdefault(cwd, []).extend(suite.get('remote_needs', []))
         if 'time_limit_minutes' in suite and limits.setdefault(
                 cwd, suite['time_limit_minutes']) != suite['time_limit_minutes']:
@@ -187,12 +212,30 @@ def _from_v2(data):
     result = dict(data, full_suites=full, suites=list(dict.fromkeys(patterns)))
     if commands:
         result['affected'] = dict(affected, commands=commands)
+    if derive:
+        result[DERIVE_KEY] = derive  # read_map() works these out: no other reader needs them
     _add_needs(result, {cwd: listed for cwd, listed in needs.items() if listed})
     _add_limits(result, limits)
     release = data.get('release_flow')
     if isinstance(release, dict) and 'integration' not in release and 'integration_branch' in data:
         result['release_flow'] = dict(release, integration=data['integration_branch'])
     return result
+
+
+DERIVE_KEY = 'derive_affected'  # version 2 suites without an affected_command, in the parsed registry
+
+
+def _with_derived(commands, suites):
+    """The affected commands plus those that follow from a suite's own command. A directory with a
+    command of its own keeps it, and one whose suites suggest different commands gets none."""
+    from .shell import affected_template
+    found = {}
+    for suite in suites:
+        if derived := affected_template(suite['command']):
+            folder, template = derived
+            found.setdefault(dir_key(os.path.join(suite['cwd'], folder)), set()).add(template)
+    taken = {dir_key(directory) for directory in commands}
+    return {**commands, **{d: next(iter(t)) for d, t in found.items() if d not in taken and len(t) == 1}}
 
 
 def _check_suite(suite, where):
@@ -212,7 +255,7 @@ def _check_suite(suite, where):
     for key in ('hook_patterns', 'depends_on'):
         if key in suite:
             string_list(suite[key], f'{where}.{key}')
-    for key in ('derive_hook', LOCAL_ONLY_KEY, 'container'):
+    for key in ('derive_hook', 'derive_affected', LOCAL_ONLY_KEY, 'container'):
         if not isinstance(suite.get(key, True), bool):
             raise ValueError(f'{where}.{key} must be true or false')
     if not isinstance(suite.get(REMOTE_NEEDS_KEY, []), list):
@@ -395,8 +438,12 @@ def read_map(registry):
         raise ValueError(registry['map_error'])
     affected = registry['affected']
     commands = affected.get('commands')
+    if registry.get(DERIVE_KEY) and registry.get('version') == 2:
+        commands = _with_derived(commands or {}, registry[DERIVE_KEY])
     if not isinstance(commands, dict) or not commands:
-        raise ValueError('affected.commands must map directories to command templates')
+        raise ValueError('affected.commands must map directories to command templates'
+                         + (' (none follows from a suite command either: give the suites affected_command)'
+                            if registry.get('version') == 2 else ''))
     for directory, template in commands.items():
         if not isinstance(template, str) or '{tests}' not in template:
             raise ValueError(f'affected.commands["{directory}"] must be a string with {{tests}}')

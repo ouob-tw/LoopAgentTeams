@@ -482,6 +482,84 @@ def _is_targeted(runner, args):
     return False
 
 
+# Options without a value that may stand before a test path, by runner; with RUNNERS' `value` they
+# tell an option's value from a path. Runners that take no list of test files are left out.
+PLAIN_FLAGS = {
+    'pytest': {'--strict-markers', '--strict-config', '--no-header', '--no-summary', '--exitfirst', '--verbose',
+               '--quiet', '--no-cov', '--showlocals'},
+    'unittest': {'--verbose', '--quiet', '--failfast', '--buffer', '--catch', '--locals'},
+    'bun-test': {'--bail', '--coverage', '--only', '--todo', '--parallel'},
+    'vitest': {'--run', '--coverage', '--no-coverage', '--silent'},
+    'jest': {'--ci', '--coverage', '--runInBand', '-i', '--silent', '--verbose', '--passWithNoTests', '--no-cache'}}
+SHORT_FLAGS = {'pytest': 'qvxsl', 'unittest': 'qvfbc'}
+MOVES = ('--directory', '--cwd', '--chdir', '-C')  # a launcher that runs the tests elsewhere
+
+
+def affected_template(command):
+    """(folder below the suite's, command template) that runs only the test files put in `{tests}`,
+    from a full-suite command: its launcher and options stay, the paths it names go. None when that
+    cannot be told for sure, so the suite needs an affected_command of its own."""
+    try:
+        found = _simple_commands(command)
+        # A redirection or a comment would take the test paths put behind it.
+        if len(found) != 1 or len(split_commands(command)) != 1 or '{tests}' in command \
+                or any(token[1] for token in _tokens(command)) or command[found[0][1][-1][1]:].strip():
+            return None
+    except (UnreadableShellInput, ValueError):
+        return None
+    words, spans = found[0][0], found[0][1]
+    unwrapped = _unwrap(words)
+    if unwrapped is None:
+        return None
+    runner, args = unwrapped
+    first = len(words) - len(args)
+    discover = runner == 'unittest-discover'
+    rules = RUNNERS[runner]
+    runner = 'unittest' if discover else runner
+    if runner not in PLAIN_FLAGS or words[first:] != args \
+            or any(word.split('=', 1)[0] in MOVES for word in words[:first]) \
+            or runner == 'vitest' and args[:1] and args[0] in ('bench', 'related', 'list', 'dev', 'init'):
+        return None
+    drop, folders, i = ([first - 1] if discover else []), {}, first
+    while i < len(words):
+        word, name = words[i], words[i].split('=', 1)[0]
+        if word == '--':
+            return None
+        if discover and name in ('-s', '--start-directory', '-t', '--top-level-directory', '-p', '--pattern'):
+            drop.append(i)
+            if '=' not in word:
+                i += 1
+                drop.append(i)
+            if i < len(words) and name not in ('-p', '--pattern'):
+                folders['top' if 't' in name.strip('-')[:1] else 'start'] = words[i].split('=', 1)[-1]
+        elif runner == 'pytest' and name in ('-m', '-k') or name in rules['value']:
+            i += '=' not in word
+        elif name in rules['filter']:
+            return None
+        elif word.startswith('-') and word != '-':
+            known = name in PLAIN_FLAGS[runner] or '=' in word or re.fullmatch(
+                f"-[{SHORT_FLAGS.get(runner, '-')}]+", word)
+            if not known and i + 1 < len(words) and not words[i + 1].startswith('-'):
+                return None  # the next word may be its value or a path
+        else:
+            drop.append(i)
+            if discover:
+                folders.setdefault('start', word)
+        i += 1
+    if any(set('$`') & set(command[spans[d][0]:spans[d][1]]) for d in drop if d < len(spans)):
+        return None  # a variable may hold options
+    folder = folders.get('top', folders.get('start', '.'))
+    if not re.fullmatch(r'[\w./-]+', folder) or folder.startswith('/') or '..' in folder.split('/') \
+            or folder.strip('./') and any('/' in word and not word.startswith('/') for word in words[:first]):
+        return None
+    text = command
+    for index in sorted((d for d in drop if d < len(spans)), reverse=True):
+        start, end = spans[index][0], spans[index][1]
+        text = text[:start].rstrip() + text[end:]
+    # Jest reads a path as a pattern, in which `[id].test.ts` would not find its own file.
+    return folder, text.rstrip() + (' --runTestsByPath' if runner == 'jest' else '') + ' {tests}'
+
+
 def _normalize_words(words):
     return ' '.join(words)
 
@@ -503,7 +581,10 @@ def is_full_suite(command, cwd='.', registry=None):
     except UnreadableShellInput:
         return True
     if isinstance(patterns, list) and patterns:
-        return _matches_patterns(commands, patterns)
+        matched = _matches_patterns(commands, patterns)
+        # A registry with an error lacks patterns: the known runners count as well then.
+        if matched or not registry.get('config_error'):
+            return matched
     for words in (words for words in commands if not _carries_text(words)):
         found = _unwrap(words)
         if found and not _is_targeted(*found):

@@ -154,11 +154,28 @@ class IntegrationBranchTests(ReleaseCase):
                 self.assertEqual(verdict['verdict'], 'fix')
                 self.assertIn(why, verdict['reasons'][0])
 
-    def test_a_global_default_gives_way_to_the_project_layer_only(self):
-        self.write(self.global_file, 'integration_branch = "main"\n')
-        self.assertIn('is set to different branches', ' '.join(self.check('deploy-test')['reasons']))
-        self.preauth('dev')
-        self.assertNotIn('is set to different branches', ' '.join(self.check('deploy-test')['reasons']))
+    def test_the_project_layer_does_not_hide_a_global_one_that_differs(self):
+        head = self.commit('feature (#1)')
+        ran = self.root / 'ran'
+        for gate, project in (('dev', None), ('dev', 'dev'), (None, 'dev')):
+            self.gate_settings(branch=gate, flow=gate)
+            self.preauth(project)
+            for value, differs in (('main', True), ('dev', False)):
+                self.write(self.global_file, f'integration_branch = "{value}"\n')
+                for action, branch in (('merge', 'dev'), ('push', 'dev'), ('deploy-test', None), ('install-host', None)):
+                    where = ('--branch', branch) if branch else ()
+                    with self.subTest(gate=gate, project=project, value=value, action=action):
+                        reasons = ' '.join(self.check(action, *where, '--commit', head)['reasons'])
+                        self.assertEqual('is set to different branches' in reasons, differs, reasons)
+                        if not differs:
+                            continue
+                        self.assertIn('`main` in global integration_branch', reasons)
+                        asked = () if action == 'install-host' else ('--question', 'D1')
+                        done = self.run_tool('do', '--action', action, *where, '--commit', head, *asked, '--',
+                                             'touch', str(ran))
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn('is set to different branches', done.stderr)
+        self.assertFalse(ran.exists())
 
     def test_the_controller_aligns_a_ledger_that_names_another_branch(self):
         path = self.round('main')
