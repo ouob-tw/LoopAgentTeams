@@ -5,7 +5,8 @@
 The file is outside Git and shared by every controller of the project, so this holds the lock `preauth grant` and
 the board take, from the check of the hash until the new settings are read back. The backup is put back only over
 this program's own bytes: a file someone changed meanwhile stays as they left it. Only what [branch_targets]
-replaces may differ from the present file; anything else is changed on the board or with `preauth grant`.
+replaces may differ from the present file, and an integration_branch that .suite-gate.json names alike may be left
+out; anything else is changed on the board or with `preauth grant`.
 Prints one JSON object; exit status 0 only for `applied`.
 """
 import argparse
@@ -42,6 +43,13 @@ def kept(data):
     rest = {key: value for key, value in data.items() if key not in ('sites', 'branch_targets', 'actions')}
     actions = {name: value for name, value in data.get('actions', {}).items() if name not in preauth.SUPERSEDED}
     return {**rest, **({'actions': actions} if actions else {})}
+
+
+def inherits(top, was, wanted):
+    """Whether `wanted` only leaves out an integration branch that the test gate's settings name alike."""
+    named, problem = preauth.gate_branches(top)
+    return ('integration_branch' not in wanted and not problem and bool(named)
+            and {branch for branch, _ in named} == {was.get('integration_branch')})
 
 
 def back_up(target, raw):
@@ -96,7 +104,10 @@ def apply(workspace, candidate, expected_sha256):
         original = target.read_bytes()
         if digest(original) != expected_sha256:
             raise preauth.Refused(f'{target} is no longer the file you read (now {digest(original)}); read it again')
-        if kept(settings_of(original, target)) != kept(wanted):
+        was = kept(settings_of(original, target))
+        if inherits(target.parent.parent, was, wanted):
+            del was['integration_branch']
+        if was != kept(wanted):
             raise preauth.Refused(f'{candidate} changes settings other than sites and branches')
         backup = back_up(target, original)
         result = dict(file=str(target), backup=str(backup), original_sha256=digest(original), written_sha256=digest(new))

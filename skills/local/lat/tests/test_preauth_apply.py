@@ -124,6 +124,12 @@ worktree = ".worktrees/review-site"
 deploy = "git checkout --detach {commit} && bash scripts/review-site.sh rebuild"
 rollback = "git checkout --detach {commit} && bash scripts/review-site.sh rebuild"
 
+[sites.preview]
+url = "https://preview.example"
+production = false
+deploy = "SITE_HOME=/srv/preview bash scripts/preview-site.sh update {commit}"
+rollback = '[ "$(tail -n 1 /srv/preview/good)" = {commit} ] && bash scripts/preview-site.sh rollback'
+
 [sites.prod]
 url = "https://prod.example"
 production = true
@@ -140,7 +146,7 @@ auto_push = true
 auto_deploy = true
 
 [branch_targets.preview]
-site = "test"
+site = "preview"
 require_full_suite = true
 auto_merge = false
 auto_push = false
@@ -234,7 +240,7 @@ class ApplyCase(ReleaseCase):
 class Applied(ApplyCase):
     def test_both_kinds_of_project_are_switched_and_read_back_as_their_own_layer(self):
         for name, old, new, prod in (('command sites', OLD_LAT, NEW_LAT, 'lat-prod'),
-                                     ('shared site and runbook', OLD_MORARI, NEW_MORARI, 'prod')):
+                                     ('three sites and a runbook', OLD_MORARI, NEW_MORARI, 'prod')):
             with self.subTest(name):
                 self.old = self.present(old)
                 self.write(self.candidate, new)
@@ -258,6 +264,15 @@ class Applied(ApplyCase):
                                                 '--expected-sha256', digest(self.old)))
         self.assertEqual((code, json.loads(out)['file']), (0, str(self.project_file)), err)
         self.assertEqual(self.bytes(), NEW_LAT.encode())
+
+
+    def test_an_integration_branch_is_left_out_only_when_the_test_gate_names_the_same(self):
+        self.write(self.candidate, NEW_LAT.replace('integration_branch = "dev"\n', ''))
+        for name, gate, status in (('another', 'trunk', 'refused'), ('none', None, 'refused'), ('the same', 'dev', 'applied')):
+            with self.subTest(name):
+                self.write(self.repo / '.suite-gate.json', json.dumps({'integration_branch': gate} if gate else {}))
+                self.result(self.apply(), status)
+                self.assertEqual(self.bytes() == self.old, status == 'refused')
 
 
 class Refused(ApplyCase):
