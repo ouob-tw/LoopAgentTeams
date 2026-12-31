@@ -2,7 +2,7 @@
 	// The global pre-authorization file, in the settings dialog. Each change is saved as it is made.
 	import { tick } from 'svelte';
 	import { PreauthEditor } from '#lib/board/preauth-editor.svelte.ts';
-	import { PREAUTH_ACTIONS } from '#lib/board/preauth.ts';
+	import { BRANCH_ACTIONS, OTHER_ACTIONS, type PreauthAction, type PreauthForm } from '#lib/board/preauth.ts';
 	import PreauthAllow from './PreauthAllow.svelte';
 	import PreauthChips from './PreauthChips.svelte';
 	import PreauthNotices from './PreauthNotices.svelte';
@@ -63,6 +63,24 @@
 	<button onclick={(event) => addRow(items, event)}>新增{name}</button>
 {/snippet}
 
+{#snippet setting(form: PreauthForm, action: PreauthAction)}
+	<section data-anchor={action.name} class:highlight={highlight === action.name}>
+		<h4>{action.label}</h4>
+		<!-- An unset global asks too, so it reads as 要問. -->
+		<PreauthAllow
+			label={action.label}
+			choices={['allow', 'ask']}
+			value={form.actions[action.name].allow === 'allow' ? 'allow' : 'ask'}
+			onpick={(choice) => editor.setAllow(action.name, choice)}
+		/>
+		{#if action.branches}
+			<div class="branches">
+				<PreauthChips label={`${action.label}分支`} items={form.actions[action.name].branches} onchange={(branches) => editor.setBranches(action.name, branches)} />
+			</div>
+		{/if}
+	</section>
+{/snippet}
+
 <section class="preauth" aria-label="預先授權（全域）" bind:this={section}>
 	<h3>預先授權（全域）</h3>
 	<p class="note">專案設定優先。</p>
@@ -72,23 +90,11 @@
 	{#if editor.form && !editor.layer?.problems.length}
 		{@const form = editor.form}
 		<div class:highlight={highlight === 'spend'}><SpendLimits {editor} /></div>
-		{#each PREAUTH_ACTIONS as action (action.name)}
-			<section data-anchor={action.name} class:highlight={highlight === action.name}>
-				<h4>{action.label}</h4>
-				<!-- An unset global asks too, so it reads as 要問. -->
-				<PreauthAllow
-					label={action.label}
-					choices={['allow', 'ask']}
-					value={form.actions[action.name].allow === 'allow' ? 'allow' : 'ask'}
-					onpick={(choice) => editor.setAllow(action.name, choice)}
-				/>
-				{#if action.branches}
-					<div class="branches">
-						<PreauthChips label={`${action.label}分支`} items={form.actions[action.name].branches} onchange={(branches) => editor.setBranches(action.name, branches)} />
-					</div>
-				{/if}
-			</section>
-		{/each}
+		<section class="old" aria-label="分支動作的預設值">
+			<p class="note" data-legacy>以下五項僅適用尚未改用分支部署表的專案。</p>
+			{#each BRANCH_ACTIONS as action (action.name)}{@render setting(form, action)}{/each}
+		</section>
+		{#each OTHER_ACTIONS as action (action.name)}{@render setting(form, action)}{/each}
 		<div class="advisor" data-anchor="advisor" class:highlight={highlight === 'advisor'}>
 			<section>
 				<h4>參謀可自行定案</h4>
@@ -110,9 +116,21 @@
 		padding-top: 0.9rem;
 		border-top: 1px solid var(--line);
 	}
+	.old {
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+		padding: 0.75rem;
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+	}
+	.old .note {
+		margin: 0;
+		font-size: max(1rem, var(--min-font, 0px));
+	}
 	.preauth > .note {
 		margin: -0.6rem 0 0;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	h3 {
@@ -121,7 +139,7 @@
 	}
 	h4 {
 		margin: 0 0 0.35rem;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	.branches {
@@ -160,6 +178,7 @@
 	}
 	@media (max-width: 600px) {
 		.preauth,
+		.old,
 		.advisor {
 			gap: 0.5rem;
 		}

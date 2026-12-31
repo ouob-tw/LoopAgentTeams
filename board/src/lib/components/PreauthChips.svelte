@@ -36,21 +36,24 @@
 		border: 1px solid var(--line);
 		border-radius: var(--radius-pill);
 		background: color-mix(in srgb, var(--text) 10%, var(--bg));
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		overflow-wrap: anywhere;
 	}
 	.chip button {
+		min-width: 44px;
+		min-height: 44px;
 		padding: 0 0.3rem;
 		background: none;
 		border: 0;
 		color: var(--muted);
 	}
 	input {
-		flex: 1 1 4rem;
-		width: 4rem;
-		padding: 0.05rem 0.4rem;
+		flex: 1 1 6rem;
+		width: 6rem;
+		min-height: 44px;
+		padding: 0.05rem 0.6rem;
 		border-style: dashed;
 		border-radius: var(--radius-pill);
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 </style>

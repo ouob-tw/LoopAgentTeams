@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { morariPass, startFixture, uvPython, type Fixture } from '../harness.ts';
 import { writeSession } from '../lat-session.ts';
+import { BRANCH_TABLE, siteLock } from '../branch-table.ts';
 
 setDefaultTimeout(30_000);
 
@@ -243,6 +244,68 @@ test('a project file: what it says over the global file, a section emptied by a 
 	expect((await save(bad.layers.project.sha256, { actions: { push: { allow: false } } })).status).toBe(422);
 	expect(readFileSync(projectFile, 'utf8')).toBe(broken);
 
+	fixture.setHelper({ output: { controllers: [] }, realPreauth: python });
+	await fixture.refresh(cookie);
+});
+
+// #1154: down to the real helper; the rules themselves are in test_board_helper.py.
+test('a project with a branch table: switches, standing yeses and site locks, each refused when it is stale', async () => {
+	const vega = fixture.bound('epsilon', 'vega');
+	spawnSync('git', ['init', '-q', '-b', 'dev', vega.workspace]);
+	const projectFile = join(vega.workspace, '.lat/preauth.toml');
+	const lockFile = join(vega.workspace, '.lat/site-locks.json');
+	writeFileSync(projectFile, BRANCH_TABLE);
+	writeFileSync(lockFile, JSON.stringify({ shared: siteLock('shared') }));
+	fixture.setHelper({ output: { controllers: [vega] }, realPreauth: python });
+	await fixture.refresh(cookie);
+	const read = async () => (await fixture.fetch(`/api/preauth?controller=${vega.session_id}`, { cookie })).json();
+	const send = (changes: unknown, sha256?: string, device: string | null = cookie) =>
+		fixture.fetch('/api/preauth', { method: 'PUT', ...(device ? { cookie: device } : {}), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ layer: 'project', controller: vega.session_id, sha256, changes }) });
+	const before = await read();
+	expect(before.schema_mode).toBe('branch_targets');
+	expect(before.layers.project.branch_targets.dev).toMatchObject({ auto_push: false, push_always_asks: false, always: [{ id: 'dev/push', source: 'D12', in_effect: true }] });
+	const { sha256 } = before.layers.project;
+	const unlock = { unlock_site: { site: 'shared', expected_revision: 1798700000001 } };
+	const flip = { branch_targets: { dev: { auto_merge: false } } };
+
+	// Not logged in: nothing changes, and the answer names no path.
+	for (const changes of [flip, unlock]) {
+		const refused = await send(changes, sha256, null);
+		expect(refused.status).toBe(401);
+		expect(await refused.text()).not.toContain(vega.workspace);
+	}
+	expect((await send(flip)).status).toBe(400);
+	// An operation on a lock is sent alone.
+	expect((await send({ ...unlock, ...flip })).status).toBe(400);
+	expect((await send({ branch_targets: { main: { auto_push: true } } }, sha256)).status).toBe(422);
+	expect((await send({ branch_targets: { main: { auto_deploy: true } } }, sha256)).status).toBe(422);
+	expect(readFileSync(projectFile, 'utf8')).toBe(BRANCH_TABLE);
+
+	const started = performance.now();
+	const flipped = await send(flip, sha256);
+	expect(performance.now() - started).toBeLessThan(2_000);
+	expect(flipped.status).toBe(200);
+	expect(readFileSync(projectFile, 'utf8')).toContain('auto_merge = false  # fast lane\n');
+	expect((await send(flip, sha256)).status).toBe(409);
+	const closed = await (await send({ close_branch_always: { branch: 'dev', action: 'push' } }, (await flipped.json()).layers.project.sha256)).json();
+	expect(closed.layers.project.branch_targets.dev.always).toEqual([]);
+
+	const stale = await send({ unlock_site: { site: 'shared', expected_revision: 1 } });
+	expect(stale.status).toBe(409);
+	expect((await stale.json()).site_locks.sites.shared).toMatchObject({ status: 'locked', revision: 1798700000001 });
+	const unlocked = await send(unlock);
+	expect(unlocked.status).toBe(200);
+	expect((await unlocked.json()).site_locks.sites.shared.status).toBeNull();
+	writeFileSync(lockFile, JSON.stringify({ shared: 'damaged' }));
+	const old = 'a'.repeat(64);
+	const repair = await send({ repair_site_lock: { site: 'shared', expected_file_sha256: old } });
+	expect(repair.status).toBe(409);
+	expect((await send({ repair_site_lock: { site: 'shared', expected_file_sha256: (await repair.json()).site_locks.file_sha256 } })).status).toBe(200);
+	writeFileSync(lockFile, '{broken');
+	const reset = await send({ reset_corrupt_locks: { confirm: true, expected_file_sha256: old } });
+	expect(reset.status).toBe(409);
+	expect((await send({ reset_corrupt_locks: { confirm: true, expected_file_sha256: (await reset.json()).site_locks.file_sha256 } })).status).toBe(200);
+	expect(readFileSync(lockFile, 'utf8')).toBe('{}\n');
 	fixture.setHelper({ output: { controllers: [] }, realPreauth: python });
 	await fixture.refresh(cookie);
 });

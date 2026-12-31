@@ -1,20 +1,23 @@
 <script lang="ts">
 	import PreviewLock from './PreviewLock.svelte';
-	// A controller's pre-authorization tab: for each action the project's setting and what it comes to
-	// once merged with the global file, which is edited in the settings dialog. A result the global
-	// file decides opens the dialog there. Each change is saved as it is made.
+	// A controller's pre-authorization tab, in two parts: what its project's branches do without asking
+	// (the branch table, or the old settings to look at while the project has none), and the rest: for
+	// each action the project's setting and what it comes to once merged with the global file, which is
+	// edited in the settings dialog. A result the global file decides opens the dialog there. Each
+	// change is saved as it is made.
 	import { untrack } from 'svelte';
 	import { PreauthEditor, globalFile } from '#lib/board/preauth-editor.svelte.ts';
-	import { ALWAYS_KINDS, PREAUTH_ACTIONS, outcomeOf, standingOf, valueOf, type PreauthOrigin } from '#lib/board/preauth.ts';
+	import { ALLOW_CHOICES, ALWAYS_KINDS, BRANCH_ACTIONS, OTHER_ACTIONS, outcomeOf, standingOf, valueOf, type PreauthAction, type PreauthOrigin } from '#lib/board/preauth.ts';
 	import { openSettings } from '#lib/board/settings-link.ts';
+	import { FROM_LABEL, MODE_LABEL, type UnattendedView } from '#lib/board/unattended.ts';
 	import PreauthAllow from './PreauthAllow.svelte';
+	import PreauthBranches from './PreauthBranches.svelte';
 	import TestDenied from './TestDenied.svelte';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
-	import PreauthChips from './PreauthChips.svelte';
 	import PreauthNotices from './PreauthNotices.svelte';
 	import SpendLimits from './SpendLimits.svelte';
 
-	let { controller }: { controller: string } = $props();
+	let { controller, unattended }: { controller: string; unattended: UnattendedView } = $props();
 
 	// One editor for one controller: the tab is mounted anew for another.
 	const editor = new PreauthEditor(untrack(() => controller));
@@ -32,11 +35,8 @@
 
 	/** What is in effect for one action; nothing when a file has errors, as then none of it counts. */
 	const inEffect = (name: string): Record<string, PreauthOrigin> => settings?.effective.actions[name] ?? {};
-	const saveTarget = (event: KeyboardEvent) => {
-		if (event.key !== 'Enter' || event.isComposing) return;
-		event.preventDefault();
-		void editor.save();
-	};
+	/** The project's own choice in words, where it is not to be changed here. */
+	const chosen = (name: string) => ALLOW_CHOICES.find(({ value }) => value === (form?.actions[name].allow ?? 'inherit'))!.label;
 </script>
 
 {#snippet result(text: string, note: string, fromGlobal: boolean, anchor: string, tone = '')}
@@ -58,12 +58,47 @@
 	</tr>
 {/snippet}
 
+{#snippet actionRows(action: PreauthAction, fixed: boolean)}
+	{@const values = inEffect(action.name)}
+	{@const outcome = outcomeOf(action.name, values, broken)}
+	<tr class="main" data-action={action.name}>
+		<td class="action">{action.label}</td>
+		<td data-label="專案">
+			{#if form && fixed}<span>{chosen(action.name)}</span>
+			{:else if form}<PreauthAllow label={action.label} value={form.actions[action.name].allow} onpick={(choice) => editor.setAllow(action.name, choice)} />{/if}
+		</td>
+		<td class="result" data-label="結果">{@render result(outcome.text, outcome.note, outcome.fromGlobal, action.name, outcome.asks ? 'asks' : 'goes')}</td>
+	</tr>
+	{#if action.branches}{@render valueRow('分支', action.name, values.branches)}{/if}
+	{#if action.target}{@render valueRow('測試環境', action.name, values.target)}{/if}
+	{#each broken ? [] : standingOf(action.name, values) as entry (entry.place)}
+		<tr class="sub always">
+			<td class="action">自動同意</td>
+			<td data-label="專案">
+				<div class="entry">
+					<span><b>{entry.place || action.label}</b> <small>來自 {entry.source}</small></span>
+					<button aria-label={`關閉自動同意：${action.label} ${entry.place}`.trim()} disabled={form?.actions[action.name].close.includes(entry.place)} onclick={() => editor.closeAlways(action.name, entry.place)}>關閉</button>
+				</div>
+			</td>
+			<td class="result" data-label="結果">
+				{@render result(entry.inEffect ? '不問直接做' : '會問你', entry.inEffect ? `自動放過：${entry.kinds.map((kind) => ALWAYS_KINDS[kind] ?? kind).join('、')}` : '目前未生效', false, action.name, entry.inEffect ? 'goes' : 'asks')}
+			</td>
+		</tr>
+	{/each}
+	<!-- A time window is not edited here, but the result depends on it. -->
+	{#if values.hours}{@render valueRow('時段', action.name, values.hours)}{/if}
+	{#if values.timezone}{@render valueRow('時區', action.name, values.timezone)}{/if}
+{/snippet}
+
+{#snippet actionTable(actions: PreauthAction[], fixed: boolean)}
+	<table>
+		<thead><tr><th>動作</th><th>專案</th><th>結果</th></tr></thead>
+		<tbody>{#each actions as action (action.name)}{@render actionRows(action, fixed)}{/each}</tbody>
+	</table>
+{/snippet}
+
 <section class="project" aria-label="預先授權（專案）">
-	<div class="head">
-		<h3>專案設定</h3>
-		<button class="link" onclick={() => openSettings()}>全域設定請到「設定」</button>
-	</div>
-	<p class="note">「不問直接做」仍要符合固定條件（測試通過、分支清單等），不符合時還是會問你。</p>
+	<p class="note">「自動」與「不問直接做」仍要符合固定條件（測試通過等），不符合時還是會問你。</p>
 
 	<PreauthNotices {editor} />
 
@@ -74,75 +109,46 @@
 	<TestDenied />
 	{#if settings && (editable || !editor.layer)}
 		<PreviewLock>
-		<table inert={testDevice.view !== null}>
-			<thead><tr><th>動作</th><th>專案</th><th>結果</th></tr></thead>
-			<tbody>
-				{#each PREAUTH_ACTIONS as action (action.name)}
-					{@const values = inEffect(action.name)}
-					{@const outcome = outcomeOf(action.name, values, broken)}
-					<tr class="main" data-action={action.name}>
-						<td class="action">{action.label}</td>
-						<td data-label="專案">
-							{#if form}<PreauthAllow label={action.label} value={form.actions[action.name].allow} onpick={(choice) => editor.setAllow(action.name, choice)} />{/if}
-						</td>
-						<td class="result" data-label="結果">{@render result(outcome.text, outcome.note, outcome.fromGlobal, action.name, outcome.asks ? 'asks' : 'goes')}</td>
-					</tr>
-					{#if action.branches}
-						{@const value = valueOf(values.branches)}
-						<tr class="sub">
-							<td class="action">分支</td>
-							<td data-label="專案">
-								{#if form}<PreauthChips label={`${action.label}分支`} items={form.actions[action.name].branches} onchange={(branches) => editor.setBranches(action.name, branches)} />{/if}
-							</td>
-							<td class="result" data-label="結果">{#if !broken}{@render result(value.text, value.note, value.fromGlobal, action.name)}{/if}</td>
-						</tr>
-					{/if}
-					{#if action.target}
-						{@const value = valueOf(values.target)}
-						<tr class="sub">
-							<td class="action">測試環境</td>
-							<td data-label="專案">
-								{#if form}
-									<div class="target">
-										<input aria-label="測試環境" data-reload-safe bind:value={form.target} onblur={() => editor.save()} onkeydown={saveTarget} />
-										<p class="note">部署測試版需要填寫測試環境才會生效</p>
-									</div>
-								{/if}
-							</td>
-							<td class="result" data-label="結果">{#if !broken}{@render result(value.text, value.note, value.fromGlobal, action.name)}{/if}</td>
-						</tr>
-					{/if}
-					{#each broken ? [] : standingOf(action.name, values) as entry (entry.place)}
-						<tr class="sub always">
-							<td class="action">自動同意</td>
-							<td data-label="專案">
-								<div class="entry">
-									<span><b>{entry.place || action.label}</b> <small>來自 {entry.source}</small></span>
-									<button aria-label={`關閉自動同意：${action.label} ${entry.place}`.trim()} disabled={form?.actions[action.name].close.includes(entry.place)} onclick={() => editor.closeAlways(action.name, entry.place)}>關閉</button>
-								</div>
-							</td>
-							<td class="result" data-label="結果">
-								{@render result(entry.inEffect ? '不問直接做' : '會問你', entry.inEffect ? `自動放過：${entry.kinds.map((kind) => ALWAYS_KINDS[kind] ?? kind).join('、')}` : '目前未生效', false, action.name, entry.inEffect ? 'goes' : 'asks')}
-							</td>
-						</tr>
-					{/each}
-					<!-- A time window is not edited here, but the result depends on it. -->
-					{#if values.hours}{@render valueRow('時段', action.name, values.hours)}{/if}
-					{#if values.timezone}{@render valueRow('時區', action.name, values.timezone)}{/if}
-				{/each}
-			</tbody>
-		</table>
-		{#if editable}<div inert={testDevice.view !== null}><SpendLimits {editor} /></div>{/if}
+			<div class="parts" inert={testDevice.view !== null}>
+				{#if settings.schema_mode === 'branch_targets'}
+					<section class="part" aria-label="分支部署與自動化表">
+						<h3>分支部署與自動化表</h3>
+						<PreauthBranches {editor} />
+					</section>
+				{:else}
+					<section class="part" aria-label="分支動作（舊版設定）">
+						<h3>分支動作（舊版設定）</h3>
+						<p class="note" data-legacy>這個專案尚未改用分支部署表，這裡僅供檢視；要切換請主控處理。</p>
+						{@render actionTable(BRANCH_ACTIONS, true)}
+					</section>
+				{/if}
+				<section class="part rest" aria-label="其他預先授權">
+					<div class="head">
+						<h3>其他預先授權</h3>
+						<button class="link" onclick={() => openSettings()}>全域設定請到「設定」</button>
+					</div>
+					{@render actionTable(OTHER_ACTIONS, false)}
+					{#if editable}<SpendLimits {editor} />{/if}
+				</section>
+			</div>
 		</PreviewLock>
 	{/if}
 
+	<section class="unattended" aria-label="無人模式">
+		<h4>無人模式</h4>
+		{#if unattended.state === 'active' || unattended.state === 'none'}
+			<p><b>{MODE_LABEL[unattended.mode]}</b> <small>來自{FROM_LABEL[unattended.layer]}</small></p>
+		{/if}
+		<button onclick={() => openSettings('unattended')}>無人模式設定</button>
+	</section>
+
 	<section class="advisor" aria-label="參謀範圍">
-		<h3><button class="to-global" onclick={() => openSettings('advisor')}>參謀範圍（全域）</button></h3>
+		<h4><button class="to-global" onclick={() => openSettings('advisor')}>參謀範圍（全域）</button></h4>
 		{#if settings?.project_advisor}<p class="note warn">專案檔的 [advisor] 不生效</p>{/if}
 		{#if settings && !broken}
 			{#each [{ title: '參謀可自行定案', origin: settings.effective.advisor.may_settle }, { title: '參謀仍要問', origin: settings.effective.advisor.must_ask }] as { title, origin } (title)}
 				<div>
-					<h4>{title}</h4>
+					<h5>{title}</h5>
 					{#if Array.isArray(origin?.value) && origin.value.length}
 						<ul>
 							{#each origin.value as item}<li>{item}</li>{/each}
@@ -157,11 +163,25 @@
 </section>
 
 <style>
-	.project {
+	.project,
+	.parts,
+	.part {
 		display: flex;
 		flex-direction: column;
 		gap: 0.6rem;
+		min-width: 0;
+	}
+	.project {
 		container-type: inline-size;
+		font-size: max(1rem, var(--min-font, 0px));
+		line-height: 1.6;
+	}
+	.parts {
+		gap: 1.5rem;
+	}
+	.rest {
+		padding-top: 1rem;
+		border-top: 2px solid var(--line);
 	}
 	.head {
 		display: flex;
@@ -172,16 +192,22 @@
 	}
 	h3 {
 		margin: 0;
-		font-size: max(1rem, var(--min-font, 0px));
+		font-size: max(1.15rem, var(--min-font, 0px));
 	}
-	h4 {
-		margin: 0 0 0.2rem;
-		font-size: max(0.8rem, var(--min-font, 0px));
+	h4,
+	h5 {
+		margin: 0;
+		font-size: inherit;
+	}
+	h5 {
 		color: var(--muted);
+	}
+	button {
+		min-height: 44px;
+		font-size: inherit;
 	}
 	.note {
 		margin: 0;
-		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	.warn {
@@ -192,7 +218,6 @@
 		background: none;
 		border: 0;
 		color: var(--accent);
-		font-size: max(0.85rem, var(--min-font, 0px));
 	}
 	.link:hover {
 		text-decoration: underline;
@@ -200,13 +225,10 @@
 	table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: max(0.85rem, var(--min-font, 0px));
 	}
 	th {
 		padding: 0.25rem 0.5rem;
 		border-bottom: 1px solid var(--line);
-		font-size: max(0.75rem, var(--min-font, 0px));
-		font-weight: 600;
 		text-align: left;
 		color: var(--muted);
 	}
@@ -225,13 +247,12 @@
 		padding-top: 0.1rem;
 	}
 	.action {
-		font-weight: 600;
+		font-weight: 700;
 		white-space: nowrap;
 	}
 	.sub .action {
 		padding-left: 1rem;
 		font-weight: 400;
-		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	.result {
@@ -244,7 +265,7 @@
 	}
 	.result b.goes,
 	.result b.asks {
-		font-weight: 600;
+		font-weight: 700;
 	}
 	.result b.goes {
 		color: var(--ok);
@@ -253,13 +274,11 @@
 		color: var(--warn);
 	}
 	small {
-		display: block;
-		font-size: max(0.75rem, var(--min-font, 0px));
+		font-size: inherit;
 		color: var(--muted);
 	}
-	.target input {
-		width: 100%;
-		padding: 0.3rem 0.5rem;
+	.result small {
+		display: block;
 	}
 	.entry {
 		display: flex;
@@ -275,19 +294,15 @@
 		font-weight: 400;
 	}
 	.entry small {
-		display: inline;
 		white-space: nowrap;
 	}
 	.entry button {
 		flex: none;
-		padding: 0.2rem 0.6rem;
-		font-size: max(0.85rem, var(--min-font, 0px));
 	}
 	.to-global {
 		padding: 0;
 		background: none;
 		border: 0;
-		font-size: inherit;
 		font-weight: inherit;
 		text-align: left;
 		text-decoration: underline dotted var(--accent);
@@ -295,6 +310,20 @@
 	}
 	.to-global:hover {
 		color: var(--accent);
+	}
+	.unattended {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem 1rem;
+		align-items: center;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--line);
+	}
+	.unattended p {
+		margin: 0;
+	}
+	.unattended button {
+		margin-left: auto;
 	}
 	.advisor {
 		display: flex;
@@ -306,7 +335,6 @@
 	ul {
 		margin: 0;
 		padding-left: 1.1rem;
-		font-size: max(0.85rem, var(--min-font, 0px));
 		overflow-wrap: anywhere;
 	}
 
@@ -356,7 +384,6 @@
 			content: attr(data-label);
 			flex: none;
 			width: 2.4rem;
-			font-size: max(0.75rem, var(--min-font, 0px));
 			color: var(--muted);
 		}
 		td[data-label] > :global(*) {

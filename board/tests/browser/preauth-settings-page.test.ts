@@ -79,6 +79,11 @@ test.skipIf(!CHROME)('each change saves at once, one after another; only the off
 	]);
 	expect(await tab.eval<string>(`${SECTION}.innerText`)).not.toMatch(/target|測試環境|改驗收|開新票|花錢|刪資料|沿用全域/);
 	expect(await tab.eval(`!!${button(SECTION, '儲存')}`)).toBe(false);
+	// The five branch actions stand together, said to be for projects without a branch table (#1154).
+	expect(await tab.eval(`[...${SECTION}.querySelectorAll('.old h4')].map((h) => h.innerText)`)).toEqual(['合併', '推送', '部署測試版', '部署預覽版', '部署正式版']);
+	expect(await tab.eval(`${SECTION}.querySelector('.old [data-legacy]').innerText`)).toBe('以下五項僅適用尚未改用分支部署表的專案。');
+	await shot(tab, 'preauth-settings-desktop', { box: '.old' });
+	await shot(tab, 'preauth-settings-phone', { phone: true, box: '.old', back: { width: 1280, height: 900 } });
 	// An unset global reads as 要問, and pressing it writes nothing.
 	expect(await tab.eval(pressed('合併', 'ask'))).toBe(true);
 	await tab.eval(`${group('合併')}.querySelector('button.ask').click()`);

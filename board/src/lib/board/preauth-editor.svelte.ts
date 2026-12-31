@@ -2,7 +2,7 @@
 // made. The form follows the file when it loads or saves, so a change made elsewhere meanwhile is
 // refused at saving rather than lost.
 import { request } from './api.ts';
-import { changesFrom, formFrom, revertedForm, type AllowChoice, type PreauthForm, type PreauthLayer, type PreauthScope, type PreauthSettings } from './preauth.ts';
+import { changesFrom, formFrom, revertedForm, type AllowChoice, type PreauthForm, type PreauthLayer, type PreauthScope, type BranchSwitch, type LockChange, type PreauthSettings, type SiteLocks, type SwitchAction, type TableChange } from './preauth.ts';
 
 export interface PreauthRefusal {
 	reason?: string;
@@ -13,6 +13,9 @@ export interface PreauthRefusal {
 }
 
 const SAVED_MARK_MS = 2_000;
+/** No answer by then counts as none; the write may still have gone through. */
+const ANSWER_MS = 10_000;
+const UNCONFIRMED = '未能確認是否已寫入，請重新載入。';
 
 /** Saves of the global file, which change what a controller's page shows as in effect. */
 export const globalFile = $state({ saves: 0 });
@@ -45,11 +48,45 @@ export class PreauthEditor {
 		return this.layer && this.form ? changesFrom(this.layer, this.form, this.scope) : {};
 	}
 
+	/** One request at a time: each names the hash the one before it left. */
+	#queue: Promise<unknown> = Promise.resolve();
+	#waiting = 0;
+
+	#inTurn<T>(job: () => Promise<T>): Promise<T> {
+		this.#waiting++;
+		const turn = this.#queue.then(job).finally(() => this.#waiting--);
+		this.#queue = turn.catch(() => {});
+		return turn;
+	}
+
+	#put(changes: unknown, sha256?: string) {
+		return request<PreauthSettings>(this.#url, {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ layer: this.scope, controller: this.#controller, sha256, changes }),
+			signal: AbortSignal.timeout(ANSWER_MS)
+		});
+	}
+
 	#show(loaded: PreauthSettings) {
 		this.settings = loaded;
 		this.layer = loaded.layers[this.scope] ?? null;
 		this.form = this.layer && formFrom(this.layer);
 		this.refusal = null;
+	}
+
+	/** What a write answered: text not yet saved stays in the form for its own save. */
+	#take(written: PreauthSettings) {
+		if (!Object.keys(this.#changes()).length) return this.#show(written);
+		this.settings = written;
+		this.layer = written.layers[this.scope] ?? null;
+		this.refusal = null;
+	}
+
+	#mark() {
+		this.savedMark = true;
+		clearTimeout(this.#markTimer);
+		this.#markTimer = setTimeout(() => (this.savedMark = false), SAVED_MARK_MS);
 	}
 
 	#refused(result: { kind: string; body?: unknown }, noAnswer: string) {
@@ -59,7 +96,7 @@ export class PreauthEditor {
 	/** Read the file again, dropping any text not yet saved. */
 	async reload() {
 		this.busy = true;
-		const result = await request<PreauthSettings>(this.#url);
+		const result = await this.#inTurn(() => request<PreauthSettings>(this.#url));
 		this.busy = false;
 		if (result.ok) this.#show(result.value);
 		else if (!result.unpaired) this.#refused(result, '讀不到設定，請檢查網路後再試。');
@@ -67,11 +104,12 @@ export class PreauthEditor {
 
 	/** Called when the dialog or tab opens. Text not yet saved stays, also text typed while it reads,
 	 *  and keeps the hash it was typed from; only what is in effect is brought up to date. A read
-	 *  that a save overtook is dropped: it would bring back the older file's hash. */
-	async opened() {
+	 *  that a save overtook is dropped: it would bring back the older file's hash. Whether what is
+	 *  shown was read now. */
+	async opened(): Promise<boolean> {
 		const saves = this.#saves;
 		const result = await request<PreauthSettings>(this.#url);
-		if (saves !== this.#saves || this.#saving) return;
+		if (saves !== this.#saves || this.#waiting) return false;
 		if (!result.ok) {
 			if (!result.unpaired) this.#refused(result, '讀不到設定，請檢查網路後再試。');
 		} else if (Object.keys(this.#changes()).length) {
@@ -80,6 +118,7 @@ export class PreauthEditor {
 		} else {
 			this.#show(result.value);
 		}
+		return result.ok;
 	}
 
 	setAllow(action: string, choice: AllowChoice) {
@@ -120,6 +159,13 @@ export class PreauthEditor {
 			return;
 		}
 		this.#saving = true;
+		await this.#inTurn(() => this.#saveAll());
+		this.#saving = false;
+		// Changed after the last look, while the turn was ending.
+		if (this.#again) void this.save();
+	}
+
+	async #saveAll() {
 		let refusal: PreauthRefusal | null = null;
 		do {
 			this.#again = false;
@@ -129,14 +175,10 @@ export class PreauthEditor {
 			// A mark left from the last save must not stand beside this one's failure.
 			this.savedMark = false;
 			const sent = $state.snapshot(this.form)!;
-			const result = await request<PreauthSettings>(this.#url, {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ layer: this.scope, controller: this.#controller, sha256: this.layer.sha256, changes })
-			});
+			const result = await this.#put(changes, this.layer.sha256);
 			if (!result.ok) {
 				this.form = revertedForm(formFrom(this.layer), sent, $state.snapshot(this.form)!);
-				if (!result.unpaired) this.#refused(result, '沒有送出，請檢查網路後再改一次。');
+				if (!result.unpaired) this.#refused(result, UNCONFIRMED);
 				refusal = this.refusal;
 				continue;
 			}
@@ -149,11 +191,60 @@ export class PreauthEditor {
 				this.refusal = null;
 			}
 			if (this.scope === 'global') globalFile.saves++;
-			this.savedMark = true;
-			clearTimeout(this.#markTimer);
-			this.#markTimer = setTimeout(() => (this.savedMark = false), SAVED_MARK_MS);
+			this.#mark();
 		} while (this.#again);
 		this.refusal ??= refusal;
-		this.#saving = false;
+	}
+
+	/** Switches on their way, by `<branch> <key>`, and what each is being set to. */
+	switching = $state<Record<string, boolean>>({});
+	/** Standing yeses being closed, by `<branch> <action>`. */
+	closing = $state<Record<string, true>>({});
+
+	async setSwitch(branch: string, key: BranchSwitch, on: boolean) {
+		const id = `${branch} ${key}`;
+		if (id in this.switching) return;
+		this.switching[id] = on;
+		await this.#change({ branch_targets: { [branch]: { [key]: on } } });
+		delete this.switching[id];
+	}
+
+	async closeBranchAlways(branch: string, action: SwitchAction) {
+		const id = `${branch} ${action}`;
+		if (id in this.closing) return;
+		this.closing[id] = true;
+		await this.#change({ close_branch_always: { branch, action } });
+		delete this.closing[id];
+	}
+
+	#change(change: TableChange) {
+		return this.#inTurn(async () => {
+			this.#saves++;
+			this.savedMark = false;
+			const result = await this.#put(change, this.layer?.sha256);
+			if (result.ok) {
+				this.#take(result.value);
+				this.#mark();
+			} else if (!result.unpaired) {
+				this.#refused(result, UNCONFIRMED);
+			}
+		});
+	}
+
+	/** Release, repair or reset a site lock. `refused`: nothing changed, and the locks shown are the
+	 *  present ones when the answer brought them. `unknown`: no answer, so it may have been done. */
+	changeLock(change: LockChange): Promise<{ state: 'done' | 'unknown' } | { state: 'refused'; reason: string }> {
+		return this.#inTurn(async () => {
+			this.#saves++;
+			const result = await this.#put(change);
+			if (result.ok) {
+				this.#take(result.value);
+				return { state: 'done' };
+			}
+			if (result.kind !== 'http') return { state: 'unknown' };
+			const body = result.body as (PreauthRefusal & { site_locks?: SiteLocks }) | null;
+			if (body?.site_locks && this.settings) this.settings = { ...this.settings, site_locks: body.site_locks };
+			return { state: 'refused', reason: body?.reason ?? body?.message ?? '未變更，請重新讀取狀態' };
+		});
 	}
 }

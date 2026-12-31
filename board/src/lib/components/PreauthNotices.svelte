@@ -61,7 +61,7 @@
 	ul {
 		margin: 0.4rem 0;
 		padding-left: 1.1rem;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		overflow-wrap: anywhere;
 	}
 	pre {

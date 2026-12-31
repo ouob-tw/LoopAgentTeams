@@ -20,12 +20,14 @@
 </div>
 
 <style>
-	.allow {
+	/* Not the button of that class. */
+	div.allow {
 		display: inline-flex;
 	}
 	button {
+		min-height: 44px;
 		padding: 0.2rem 0.5rem;
-		font-size: max(0.85rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		white-space: nowrap;
 		border-radius: 0;
 		margin-left: -1px;

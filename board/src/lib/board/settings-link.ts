@@ -11,7 +11,7 @@ export function registerSettings(open: Opener): () => void {
 	};
 }
 
-/** Open the settings dialog, at this pre-authorization action or at `advisor` when given. */
+/** Open the settings dialog, at this pre-authorization action, `advisor` or `unattended` when given. */
 export function openSettings(anchor?: string): void {
 	opener?.(anchor);
 }

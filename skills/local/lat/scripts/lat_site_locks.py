@@ -379,19 +379,42 @@ def shared_sites(targets):
     return {site: branches for site, branches in found.items() if len(branches) > 1}
 
 
+class ProjectLocks:
+    """A project's locks as its settings make them, for the CLI and the board."""
+
+    def __init__(self, layers, top, root):
+        self.shared = shared_sites(preauth.branch_targets(layers))
+        self.problems, self.unknown, stages = layers[0].problems, '', None
+        try:
+            stages = preauth.site_stages(top, layers)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.unknown = str(error)
+        self.locks = SiteLocks(preauth.shared_lat_dir(root), stages)
+
+    def state(self):
+        return self.locks.state(self.shared)
+
+    def unlock(self, site, revision, holder):
+        return self.locks.unlock(site, revision, holder)
+
+    def repair(self, site, sha256, holder):
+        if self.unknown:  # Whether the entry's holder is a real one is then not known.
+            raise LockRefused('settings', f'fix the project settings first: {self.unknown}')
+        self.locks.repair(site, sha256, holder)
+
+    def reset(self, sha256, holder):
+        if self.problems:  # Which sites are shared is then not known for sure.
+            raise LockRefused('settings', 'fix the project settings first: ' + '; '.join(self.problems))
+        return self.locks.reset(sha256, self.shared, holder)
+
+
 def cmd_unlock(args):
     """One JSON object on stdout, whatever happened: `ok`, `did` or `error` and `message`, and the
     `state` there is now. Exit 0 done, 1 refused with nothing changed, 2 the file system failed."""
     layers, _, top, root = preauth.load_layers(args.workspace or Path.cwd())
     if root is None:
         raise preauth.Refused(f'{args.workspace or Path.cwd()} is not a project folder')
-    shared = shared_sites(preauth.branch_targets(layers))
-    stages, unknown = None, ''
-    try:
-        stages = preauth.site_stages(top, layers)
-    except (OSError, RuntimeError, ValueError) as error:
-        unknown = str(error)
-    locks = SiteLocks(preauth.shared_lat_dir(root), stages)
+    locks = ProjectLocks(layers, top, root)
     way = (bool(args.site), args.expected_revision is not None, args.repair_entry, args.reset_corrupt,
            args.expected_sha256 is not None)
     done = dict(ok=True, site=args.site)
@@ -400,14 +423,10 @@ def cmd_unlock(args):
         if way == (True, True, False, False, False):
             done.update(did='unlocked', released=locks.unlock(args.site, args.expected_revision, 'an unlock'))
         elif way == (True, False, True, False, True):
-            if unknown:  # Whether the entry's holder is a real one is then not known.
-                raise LockRefused('settings', f'fix the project settings first: {unknown}')
             locks.repair(args.site, args.expected_sha256, 'a lock repair')
             done.update(did='repaired')
         elif way == (False, False, False, True, True):
-            if layers[0].problems:  # Which sites are shared is then not known for sure.
-                raise LockRefused('settings', 'fix the project settings first: ' + '; '.join(layers[0].problems))
-            done.update(did='reset', backup=str(locks.reset(args.expected_sha256, shared, 'a lock reset')))
+            done.update(did='reset', backup=str(locks.reset(args.expected_sha256, 'a lock reset')))
         else:
             raise LockRefused('usage', 'give one of: --site NAME --expected-revision N; --site NAME --repair-entry '
                                        '--expected-sha256 SHA; --reset-corrupt --expected-sha256 SHA')
@@ -415,7 +434,7 @@ def cmd_unlock(args):
         code, done = 1, dict(ok=False, site=args.site, error=error.code, message=str(error))
     except (OSError, ValueError) as error:
         code, done = 2, dict(ok=False, site=args.site, error='failed', message=str(error))
-    done['state'] = locks.state(shared)
+    done['state'] = locks.state()
     if code:
         done['command'] = fitting_command(done['state'], args.site)
     print(json.dumps(done, ensure_ascii=True, indent=2))

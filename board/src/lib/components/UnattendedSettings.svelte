@@ -16,6 +16,9 @@
 	let hours = $state('');
 	let read = 0;
 
+	let section: HTMLElement;
+	export const reveal = () => section.scrollIntoView({ block: 'start' });
+
 	/** Read the files again; called when the dialog opens, and when some device changed them. */
 	export async function load() {
 		const mine = ++read;
@@ -105,7 +108,7 @@
 </script>
 
 <PreviewLock />
-<section class="unattended" aria-label="新主控一開始的模式">
+<section class="unattended" aria-label="新主控一開始的模式" bind:this={section}>
 	<h4>新主控一開始的模式</h4>
 	{#if refusal}
 		<div role="alert">
