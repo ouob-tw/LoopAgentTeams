@@ -122,24 +122,28 @@ export interface SteerResponse extends Omit<AgentActionResponse, 'entry'> {
 }
 
 /** What the operation record says of a 插隊 with nothing left waiting. */
-export const STEER_DELIVERED_TEXT = '訊息已送入，沒有按鍵';
+export const STEER_DELIVERED_TEXT = '訊息已送達，無須插隊，請查看對話紀錄。';
 
 /** Every reason 插隊 itself gives, in one place. */
 export const STEER_REASON = {
-	unsupported: '這個客戶端不支援插隊。',
-	ownPane: '這個 Agent 所在的 Herdr 窗格就是看板自己所在的窗格，沒有插隊。',
+	unsupported: '此客戶端不支援插隊，請至終端分頁操作。',
+	ownPane: '此為看板所在窗格，無法執行插隊。',
+	paneReadFailed: '無法讀取窗格畫面，未執行插隊，請至終端分頁確認後再試。',
 	/** Its queue shows on the screen, but none of its messages can be read off it. */
-	unreadable: '讀不出列隊中的訊息，沒有插隊。',
+	unreadable: '無法讀取列隊訊息，未執行插隊，請至終端分頁確認後再試。',
 	/** Codex: the latest queued message is not the one the page showed. */
-	targetChanged: '最新的列隊訊息已變更，沒有插隊；請確認後再試。',
-	draft: '終端機輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的，沒有插隊。',
+	targetChanged: '列隊內容已變更，未執行插隊，請確認最新訊息後再試。',
+	draft: '終端輸入框尚有草稿，未執行插隊，請先清空後再試。',
+	inputUnreadable: '無法確認輸入框狀態，未執行插隊，請至終端分頁查看後再試。',
 	/** Time ran out before any key was pressed. */
-	timedOut: '逾時，沒有插隊。',
-	keyFailed: '插隊按鍵沒有送出。',
+	timedOut: '請求逾時，未送出插隊按鍵，請稍後再試。',
+	keyFailed: '插隊按鍵送出失敗，請至終端分頁確認後再試。',
 	/** Codex: taken back into the input box, but not sent from there. */
-	leftInInput: '訊息已移回終端機輸入框，尚未送出；請到終端機查看。',
+	leftInInput: '訊息已移回輸入框但尚未送出，請至終端分頁確認並按 Enter。',
 	/** The keys were or may have been pressed; what became of the message was not seen. */
-	unconfirmed: '無法確認插隊結果；請到終端機查看。'
+	unconfirmed: '已送出插隊但尚未確認生效，重試前請先查看終端分頁。',
+	/** The page's: no answer from the board, so not even whether a key was pressed is known. */
+	transportUncertain: '無法確認插隊結果，重試前請先查看終端分頁。'
 } as const;
 
 /** What closing a workspace takes with it, as the user confirms it. */

@@ -56,6 +56,9 @@
 		type TranscriptView
 	} from '#lib/board/transcript.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
+	import { agentControl } from '#lib/board/agent-control.svelte.ts';
+	import { STEER_DELIVERED_TEXT } from '#lib/board/agent-actions.ts';
+	import type { QueuedMessage } from '#lib/board/queued-messages.ts';
 import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	import { isEnglish, Translations, type Translation } from '#lib/board/translate.ts';
 	import { itemLabel, type Controller, type InboxQuestion, type InboxReport } from '#lib/board/types.ts';
@@ -148,6 +151,12 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	} = $props();
 
 	let view = $state<TranscriptView | null>(null);
+	/** What still waits in the client's queue, oldest first, as the last push read it off its terminal. */
+	let queued = $state<QueuedMessage[]>([]);
+	/** The conversation a 插隊 is under way for; null when none is. */
+	let steering = $state<string | null>(null);
+	/** The queue a 插隊 was done on: until a push changes it, what was sent is not shown. */
+	let steered = $state<string | null>(null);
 	/** Why the record cannot be read right now; what was read before stays on screen. */
 	let problem = $state<string | null>(null);
 	/** Operation groups the user opened, by key. */
@@ -157,6 +166,26 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	let end = $state<HTMLElement>();
 
 	const id = $derived(controller.id);
+	const STEER_LABEL = { single: '插隊送出', all: '全部插隊送出', last: '僅插隊送出此則' } as const;
+	/** The queued cards, newest first. */
+	const cards = $derived.by(() => {
+		if (steered !== JSON.stringify(queued)) return queued.toReversed();
+		// Codex sends the latest only; the others still wait.
+		return queued.at(-1)?.steerScope === 'last' ? queued.slice(0, -1).toReversed() : [];
+	});
+
+	async function steer(message: QueuedMessage) {
+		const conversation = id;
+		const before = JSON.stringify(queued);
+		steering = conversation;
+		const outcome = await agentControl.steer(conversation, message.text);
+		if (steering === conversation) steering = null;
+		if (!outcome.ok) toasts.show('failed', outcome.reason!);
+		else {
+			if (id === conversation) steered = before;
+			if (outcome.alreadyDelivered) toasts.show('info', STEER_DELIVERED_TEXT);
+		}
+	}
 	const earlier = new EarlierReads();
 
 	let list = $state<HTMLElement>();
@@ -829,6 +858,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		if (untrack(() => tail)) tail!.style.height = '';
 		untrack(() => stopHolding());
 		held = null;
+		queued = [];
+		steered = null;
 		if (!controllerId) {
 			view = { items: [], before: null, skipped: 0 };
 			viewOf = controllerId;
@@ -840,6 +871,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 			const update: TranscriptUpdate = JSON.parse((event as MessageEvent).data);
 			if (update.ok) {
 				view = withLatest(view, update.page);
+				queued = update.page.queuedMessages ?? [];
+				if (steered !== JSON.stringify(queued)) steered = null;
 				viewOf = controllerId;
 				targetAtLastPage = untrack(() => judgedId) ?? null;
 				reportAtLastPage = untrack(() => controller.lastReportAt);
@@ -850,6 +883,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 			} else {
 				if (update.reason !== problem) toasts.show('failed', `對話紀錄讀不到：${update.reason}`);
 				problem = update.reason;
+				queued = [];
 			}
 		});
 		// Leaving the page or opening another controller ends both reads on the server too.
@@ -1016,8 +1050,19 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		{#if view.skipped}
 			<p class="note">有 {view.skipped} 行紀錄讀不出來，已略過。</p>
 		{/if}
-		{#if shown.length}
+		{#if shown.length || cards.length}
 			<ol>
+				{#each cards as message, index (queued.length - index)}
+					<li class="said notice queued" data-kind="user">
+						<p class="meta"><span class="program pending">列隊中</span></p>
+						<div class="text plain">{message.text}</div>
+						{#if message.steerable}
+							<button class="steer" disabled={steering === id} aria-busy={steering === id} onclick={() => steer(message)}>
+								{steering === id ? '送出中…' : STEER_LABEL[message.steerScope]}
+							</button>
+						{/if}
+					</li>
+				{/each}
 				{#each shown as segment, index (segment.key)}
 					{#if segment.kind === 'placed'}
 						<!-- The guides are items of their own, so the list's gap falls on both sides of them. -->
@@ -1274,6 +1319,19 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	}
 	.plain {
 		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	/* Across the card's foot, a target for a thumb. */
+	.steer {
+		display: block;
+		width: 100%;
+		min-height: 44px;
+		margin-top: 0.5rem;
+		font-size: max(1rem, var(--min-font, 0px));
+	}
+	/* Waiting is not unavailable: no strike-through. */
+	.said .steer[aria-busy='true'] {
+		text-decoration: none;
 	}
 	/* A text an inbox report carries: framed green, with the report's label. */
 	.said.reported {

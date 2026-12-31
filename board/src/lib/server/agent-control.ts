@@ -23,7 +23,7 @@ import {
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
-import { afterStop, busyNow, emptyForSteer, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
+import { afterStop, busyNow, EXIT_WAIT_MS, inputForSteer, notEmptyNow, ONE_AGENT_NAME, startTicks } from './client-exit.ts';
 import { agyOperation, recordAgyExit } from './agy-plan.ts';
 import { agyAtInput, agyHeld, agyPermissionRecovery, findAgy, reconcileAgyOperation, recoverAgyPermission } from './agy-resume.ts';
 import { agyInputPending, agyPermissionUnconfirmed, reserveAgyInput, settleAgyInput } from './agy-input.ts';
@@ -348,13 +348,14 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 				const look = async (): Promise<ActionResult | null> => {
 					const screen = await readPaneScreen(config(), pane);
 					if (over()) return refuse(504, STEER_REASON.timedOut);
-					if ('reason' in screen) return refuse(502, `${screen.reason}，沒有插隊。`);
+					if ('reason' in screen) return refuse(502, STEER_REASON.paneReadFailed);
 					before = parseQueuedMessages(client, screen.text).items;
 					const latest = before.at(-1);
 					if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };
 					// As shown, to the letter: wrapped anew at another width, it cannot be told from another one.
 					if (client === 'codex' && expectedText !== undefined && expectedText !== latest.text) return { route: null, reason: STEER_REASON.targetChanged };
-					return emptyForSteer(client, screen.text) ? null : { route: null, reason: STEER_REASON.draft };
+					const box = inputForSteer(client, screen.text);
+					return box === 'empty' ? null : { route: null, reason: box === 'draft' ? STEER_REASON.draft : STEER_REASON.inputUnreadable };
 				};
 
 				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
@@ -369,36 +370,38 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					if (pressed.length) {
 						// Codex takes a moment to draw it. Anything else in the box is not ours to send.
 						const wait = performance.now() + STEER_RECALL_MS;
-						let shown: string | null = null;
 						while (recalled === null && !over() && performance.now() < wait) {
-							shown = await composer();
+							const shown = await composer();
 							if (shown !== null && isRecalled(before.at(-1)!.text, shown)) recalled = shown;
 							else await sleep(50);
 						}
-						if (recalled === null) return done(shown === '' ? STEER_REASON.unconfirmed : STEER_REASON.leftInInput);
+						// Never seen back as it was: where the message is now is not known.
+						if (recalled === null) return done(STEER_REASON.unconfirmed);
+						late = STEER_REASON.leftInInput;
 					}
 					// Looked at after the voice guard, which reads lists of its own: nothing is waited for
 					// between the screen and the key.
 					const act = await sendPaneInput(config(), pane, input, async () => {
-						if (over()) stopped = refuse(504, STEER_REASON.timedOut);
-						else if (!pressed.length) stopped = await look();
+						if (!pressed.length) stopped = over() ? refuse(504, STEER_REASON.timedOut) : await look();
 						// Typed into since: Enter would send that too.
-						else if ((await composer()) !== recalled || over()) stopped = done(STEER_REASON.leftInInput);
+						else if ((await composer()) !== recalled) stopped = done(STEER_REASON.unconfirmed);
+						else if (over()) stopped = done(STEER_REASON.leftInInput);
 						// Until Herdr answers, the key may have been pressed.
-						if (!stopped && !pressed.length) late = STEER_REASON.unconfirmed;
+						if (!stopped) late = STEER_REASON.unconfirmed;
 						return stopped && (stopped.reason ?? STEER_DELIVERED_TEXT);
 					});
 					if (act.ok) {
 						pressed.push(input);
-						late = pressed.length < STEER_KEYS[client].length ? STEER_REASON.leftInInput : STEER_REASON.unconfirmed;
+						late = STEER_REASON.unconfirmed;
 						continue;
 					}
-					if (pressed.length) {
-						refused = undefined;
-						return done(STEER_REASON.leftInInput);
+					if (stopped) {
+						// After a key, this is what became of it, not a refusal with a status of its own.
+						if (pressed.length) refused = undefined;
+						return stopped;
 					}
-					if (stopped) return stopped;
-					return done(act.unsure ? STEER_REASON.unconfirmed : `${STEER_REASON.keyFailed}（${act.reason}）`);
+					if (pressed.length) return done(act.unsure ? STEER_REASON.unconfirmed : STEER_REASON.leftInInput);
+					return done(act.unsure ? STEER_REASON.unconfirmed : STEER_REASON.keyFailed);
 				}
 				while (!over()) {
 					await sleep(Math.min(STEER_CHECK_MS, Math.max(0, left())));
@@ -411,8 +414,8 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					}
 					const after = parseQueuedMessages(client, now.text).items;
 					if (!latestLeft(before, after) || (!after.length && queueShown(client, now.text))) late = STEER_REASON.unconfirmed;
-					else if (emptyForSteer(client, now.text)) return done(null);
-					else late = STEER_REASON.leftInInput;
+					else if (inputForSteer(client, now.text) === 'empty') return done(null);
+					else late = codexComposer(now.text) === recalled ? STEER_REASON.leftInInput : STEER_REASON.unconfirmed;
 				}
 				return done(late);
 			} finally { claim.release(); }

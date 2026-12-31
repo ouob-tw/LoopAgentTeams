@@ -16,8 +16,8 @@ const box = (text: string) => `\x1b[1m›\x1b[0m ${text}`;
 // The first list finds the agent; one more is the guard's before each key.
 test.each([
 	['before the first key', true, 2, box('a draft'), [], 409, STEER_REASON.draft],
-	['before Enter', true, 3, box('later and more'), ['shift+left'], 502, STEER_REASON.leftInInput],
-	['before Enter, as a second paragraph in a box without rules,', false, 3, box('later\n\n  wait, do not'), ['shift+left'], 502, STEER_REASON.leftInInput]
+	['before Enter', true, 3, box('later and more'), ['shift+left'], 502, STEER_REASON.unconfirmed],
+	['before Enter, as a second paragraph in a box without rules,', false, 3, box('later\n\n  wait, do not'), ['shift+left'], 502, STEER_REASON.unconfirmed]
 ] as const)('what is typed while the voice guard reads its list %s is not sent', async (_, framed, list, typed, keys, status, reason) => {
 	const dir = mkdtempSync(join(tmpdir(), 'lat-board-steer-voice-'));
 	const asked: { method: string; params: Record<string, unknown> }[] = [];

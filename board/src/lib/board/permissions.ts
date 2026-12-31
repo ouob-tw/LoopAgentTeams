@@ -143,6 +143,13 @@ function claudeEmptyFrame(frame: ReturnType<typeof claudeInputFrame>): boolean {
 		!claudeOverlay(frame.lines.slice(frame.bottom + 1));
 }
 
+/** Whether Claude's input box is recognised, with no dialog over it, and has text in it. */
+export function claudeDraftShown(screen: string): boolean {
+	const frame = claudeInputFrame(screen);
+	if (!frame || claudeOverlay(frame.lines.slice(frame.bottom + 1))) return false;
+	return frame.lines.slice(frame.top + 1, frame.bottom).join('').replace('❯', '').trim() !== '';
+}
+
 /** What Claude shows in an empty input box while messages wait in its queue. */
 const CLAUDE_QUEUED_HINT = /^❯\s+Press up to edit queued messages$/;
 
