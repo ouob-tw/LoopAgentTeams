@@ -74,6 +74,22 @@ test("Codex's input box is told from its hint, and from the message taken back w
 	expect(isRecalled('one\ntwo\n…', 'one\nthree')).toBe(false);
 });
 
+test("Codex's input box without rules around it is read down to the footer, blank rows included", () => {
+	const box = (text: string) => codexComposer(codexScreen([], `\x1b[1m›\x1b[0m ${text}`, false));
+	expect(codexComposer(codexScreen([], undefined, false))).toBe('');
+	expect(box('review\n  \n  ignore tests')).toBe('review\n\nignore tests');
+	expect(isRecalled('review\n\nignore tests', box('review\n  \n  ignore tests')!)).toBe(true);
+	expect(box('later\n\n  wait, do not')).toBe('later\n\nwait, do not');
+	// A paragraph that looks like the footer is still text above the real one.
+	expect(box('later\n\n  GPT-6 low · ~/x')).toBe('later\n\nGPT-6 low · ~/x');
+	const under = (footer: string) => codexComposer(`› later\n\n  more\n\n${footer}`);
+	expect(under('  GPT 6.1 Terra L · ~/workspace · Ctx 2.1W ·…\n  ← for agents · ? for shortcuts\n')).toBe('later\n\nmore');
+	expect(under('  GPT-6 low · ~/x · a long\n  title\n  ? for shortcuts')).toBe('later\n\nmore');
+	// No footer known for certain: the end of the text is not known either.
+	expect(under('  a note · of the user')).toBeNull();
+	expect(codexComposer('› later')).toBeNull();
+});
+
 test('the latest message has left the queue only when it is itself no longer there', () => {
 	const queue = (...messages: string[]) => parseQueuedMessages('codex', codexScreen(messages.map((text) => [text]))).items;
 	const cases: [string[], string[], boolean][] = [

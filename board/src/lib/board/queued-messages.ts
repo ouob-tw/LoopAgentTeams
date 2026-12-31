@@ -1,6 +1,7 @@
 // The messages waiting in a client's own queue (列隊), read off its screen: no client's record tells
 // them apart reliably while they wait (ouob-tw/LoopAgentTeams-work#1159). The samples these rules come
 // from are in `tests/fixtures/queued-messages.ts`. Shared by the server and the page.
+import { CODEX_SHORTCUTS, codexStatus } from './permissions.ts';
 import { screenLines, type Run } from './screen.ts';
 
 /** The clients whose queue is read, and whose queued messages can be sent at once (插隊). */
@@ -139,16 +140,26 @@ export function latestLeft(before: readonly QueuedMessage[], after: readonly Que
 
 const CODEX_RULE = /^─{8,}$/;
 
+/** The blank row above Codex's footer, found from the bottom as the text above may have blank rows
+ *  too; -1 when the last rows are not that footer: its status, which a long title may wrap, and
+ *  perhaps its shortcuts. */
+function codexFooter(rows: Row[]): number {
+	let last = rows.findLastIndex((row) => row.text !== '');
+	if (last >= 0 && CODEX_SHORTCUTS.test(rows[last].text)) last--;
+	const blank = rows.findLastIndex((row, at) => at <= last && row.text === '');
+	return blank < last && codexStatus(rows[blank + 1].text) ? blank : -1;
+}
+
 /** The text in Codex's input box, wrapped as it shows there, '' for an empty one; null when the box
- *  is not seen. Without the rules around it, it is read up to the first blank row. */
+ *  or its end is not seen for certain. Blank rows in it are the text's own. */
 export function codexComposer(screenAnsi: string): string | null {
 	const rows = rowsOf(screenAnsi);
 	const first = rows.findLastIndex((row) => row.text === '›' || row.text.startsWith('› '));
 	if (first < 0) return null;
 	const framed = CODEX_RULE.test(rows[first - 1]?.text ?? '');
-	const height = rows.slice(first).findIndex((row) => (framed ? CODEX_RULE.test(row.text) : row.text === ''));
-	if (height < 0) return null;
-	const text = rows.slice(first, first + height).map((row) => row.text.slice(2)).join('\n');
+	const end = framed ? rows.findIndex((row, at) => at > first && CODEX_RULE.test(row.text)) : codexFooter(rows);
+	if (end <= first) return null;
+	const text = rows.slice(first, end).map((row) => row.text.slice(2)).join('\n');
 	// Its hint is dim; the same words typed are not.
 	return text === 'Ask Codex to do anything' && inkAt(rows[first], 2).includes('opacity') ? '' : text.trimEnd();
 }

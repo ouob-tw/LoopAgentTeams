@@ -183,6 +183,27 @@ test('Codex: Enter that fails or gets no answer leaves the message in the input 
 	expect(keys).toHaveLength(1);
 });
 
+test('Codex without rules around its input box: a message of two paragraphs is taken back and sent', async () => {
+	const queued = codexScreen([FIRST, ['review', '', 'ignore tests']], undefined, false);
+	setHerdr({
+		screens: screens({ codex: queued }),
+		inputSteps: {
+			[pane('codex')]: [
+				{ action: 'pane send-keys shift+left', screen: codexScreen([FIRST], '\x1b[1m›\x1b[0m review\n  \n  ignore tests', false) },
+				{ action: 'pane send-keys enter', screen: codexScreen([FIRST], undefined, false) }
+			]
+		}
+	});
+	const [sent, keys] = await typedBy(() => steer({ session: 's-codex', expectedText: 'review\n\nignore tests' }));
+	expect(sent).toMatchObject({ status: 200, body: { ok: true, reason: null } });
+	expect(keys.map((call) => call[3])).toEqual(['shift+left', 'enter']);
+	// A box whose text could not be read back is not touched.
+	setHerdr({ screens: screens({ codex: queued.replace('gpt-6.1 high · ~/projects/alpha', 'gpt-6.1 high · 5h 12%') }) });
+	const [refused, none] = await typedBy(() => steer({ session: 's-codex' }));
+	expect(refused).toMatchObject({ status: 409, body: { ok: false, reason: STEER_REASON.draft } });
+	expect(none).toEqual([]);
+});
+
 test('Codex: Enter is withheld when the input box does not show the message that was taken back', async () => {
 	const edited = codexScreen([FIRST], `\x1b[1m›\x1b[0m ${SECOND.join('\n  ')} and more`);
 	for (const [screen, reason] of [[edited, STEER_REASON.leftInInput], [codexScreen([FIRST]), STEER_REASON.unconfirmed]] as const) {

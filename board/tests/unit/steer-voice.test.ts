@@ -15,25 +15,26 @@ import { codexScreen } from '../fixtures/queued-messages.ts';
 const box = (text: string) => `\x1b[1m›\x1b[0m ${text}`;
 // The first list finds the agent; one more is the guard's before each key.
 test.each([
-	['before the first key', 2, box('a draft'), [], 409, STEER_REASON.draft],
-	['before Enter', 3, box('later and more'), ['shift+left'], 502, STEER_REASON.leftInInput]
-] as const)('what is typed while the voice guard reads its list %s is not sent', async (_, list, typed, keys, status, reason) => {
+	['before the first key', true, 2, box('a draft'), [], 409, STEER_REASON.draft],
+	['before Enter', true, 3, box('later and more'), ['shift+left'], 502, STEER_REASON.leftInInput],
+	['before Enter, as a second paragraph in a box without rules,', false, 3, box('later\n\n  wait, do not'), ['shift+left'], 502, STEER_REASON.leftInInput]
+] as const)('what is typed while the voice guard reads its list %s is not sent', async (_, framed, list, typed, keys, status, reason) => {
 	const dir = mkdtempSync(join(tmpdir(), 'lat-board-steer-voice-'));
 	const asked: { method: string; params: Record<string, unknown> }[] = [];
 	const lists = () => asked.filter(({ method }) => method === 'agent.list').length;
 	const pressed = () => asked.flatMap(({ method, params }) => (method === 'pane.send_keys' ? (params.keys as string[]) : []));
-	let screen = codexScreen([['later']]);
+	let screen = codexScreen([['later']], undefined, framed);
 	const answers: Record<string, (params: Record<string, unknown>) => object | null> = {
 		'agent.list': () => {
-			if (lists() === list) screen = codexScreen(list === 2 ? [['later']] : [], typed);
+			if (lists() === list) screen = codexScreen(list === 2 ? [['later']] : [], typed, framed);
 			return { agents: [{ agent: 'codex', agent_session: { kind: 'id', value: 's' }, agent_status: 'working', cwd: '/p', pane_id: 'w:p', tab_id: 'w:t', workspace_id: 'w' }] };
 		},
 		'workspace.list': () => ({ workspaces: [{ workspace_id: 'w', number: 1, label: 'A' }] }),
 		'tab.list': () => ({ tabs: [{ tab_id: 'w:t', workspace_id: 'w', label: 'tab' }] }),
 		'pane.read': ({ pane_id, source, format }) => (pane_id === 'w:p' && source === 'recent' && format === 'ansi' ? { read: { text: screen } } : null),
 		'pane.send_keys': ({ pane_id, keys: [key] }: Record<string, any>) => {
-			if (pane_id !== 'w:p') return null;
-			screen = codexScreen([], key === 'shift+left' ? box('later') : undefined);
+			if (pane_id !== 'w:p' || (key !== 'shift+left' && key !== 'enter')) return null;
+			screen = codexScreen([], key === 'shift+left' ? box('later') : undefined, framed);
 			return { type: 'ok' };
 		}
 	};

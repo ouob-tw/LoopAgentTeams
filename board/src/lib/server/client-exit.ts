@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { agyInputFrame, agyInputText, inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
-import type { SteerClient } from '../board/queued-messages.ts';
+import { codexComposer, type SteerClient } from '../board/queued-messages.ts';
 import { screenLines } from '../board/screen.ts';
 import type { Board } from './board.ts';
 import type { ExternalResult } from './external.ts';
@@ -191,7 +191,8 @@ export async function notEmptyNow(board: Board, client: string, pane: string, ag
 /** Whether 插隊's keys would find the input box empty, on a screen read with its colour codes: one
  *  that shows only the client's own hint is, Claude's hint about its queue too. */
 export function emptyForSteer(client: SteerClient, screen: string): boolean {
-	if (client !== 'agy') return inputBoxEmpty(client, screen, { allowQueuedHint: true });
+	// Codex's box must also be one its text can be read from, or a message taken back would stay there.
+	if (client !== 'agy') return inputBoxEmpty(client, screen, { allowQueuedHint: true }) && (client !== 'codex' || codexComposer(screen) === '');
 	const input = agyInputText(screenLines(screen).map((line) => line.map((run) => run.text).join('')).join('\n'));
 	return input === '' || (input !== null && agyInputStyle(screen, input) === 'empty');
 }

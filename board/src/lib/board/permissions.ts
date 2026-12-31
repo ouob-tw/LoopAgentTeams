@@ -51,13 +51,14 @@ export const SCREEN_NO_MODE_REASON = '輸入框下方讀不到權限模式的提
 
 const RULE = /^\s*─{8,}\s*$/;
 const CODEX_HINT = 'Ask Codex to do anything';
-const CODEX_SHORTCUTS = /^\s*(?:(?:← for agents · )?\? for shortcuts|← for agents)(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/;
+export const CODEX_SHORTCUTS = /^\s*(?:(?:← for agents · )?\? for shortcuts|← for agents)(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$/;
 const CODEX_STATUS = /^\s*[^·]+ · (?:~?\/|[A-Za-z]:\\)/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(bypass permissions|auto mode|manual mode|accept edits|plan mode) on\b/;
 /** A numbered choice with the cursor on it, as Claude's dialogs and menus show one. */
 const CHOICE = /^\s*[❯›>]\s*\d+\.\s/;
 const CODEX_TRUNCATED_STATUS = /^\s*[^·]+ ·\s*…\s*$/;
-const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
+/** Whether this is the row under Codex's input box that names its model and folder. */
+export const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
 
 /** A narrow pane may end in the folder, context count, or start of a quota field. */
 function agyClippedFooter(footer: string): boolean {

@@ -41,7 +41,8 @@ export const claudeScreen = (messages: string[][], { queued = true, box = CLAUDE
 
 const codexRule = `${R}\x1b[38;2;128;128;128m${RULE}${R}`;
 export const CODEX_EMPTY_BOX = `${R}\x1b[1m›${R} ${R}\x1b[2mAsk Codex to do anything${R}`;
-export const codexScreen = (messages: string[][], box = CODEX_EMPTY_BOX): string =>
+/** `framed` false is the layout without rules around the input box. */
+export const codexScreen = (messages: string[][], box = CODEX_EMPTY_BOX, framed = true): string =>
 	[
 		`Working ${R}\x1b[2m(0s • ${R}\x1b[1mesc${R}\x1b[2m to interrupt)${R}`,
 		' ',
@@ -52,9 +53,9 @@ export const codexScreen = (messages: string[][], box = CODEX_EMPTY_BOX): string
 					`    ${R}\x1b[1mshift+←${R}\x1b[2m edit last queued message${R}`
 				]
 			: []),
-		codexRule,
+		framed ? codexRule : '',
 		box,
-		codexRule,
+		framed ? codexRule : '',
 		'  gpt-6.1 high · ~/projects/alpha'
 	].join('\n');
 
