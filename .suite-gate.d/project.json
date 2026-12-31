@@ -1,0 +1,3 @@
+{"map": [
+  {"paths": [".suite-gate.json", ".suite-gate.d/host-guard-vm.json"], "tests": ["scripts/tests/test_host_guard_vm_dependency.py"]}
+]}

@@ -1,96 +1,198 @@
 {
-  "suites": [
-    "*bun run test:server",
-    "*bun run test:server *",
-    "*bun run test:browser",
-    "*bun run test:browser *",
-    "*bun run test:all",
-    "*bun run test:all *",
-    "*bun test ./tests",
-    "*bun test ./tests *",
-    "*bun test tests",
-    "*bun test tests *",
-    "*bun test ./tests/",
-    "*bun test ./tests/ *",
-    "*bun test tests/",
-    "*bun test tests/ *",
-    "*bun test ./tests/server",
-    "*bun test ./tests/server *",
-    "*bun test tests/server",
-    "*bun test tests/server *",
-    "*bun test ./tests/server/",
-    "*bun test ./tests/server/ *",
-    "*bun test tests/server/",
-    "*bun test tests/server/ *",
-    "*bun test ./tests/browser",
-    "*bun test ./tests/browser *",
-    "*bun test tests/browser",
-    "*bun test tests/browser *",
-    "*bun test ./tests/browser/",
-    "*bun test ./tests/browser/ *",
-    "*bun test tests/browser/",
-    "*bun test tests/browser/ *",
-    "*bun test --timeout * ./tests",
-    "*bun test --timeout * ./tests *",
-    "*bun test --timeout * tests",
-    "*bun test --timeout * tests *",
-    "*bun test --timeout * ./tests/",
-    "*bun test --timeout * ./tests/ *",
-    "*bun test --timeout * tests/",
-    "*bun test --timeout * tests/ *",
-    "*bun test --timeout * ./tests/server",
-    "*bun test --timeout * ./tests/server *",
-    "*bun test --timeout * tests/server",
-    "*bun test --timeout * tests/server *",
-    "*bun test --timeout * ./tests/server/",
-    "*bun test --timeout * ./tests/server/ *",
-    "*bun test --timeout * tests/server/",
-    "*bun test --timeout * tests/server/ *",
-    "*bun test --timeout * ./tests/browser",
-    "*bun test --timeout * ./tests/browser *",
-    "*bun test --timeout * tests/browser",
-    "*bun test --timeout * tests/browser *",
-    "*bun test --timeout * ./tests/browser/",
-    "*bun test --timeout * ./tests/browser/ *",
-    "*bun test --timeout * tests/browser/",
-    "*bun test --timeout * tests/browser/ *",
-    "*python -m unittest",
-    "*python -m unittest discover",
-    "*python -m unittest discover -s *tests"
-  ],
-  "heavy": [
-    "*bun test *tests/browser/*",
-    "*bun run build",
-    "*bun run build *",
-    "*bun run build:test",
-    "*bun run build:test *",
-    "*bun run check",
-    "*bun run check *",
-    "*vite build",
-    "*vite build *",
-    "*svelte-check",
-    "*svelte-check *"
-  ],
+  "version": 2,
   "integration_branch": "dev",
-  "release_flow": {"integration": "dev", "preview": "preview", "production": "main"},
-  "time_limit_minutes": { "board": 70 },
-  "full_suites": [
-    {"cwd": "board", "command": "bun run test:all", "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"]},
-    {"cwd": "board/local-tests/browser", "command": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 ./local-tests/browser/attachment-pdf.test.ts", "container": false, "depends_on": ["board/package.json", "board/bun.lock", "board/src/**", "board/tests/browser.ts", "board/tests/harness.ts", "board/tests/fake-inject.mjs"]},
-    {"cwd": "skills/local/host-guard", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/vm/scripts/vm.py", "skills/local/lat/scripts/**", "skills/local/hcom-spawn/scripts/block-broadcast.py"]},
-    {"cwd": "skills/local/ui-choice-demo", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/local/closed-when-done", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/local/vm", "command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "scripts", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing/scripts/suite-gate.py", "skills/local/three-tier-testing/scripts/gate/**", "skills/local/three-tier-testing/scripts/cleanup.py"]},
-    {"cwd": "skills/local/lat", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/hcom-spawn/scripts/**", "skills/local/three-tier-testing/scripts/suite-gate.py", "skills/local/three-tier-testing/scripts/gate/**"]},
-    {"cwd": "skills/local/lat/tests/panel", "command": "uv run --no-project --with textual==8.2.8 python -m unittest discover", "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"]},
-    {"cwd": "skills/local/hcom-spawn", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/lat/scripts/**"]},
-    {"cwd": "skills/local/three-tier-testing", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/local/lat-handover", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/local/retro-log", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "bench/decision-eval", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "bench/decision-model", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "bench/lat-ab", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []}
+  "release_flow": {"preview": "preview", "production": "main"},
+  "time_limit_minutes": {"board": 70},
+  "suites": [
+    {
+      "cwd": "board",
+      "command": "bun run test:all",
+      "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"],
+      "hook_patterns": [
+        "*bun run test:server",
+        "*bun run test:server *",
+        "*bun run test:browser",
+        "*bun run test:browser *",
+        "*bun run test:all",
+        "*bun run test:all *",
+        "*bun test ./tests",
+        "*bun test ./tests *",
+        "*bun test tests",
+        "*bun test tests *",
+        "*bun test ./tests/",
+        "*bun test ./tests/ *",
+        "*bun test tests/",
+        "*bun test tests/ *",
+        "*bun test ./tests/server",
+        "*bun test ./tests/server *",
+        "*bun test tests/server",
+        "*bun test tests/server *",
+        "*bun test ./tests/server/",
+        "*bun test ./tests/server/ *",
+        "*bun test tests/server/",
+        "*bun test tests/server/ *",
+        "*bun test ./tests/browser",
+        "*bun test ./tests/browser *",
+        "*bun test tests/browser",
+        "*bun test tests/browser *",
+        "*bun test ./tests/browser/",
+        "*bun test ./tests/browser/ *",
+        "*bun test tests/browser/",
+        "*bun test tests/browser/ *",
+        "*bun test --timeout * ./tests",
+        "*bun test --timeout * ./tests *",
+        "*bun test --timeout * tests",
+        "*bun test --timeout * tests *",
+        "*bun test --timeout * ./tests/",
+        "*bun test --timeout * ./tests/ *",
+        "*bun test --timeout * tests/",
+        "*bun test --timeout * tests/ *",
+        "*bun test --timeout * ./tests/server",
+        "*bun test --timeout * ./tests/server *",
+        "*bun test --timeout * tests/server",
+        "*bun test --timeout * tests/server *",
+        "*bun test --timeout * ./tests/server/",
+        "*bun test --timeout * ./tests/server/ *",
+        "*bun test --timeout * tests/server/",
+        "*bun test --timeout * tests/server/ *",
+        "*bun test --timeout * tests/browser",
+        "*bun test --timeout * tests/browser *",
+        "*bun test --timeout * tests/browser/",
+        "*bun test --timeout * tests/browser/ *"
+      ],
+      "affected_command": "if printf '%s\\n' {tests} | grep -qv '^tests/unit/'; then bun run build:test || exit; fi; bun test --timeout 30000 --parallel=6 $(printf './%s\\n' {tests})"
+    },
+    {
+      "cwd": "board/local-tests/browser",
+      "command": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 ./local-tests/browser/attachment-pdf.test.ts",
+      "depends_on": [
+        "board/package.json",
+        "board/bun.lock",
+        "board/src/**",
+        "board/tests/browser.ts",
+        "board/tests/harness.ts",
+        "board/tests/fake-inject.mjs"
+      ],
+      "container": false,
+      "derive_hook": false,
+      "hook_patterns": [
+        "*bun test --timeout * ./tests/browser",
+        "*bun test --timeout * ./tests/browser *",
+        "*bun test --timeout * ./tests/browser/",
+        "*bun test --timeout * ./tests/browser/ *"
+      ],
+      "affected_command": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 $(printf './local-tests/browser/%s\\n' {tests})"
+    },
+    {
+      "cwd": "skills/local/host-guard",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [
+        "skills/local/vm/scripts/vm.py",
+        "skills/local/lat/scripts/**",
+        "skills/local/hcom-spawn/scripts/block-broadcast.py"
+      ],
+      "hook_patterns": ["*python -m unittest", "*python -m unittest discover", "*python -m unittest discover -s *tests"],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/host-guard/tests"
+    },
+    {
+      "cwd": "skills/local/ui-choice-demo",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/ui-choice-demo/tests"
+    },
+    {
+      "cwd": "skills/local/closed-when-done",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/closed-when-done/tests"
+    },
+    {
+      "cwd": "skills/local/vm",
+      "command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest {tests}",
+      "affected_cwd": "skills/local/vm/tests"
+    },
+    {
+      "cwd": "scripts",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [
+        "skills/local/three-tier-testing/scripts/suite-gate.py",
+        "skills/local/three-tier-testing/scripts/gate/**",
+        "skills/local/three-tier-testing/scripts/cleanup.py"
+      ],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "scripts/tests"
+    },
+    {
+      "cwd": "skills/local/lat",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [
+        "skills/local/hcom-spawn/scripts/**",
+        "skills/local/three-tier-testing/scripts/suite-gate.py",
+        "skills/local/three-tier-testing/scripts/gate/**"
+      ],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/lat/tests"
+    },
+    {
+      "cwd": "skills/local/lat/tests/panel",
+      "command": "uv run --no-project --with textual==8.2.8 python -m unittest discover",
+      "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"],
+      "affected_command": "uv run --no-project --with textual==8.2.8 python -m unittest {tests}"
+    },
+    {
+      "cwd": "skills/local/hcom-spawn",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": ["skills/local/lat/scripts/**"],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/hcom-spawn/tests"
+    },
+    {
+      "cwd": "skills/local/three-tier-testing",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/three-tier-testing/tests"
+    },
+    {
+      "cwd": "skills/local/lat-handover",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/lat-handover/tests"
+    },
+    {
+      "cwd": "skills/local/retro-log",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "skills/local/retro-log/tests"
+    },
+    {
+      "cwd": "bench/decision-eval",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "PYTHONPATH=.. uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "bench/decision-eval/tests"
+    },
+    {
+      "cwd": "bench/decision-model",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "bench/decision-model/tests"
+    },
+    {
+      "cwd": "bench/lat-ab",
+      "command": "uv run --no-project python -m unittest discover -s tests",
+      "depends_on": [],
+      "affected_command": "uv run --no-project python -m unittest {tests}",
+      "affected_cwd": "bench/lat-ab/tests"
+    }
   ],
   "affected": {
     "core": [
@@ -103,389 +205,1269 @@
       "skills/local/lat/tests/test_dispatch.py",
       "skills/local/lat/tests/test_session.py"
     ],
-    "full_suite_share": 0.5,
-    "commands": {
-      "board": "if printf '%s\\n' {tests} | grep -qv '^tests/unit/'; then bun run build:test || exit; fi; bun test --timeout 30000 --parallel=6 $(printf './%s\\n' {tests})",
-      "board/local-tests/browser": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 $(printf './local-tests/browser/%s\\n' {tests})",
-      "skills/local/host-guard/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/ui-choice-demo/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/closed-when-done/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/vm/tests": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest {tests}",
-      "scripts/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/lat/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/lat/tests/panel": "uv run --no-project --with textual==8.2.8 python -m unittest {tests}",
-      "skills/local/hcom-spawn/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/three-tier-testing/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/lat-handover/tests": "uv run --no-project python -m unittest {tests}",
-      "skills/local/retro-log/tests": "uv run --no-project python -m unittest {tests}",
-      "bench/decision-eval/tests": "uv run --no-project python -m unittest {tests}",
-      "bench/decision-model/tests": "uv run --no-project python -m unittest {tests}",
-      "bench/lat-ab/tests": "uv run --no-project python -m unittest {tests}"
-    },
     "map": [
-      {"paths": ["board/src/lib/server/untracked-stop.ts", "board/src/lib/server/switch.ts", "board/src/lib/server/agent-control.ts", "board/src/lib/server/client-exit.ts", "board/src/lib/server/running-args.ts", "board/src/lib/server/helper.ts"],
-       "tests": ["board/tests/server/untracked-pid.test.ts"]},
-      {"paths": ["board/src/lib/server/agents.ts"],
-       "tests": ["board/tests/server/agents.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/unit/agent-groups.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/agents.ts"],
-       "tests": ["board/tests/server/agents.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/unit/agent-groups.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/+server.ts"],
-       "tests": ["board/tests/server/agents.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/unit/agent-groups.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/transcript/**"],
-       "tests": ["board/tests/server/agents.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/unit/agent-groups.test.ts"]},
-      {"paths": ["board/src/lib/components/AgentList.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/AgentCardName.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/AgentInfo.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/record-tabs-phone.test.ts"]},
-      {"paths": ["board/src/lib/components/StatusMark.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/AgentClose.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/unattended-shortcut.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/close/**"],
-       "tests": ["board/tests/server/agent-close.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/server/agent-control.ts"],
-       "tests": ["board/tests/server/agent-control.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/board/agent-control.svelte.ts"],
-       "tests": ["board/tests/server/agent-control.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/server/tab-control.test.ts"]},
-      {"paths": ["board/src/lib/board/agent-actions.ts"],
-       "tests": ["board/tests/server/agent-control.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/interrupt/**"],
-       "tests": ["board/tests/server/agent-control.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/send/**"],
-       "tests": ["board/tests/server/agent-control.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/log/**"],
-       "tests": ["board/tests/server/agent-control.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/AgentLog.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/src/lib/server/agent-switch.ts"],
-       "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts"]},
-      {"paths": ["board/src/lib/server/switch.ts"],
-       "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/switching.svelte.ts"],
-       "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/browser/model-picker-slow-read.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/model/**"],
-       "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts"]},
-      {"paths": ["board/src/lib/components/AgentModelPicker.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/server/closed-agents.ts"],
-       "tests": ["board/tests/*/closed-agents*.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/controller-agent.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/closed-agents.ts"],
-       "tests": ["board/tests/*/closed-agents*.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/controller-agent.test.ts", "board/tests/unit/controller-status.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/markdown.test.ts", "board/tests/unit/notice-time.test.ts", "board/tests/unit/roster-order.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/closed/**"],
-       "tests": ["board/tests/*/closed-agents*.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/controller-agent.test.ts"]},
-      {"paths": ["board/src/lib/components/ClosedAgents.svelte"],
-       "tests": ["board/tests/browser/closed-agents*.test.ts", "board/tests/browser/herdr-off-roster.test.ts"]},
-      {"paths": ["board/src/lib/components/ClosedAgentInfo.svelte"],
-       "tests": ["board/tests/browser/closed-agents*.test.ts"]},
-      {"paths": ["board/src/lib/components/ClosedResume.svelte"],
-       "tests": ["board/tests/browser/closed-agents*.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/browser/herdr-off-roster.test.ts"]},
-      {"paths": ["board/src/lib/components/EndedRoster.svelte"],
-       "tests": ["board/tests/browser/closed-agents*.test.ts", "board/tests/browser/ended-place.test.ts"]},
-      {"paths": ["board/src/lib/server/answer.ts"],
-       "tests": ["board/tests/server/answers.test.ts", "board/tests/*/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/question-message.test.ts", "board/tests/unit/board-log-read.test.ts"]},
-      {"paths": ["board/src/lib/board/answers.ts"],
-       "tests": ["board/tests/server/answers.test.ts", "board/tests/*/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/question-message.test.ts"]},
-      {"paths": ["board/src/lib/board/answering.svelte.ts"],
-       "tests": ["board/tests/server/answers.test.ts", "board/tests/*/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/question-message.test.ts"]},
-      {"paths": ["board/src/routes/api/answers/**"],
-       "tests": ["board/tests/server/answers.test.ts", "board/tests/*/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/question-message.test.ts"]},
-      {"paths": ["board/src/routes/api/answered/**"],
-       "tests": ["board/tests/server/answers.test.ts", "board/tests/*/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/question-message.test.ts"]},
-      {"paths": ["board/src/lib/components/PendingQuestions.svelte"],
-       "tests": ["board/tests/browser/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/browser/controller-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts"]},
-      {"paths": ["board/src/lib/board/question-message.ts"],
-       "tests": ["board/tests/unit/question-message.test.ts", "board/tests/browser/answer-torn.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/controller-agent.test.ts", "board/tests/unit/controller-status.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/report-place.test.ts", "board/tests/unit/roster-order.test.ts", "board/tests/unit/transcript-view.test.ts", "board/tests/server/transcript.test.ts"]},
-      {"paths": ["board/src/lib/server/appear.ts"],
-       "tests": ["board/tests/unit/appear.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/sent-log-cache.test.ts", "board/tests/unit/sent-log-retention.test.ts"]},
-      {"paths": ["board/src/lib/board/appearance.svelte.ts"],
-       "tests": ["board/tests/server/appearance.test.ts", "board/tests/unit/theme.test.ts"]},
-      {"paths": ["board/src/lib/board/archive.ts"],
-       "tests": ["board/tests/server/archive.test.ts", "board/tests/unit/archive-pages.test.ts", "board/tests/server/retention.test.ts", "board/tests/server/inbox.test.ts", "board/tests/browser/answer-torn.test.ts", "board/tests/browser/back-navigation.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/controller-agent.test.ts", "board/tests/unit/controller-status.test.ts", "board/tests/unit/log.test.ts", "board/tests/browser/processed.test.ts", "board/tests/unit/roster-order.test.ts", "board/tests/unit/roster-split.test.ts"]},
-      {"paths": ["board/src/routes/api/archive/**"],
-       "tests": ["board/tests/server/archive.test.ts", "board/tests/unit/archive-pages.test.ts", "board/tests/server/retention.test.ts", "board/tests/server/inbox.test.ts"]},
-      {"paths": ["board/src/lib/server/reports.ts"],
-       "tests": ["board/tests/*/controller-*.test.ts", "board/tests/unit/roster-order.test.ts", "board/tests/unit/report-place.test.ts", "board/tests/server/coldstart.test.ts", "board/tests/server/isolation.test.ts", "board/tests/unit/log.test.ts", "board/tests/server/duty.test.ts", "board/tests/server/roster.test.ts"]},
-      {"paths": ["board/src/lib/components/ReportList.svelte"],
-       "tests": ["board/tests/browser/controller-*.test.ts"]},
-      {"paths": ["board/src/lib/components/ControllerHeader.svelte"],
-       "tests": ["board/tests/browser/controller-*.test.ts", "board/tests/browser/herdr-controller-send.test.ts"]},
-      {"paths": ["board/src/lib/components/ControllerInfo.svelte"],
-       "tests": ["board/tests/browser/controller-*.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/herdr-off-roster.test.ts", "board/tests/browser/unattended-shortcut.test.ts"]},
-      {"paths": ["board/src/lib/components/LedgerTab.svelte", "board/src/routes/api/ledger/rounds/**", "board/src/lib/board/ledger.ts"],
-       "tests": ["board/tests/server/ledger-rounds.test.ts", "board/tests/browser/ledger-rounds-page.test.ts"]},
-      {"paths": ["board/src/lib/server/ledger-evidence.ts"],
-       "tests": ["board/tests/unit/ledger-evidence.test.ts", "board/tests/server/ledger.test.ts", "board/tests/browser/ledger-page.test.ts", "board/tests/browser/ledger-rounds-page.test.ts"]},
-      {"paths": ["board/src/lib/components/UnattendedShortcut.svelte"],
-       "tests": ["board/tests/browser/unattended-shortcut.test.ts"]},
-      {"paths": ["board/src/lib/server/browse.ts"],
-       "tests": ["board/tests/server/browse.test.ts", "board/tests/server/launch-new-folder.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/folder-search.ts"],
-       "tests": ["board/tests/server/browse.test.ts", "board/tests/server/launch-new-folder.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/routes/api/browse/**"],
-       "tests": ["board/tests/server/browse.test.ts", "board/tests/server/launch-new-folder.test.ts"]},
-      {"paths": ["board/src/lib/server/client-errors.ts"],
-       "tests": ["board/tests/browser/client-error-page.test.ts", "board/tests/server/server-log.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/routes/api/client-error/**"],
-       "tests": ["board/tests/browser/client-error-page.test.ts", "board/tests/server/server-log.test.ts"]},
-      {"paths": ["board/src/lib/server/client-settings.ts"],
-       "tests": ["board/tests/unit/client-settings.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/server/herdr.ts"],
-       "tests": ["board/tests/*/herdr-*.test.ts", "board/tests/*/tab-*.test.ts", "board/tests/unit/report-place.test.ts", "board/tests/unit/appear.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/sent-log-cache.test.ts", "board/tests/unit/sent-log-retention.test.ts", "board/tests/server/helper-dirs.test.ts", "board/tests/server/refresh-work.test.ts", "board/tests/unit/caller-messages.test.ts"]},
-      {"paths": ["board/src/lib/server/tab-control.ts"],
-       "tests": ["board/tests/*/herdr-*.test.ts", "board/tests/*/tab-*.test.ts", "board/tests/unit/report-place.test.ts"]},
-      {"paths": ["board/src/routes/api/agents/tab/**"],
-       "tests": ["board/tests/*/herdr-*.test.ts", "board/tests/*/tab-*.test.ts", "board/tests/unit/report-place.test.ts"]},
-      {"paths": ["board/src/lib/server/inbox-state.ts"],
-       "tests": ["board/tests/*/inbox*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/inbox.ts"],
-       "tests": ["board/tests/*/inbox*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/unit/ask-inbox.test.ts", "board/tests/browser/ask-inbox.test.ts"]},
-      {"paths": ["board/src/routes/api/inbox/**"],
-       "tests": ["board/tests/*/inbox*.test.ts", "board/tests/browser/processed.test.ts"]},
-      {"paths": ["board/src/lib/components/Inbox.svelte"],
-       "tests": ["board/tests/browser/inbox*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/browser/ask-inbox.test.ts"]},
-      {"paths": ["board/src/lib/board/ask-inbox.ts", "board/src/lib/components/AskItemRow.svelte"],
-       "tests": ["board/tests/browser/ask-inbox.test.ts"]},
-      {"paths": ["board/src/lib/board/board-asks.ts", "board/src/lib/server/board-asks.ts"],
-       "tests": ["board/tests/unit/ask-inbox.test.ts", "board/tests/browser/ask-inbox.test.ts", "board/tests/unit/board-ask-hook.test.ts", "board/tests/server/board-ask*.test.ts", "board/tests/browser/board-ask.test.ts"]},
-      {"paths": ["board/src/lib/server/launch.ts"],
-       "tests": ["board/tests/*/launch*.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/browse.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/server/git.ts"],
-       "tests": ["board/tests/unit/skill-sources.test.ts", "board/tests/*/launch*.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/browse.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/launch.ts"],
-       "tests": ["board/tests/*/launch*.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/browse.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/launching.svelte.ts"],
-       "tests": ["board/tests/*/launch*.test.ts", "board/tests/browser/new-controller-mode-page.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/browse.test.ts", "board/tests/browser/model-defaults-page.test.ts"]},
-      {"paths": ["board/src/routes/api/launches/**"],
-       "tests": ["board/tests/*/launch*.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/browse.test.ts", "board/tests/browser/model-defaults-page.test.ts"]},
-      {"paths": ["board/src/lib/components/NewController.svelte"],
-       "tests": ["board/tests/browser/launch*.test.ts", "board/tests/browser/new-controller-mode-page.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/browser/back-navigation.test.ts", "board/tests/browser/skill-hints-page.test.ts"]},
-      {"paths": ["board/src/lib/server/login-limit.ts"],
-       "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/server/password.ts"],
-       "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/server/devices.ts"],
-       "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/routes/login/**"],
-       "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/routes/api/login/**"],
-       "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/server/log.ts"],
-       "tests": ["board/tests/unit/log.test.ts", "board/tests/server/server-log.test.ts", "board/tests/server/transcript-follow-shared.test.ts", "board/tests/server/usage.test.ts"]},
-      {"paths": ["board/src/lib/server/redact.ts"],
-       "tests": ["board/tests/unit/log.test.ts", "board/tests/server/server-log.test.ts"]},
-      {"paths": ["board/src/lib/board/markdown.ts"],
-       "tests": ["board/tests/unit/markdown.test.ts", "board/tests/unit/notice-time.test.ts", "board/tests/unit/item-label.test.ts", "board/tests/unit/question-message.test.ts", "board/tests/unit/translate.test.ts", "board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/src/lib/board/format.ts"],
-       "tests": ["board/tests/unit/markdown.test.ts", "board/tests/unit/notice-time.test.ts", "board/tests/unit/item-label.test.ts", "board/tests/unit/question-message.test.ts"]},
-      {"paths": ["board/src/lib/components/ItemContent.svelte"],
-       "tests": ["board/tests/browser/answer-revised.test.ts", "board/tests/browser/back-navigation.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/processed.test.ts"]},
-      {"paths": ["board/src/lib/components/ItemRow.svelte"],
-       "tests": ["board/tests/browser/row-flash.test.ts", "board/tests/browser/answer-revised.test.ts"]},
-      {"paths": ["board/src/lib/server/send.ts"],
-       "tests": ["board/tests/unit/messages.test.ts", "board/tests/server/send.test.ts", "board/tests/server/real-hcom.test.ts", "board/tests/server/agent-control.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/caller-messages.test.ts"]},
-      {"paths": ["board/src/lib/board/messages.ts"],
-       "tests": ["board/tests/unit/messages.test.ts", "board/tests/server/send.test.ts", "board/tests/server/real-hcom.test.ts", "board/tests/server/agent-control.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/messaging.svelte.ts"],
-       "tests": ["board/tests/unit/messages.test.ts", "board/tests/server/send.test.ts", "board/tests/server/real-hcom.test.ts", "board/tests/server/agent-control.test.ts", "board/tests/browser/herdr-controller-send.test.ts"]},
-      {"paths": ["board/src/routes/api/messages/**"],
-       "tests": ["board/tests/unit/messages.test.ts", "board/tests/server/send.test.ts", "board/tests/server/real-hcom.test.ts", "board/tests/server/agent-control.test.ts", "board/tests/browser/herdr-controller-send.test.ts"]},
-      {"paths": ["board/src/lib/components/MessageBox.svelte"],
-       "tests": ["board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/skill-hints-page.test.ts"]},
-      {"paths": ["board/src/lib/board/attachments.ts"],
-       "tests": ["board/tests/unit/attachments.test.ts", "board/tests/server/uploads.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/transcript-attachments.test.ts", "board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/src/lib/board/attaching.svelte.ts"],
-       "tests": ["board/tests/unit/attachments.test.ts", "board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/src/lib/server/uploads.ts"],
-       "tests": ["board/tests/unit/attachments.test.ts", "board/tests/server/uploads.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/src/routes/api/uploads/**"],
-       "tests": ["board/tests/server/uploads.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/src/lib/components/AttachButton.svelte"],
-       "tests": ["board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/src/lib/components/AttachmentTray.svelte"],
-       "tests": ["board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/src/lib/components/AttachmentList.svelte"],
-       "tests": ["board/tests/browser/attachments-qa.test.ts", "board/tests/browser/transcript-attachments.test.ts", "board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/src/lib/components/AttachmentPreview.svelte"],
-       "tests": ["board/tests/browser/attachment-preview.test.ts", "board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/src/lib/components/SentText.svelte"],
-       "tests": ["board/tests/browser/attachments-qa.test.ts", "board/tests/browser/transcript-attachments.test.ts", "board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/tests/unit/attachments.test.ts"],
-       "tests": ["board/tests/unit/attachments.test.ts"]},
-      {"paths": ["board/tests/server/uploads.test.ts"],
-       "tests": ["board/tests/server/uploads.test.ts"]},
-      {"paths": ["board/tests/browser/attachments-qa.test.ts"],
-       "tests": ["board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/tests/browser/transcript-attachments.test.ts"],
-       "tests": ["board/tests/browser/transcript-attachments.test.ts"]},
-      {"paths": ["board/tests/browser/attachment-preview.test.ts"],
-       "tests": ["board/tests/browser/attachment-preview.test.ts"]},
-      {"paths": ["board/local-tests/browser/attachment-pdf.test.ts", "board/tests/browser.ts", "board/tests/harness.ts", "board/tests/fake-inject.mjs", "board/src/lib/board/attachments.ts", "board/src/lib/components/AttachmentList.svelte", "board/src/lib/components/SentText.svelte", "board/src/lib/server/uploads.ts", "board/src/routes/api/uploads/**"],
-       "tests": ["board/local-tests/browser/attachment-pdf.test.ts"]},
-      {"paths": ["board/src/lib/board/skills.ts"],
-       "tests": ["board/tests/unit/skill-hints.test.ts", "board/tests/unit/skill-sources.test.ts", "board/tests/server/skills.test.ts", "board/tests/browser/skill-hints-page.test.ts"]},
-      {"paths": ["board/src/lib/board/skill-hints.svelte.ts"],
-       "tests": ["board/tests/browser/skill-hints-page.test.ts"]},
-      {"paths": ["board/src/lib/server/skills.ts", "board/src/routes/api/skills/**"],
-       "tests": ["board/tests/unit/skill-sources.test.ts", "board/tests/server/skills.test.ts", "board/tests/browser/skill-hints-page.test.ts"]},
-      {"paths": ["board/src/lib/components/SendButton.svelte"],
-       "tests": ["board/tests/browser/herdr-controller-send.test.ts"]},
-      {"paths": ["board/src/lib/board/client.ts"],
-       "tests": ["board/tests/unit/snapshot-order.test.ts", "board/tests/server/inbox.test.ts", "board/tests/browser/herdr-controller-page.test.ts"]},
-      {"paths": ["board/src/lib/server/model.ts"],
-       "tests": ["board/tests/*/model*.test.ts", "board/tests/browser/answer-torn.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/controller-agent.test.ts", "board/tests/unit/controller-status.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/roster-order.test.ts", "board/tests/server/duty.test.ts"]},
-      {"paths": ["board/src/routes/api/model/**"],
-       "tests": ["board/tests/*/model*.test.ts"]},
-      {"paths": ["board/src/lib/components/ModelPicker.svelte"],
-       "tests": ["board/tests/browser/model*.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/model-picker.css"],
-       "tests": ["board/tests/browser/model*.test.ts"]},
-      {"paths": ["board/src/lib/board/navigation.ts"],
-       "tests": ["board/tests/*/*navigation.test.ts", "board/tests/unit/navigation-engine.test.ts"]},
-      {"paths": ["board/src/lib/board/prefs.ts"],
-       "tests": ["board/tests/unit/prefs.test.ts", "board/tests/server/appearance.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/browser/ended-place.test.ts"]},
-      {"paths": ["board/src/lib/server/quota.ts"],
-       "tests": ["board/tests/*/quota*.test.ts", "board/tests/unit/appear.test.ts", "board/tests/server/fallback.test.ts", "board/tests/unit/log.test.ts", "board/tests/server/tab-control.test.ts", "board/tests/server/transcript-follow-shared.test.ts", "board/tests/unit/translate.test.ts", "board/tests/server/usage.test.ts", "board/tests/unit/voice-log.test.ts", "board/tests/unit/caller-messages.test.ts"]},
-      {"paths": ["board/src/lib/board/quota.ts"],
-       "tests": ["board/tests/*/quota*.test.ts"]},
-      {"paths": ["board/src/lib/components/QuotaList.svelte"],
-       "tests": ["board/tests/browser/quota*.test.ts"]},
-      {"paths": ["board/src/lib/board/roster.ts"],
-       "tests": ["board/tests/*/roster*.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/browser/answer-torn.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/controller-agent.test.ts", "board/tests/unit/controller-status.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/components/Roster.svelte"],
-       "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts"]},
-      {"paths": ["board/src/lib/components/RosterCard.svelte"],
-       "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/server/appearance.test.ts"]},
-      {"paths": ["board/src/lib/components/RosterRail.svelte"],
-       "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/server/appearance.test.ts"]},
-      {"paths": ["board/src/lib/server/sent-log.ts"],
-       "tests": ["board/tests/*/sent-log-*.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/board-log-read.test.ts", "board/tests/unit/sent-views.test.ts"]},
-      {"paths": ["board/src/lib/components/SentLog.svelte"],
-       "tests": ["board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/herdr-off-roster.test.ts", "board/tests/browser/attachments-qa.test.ts"]},
-      {"paths": ["board/src/lib/server/transcript.ts"],
-       "tests": ["board/tests/*/transcript*.test.ts", "board/tests/server/usage.test.ts"]},
-      {"paths": ["board/src/lib/server/transcript-stream.ts"],
-       "tests": ["board/tests/*/transcript*.test.ts"]},
-      {"paths": ["board/src/lib/board/transcript.ts"],
-       "tests": ["board/tests/*/transcript*.test.ts", "board/tests/unit/report-place.test.ts"]},
-      {"paths": ["board/src/lib/board/earlier.ts"],
-       "tests": ["board/tests/*/transcript*.test.ts"]},
-      {"paths": ["board/src/routes/api/transcript/**"],
-       "tests": ["board/tests/*/transcript*.test.ts"]},
-      {"paths": ["board/src/lib/components/Transcript.svelte", "board/src/lib/board/reading-place.ts"],
-       "tests": ["board/tests/browser/transcript*.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/browser/back-navigation.test.ts", "board/tests/browser/closed-agents-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/processed.test.ts", "board/tests/browser/translate-mode-page.test.ts", "board/tests/browser/translate-page.test.ts"]},
-      {"paths": ["board/src/lib/server/translate.ts"],
-       "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/server/traditional.ts"],
-       "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/server/codex-turn.ts"],
-       "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/board/translate.ts"],
-       "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/board/translate-pref.svelte.ts"],
-       "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/routes/api/translate/**"],
-       "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/components/TranslateToggle.svelte"],
-       "tests": ["board/tests/browser/translate*.test.ts", "board/tests/browser/closed-agents-page.test.ts"]},
-      {"paths": ["board/src/lib/server/translate-mode.ts"],
-       "tests": ["board/tests/*/translate-mode*.test.ts", "board/tests/browser/page-navigation.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/translate-mode.ts"],
-       "tests": ["board/tests/*/translate-mode*.test.ts", "board/tests/browser/page-navigation.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/routes/api/translate-mode/**"],
-       "tests": ["board/tests/*/translate-mode*.test.ts", "board/tests/browser/page-navigation.test.ts"]},
-      {"paths": ["board/src/lib/server/usage.ts"],
-       "tests": ["board/tests/*/usage*.test.ts", "board/tests/server/transcript-follow-shared.test.ts"]},
-      {"paths": ["board/src/lib/server/usage-style.ts"],
-       "tests": ["board/tests/*/usage*.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/board/usage.ts"],
-       "tests": ["board/tests/*/usage*.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/server/transcript-follow-shared.test.ts"]},
-      {"paths": ["board/src/routes/api/usage-style/**"],
-       "tests": ["board/tests/*/usage*.test.ts"]},
-      {"paths": ["board/src/lib/components/UsageLine.svelte"],
-       "tests": ["board/tests/browser/usage*.test.ts", "board/tests/browser/controller-page.test.ts"]},
-      {"paths": ["board/src/lib/server/voice.ts"],
-       "tests": ["board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/board/voice.ts"],
-       "tests": ["board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/board/voice.svelte.ts"],
-       "tests": ["board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/routes/api/voice/**"],
-       "tests": ["board/tests/*/voice*.test.ts"]},
-      {"paths": ["board/src/lib/components/VoiceButton.svelte"],
-       "tests": ["board/tests/browser/command-line-layout.test.ts", "board/tests/browser/picker-shape.test.ts"]},
-      {"paths": ["board/src/lib/server/wake.ts"],
-       "tests": ["board/tests/server/wake.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts"]},
-      {"paths": ["board/src/lib/server/permission.ts"],
-       "tests": ["board/tests/unit/permission.test.ts", "board/tests/server/wake.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts"]},
-      {"paths": ["board/src/lib/board/wake.ts"],
-       "tests": ["board/tests/server/wake.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/server/closed.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/sent-log-cache.test.ts", "board/tests/unit/sent-log-retention.test.ts"]},
-      {"paths": ["board/src/routes/api/wake/**"],
-       "tests": ["board/tests/server/wake.test.ts", "board/tests/server/closed.test.ts"]},
-      {"paths": ["board/src/lib/server/watch.ts"],
-       "tests": ["board/tests/unit/watch.test.ts", "board/tests/server/fallback.test.ts", "board/tests/server/updates.test.ts", "board/tests/unit/log.test.ts", "board/tests/server/transcript-follow-shared.test.ts", "board/tests/server/usage.test.ts"]},
-      {"paths": ["board/src/lib/board/clock.svelte.ts"],
-       "tests": ["board/tests/unit/notice-time.test.ts"]},
-      {"paths": ["board/src/lib/components/HcomBadge.svelte"],
-       "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/closed-agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/RecordTabs.svelte"],
-       "tests": ["board/tests/browser/controller-page.test.ts", "board/tests/browser/translate-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/record-tabs-phone.test.ts"]},
-      {"paths": ["board/tests/browser/record-tabs-phone.test.ts"],
-       "tests": ["board/tests/browser/record-tabs-phone.test.ts"]},
-      {"paths": ["board/src/lib/board/live.svelte.ts"],
-       "tests": ["board/tests/server/reconnect.test.ts", "board/tests/server/updates.test.ts", "board/tests/browser/translate-mode-page.test.ts", "board/tests/browser/usage-style-page.test.ts", "board/tests/browser/refresh-page.test.ts"]},
-      {"paths": ["board/src/cli.ts"],
-       "tests": ["board/tests/server/runtime.test.ts", "board/tests/unit/build-dir.test.ts"]},
-      {"paths": ["board/src/lib/board/navigation.svelte.ts"],
-       "tests": ["board/tests/*/*navigation.test.ts", "board/tests/unit/navigation-engine.test.ts"]},
-      {"paths": ["board/src/lib/board/explain.svelte.ts"],
-       "tests": ["board/tests/*/roster*.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/server/appearance.test.ts", "board/tests/server/agents.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/unit/agent-groups.test.ts", "board/tests/server/agent-control.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/agent-switch.test.ts"]},
-      {"paths": ["board/src/lib/components/ExplainTip.svelte"],
-       "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/ControllerExplain.svelte"],
-       "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts"]},
-      {"paths": ["board/src/lib/components/DutyText.svelte"],
-       "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts", "board/tests/browser/controller-*.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/PickerMenu.svelte"],
-       "tests": ["board/tests/browser/model*.test.ts", "board/tests/browser/agents-page.test.ts"]},
-      {"paths": ["board/src/lib/components/CommandLine.svelte"],
-       "tests": ["board/tests/browser/command-line-layout.test.ts", "board/tests/browser/page-navigation.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/skill-hints-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/screen-direct.test.ts"]},
-      {"paths": ["board/src/lib/components/Settings.svelte"],
-       "tests": ["board/tests/browser/usage-style-page.test.ts", "board/tests/browser/translate-mode-page.test.ts", "board/tests/browser/controller-page.test.ts", "board/tests/server/appearance.test.ts"]},
-      {"paths": ["board/src/lib/components/ControllerPage.svelte"],
-       "tests": ["board/tests/browser/controller-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/controller-short-name.test.ts", "board/tests/browser/record-tabs-phone.test.ts"]},
-      {"paths": ["board/src/lib/server/relaunch.ts"],
-       "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/board-log-read.test.ts"]},
-      {"paths": ["board/src/lib/server/sent-views.ts"],
-       "tests": ["board/tests/unit/sent-views.test.ts", "board/tests/*/sent-log-*.test.ts", "board/tests/unit/closed-agents-rules.test.ts", "board/tests/server/closed-agents.test.ts", "board/tests/unit/log.test.ts", "board/tests/unit/board-log-read.test.ts", "board/tests/server/wake.test.ts", "board/tests/server/closed.test.ts", "board/tests/server/answers.test.ts", "board/tests/*/answer-*.test.ts", "board/tests/browser/processed.test.ts", "board/tests/unit/question-message.test.ts", "board/tests/*/launch*.test.ts", "board/tests/server/agent-launch.test.ts", "board/tests/server/browse.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/server/agent-switch.test.ts", "board/tests/unit/messages.test.ts", "board/tests/server/send.test.ts", "board/tests/server/real-hcom.test.ts", "board/tests/server/agent-control.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/unit/caller-messages.test.ts"]},
-      {"paths": ["board/tests/unit/api-client.test.ts"],
-       "tests": ["board/tests/unit/api-client.test.ts"]},
-      {"paths": ["board/tests/browser/browser-fixtures.test.ts"],
-       "tests": ["board/tests/browser/browser-fixtures.test.ts"]},
-      {"paths": ["board/tests/unit/run-command.test.ts"],
-       "tests": ["board/tests/unit/run-command.test.ts"]},
-      {"paths": ["board/scripts/deploy.sh", "board/tests/unit/deploy-script.test.ts"],
-       "tests": ["board/tests/unit/deploy-script.test.ts"]},
-      {"paths": ["board/tests/**"],
-       "tests": ["board/tests/unit/no-hardcoded-tmp.test.ts"]},
-      {"paths": ["board/scripts/**", "board/lat-board.service", "board/.gitignore"],
-       "tests": []},
-      {"paths": ["skills/local/host-guard/scripts/**", "skills/local/host-guard/tests/hook_runner.py"],
-       "tests": ["skills/local/host-guard/tests/test_*.py"]},
-      {"paths": ["board/src/app.css"],
-       "tests": ["board/tests/browser/select-style.test.ts", "board/tests/unit/theme.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/browser/workspace-picker-page.test.ts", "board/tests/browser/controller-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/command-line-layout.test.ts"]},
-      {"paths": ["scripts/install-skills.py"],
-       "tests": ["scripts/tests/test_install_skills.py"]},
-      {"paths": ["scripts/lat-agent-restore", "scripts/install-agent-restore.py"],
-       "tests": ["scripts/tests/test_agent_restore.py"]},
-      {"paths": ["**/*.md", "docs/**", "LICENSE", "scripts/install-matt-skills.py", "skills/matt/**", ".serena/**"],
-       "tests": []}
+      {
+        "paths": [
+          "board/src/lib/server/untracked-stop.ts",
+          "board/src/lib/server/switch.ts",
+          "board/src/lib/server/agent-control.ts",
+          "board/src/lib/server/client-exit.ts",
+          "board/src/lib/server/running-args.ts",
+          "board/src/lib/server/helper.ts"
+        ],
+        "tests": ["board/tests/server/untracked-pid.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/agents.ts"],
+        "tests": [
+          "board/tests/server/agents.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/unit/agent-groups.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/agents.ts"],
+        "tests": [
+          "board/tests/server/agents.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/unit/agent-groups.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/+server.ts"],
+        "tests": [
+          "board/tests/server/agents.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/unit/agent-groups.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/transcript/**"],
+        "tests": [
+          "board/tests/server/agents.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/unit/agent-groups.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/AgentList.svelte"],
+        "tests": ["board/tests/browser/agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/AgentCardName.svelte"],
+        "tests": ["board/tests/browser/agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/AgentInfo.svelte"],
+        "tests": [
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/record-tabs-phone.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/StatusMark.svelte"],
+        "tests": ["board/tests/browser/agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/AgentClose.svelte"],
+        "tests": [
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/unattended-shortcut.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/close/**"],
+        "tests": [
+          "board/tests/server/agent-close.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/agent-control.ts"],
+        "tests": [
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/agent-control.svelte.ts"],
+        "tests": [
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/server/tab-control.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/agent-actions.ts"],
+        "tests": [
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/interrupt/**"],
+        "tests": [
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/send/**"],
+        "tests": [
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/log/**"],
+        "tests": [
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/unit/controller-interrupt.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/AgentLog.svelte"],
+        "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/attachments-qa.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/agent-switch.ts"],
+        "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/switch.ts"],
+        "tests": [
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/switching.svelte.ts"],
+        "tests": [
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/browser/model-picker-slow-read.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/model/**"],
+        "tests": ["board/tests/server/agent-switch.test.ts", "board/tests/server/closed-agents.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/AgentModelPicker.svelte"],
+        "tests": ["board/tests/browser/agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/closed-agents.ts"],
+        "tests": [
+          "board/tests/*/closed-agents*.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/controller-agent.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/closed-agents.ts"],
+        "tests": [
+          "board/tests/*/closed-agents*.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/controller-agent.test.ts",
+          "board/tests/unit/controller-status.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/markdown.test.ts",
+          "board/tests/unit/notice-time.test.ts",
+          "board/tests/unit/roster-order.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/closed/**"],
+        "tests": [
+          "board/tests/*/closed-agents*.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/controller-agent.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ClosedAgents.svelte"],
+        "tests": ["board/tests/browser/closed-agents*.test.ts", "board/tests/browser/herdr-off-roster.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/ClosedAgentInfo.svelte"],
+        "tests": ["board/tests/browser/closed-agents*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/ClosedResume.svelte"],
+        "tests": [
+          "board/tests/browser/closed-agents*.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/browser/herdr-off-roster.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/EndedRoster.svelte"],
+        "tests": ["board/tests/browser/closed-agents*.test.ts", "board/tests/browser/ended-place.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/answer.ts"],
+        "tests": [
+          "board/tests/server/answers.test.ts",
+          "board/tests/*/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/question-message.test.ts",
+          "board/tests/unit/board-log-read.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/answers.ts"],
+        "tests": [
+          "board/tests/server/answers.test.ts",
+          "board/tests/*/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/question-message.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/answering.svelte.ts"],
+        "tests": [
+          "board/tests/server/answers.test.ts",
+          "board/tests/*/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/question-message.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/answers/**"],
+        "tests": [
+          "board/tests/server/answers.test.ts",
+          "board/tests/*/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/question-message.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/answered/**"],
+        "tests": [
+          "board/tests/server/answers.test.ts",
+          "board/tests/*/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/question-message.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/PendingQuestions.svelte"],
+        "tests": [
+          "board/tests/browser/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/browser/controller-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/question-message.ts"],
+        "tests": [
+          "board/tests/unit/question-message.test.ts",
+          "board/tests/browser/answer-torn.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/controller-agent.test.ts",
+          "board/tests/unit/controller-status.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/report-place.test.ts",
+          "board/tests/unit/roster-order.test.ts",
+          "board/tests/unit/transcript-view.test.ts",
+          "board/tests/server/transcript.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/appear.ts"],
+        "tests": [
+          "board/tests/unit/appear.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/sent-log-cache.test.ts",
+          "board/tests/unit/sent-log-retention.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/appearance.svelte.ts"],
+        "tests": ["board/tests/server/appearance.test.ts", "board/tests/unit/theme.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/archive.ts"],
+        "tests": [
+          "board/tests/server/archive.test.ts",
+          "board/tests/unit/archive-pages.test.ts",
+          "board/tests/server/retention.test.ts",
+          "board/tests/server/inbox.test.ts",
+          "board/tests/browser/answer-torn.test.ts",
+          "board/tests/browser/back-navigation.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/controller-agent.test.ts",
+          "board/tests/unit/controller-status.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/unit/roster-order.test.ts",
+          "board/tests/unit/roster-split.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/archive/**"],
+        "tests": [
+          "board/tests/server/archive.test.ts",
+          "board/tests/unit/archive-pages.test.ts",
+          "board/tests/server/retention.test.ts",
+          "board/tests/server/inbox.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/reports.ts"],
+        "tests": [
+          "board/tests/*/controller-*.test.ts",
+          "board/tests/unit/roster-order.test.ts",
+          "board/tests/unit/report-place.test.ts",
+          "board/tests/server/coldstart.test.ts",
+          "board/tests/server/isolation.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/server/duty.test.ts",
+          "board/tests/server/roster.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ReportList.svelte"],
+        "tests": ["board/tests/browser/controller-*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/ControllerHeader.svelte"],
+        "tests": ["board/tests/browser/controller-*.test.ts", "board/tests/browser/herdr-controller-send.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/ControllerInfo.svelte"],
+        "tests": [
+          "board/tests/browser/controller-*.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/herdr-off-roster.test.ts",
+          "board/tests/browser/unattended-shortcut.test.ts"
+        ]
+      },
+      {
+        "paths": [
+          "board/src/lib/components/LedgerTab.svelte",
+          "board/src/routes/api/ledger/rounds/**",
+          "board/src/lib/board/ledger.ts"
+        ],
+        "tests": ["board/tests/server/ledger-rounds.test.ts", "board/tests/browser/ledger-rounds-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/ledger-evidence.ts"],
+        "tests": [
+          "board/tests/unit/ledger-evidence.test.ts",
+          "board/tests/server/ledger.test.ts",
+          "board/tests/browser/ledger-page.test.ts",
+          "board/tests/browser/ledger-rounds-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/UnattendedShortcut.svelte"],
+        "tests": ["board/tests/browser/unattended-shortcut.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/browse.ts"],
+        "tests": [
+          "board/tests/server/browse.test.ts",
+          "board/tests/server/launch-new-folder.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/folder-search.ts"],
+        "tests": [
+          "board/tests/server/browse.test.ts",
+          "board/tests/server/launch-new-folder.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/browse/**"],
+        "tests": ["board/tests/server/browse.test.ts", "board/tests/server/launch-new-folder.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/client-errors.ts"],
+        "tests": [
+          "board/tests/browser/client-error-page.test.ts",
+          "board/tests/server/server-log.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/client-error/**"],
+        "tests": ["board/tests/browser/client-error-page.test.ts", "board/tests/server/server-log.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/client-settings.ts"],
+        "tests": [
+          "board/tests/unit/client-settings.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/herdr.ts"],
+        "tests": [
+          "board/tests/*/herdr-*.test.ts",
+          "board/tests/*/tab-*.test.ts",
+          "board/tests/unit/report-place.test.ts",
+          "board/tests/unit/appear.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/sent-log-cache.test.ts",
+          "board/tests/unit/sent-log-retention.test.ts",
+          "board/tests/server/helper-dirs.test.ts",
+          "board/tests/server/refresh-work.test.ts",
+          "board/tests/unit/caller-messages.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/tab-control.ts"],
+        "tests": [
+          "board/tests/*/herdr-*.test.ts",
+          "board/tests/*/tab-*.test.ts",
+          "board/tests/unit/report-place.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/agents/tab/**"],
+        "tests": [
+          "board/tests/*/herdr-*.test.ts",
+          "board/tests/*/tab-*.test.ts",
+          "board/tests/unit/report-place.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/inbox-state.ts"],
+        "tests": [
+          "board/tests/*/inbox*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/inbox.ts"],
+        "tests": [
+          "board/tests/*/inbox*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/unit/ask-inbox.test.ts",
+          "board/tests/browser/ask-inbox.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/inbox/**"],
+        "tests": ["board/tests/*/inbox*.test.ts", "board/tests/browser/processed.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/Inbox.svelte"],
+        "tests": [
+          "board/tests/browser/inbox*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/browser/ask-inbox.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/ask-inbox.ts", "board/src/lib/components/AskItemRow.svelte"],
+        "tests": ["board/tests/browser/ask-inbox.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/board-asks.ts", "board/src/lib/server/board-asks.ts"],
+        "tests": [
+          "board/tests/unit/ask-inbox.test.ts",
+          "board/tests/browser/ask-inbox.test.ts",
+          "board/tests/unit/board-ask-hook.test.ts",
+          "board/tests/server/board-ask*.test.ts",
+          "board/tests/browser/board-ask.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/launch.ts"],
+        "tests": [
+          "board/tests/*/launch*.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/browse.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/git.ts"],
+        "tests": [
+          "board/tests/unit/skill-sources.test.ts",
+          "board/tests/*/launch*.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/browse.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/launch.ts"],
+        "tests": [
+          "board/tests/*/launch*.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/browse.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/launching.svelte.ts"],
+        "tests": [
+          "board/tests/*/launch*.test.ts",
+          "board/tests/browser/new-controller-mode-page.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/browse.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/launches/**"],
+        "tests": [
+          "board/tests/*/launch*.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/browse.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/NewController.svelte"],
+        "tests": [
+          "board/tests/browser/launch*.test.ts",
+          "board/tests/browser/new-controller-mode-page.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/browser/back-navigation.test.ts",
+          "board/tests/browser/skill-hints-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/login-limit.ts"],
+        "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/password.ts"],
+        "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/devices.ts"],
+        "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]
+      },
+      {
+        "paths": ["board/src/routes/login/**"],
+        "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]
+      },
+      {
+        "paths": ["board/src/routes/api/login/**"],
+        "tests": ["board/tests/*/login*.test.ts", "board/tests/unit/log.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/log.ts"],
+        "tests": [
+          "board/tests/unit/log.test.ts",
+          "board/tests/server/server-log.test.ts",
+          "board/tests/server/transcript-follow-shared.test.ts",
+          "board/tests/server/usage.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/redact.ts"],
+        "tests": ["board/tests/unit/log.test.ts", "board/tests/server/server-log.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/markdown.ts"],
+        "tests": [
+          "board/tests/unit/markdown.test.ts",
+          "board/tests/unit/notice-time.test.ts",
+          "board/tests/unit/item-label.test.ts",
+          "board/tests/unit/question-message.test.ts",
+          "board/tests/unit/translate.test.ts",
+          "board/tests/browser/attachment-preview.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/format.ts"],
+        "tests": [
+          "board/tests/unit/markdown.test.ts",
+          "board/tests/unit/notice-time.test.ts",
+          "board/tests/unit/item-label.test.ts",
+          "board/tests/unit/question-message.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ItemContent.svelte"],
+        "tests": [
+          "board/tests/browser/answer-revised.test.ts",
+          "board/tests/browser/back-navigation.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/processed.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ItemRow.svelte"],
+        "tests": ["board/tests/browser/row-flash.test.ts", "board/tests/browser/answer-revised.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/send.ts"],
+        "tests": [
+          "board/tests/unit/messages.test.ts",
+          "board/tests/server/send.test.ts",
+          "board/tests/server/real-hcom.test.ts",
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/caller-messages.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/messages.ts"],
+        "tests": [
+          "board/tests/unit/messages.test.ts",
+          "board/tests/server/send.test.ts",
+          "board/tests/server/real-hcom.test.ts",
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/messaging.svelte.ts"],
+        "tests": [
+          "board/tests/unit/messages.test.ts",
+          "board/tests/server/send.test.ts",
+          "board/tests/server/real-hcom.test.ts",
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/messages/**"],
+        "tests": [
+          "board/tests/unit/messages.test.ts",
+          "board/tests/server/send.test.ts",
+          "board/tests/server/real-hcom.test.ts",
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/MessageBox.svelte"],
+        "tests": [
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/skill-hints-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/attachments.ts"],
+        "tests": [
+          "board/tests/unit/attachments.test.ts",
+          "board/tests/server/uploads.test.ts",
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/transcript-attachments.test.ts",
+          "board/tests/browser/attachment-preview.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/attaching.svelte.ts"],
+        "tests": ["board/tests/unit/attachments.test.ts", "board/tests/browser/attachments-qa.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/uploads.ts"],
+        "tests": [
+          "board/tests/unit/attachments.test.ts",
+          "board/tests/server/uploads.test.ts",
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/attachment-preview.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/uploads/**"],
+        "tests": [
+          "board/tests/server/uploads.test.ts",
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/attachment-preview.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/AttachButton.svelte"],
+        "tests": ["board/tests/browser/attachments-qa.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/AttachmentTray.svelte"],
+        "tests": ["board/tests/browser/attachments-qa.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/AttachmentList.svelte"],
+        "tests": [
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/transcript-attachments.test.ts",
+          "board/tests/browser/attachment-preview.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/AttachmentPreview.svelte"],
+        "tests": ["board/tests/browser/attachment-preview.test.ts", "board/tests/browser/attachments-qa.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/SentText.svelte"],
+        "tests": [
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/transcript-attachments.test.ts",
+          "board/tests/browser/attachment-preview.test.ts"
+        ]
+      },
+      {"paths": ["board/tests/unit/attachments.test.ts"], "tests": ["board/tests/unit/attachments.test.ts"]},
+      {"paths": ["board/tests/server/uploads.test.ts"], "tests": ["board/tests/server/uploads.test.ts"]},
+      {
+        "paths": ["board/tests/browser/attachments-qa.test.ts"],
+        "tests": ["board/tests/browser/attachments-qa.test.ts"]
+      },
+      {
+        "paths": ["board/tests/browser/transcript-attachments.test.ts"],
+        "tests": ["board/tests/browser/transcript-attachments.test.ts"]
+      },
+      {
+        "paths": ["board/tests/browser/attachment-preview.test.ts"],
+        "tests": ["board/tests/browser/attachment-preview.test.ts"]
+      },
+      {
+        "paths": [
+          "board/local-tests/browser/attachment-pdf.test.ts",
+          "board/tests/browser.ts",
+          "board/tests/harness.ts",
+          "board/tests/fake-inject.mjs",
+          "board/src/lib/board/attachments.ts",
+          "board/src/lib/components/AttachmentList.svelte",
+          "board/src/lib/components/SentText.svelte",
+          "board/src/lib/server/uploads.ts",
+          "board/src/routes/api/uploads/**"
+        ],
+        "tests": ["board/local-tests/browser/attachment-pdf.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/skills.ts"],
+        "tests": [
+          "board/tests/unit/skill-hints.test.ts",
+          "board/tests/unit/skill-sources.test.ts",
+          "board/tests/server/skills.test.ts",
+          "board/tests/browser/skill-hints-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/skill-hints.svelte.ts"],
+        "tests": ["board/tests/browser/skill-hints-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/skills.ts", "board/src/routes/api/skills/**"],
+        "tests": [
+          "board/tests/unit/skill-sources.test.ts",
+          "board/tests/server/skills.test.ts",
+          "board/tests/browser/skill-hints-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/SendButton.svelte"],
+        "tests": ["board/tests/browser/herdr-controller-send.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/client.ts"],
+        "tests": [
+          "board/tests/unit/snapshot-order.test.ts",
+          "board/tests/server/inbox.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/model.ts"],
+        "tests": [
+          "board/tests/*/model*.test.ts",
+          "board/tests/browser/answer-torn.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/controller-agent.test.ts",
+          "board/tests/unit/controller-status.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/roster-order.test.ts",
+          "board/tests/server/duty.test.ts"
+        ]
+      },
+      {"paths": ["board/src/routes/api/model/**"], "tests": ["board/tests/*/model*.test.ts"]},
+      {
+        "paths": ["board/src/lib/components/ModelPicker.svelte"],
+        "tests": ["board/tests/browser/model*.test.ts", "board/tests/browser/agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/model-picker.css"],
+        "tests": ["board/tests/browser/model*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/navigation.ts"],
+        "tests": ["board/tests/*/*navigation.test.ts", "board/tests/unit/navigation-engine.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/prefs.ts"],
+        "tests": [
+          "board/tests/unit/prefs.test.ts",
+          "board/tests/server/appearance.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/browser/ended-place.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/quota.ts"],
+        "tests": [
+          "board/tests/*/quota*.test.ts",
+          "board/tests/unit/appear.test.ts",
+          "board/tests/server/fallback.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/server/tab-control.test.ts",
+          "board/tests/server/transcript-follow-shared.test.ts",
+          "board/tests/unit/translate.test.ts",
+          "board/tests/server/usage.test.ts",
+          "board/tests/unit/voice-log.test.ts",
+          "board/tests/unit/caller-messages.test.ts"
+        ]
+      },
+      {"paths": ["board/src/lib/board/quota.ts"], "tests": ["board/tests/*/quota*.test.ts"]},
+      {
+        "paths": ["board/src/lib/components/QuotaList.svelte"],
+        "tests": ["board/tests/browser/quota*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/roster.ts"],
+        "tests": [
+          "board/tests/*/roster*.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/browser/answer-torn.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/controller-agent.test.ts",
+          "board/tests/unit/controller-status.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/Roster.svelte"],
+        "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/RosterCard.svelte"],
+        "tests": [
+          "board/tests/browser/roster*.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/server/appearance.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/RosterRail.svelte"],
+        "tests": [
+          "board/tests/browser/roster*.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/server/appearance.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/sent-log.ts"],
+        "tests": [
+          "board/tests/*/sent-log-*.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/board-log-read.test.ts",
+          "board/tests/unit/sent-views.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/SentLog.svelte"],
+        "tests": [
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/herdr-off-roster.test.ts",
+          "board/tests/browser/attachments-qa.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/transcript.ts"],
+        "tests": ["board/tests/*/transcript*.test.ts", "board/tests/server/usage.test.ts"]
+      },
+      {"paths": ["board/src/lib/server/transcript-stream.ts"], "tests": ["board/tests/*/transcript*.test.ts"]},
+      {
+        "paths": ["board/src/lib/board/transcript.ts"],
+        "tests": ["board/tests/*/transcript*.test.ts", "board/tests/unit/report-place.test.ts"]
+      },
+      {"paths": ["board/src/lib/board/earlier.ts"], "tests": ["board/tests/*/transcript*.test.ts"]},
+      {"paths": ["board/src/routes/api/transcript/**"], "tests": ["board/tests/*/transcript*.test.ts"]},
+      {
+        "paths": ["board/src/lib/components/Transcript.svelte", "board/src/lib/board/reading-place.ts"],
+        "tests": [
+          "board/tests/browser/transcript*.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/browser/back-navigation.test.ts",
+          "board/tests/browser/closed-agents-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/browser/translate-mode-page.test.ts",
+          "board/tests/browser/translate-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/translate.ts"],
+        "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/traditional.ts"],
+        "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/codex-turn.ts"],
+        "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/translate.ts"],
+        "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/translate-pref.svelte.ts"],
+        "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]
+      },
+      {
+        "paths": ["board/src/routes/api/translate/**"],
+        "tests": ["board/tests/*/translate*.test.ts", "board/tests/*/voice*.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/TranslateToggle.svelte"],
+        "tests": ["board/tests/browser/translate*.test.ts", "board/tests/browser/closed-agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/translate-mode.ts"],
+        "tests": [
+          "board/tests/*/translate-mode*.test.ts",
+          "board/tests/browser/page-navigation.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/translate-mode.ts"],
+        "tests": [
+          "board/tests/*/translate-mode*.test.ts",
+          "board/tests/browser/page-navigation.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/translate-mode/**"],
+        "tests": ["board/tests/*/translate-mode*.test.ts", "board/tests/browser/page-navigation.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/usage.ts"],
+        "tests": ["board/tests/*/usage*.test.ts", "board/tests/server/transcript-follow-shared.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/usage-style.ts"],
+        "tests": ["board/tests/*/usage*.test.ts", "board/tests/unit/log.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/usage.ts"],
+        "tests": [
+          "board/tests/*/usage*.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/server/transcript-follow-shared.test.ts"
+        ]
+      },
+      {"paths": ["board/src/routes/api/usage-style/**"], "tests": ["board/tests/*/usage*.test.ts"]},
+      {
+        "paths": ["board/src/lib/components/UsageLine.svelte"],
+        "tests": ["board/tests/browser/usage*.test.ts", "board/tests/browser/controller-page.test.ts"]
+      },
+      {"paths": ["board/src/lib/server/voice.ts"], "tests": ["board/tests/*/voice*.test.ts"]},
+      {"paths": ["board/src/lib/board/voice.ts"], "tests": ["board/tests/*/voice*.test.ts"]},
+      {"paths": ["board/src/lib/board/voice.svelte.ts"], "tests": ["board/tests/*/voice*.test.ts"]},
+      {"paths": ["board/src/routes/api/voice/**"], "tests": ["board/tests/*/voice*.test.ts"]},
+      {
+        "paths": ["board/src/lib/components/VoiceButton.svelte"],
+        "tests": ["board/tests/browser/command-line-layout.test.ts", "board/tests/browser/picker-shape.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/wake.ts"],
+        "tests": [
+          "board/tests/server/wake.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/permission.ts"],
+        "tests": [
+          "board/tests/unit/permission.test.ts",
+          "board/tests/server/wake.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/server/closed-agents.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/board/wake.ts"],
+        "tests": [
+          "board/tests/server/wake.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/sent-log-cache.test.ts",
+          "board/tests/unit/sent-log-retention.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/routes/api/wake/**"],
+        "tests": ["board/tests/server/wake.test.ts", "board/tests/server/closed.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/server/watch.ts"],
+        "tests": [
+          "board/tests/unit/watch.test.ts",
+          "board/tests/server/fallback.test.ts",
+          "board/tests/server/updates.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/server/transcript-follow-shared.test.ts",
+          "board/tests/server/usage.test.ts"
+        ]
+      },
+      {"paths": ["board/src/lib/board/clock.svelte.ts"], "tests": ["board/tests/unit/notice-time.test.ts"]},
+      {
+        "paths": ["board/src/lib/components/HcomBadge.svelte"],
+        "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/closed-agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/RecordTabs.svelte"],
+        "tests": [
+          "board/tests/browser/controller-page.test.ts",
+          "board/tests/browser/translate-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/record-tabs-phone.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/tests/browser/record-tabs-phone.test.ts"],
+        "tests": ["board/tests/browser/record-tabs-phone.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/live.svelte.ts"],
+        "tests": [
+          "board/tests/server/reconnect.test.ts",
+          "board/tests/server/updates.test.ts",
+          "board/tests/browser/translate-mode-page.test.ts",
+          "board/tests/browser/usage-style-page.test.ts",
+          "board/tests/browser/refresh-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/cli.ts"],
+        "tests": ["board/tests/server/runtime.test.ts", "board/tests/unit/build-dir.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/navigation.svelte.ts"],
+        "tests": ["board/tests/*/*navigation.test.ts", "board/tests/unit/navigation-engine.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/board/explain.svelte.ts"],
+        "tests": [
+          "board/tests/*/roster*.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/server/appearance.test.ts",
+          "board/tests/server/agents.test.ts",
+          "board/tests/browser/agents-page.test.ts",
+          "board/tests/unit/agent-groups.test.ts",
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/agent-switch.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ExplainTip.svelte"],
+        "tests": [
+          "board/tests/browser/roster*.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ControllerExplain.svelte"],
+        "tests": ["board/tests/browser/roster*.test.ts", "board/tests/browser/roster-blank.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/DutyText.svelte"],
+        "tests": [
+          "board/tests/browser/roster*.test.ts",
+          "board/tests/browser/roster-blank.test.ts",
+          "board/tests/browser/controller-*.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/agents-page.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/PickerMenu.svelte"],
+        "tests": ["board/tests/browser/model*.test.ts", "board/tests/browser/agents-page.test.ts"]
+      },
+      {
+        "paths": ["board/src/lib/components/CommandLine.svelte"],
+        "tests": [
+          "board/tests/browser/command-line-layout.test.ts",
+          "board/tests/browser/page-navigation.test.ts",
+          "board/tests/browser/attachments-qa.test.ts",
+          "board/tests/browser/skill-hints-page.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/browser/screen-direct.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/Settings.svelte"],
+        "tests": [
+          "board/tests/browser/usage-style-page.test.ts",
+          "board/tests/browser/translate-mode-page.test.ts",
+          "board/tests/browser/controller-page.test.ts",
+          "board/tests/server/appearance.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/components/ControllerPage.svelte"],
+        "tests": [
+          "board/tests/browser/controller-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/controller-short-name.test.ts",
+          "board/tests/browser/record-tabs-phone.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/relaunch.ts"],
+        "tests": [
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/board-log-read.test.ts"
+        ]
+      },
+      {
+        "paths": ["board/src/lib/server/sent-views.ts"],
+        "tests": [
+          "board/tests/unit/sent-views.test.ts",
+          "board/tests/*/sent-log-*.test.ts",
+          "board/tests/unit/closed-agents-rules.test.ts",
+          "board/tests/server/closed-agents.test.ts",
+          "board/tests/unit/log.test.ts",
+          "board/tests/unit/board-log-read.test.ts",
+          "board/tests/server/wake.test.ts",
+          "board/tests/server/closed.test.ts",
+          "board/tests/server/answers.test.ts",
+          "board/tests/*/answer-*.test.ts",
+          "board/tests/browser/processed.test.ts",
+          "board/tests/unit/question-message.test.ts",
+          "board/tests/*/launch*.test.ts",
+          "board/tests/server/agent-launch.test.ts",
+          "board/tests/server/browse.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts",
+          "board/tests/server/agent-switch.test.ts",
+          "board/tests/unit/messages.test.ts",
+          "board/tests/server/send.test.ts",
+          "board/tests/server/real-hcom.test.ts",
+          "board/tests/server/agent-control.test.ts",
+          "board/tests/browser/herdr-controller-send.test.ts",
+          "board/tests/unit/caller-messages.test.ts"
+        ]
+      },
+      {"paths": ["board/tests/unit/api-client.test.ts"], "tests": ["board/tests/unit/api-client.test.ts"]},
+      {
+        "paths": ["board/tests/browser/browser-fixtures.test.ts"],
+        "tests": ["board/tests/browser/browser-fixtures.test.ts"]
+      },
+      {"paths": ["board/tests/unit/run-command.test.ts"], "tests": ["board/tests/unit/run-command.test.ts"]},
+      {
+        "paths": ["board/scripts/deploy.sh", "board/tests/unit/deploy-script.test.ts"],
+        "tests": ["board/tests/unit/deploy-script.test.ts"]
+      },
+      {"paths": ["board/tests/**"], "tests": ["board/tests/unit/no-hardcoded-tmp.test.ts"]},
+      {"paths": ["board/scripts/**", "board/lat-board.service", "board/.gitignore"], "tests": []},
+      {
+        "paths": ["skills/local/host-guard/scripts/**", "skills/local/host-guard/tests/hook_runner.py"],
+        "tests": ["skills/local/host-guard/tests/test_*.py"]
+      },
+      {
+        "paths": ["board/src/app.css"],
+        "tests": [
+          "board/tests/browser/select-style.test.ts",
+          "board/tests/unit/theme.test.ts",
+          "board/tests/browser/model-defaults-page.test.ts",
+          "board/tests/browser/workspace-picker-page.test.ts",
+          "board/tests/browser/controller-page.test.ts",
+          "board/tests/browser/herdr-controller-page.test.ts",
+          "board/tests/browser/command-line-layout.test.ts"
+        ]
+      },
+      {"paths": ["scripts/install-skills.py"], "tests": ["scripts/tests/test_install_skills.py"]},
+      {
+        "paths": ["scripts/lat-agent-restore", "scripts/install-agent-restore.py"],
+        "tests": ["scripts/tests/test_agent_restore.py"]
+      },
+      {
+        "paths": ["**/*.md", "docs/**", "LICENSE", "scripts/install-matt-skills.py", "skills/matt/**", ".serena/**"],
+        "tests": []
+      }
     ],
-    "checks": [
-      {"paths": ["board/**"],
-       "cwd": "board", "command": "bun run check"}
-    ],
+    "checks": [{"paths": ["board/**"], "cwd": "board", "command": "bun run check"}],
     "shared": [
       ".suite-gate.json",
       ".suite-gate/env/**",
@@ -534,7 +1516,9 @@
   "cleanup": {"github_repo": "ouob-tw/LoopAgentTeams-work", "label": "test-cleanup"},
   "remote_needs": {
     "board": [
-      {"check": "if [ -n \"${CHROME:-}\" ]; then [ -x \"$CHROME\" ]; else [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ] || [ -x /usr/bin/chromium-browser ]; fi"},
+      {
+        "check": "if [ -n \"${CHROME:-}\" ]; then [ -x \"$CHROME\" ]; else [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ] || [ -x /usr/bin/chromium-browser ]; fi"
+      },
       {"check": "command -v node"}
     ]
   }

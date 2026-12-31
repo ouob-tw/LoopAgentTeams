@@ -1,8 +1,0 @@
-{
-  "map": [
-    {
-      "paths": ["board/src/lib/components/AttachmentTray.svelte", "board/src/lib/components/AttachmentList.svelte", "board/src/lib/components/AttachmentPreview.svelte"],
-      "tests": ["board/tests/browser/attachment-enlarge.test.ts"]
-    }
-  ]
-}

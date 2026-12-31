@@ -1,0 +1,5 @@
+{"map": [
+  {"paths": ["bench/decision-eval/**"], "tests": ["bench/decision-eval/tests/test_*.py"]},
+  {"paths": ["bench/decision-model/**"], "tests": ["bench/decision-model/tests/test_*.py"]},
+  {"paths": ["bench/lat-ab/**"], "tests": ["bench/lat-ab/tests/test_*.py"]}
+]}
