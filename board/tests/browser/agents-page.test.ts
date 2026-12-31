@@ -552,13 +552,18 @@ async function expectNames(selector: string, state: 'struck' | 'plain') {
 for (const width of [1280, 390]) {
 	for (const [id, client] of [
 		['s-lead', 'claude controller'],
-		['s-plain', 'codex']
+		['s-plain', 'codex'],
+		['s-agy', 'agy']
 	] as const) {
 		test.skipIf(!CHROME)(`${width}px: while a ${client} closes, its name is struck through on the list, the roster, its page and the bar, also from another page; a refusal restores it`, async () => {
 			const controller = id === 's-lead';
 			const places = [LIST_NAMES(id), ...(controller ? [ROSTER_NAMES] : [])];
 			const own = [HEADER_NAMES, ...(width < 761 ? [BAR_NAMES] : [])];
 			await freshTabs();
+			if (client === 'agy') {
+				setHerdr([...AGENTS, herdrAgent(id, { client })]);
+				await fixture.refresh(cookie);
+			}
 			await visit(width);
 			await tab.eval(HOLD_CLOSE);
 			await openTab();
@@ -595,6 +600,10 @@ for (const width of [1280, 390]) {
 			await tab.eval('window.refuseClose()');
 			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('pane went away')`, 'the reason');
 			for (const place of places) await expectNames(place, 'plain');
+			// Back on its page, the header is restored too.
+			await openAgent(id);
+			await tab.until(`location.search.includes('${id}') && !!document.querySelector('.detail [data-action="close"]')`, 'its page again');
+			for (const place of own) await expectNames(place, 'plain');
 		}, TEST_MS);
 	}
 }

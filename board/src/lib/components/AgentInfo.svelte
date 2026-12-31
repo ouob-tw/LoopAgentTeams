@@ -123,7 +123,7 @@
 	});
 </script>
 
-<VoiceHead title={shortName(agent)} waiting={asks.length ? '等你回答' : null} onopen={() => (tab = 'transcript')} />
+<VoiceHead title={shortName(agent)} {closing} waiting={asks.length ? '等你回答' : null} onopen={() => (tab = 'transcript')} />
 {#if folded}
 	<ScreenBar status={statusMark} text={statusText} name={shortName(agent)} {closing} warnings={agentWarnings(agent)} bind:unfolded />
 {/if}

@@ -8,11 +8,14 @@
 	let {
 		title,
 		handle,
+		closing = false,
 		waiting,
 		onopen
 	}: {
 		title: string;
 		handle?: string;
+		/** Whether its close is under way. */
+		closing?: boolean;
 		/** What waits for the user, or nothing. */
 		waiting?: string | null;
 		onopen?: () => void;
@@ -27,8 +30,8 @@
 
 {#if voiceStage.on}
 	<div class="voice-head">
-		<h2>{title}</h2>
-		{#if handle}<span class="handle">{handle}</span>{/if}
+		<h2 class:closing-name={closing}>{title}</h2>
+		{#if handle}<span class="handle" class:closing-name={closing}>{handle}</span>{/if}
 		{#if waiting}
 			<button type="button" onclick={onopen}><TriangleAlert size="1.1em" aria-hidden="true" />{waiting}</button>
 		{/if}

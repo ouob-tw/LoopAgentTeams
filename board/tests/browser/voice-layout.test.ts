@@ -531,3 +531,38 @@ test('on a phone under banners the header stays right below them, the tabs in si
 	rmSync(peer, { recursive: true, force: true });
 	expect(problems).toEqual([]);
 }, 180_000);
+
+test('a close from the list’s card menu strikes the name kept above a call, and a refusal restores it', async () => {
+	setVoice(fixture, {});
+	const herdr = join(fixture.dir, 'herdr.json');
+	writeFileSync(herdr, JSON.stringify({
+		agents: [{ agent: 'claude', agent_session: { kind: 'id', value: 's-poster' }, agent_status: 'idle', cwd: '/home/someone/projects/poster', pane_id: 'wA:p-s-poster', tab_id: 'wA:t-s-poster', workspace_id: 'wA' }],
+		workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+		tabs: [{ tab_id: 'wA:t-s-poster', workspace_id: 'wA', label: '海報' }]
+	}));
+	try {
+		await fixture.refresh(cookie);
+		const tab = await open();
+		await openVoice(tab);
+		await talk(tab);
+		// The close stays unanswered until `refuseClose()`.
+		await tab.eval(`(() => { const send = window.fetch; window.fetch = (input, init) => String(input).endsWith('/api/agents/close') ? new Promise((resolve) => (window.refuseClose = () => resolve(new Response(JSON.stringify({ ok: false, reason: 'pane went away' }), { status: 409, headers: { 'content-type': 'application/json' } })))) : send(input, init); })()`);
+		const struck = `[...document.querySelectorAll('.detail .voice-head :is(h2, .handle)')].map((node) => getComputedStyle(node).textDecorationLine.includes('line-through'))`;
+		expect(await tab.eval(struck)).toEqual([false, false]);
+		await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
+		const card = `document.querySelector('.inbox [data-card$=":p-s-poster"]')`;
+		await tab.until(`!!${card}`, 'the card');
+		await tab.eval(`${card}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }))`);
+		await tab.until(`!!document.querySelector('.menu [data-action="close"]')`, 'the card menu');
+		await tab.eval(`document.querySelector('.menu [data-action="close"]').click()`);
+		await tab.until('!!window.refuseClose', 'the close under way');
+		expect(await tab.eval(struck)).toEqual([true, true]);
+		await shot(tab, 'closing-voice-head-1440');
+		await tab.eval('window.refuseClose()');
+		await tab.until(`(${struck}).every((each) => !each)`, 'the name restored');
+		expect(tab.errors).toEqual([]);
+	} finally {
+		rmSync(herdr, { force: true });
+		await fixture.refresh(cookie);
+	}
+}, 60_000);

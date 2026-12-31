@@ -206,6 +206,7 @@
 <VoiceHead
 	title={controller.project}
 	handle="@{lastSegment(controller.hcomName)}"
+	closing={agentClosing.closing(controller.id)}
 	waiting={pendingCount ? `${pendingCount} 題待決` : asks.length ? '等你回答' : null}
 	onopen={() => (pendingCount ? onopen(questions[0]) : (tab = 'transcript'))}
 />
