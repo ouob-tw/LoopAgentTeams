@@ -296,6 +296,42 @@ class Watch(unittest.TestCase):
         self.declare('alarm', '--after', '1')
         self.assertIn('Alarm', self.tick(60)[0][3])
 
+    def test_captured_agy_quota_panel_blocks_wakes_even_with_a_false_empty_hint(self):
+        self.agy_owner()
+        self.tick()
+        self.agents[0]['unread_count'] = 1
+        self.term = dict(cursor=[4, 2], ready=True, prompt_empty=True, input_text='', lines=[
+            '─' * 60, 'Antigravity CLI  quota limit reached', 'Quota limit reached  (Google AI Pro)', '',
+            '> Upgrade to AI Ultra', '  You can upgrade to a Google AI Ultra plan to receive',
+            '  higher rate limits.', '  Add AI credits', '  Purchase top-up credits in your browser',
+            '  Switch model', '  Continue with another available model (/model)', '  Not now',
+            '  Wait until quota resets tomorrow at 8:20 PM', '',
+            'Keyboard: ↑/↓ Navigate  enter Select  esc Close', '',
+            'Gemini Neon H · ~/work(bypass) · Ctx 34W · 5h 57%',
+        ])
+        self.assertEqual(self.tick(60), [])
+        self.assertEqual(self.tick(600), [])
+        self.term.update(lines=self.term['lines'][2:], cursor=[2, 2])
+        self.assertEqual(self.tick(600), [])
+
+    def test_agy_wake_shares_live_board_claim_but_ignores_dead_owner(self):
+        self.agy_owner()
+        self.tick()
+        self.agents[0]['unread_count'] = 1
+        claims = self.root / 'lat/hcom-paused/agy-input'
+        claims.mkdir(parents=True)
+        path = claims / 'sid-123-456-message-terminal'
+        owner = dict(pid=os.getpid(), ticks=lat_watch.process_start(os.getpid()))
+        path.write_text(json.dumps(dict(id='board', owner=owner, stage='reserved', unknownAt=None)))
+        self.assertEqual(self.tick(60), [])
+        self.assertNotIn('failure', self.status())
+        owner['ticks'] += 1
+        path.write_text(json.dumps(dict(id='board', owner=owner, stage='sending', unknownAt=None)))
+        self.assertEqual(self.tick(60), [['term', 'inject', 'owner', '<hcom>', '--enter', '--name', 'owner']])
+        receipts = [json.loads(p.read_text()) for p in claims.glob('sid-*-message-terminal') if p != path]
+        self.assertEqual(len(receipts), 1)
+        self.assertIn('settledAt', receipts[0])
+
     def renamed(self, taken=False):
         """Stop the agy controller and resume its session as `renamed`; a stranger may hold its old name."""
         self.agy_owner()

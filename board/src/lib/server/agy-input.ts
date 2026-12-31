@@ -15,12 +15,33 @@ type Claim = { expected?: ModeRecord; id: string; owner: ProcessRun; run?: Proce
 const unsent = (claim: Claim): boolean => claim.stage === 'reserved' && !stillRuns(claim.owner);
 const pending = (claim: Claim): boolean => claim.settledAt === undefined && !unsent(claim);
 const SAFE = /^[\w-]+$/;
+const TERMINAL_CYCLE = 'terminal';
+const TERMINAL_CLAIM = /^\d+-\d+-message-terminal$/;
 const PERMISSION_CLAIM = /^\d+-\d+-permission-once$/;
 const directory = (config: Config) => join(config.pausedDir, 'agy-input');
 
 function claimFile(config: Config, sessionId: string, run: ProcessRun, operation: Operation, cycle = 'once'): string | null {
 	if (!SAFE.test(sessionId) || !SAFE.test(cycle) || !Number.isSafeInteger(run.pid) || !Number.isSafeInteger(run.ticks)) return null;
 	return join(directory(config), `${sessionId}-${run.pid}-${run.ticks}-${operation}-${cycle}`);
+}
+
+function terminalClaims(config: Config, sessionId: string): Claim[] {
+	const dir = directory(config);
+	try {
+		return readdirSync(dir).filter((name) => name.startsWith(sessionId + '-') &&
+			TERMINAL_CLAIM.test(name.slice(sessionId.length + 1))).flatMap((name) => readClaim(join(dir, name)) ?? []);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw error;
+	}
+}
+
+export function agyTerminalInputSince(config: Config, sessionId: string, since: number): boolean {
+	try {
+		return terminalClaims(config, sessionId).some((claim) => (claim.settledAt ?? claim.unknownAt ?? 0) >= since);
+	} catch {
+		return true;
+	}
 }
 
 function readClaim(file: string): Claim | null {
@@ -126,7 +147,11 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 	try {
 		const refused = withLock(directory(config), () => {
 			const old = readClaim(file);
-			if (old && pending(old) && !(operation === 'pause' && !stillRuns(old.owner))) {
+			const terminal = operation === 'message' && cycle === TERMINAL_CYCLE;
+			if (terminal && terminalClaims(config, sessionId).some((claim) => stillRuns(claim.owner) &&
+				(pending(claim) || (claim.settledAt ?? 0) > Date.now() - 15_000)))
+				return '這段對話剛收到輸入或正在操作，請稍後再試。';
+			if (old && (!terminal || stillRuns(old.owner)) && pending(old) && !(operation === 'pause' && !stillRuns(old.owner))) {
 				return operation === 'permission' ? '上次切換仍在進行或結果不明。請到終端機查看，無法確認時請手動關閉並接回原對話。'
 					: '上一次操作仍在進行或結果不明。請先到 Herdr 查看。';
 			}
@@ -136,7 +161,7 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 				: [`${prefix}permission-once`];
 			if (others.some((name) => {
 				const other = readClaim(join(directory(config), name));
-				return other && pending(other);
+				return other && pending(other) && (!name.endsWith('-message-terminal') || stillRuns(other.owner));
 			})) return '這段對話有其他操作正在進行或結果不明，請先到終端機查看。';
 			beforeReserve?.();
 			writeJson(file, { id, owner: { pid: process.pid, ticks: startTicks(process.pid).ticks }, run: { pid: run.pid, ticks: run.ticks }, stage: 'reserved', unknownAt: null });
@@ -153,7 +178,8 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 				if (claim?.id !== id) return;
 				if (claim.settledAt !== undefined) return;
 				if (unknown) writeJson(file, { ...claim, unknownAt: Date.now() });
-				else if (operation === 'pause') writeJson(file, { ...claim, settledAt: Date.now() });
+				else if (operation === 'pause' || (operation === 'message' && cycle === TERMINAL_CYCLE && claim.stage === 'sending'))
+					writeJson(file, { ...claim, settledAt: Date.now() });
 				else unlinkSync(file);
 			});
 		} catch {
@@ -189,8 +215,12 @@ export function reserveAgyInput(config: Config, sessionId: string, run: ProcessR
 
 /** Once the old process has actually ended, its control inputs cannot arrive later. */
 export function settleExitedAgyInputs(config: Config): void {
-	const cleanup = (name: string, claim: Claim | null) =>
-		claim?.run && !stillRuns(claim.run) && !(name.endsWith('-permission-once') && claim.stage === 'sending' && pending(claim));
+	const cleanup = (name: string, claim: Claim | null) => {
+		if (!claim?.run || stillRuns(claim.run)) return false;
+		// Keep attempted terminal input as activity evidence through a board or watcher restart.
+		if (name.endsWith('-message-terminal')) return (claim.settledAt ?? claim.unknownAt ?? 0) < Date.now() - 60 * 60_000;
+		return !(name.endsWith('-permission-once') && claim.stage === 'sending' && pending(claim));
+	};
 	const dir = directory(config);
 	try {
 		const gone = readdirSync(dir).filter((name) => name !== 'lock' && SAFE.test(name)).flatMap((name) => {

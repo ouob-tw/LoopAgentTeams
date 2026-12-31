@@ -26,7 +26,9 @@ const NAME_MAX = 24;
 
 /** The windows in `agy usage --json` output, each model group's 5 小時 before its 7 天; null when it
  *  is not the shape the board knows. */
-export function parseAgyUsage(stdout: string): QuotaWindow[] | null {
+type UsageWindow = QuotaWindow & { prefix: string; window: string; remaining: number | null };
+
+function usageWindows(stdout: string): UsageWindow[] | null {
 	let body: unknown;
 	try {
 		body = JSON.parse(stdout);
@@ -37,22 +39,27 @@ export function parseAgyUsage(stdout: string): QuotaWindow[] | null {
 	const data = isRecord(command) ? command.data : null;
 	const groups = isRecord(data) ? data.groups : null;
 	if (!Array.isArray(groups)) return null;
-	const windows: QuotaWindow[] = [];
+	const windows: UsageWindow[] = [];
 	for (const group of groups) {
 		if (!isRecord(group) || !Array.isArray(group.buckets)) return null;
-		const found: (QuotaWindow & { order: number })[] = [];
+		const found: (UsageWindow & { order: number })[] = [];
 		for (const bucket of group.buckets) {
 			if (!isRecord(bucket) || typeof bucket.id !== 'string' || typeof bucket.window !== 'string') return null;
 			const prefix = bucket.id.split('-')[0];
 			const name = Object.hasOwn(GROUP_NAMES, prefix) ? GROUP_NAMES[prefix] : (typeof group.name === 'string' ? group.name : prefix).slice(0, NAME_MAX);
 			const known = Object.hasOwn(WINDOWS, bucket.window) ? WINDOWS[bucket.window] : { label: bucket.window.slice(0, NAME_MAX), order: 2 };
-			const resets = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
+			const resets = typeof bucket.reset_time === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(bucket.reset_time)
+				? Date.parse(bucket.reset_time) : NaN;
 			// agy's JSON leaves out empty values, so a spent window may come without its 0; it still has
 			// a reset time, which a window with nothing known has not.
 			const left = bucket.remaining_fraction ?? (Number.isFinite(resets) ? 0 : null);
+			const remaining = typeof left === 'number' && left >= 0 && left <= 1 ? left : null;
 			found.push({
+				prefix,
+				window: bucket.window,
+				remaining,
 				label: name ? `${name} ${known.label}` : known.label,
-				used: typeof left === 'number' && left >= 0 && left <= 1 ? (1 - left) * 100 : null,
+				used: remaining === null ? null : (1 - remaining) * 100,
 				resetsAt: Number.isFinite(resets) ? resets : null,
 				order: known.order
 			});
@@ -60,6 +67,27 @@ export function parseAgyUsage(stdout: string): QuotaWindow[] | null {
 		windows.push(...found.sort((a, b) => a.order - b.order).map(({ order: _, ...window }) => window));
 	}
 	return windows.length ? windows : null;
+}
+
+export function parseAgyUsage(stdout: string): QuotaWindow[] | null {
+	return usageWindows(stdout)?.map(({ label, used, resetsAt }) => ({ label, used, resetsAt })) ?? null;
+}
+
+export async function readAgyRecoveryQuota(command: string[]) {
+	const run = await runCommand(command, ['usage', '--json'], { timeoutMs: READ_TIMEOUT_MS, env: agyEnv() });
+	const windows = run.failure ? null : usageWindows(run.stdout);
+	return (model: string) => {
+		const group = /^Gemini\b/.test(model) ? 'gemini' : /^(?:Claude|GPT)\b/.test(model) ? '3p' : null;
+		if (!group) return null;
+		const matching = windows?.filter(({ prefix, window }) => prefix === group && (window === '5h' || window === 'weekly'));
+		if (matching?.length !== 2 || matching[0].window === matching[1].window) return null;
+		const exhausted = matching.filter(({ remaining }) => remaining === 0);
+		return {
+			reset: exhausted.length && exhausted.every(({ resetsAt }) => resetsAt !== null)
+				? Math.max(...exhausted.map(({ resetsAt }) => resetsAt!)) : null,
+			available: matching.every(({ remaining }) => remaining !== null && remaining > 0)
+		};
+	};
 }
 
 /** The email in `agy login --status` output; null when it names none. */

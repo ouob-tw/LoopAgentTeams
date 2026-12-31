@@ -1,0 +1,25 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/hooks.server.ts",
+        "board/src/lib/board/permissions.ts",
+        "board/src/lib/server/agent-control.ts",
+        "board/src/lib/server/agy-input.ts",
+        "board/src/lib/server/agy-quota.ts",
+        "board/src/lib/server/agy-quota-recovery.ts",
+        "board/src/lib/server/send.ts",
+        "board/tests/fixtures/agy-quota-screen.ts",
+        "board/tests/server/agy-quota-recovery.test.ts",
+        "board/tests/unit/agy-quota-menu.test.ts",
+        "board/tests/unit/agy-quota-recovery.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/agy-quota-recovery.test.ts",
+        "board/tests/unit/agy-quota-menu.test.ts",
+        "board/tests/unit/agy-quota-recovery.test.ts",
+        "board/tests/unit/agy-quota.test.ts"
+      ]
+    }
+  ]
+}

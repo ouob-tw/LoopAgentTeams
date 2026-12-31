@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import type { QuotaSnapshot } from '../../src/lib/board/quota.ts';
-import { AGY_REASONS, AGY_RETRY_MS, AGY_USAGE_INTERVAL_MS, createAgyQuotaReader, parseAgyEmail, parseAgyUsage } from '../../src/lib/server/agy-quota.ts';
+import { AGY_REASONS, AGY_RETRY_MS, AGY_USAGE_INTERVAL_MS, createAgyQuotaReader, parseAgyEmail, parseAgyUsage, readAgyRecoveryQuota } from '../../src/lib/server/agy-quota.ts';
 import { FILE_STALE_MS, quotaFile, quotaJson, quotaText, readQuotaFile, writeQuotaFile } from '../../src/lib/server/quota-file.ts';
 
 const NOW = Date.parse('2026-12-19T09:00:00Z');
@@ -53,6 +53,28 @@ test('usage: a left-out fraction is spent when the window has a reset, unknown w
 	expect(one({})).toEqual([{ label: 'New models 5 小時', used: null, resetsAt: null }]);
 	expect(one({ remaining_fraction: 7 })?.[0].used).toBeNull();
 	for (const text of ['', 'not json', '{}', printed({ groups: [] }), printed({ groups: [{ buckets: [{ id: 1 }] }] })]) expect(parseAgyUsage(text)).toBeNull();
+});
+
+test('recovery checks both UTC windows of the displayed model group in a fresh usage read', async () => {
+	const command = ['node', join(import.meta.dir, '../fake-agy-quota.mjs'), dir];
+	const data = usage(0);
+	data.groups[0].buckets[0].remaining_fraction = 0;
+	plan({ email: 'recovery@example.com', usage: data });
+	const both = await readAgyRecoveryQuota(command);
+	expect(both('Gemini Neon H')).toEqual({ reset: Date.parse(WEEK), available: false });
+	expect(both('GPT H')).toEqual({ reset: null, available: true });
+	data.groups[0].buckets[1].remaining_fraction = 1;
+	plan({ email: 'recovery@example.com', usage: data });
+	expect((await readAgyRecoveryQuota(command))('Gemini Neon H')).toEqual({ reset: Date.parse(WEEK), available: false });
+	data.groups[0].buckets[0].remaining_fraction = 1;
+	data.groups[0].buckets[1].remaining_fraction = 0;
+	plan({ email: 'recovery@example.com', usage: data });
+	expect((await readAgyRecoveryQuota(command))('Gemini Neon H')).toEqual({ reset: Date.parse(FIVE), available: false });
+	data.groups[0].buckets.pop();
+	plan({ email: 'recovery@example.com', usage: data });
+	expect((await readAgyRecoveryQuota(command))('Gemini Neon H')).toBeNull();
+	plan({ email: 'recovery@example.com', usageExit: 1 });
+	expect((await readAgyRecoveryQuota(command))('Gemini Neon H')).toBeNull();
 });
 
 test('the email of `agy login --status`', () => {

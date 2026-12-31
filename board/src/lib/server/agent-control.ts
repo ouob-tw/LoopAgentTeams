@@ -190,7 +190,9 @@ export type RelayOutcome = 'sent' | 'gone' | 'failed';
  * agent: a send from its page, and an answer the board takes for it once its client stopped
  * waiting.
  */
-export function relayToAgent(board: Board, agentId: string, action: AgentActionKind, rawText: string) {
+type BeforeAgentInput = (agent: Agent) => Promise<string | null>;
+
+export function relayToAgent(board: Board, agentId: string, action: AgentActionKind, rawText: string, beforeInput?: BeforeAgentInput) {
 	const text = typedText(rawText);
 	const id = randomUUID();
 	return queued(agentId, async () => {
@@ -202,9 +204,10 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 			if (agent.hcom === 'unknown' && !paused) return { route: null, reason: AGENT_HCOM_UNKNOWN_REASON };
 			typedAt = Date.now();
 			typing(id, { sessionId: agentId, text, at: typedAt });
-			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board, agentId, agent.client, agent.hcomName!, text), typedAt };
+			const finalCheck = beforeInput ? () => beforeInput(agent) : undefined;
+			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board, agentId, agent.client, agent.hcomName!, text, finalCheck), typedAt };
 			// Herdr takes the argument after the pane as the text, whatever it looks like.
-			const act = await promptPane(board, agentId, agent.client, agent.herdr.pane, text, undefined, { pausedClient: paused ? agent.client : undefined });
+			const act = await promptPane(board, agentId, agent.client, agent.herdr.pane, text, undefined, { pausedClient: paused ? agent.client : undefined, finalCheck });
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send'), typedAt };
 		}).finally(() => typingOver(id));
 		const outcome: RelayOutcome = done.body.ok ? 'sent' : done.gone ? 'gone' : 'failed';
@@ -221,7 +224,7 @@ export async function sendToAgent(board: Board, agentId: string, rawText: string
 
 /** Press Esc in the agent's pane through Herdr, linked to hcom or not, and also while hcom cannot
  *  tell which. Queued like a send. */
-export function interruptAgent(board: Board, agentId: string) {
+export function interruptAgent(board: Board, agentId: string, beforeInput?: BeforeAgentInput) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'interrupt', null, async (agent) => {
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
@@ -230,7 +233,7 @@ export function interruptAgent(board: Board, agentId: string) {
 			const claim = reserveTerminalInput(board.config, agentId, agent.client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			try {
-				const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc']);
+				const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc'], beforeInput && (() => beforeInput(agent)));
 				return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'interrupt') };
 			} finally { claim.release(); }
 		})

@@ -99,11 +99,11 @@ async function claudeLinkedMenuRefusal(config: BoardConfig, sessionId: string, h
  * `inject` and `promptPane` are the only ways the board types a message into a running client. Both ask
  * first whether it is an agy the board resumed and has not checked yet (`agyHeld`).
  */
-export async function inject(board: Board, sessionId: string, client: string, hcomName: string, text: string): Promise<string | null> {
+export async function inject(board: Board, sessionId: string, client: string, hcomName: string, text: string, beforeTyping?: () => Promise<string | null>): Promise<string | null> {
 	const claim = reserveTerminalInput(board.config, sessionId, client);
 	if ('reason' in claim) return claim.reason;
 	try {
-		const beforeInput = client === 'claude' ? () => claudeLinkedMenuRefusal(board.config, sessionId, hcomName) : undefined;
+		const beforeInput = client === 'claude' ? () => claudeLinkedMenuRefusal(board.config, sessionId, hcomName) : beforeTyping;
 		return (await agyHeld(board, sessionId)) ?? (await pausedLinkRefusal(board.config, sessionId, hcomName)) ??
 			(await tryInject(board.config, hcomName, text, { beforeInput }))?.reason ?? null;
 	} finally { claim.release(); }
@@ -112,7 +112,7 @@ export async function inject(board: Board, sessionId: string, client: string, hc
 /** The same through Herdr, for a client hcom's input does not reach. */
 export async function promptPane(
 	board: Board, sessionId: string, client: string, pane: string, text: string, beforeTyping?: () => Promise<string | null>,
-	options?: { pausedClient?: string; switching?: { id: string; markId?: string } }
+	options?: { pausedClient?: string; switching?: { id: string; markId?: string }; finalCheck?: () => Promise<string | null> }
 ): Promise<HerdrAct> {
 	const held = await agyHeld(board, sessionId, options?.switching?.id, options?.switching?.markId);
 	if (held) return { ok: false, timedOut: false, code: 'agy_held', reason: held };
@@ -123,7 +123,7 @@ export async function promptPane(
 	try {
 		const final = await beforeTyping?.();
 		if (final) return { ok: false, timedOut: false, code: 'agy_held', reason: final };
-		const beforeInput = client === 'claude' ? () => claudeMenuRefusal(board.config, pane) : undefined;
+		const beforeInput = client === 'claude' ? () => claudeMenuRefusal(board.config, pane) : options?.finalCheck;
 		return await agentCommand(board.config, ['prompt', pane, text], beforeInput);
 	} finally { claim.release(); }
 }
