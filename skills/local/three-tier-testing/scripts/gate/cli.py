@@ -118,6 +118,11 @@ def main(argv=None):
     clean = sub.add_parser('clean-remote', help='remove inactive remote caches')
     clean.add_argument('--days', type=int, help='override remote_cache_days')
     sub.add_parser('background', help='fill missing integration passes').add_argument('--repo', required=True)
+    for name, text in (('migrate', 'rewrite the registry of a repository as version 2'),
+                       ('compact-map', 'merge the map files of a repository into a few, by area')):
+        rewrite = sub.add_parser(name, help=text)
+        rewrite.add_argument('--repo', default='.')
+        rewrite.add_argument('--preview', action='store_true')
     for action in ('install', 'uninstall'):
         targets = {'pre-push': f'{action} pre-push in a repository',
                    'background': f'{action} background in a repository'}
@@ -157,6 +162,9 @@ def main(argv=None):
     import subprocess
     action, _, hook = args.action.partition('-')
     try:
+        if args.action in ('migrate', 'compact-map'):
+            from .migrate import cmd_compact_map, cmd_migrate
+            return (cmd_migrate if args.action == 'migrate' else cmd_compact_map)(args.repo, args.preview)
         if hook == 'background':
             from .background import cmd_background_configure
             return cmd_background_configure(action, args.repo, args.preview)

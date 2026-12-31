@@ -651,8 +651,11 @@ def branch_drift(record, payload, path):
         return  # close_check may print its own hook output; one JSON object per hook.
     import lat_preauth
     main = lat_preauth.shared_lat_dir(record['workspace']).parent
-    found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),
-                                           lat_preauth.load_layers(main)[0])
+    try:
+        found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),
+                                               lat_preauth.load_layers(main)[0])
+    except lat_preauth.Refused:
+        return  # The settings disagree on it: a merge or push says so.
     if not found:
         return
     branch, head = found[0], lat_preauth.git(main, 'rev-parse', '--short', 'HEAD')
@@ -808,22 +811,23 @@ def direct_merge(record, payload):
         if args[:1] != ['merge'] or {'--abort', '--continue', '--quit', '-h', '--help'} & set(args):
             continue
         main = lat_preauth.shared_lat_dir(record['workspace']).parent
-        found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),
-                                               lat_preauth.load_layers(main)[0])
+        # While the settings disagree, each branch they name is guarded; the check then refuses.
+        named = {branch for branch, _ in lat_preauth.integration_claims(
+            lat_preauth.round_ledger(main, record['session_id']), lat_preauth.load_layers(main)[0])}
         current = lat_preauth.git(folder, 'symbolic-ref', '--quiet', '--short', 'HEAD')
         store = [lat_preauth.git(place, 'rev-parse', '--path-format=absolute', '--git-common-dir')
                  for place in (folder, main)]
         # Another repository may have a branch of the same name; its merges are not this round's.
-        if not (found and store[0] and store[0] == store[1]):
+        if not (named and store[0] and store[0] == store[1]):
             continue
         target = switched.get(lat_preauth.git(folder, 'rev-parse', '--absolute-git-dir'))
-        if target and found[0] in (current, target):
-            print(f'Blocked: this command line switches branch before it merges, and `{found[0]}` is the '
+        if target and (hit := next((name for name in (current, target) if name in named), None)):
+            print(f'Blocked: this command line switches branch before it merges, and `{hit}` is the '
                   'integration branch, so the merge target cannot be read from here. Run the switch and the '
                   'merge as two separate commands; the merge is then checked on the branch it runs on.',
                   file=sys.stderr)
             return 2
-        if not target and current == found[0] and not catches_up(folder, args):
+        if not target and current in named and not catches_up(folder, args):
             cli = Path(__file__).with_name('lat.py')
             tracking = ''
             if ref := untracked_copy(folder, args, current):

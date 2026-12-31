@@ -43,7 +43,8 @@ def release_flow_of(root, commit):
             integrated += [base_registry(root, f'refs/heads/{branch}'),
                            base_registry(root, f'refs/remotes/{default_remote(root)}/{branch}')]
     for data in (*registries, *integrated, main):
-        if isinstance(data, dict) and data.get('release_flow') is not None:
+        # One that cannot be understood may have it: read_release_flow raises for it.
+        if isinstance(data, dict) and (data.get('release_flow') is not None or data.get('config_error')):
             return read_release_flow(data)
     return None
 

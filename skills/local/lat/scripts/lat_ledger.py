@@ -206,6 +206,26 @@ def leave_tiny(doc, number, reason, by):
         row.setdefault('history', []).append(dict(at=now(), action='leave-tiny', by=by, reason=reason.strip()))
 
 
+def align_branch(doc, reason, by):
+    """Drop the branch this ledger names, so it inherits the project's setting."""
+    if not reason.strip():
+        raise ValueError('Give --reason TEXT')
+    if by != doc['orchestrator']:
+        raise ValueError(f"Only the controller {doc['orchestrator']} aligns the integration branch")
+    if not doc.get('integration_branch'):
+        raise ValueError('This ledger names no integration branch; it already inherits the project setting')
+    doc['history'].append(dict(at=now(), action='align-branch', by=by, reason=reason.strip(),
+                               integration_branch=doc['integration_branch']))
+    doc['integration_branch'] = None
+
+
+def inherited_branch(doc):
+    """The integration branch this ledger names or inherits; ValueError when settings disagree."""
+    import lat_preauth
+    layers = lat_preauth.load_layers(Path(doc['workspace']))[0]
+    return (lat_preauth.with_branch(doc, layers)).get('integration_branch')
+
+
 def issue(workspace, ticket):
     repo, number = ticket_ref(workspace, ticket)
     try:
@@ -296,7 +316,7 @@ def verify(doc, row):
             elif kind == 'commit':
                 present = row['worktree'] and Path(row['worktree']).is_dir()
                 repo = row['worktree'] if present else doc['workspace']
-                try:  # the branch the merge check uses: the ledger's, else the project's preauth.toml
+                try:  # the branch the merge check uses
                     import lat_preauth
                     named = lat_preauth.integration_branch(doc, lat_preauth.load_layers(Path(doc['workspace']))[0])
                 except Exception:  # noqa: BLE001 - unreadable settings leave the old behaviour
@@ -658,7 +678,7 @@ def review(doc, row, args):
         tiny = size.tiny_check(repo, tiny_base(repo, same_ticket(doc, row['ticket'])),
                                sha if getattr(args, 'commit', None)
                                else 'HEAD' if row['worktree'] else row['branch'] or 'HEAD',
-                               doc.get('integration_branch'))
+                               inherited_branch(doc))
         if tiny['problems'] or (tiny['hints'] and not args.tiny_hints):
             raise ValueError(f"Review tiny limits and give --tiny-hints: {tiny['problems']} {tiny['hints']}")
         result['tiny'] = dict(tiny, commit=tiny['head'], hints_note=args.tiny_hints)
@@ -905,6 +925,8 @@ def command(args):
             leave_tiny(doc, args.row, args.reason, args.by)
         elif args.action == 'reassign':
             reassign(doc, args)
+        elif args.action == 'align-branch':
+            align_branch(doc, args.reason, args.by)
         elif args.action == 'problem-update':
             if not 1 <= args.id <= len(doc['problems']) or not (args.withdrawn or args.superseded or '').strip():
                 raise ValueError('Give an existing problem ID and a reason')
@@ -957,6 +979,9 @@ def register(groups):
     leave = actions.add_parser('leave-tiny', help="Move a tiny row's whole ticket to the normal flow")
     leave.add_argument('row', type=int)
     leave.add_argument('--reason', required=True)
+    align = actions.add_parser('align-branch', help='Stop naming an integration branch in this ledger, so it '
+                                                    'inherits the one .suite-gate.json sets')
+    align.add_argument('--reason', required=True)
     move = actions.add_parser('reassign', help='Controller hands an open row to another agent')
     move.add_argument('row', type=int)
     move.add_argument('--to', required=True)

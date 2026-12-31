@@ -14,7 +14,7 @@ from .common import (
     pre_merge_command, repo_root, warn, work_files)
 from .config import (
     MAP_DIR, REGISTRY_NAME, affected_text, base_registry, command_dir, include_patterns, is_mapped,
-    load_config, load_registry, owning_dir, read_full_suites, read_map, suite_cwd)
+    load_config, load_registry, owning_dir, parse_registry, read_full_suites, read_map, suite_cwd)
 from .fingerprint import PathIndex, compile_globs, content_snapshot, content_tree, fingerprint
 from .output import failure_text
 from .parser import ENV_ERROR, env_error_only, env_error_text, env_missing, is_env_error
@@ -91,7 +91,7 @@ def shares_registry(data):
 def registry_map_changes(root, before):
     try:
         old = _split_registry(before)
-        new = _split_registry(json.loads((root / REGISTRY_NAME).read_text()))
+        new = _split_registry(parse_registry((root / REGISTRY_NAME).read_text()))
     except (OSError, ValueError):
         return None
     if old is None or new is None or old[0] != new[0]:
@@ -611,7 +611,8 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, results=No
     code, failed = 0, []
     # A selected test no command can run must not pass unrun.
     for test, why in homeless:
-        warn(f'  {test}: {why}; add its directory to affected.commands')
+        warn(f'  {test}: {why}; add its directory to affected.commands, or in '
+             'version 2 an affected_command to its suite')
         results.append(group_result('affected', '.', None, 2, tests=[test], not_run=why))
         code = 2
         failed.append(('.', None, [test]))

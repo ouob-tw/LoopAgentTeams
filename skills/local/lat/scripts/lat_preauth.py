@@ -1,6 +1,6 @@
 """LAT 2 pre-authorization, execution, reporting and Git push checks."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
@@ -247,6 +247,10 @@ class Layer:
     present: bool = False
     note: str = ''  # why the layer does not apply, when it does not
     problems: list = field(default_factory=list)
+    # The project layer only: the integration branches the test gate's settings name, and why
+    # those could not be read.
+    gate: list = field(default_factory=list)
+    gate_problem: str = ''
 
 
 def git(workspace, *args):
@@ -600,6 +604,8 @@ def load_layers(workspace):
         problems += production_push_problems(top, project)
     global_layer, more = file_layer('global', global_path())
     project.problems, global_layer.problems = problems, more
+    if top:
+        project.gate, project.gate_problem = gate_branches(top)
     layers = [project, global_layer]
     return layers, problems + more + window_gaps(layers), top, root
 
@@ -912,16 +918,91 @@ def session_name(top, session):
                  if r.get('status') == 'active'), None) if session else None
 
 
-def integration_branch(ledger, layers):
-    """(branch, where it came from) or None: the round ledger's value when it names one,
-    otherwise the narrowest layer's top-level `integration_branch`."""
+GATE_REGISTRY = '.suite-gate.json'
+
+
+def gate_branches(top):
+    """([(integration branch, the setting naming it)], problem) of the test gate's settings in this
+    checkout, or in the main one where it has none. Both formats of the file name them alike, so
+    this needs no gate: the hooks ask before every Git command."""
+    text = None
+    for folder in dict.fromkeys((Path(top), shared_lat_dir(top).parent)):
+        with suppress(FileNotFoundError):
+            text = (folder / GATE_REGISTRY).read_bytes()
+            break
+    if text is None:
+        return [], ''
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        return [], f'{GATE_REGISTRY} cannot be read ({error}), so its integration_branch is unknown'
+    data = data if isinstance(data, dict) else {}
+    flow = data.get('release_flow')
+    found = []
+    for name, value in (('integration_branch', data.get('integration_branch')),
+                        ('release_flow.integration', flow.get('integration') if isinstance(flow, dict) else None)):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            return found, f'{GATE_REGISTRY} {name} must be a branch name'
+        found.append((value, f'{GATE_REGISTRY} {name}'))
+    return found, ''
+
+
+def integration_claims(ledger, layers):
+    """Every setting that names the integration branch, as (branch, setting), the authority first:
+    the test gate's settings, the round ledger, then the pre-authorization layers, narrowest first.
+    The project layer does not hide what the global one says."""
+    claims = list(layers[0].gate)
     branch = ledger.get('integration_branch') if ledger else None
     if isinstance(branch, str) and branch:
-        return branch, 'the round ledger'
+        claims.append((branch, 'the round ledger'))
     for layer in layers:
-        if layer.present and 'integration_branch' in layer.data:
-            return layer.data['integration_branch'], f'{layer.name} integration_branch'
-    return None
+        # Any other type is a settings problem, which every check reports first.
+        if layer.present and isinstance(layer.data.get('integration_branch'), str):
+            claims.append((layer.data['integration_branch'], f'{layer.name} integration_branch'))
+    return claims
+
+
+def integration_conflict(ledger, layers):
+    """Why the integration branch cannot be told: two settings name different ones, or the test
+    gate's cannot be read. None when they agree. No setting silently wins over another."""
+    if layers[0].gate_problem:
+        return layers[0].gate_problem
+    claims = integration_claims(ledger, layers)
+    if len({branch for branch, _ in claims}) < 2:
+        return None
+    return ('the integration branch is set to different branches: '
+            + ', '.join(f'`{branch}` in {source}' for branch, source in claims))
+
+
+CONFLICT_FIX = (f'make them name one branch: {GATE_REGISTRY} integration_branch decides, leave integration_branch '
+                'out of preauth.toml to inherit it, and align a round ledger with `lat.py ledger '
+                "align-branch --reason '<why>'`")
+
+
+def integration_branch(ledger, layers):
+    """(branch, where it came from) or None when nothing names it (integration_claims).
+    Refused while the settings disagree."""
+    if conflict := integration_conflict(ledger, layers):
+        raise Refused(f'{conflict}; {CONFLICT_FIX}')
+    return next(iter(integration_claims(ledger, layers)), None)
+
+
+def with_branch(ledger, layers):
+    """The round ledger, naming the integration branch it inherits when it has none of its own."""
+    found = ledger and not ledger.get('integration_branch') and integration_branch(ledger, layers)
+    return dict(ledger, integration_branch=found[0]) if found else ledger
+
+
+def conflict_refusal(workspace, session):
+    """The refusal of `do` while the settings disagree on the integration branch; no answer
+    waives it. The ledger is the one evaluate() reads."""
+    layers, _, top, _ = load_layers(Path(workspace or Path.cwd()))
+    if top is None:
+        return None
+    conflict = integration_conflict(round_ledger(top, session), layers)
+    return Refused(f'{conflict}; the command was not run. To fix it, {CONFLICT_FIX}') if conflict else None
 
 
 def round_tickets(ledger):
@@ -2022,12 +2103,17 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         ask('always-ask', f'{workspace} is not in a Git repository; {action} is checked '
                           'against Git (branch, commits, main checkout), so it always asks here')
         return result
+    ledger = round_ledger(top, session)
+    if action in (*NEEDS_GIT, DEPLOY) and (conflict := integration_conflict(ledger, layers)):
+        ask('condition', conflict, fix=CONFLICT_FIX)
+        result['verdict'] = 'fix'
+        return result
     effective, label, switch = action_settings(layers, action), f'actions.{action}', 'allow'
     plan = history = None
     if branch_targets(layers) is not None and action in SWITCHES:
         effective, label, switch = branch_settings(layers, action, branch), f'branch_targets.{branch}', SWITCHES[action]
     if action == DEPLOY:
-        plan = deploy_plan(top, layers, round_ledger(top, session), branch, commit, mode)
+        plan = deploy_plan(top, layers, ledger, branch, commit, mode)
         if site and plan.site and site != plan.site:
             plan.problems.append(('condition', f'the card names site `{site}`, but `{branch}` now deploys to '
                                                f'`{plan.site}`', f'ask again about `{plan.site}`'))
@@ -2076,7 +2162,10 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
                                       f'{json.dumps(branches[0])} from {origin(branches[1], branches[2])}')
         else:
             result['basis'].append(describe('branches', *branches, label))
-    ledger = round_ledger(top, session)
+    integration = None
+    if action in (*NEEDS_GIT, DEPLOY):
+        integration = integration_branch(ledger, layers)
+        ledger = with_branch(ledger, layers)
     version = None
     source, rollback_source = None, False
     if action in SOURCE_ACTIONS:
@@ -2138,7 +2227,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask_each(preview_deploy_problems(top, version))
             ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
     elif action in MAIN_CHECKOUT_ACTIONS:
-        found = integration_branch(ledger, layers)
+        found = integration
         named = action == 'deploy-test' and effective.get('worktree')
         if named:
             # Every later check reads the tree that deploys; records stay in the main checkout.
@@ -2216,8 +2305,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         ask('condition', 'Give --commit with a resolvable version to merge',
             fix='check again with --commit <sha> of the version to merge')
     if merged:
-        found = integration_branch(ledger, layers)
-        ask_each(controller_readiness(top, merged, ledger, controller, session, found and found[0]))
+        ask_each(controller_readiness(top, merged, ledger, controller, session, integration and integration[0]))
         if branch and 'missing-record' in result['reason_kinds']:
             # The user must see these before a yes, and no standing yes covers them (#1071).
             ask_each(failure_problems(top, merged, branch, session, controller))
@@ -2674,10 +2762,14 @@ def cmd_show(args):
         lines.append('Problems (every check asks until fixed):')
         lines += [f'  - {problem}' for problem in problems]
     lines.append('Effective settings:')
-    found = integration_branch(None, layers)
-    lines.append('  integration_branch = ' + (
-        f'{json.dumps(found[0])}  ← {found[1].split()[0]} (the round ledger wins when it names '
-        'one)' if found else '(not set; only the round ledger can name it)'))
+    if conflict := integration_conflict(None, layers):
+        lines.append(f'  integration_branch: {conflict}. Merge, push and deploy are refused until fixed: '
+                     f'{CONFLICT_FIX}')
+    else:
+        found = integration_branch(None, layers)
+        lines.append('  integration_branch = ' + (
+            f'{json.dumps(found[0])}  ← {found[1]} (a round ledger naming another one is refused)'
+            if found else '(not set; only the round ledger can name it)'))
     targets = branch_targets(layers)
     if targets is not None:
         lines += [f'  Warning: {warning}' for warning in residual_warnings(layers)]
@@ -4409,6 +4501,8 @@ def cmd_do(args):
         raise Refused(why)
     if action not in NEEDS_GIT or not args.commit or not (command or action == DEPLOY):
         raise Refused('give an executable --action, --commit and the command after `--`')
+    if refusal := conflict_refusal(args.workspace, sid):
+        raise refusal
     if bool(args.branch) != (action in SWITCHES):
         raise Refused('--branch is required only for merge, push and deploy')
     if args.partial and action not in (*DEPLOY_ACTIONS, DEPLOY):
@@ -4568,6 +4662,8 @@ def cmd_do(args):
         entry['started'] = current_time().isoformat()
     if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
         raise refusal  # Another controller may have switched branches while the check ran.
+    if refusal := conflict_refusal(args.workspace, sid):
+        raise refusal  # Nor may an answer or a wait let settings that changed meanwhile through.
     # A merge runs where its branch was checked: --workspace, else the current folder.
     with tempfile.TemporaryDirectory(prefix='lat-release-') as folder:
         # With the source switch on the command is bound to the approved commit: it gets the
@@ -4934,7 +5030,8 @@ def delivery_check(record):
     report = report_lines(workspace, sid, record, record.get('round', 1))
     if not top:
         return ['推送檢查：非 Git 專案', *report]
-    branch = integration_branch(round_ledger(Path(top), sid), load_layers(workspace)[0])
+    # Settings that disagree are what the check then reports, whichever branch it is asked about.
+    branch = next(iter(integration_claims(round_ledger(Path(top), sid), load_layers(workspace)[0])), None)
     name = branch[0] if branch else git(workspace, 'branch', '--show-current')
     check = evaluate('push', branch=name, workspace=workspace, session=sid)
     return ['推送檢查：' + verdict_line(check), *report]
