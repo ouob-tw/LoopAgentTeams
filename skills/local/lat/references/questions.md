@@ -141,7 +141,7 @@ The user alone answers:
 **With `[branch_targets]`**, `[sites.<name>]` defines each site once (URL, whether it is a `production` site, deploy and rollback command or runbook), and `[branch_targets.<branch>]` gives each branch its site, `require_full_suite` and three switches: `auto_merge`, `auto_push`, `auto_deploy`. A branch without a site deploys nowhere.
 
 - Deploy with `L preauth do --action deploy --branch <branch> --commit <commit>`, without a command: the settings hold it. The commit is the branch tip: the remote one, or for the integration branch also the local one. Add `--rollback` for an earlier full deploy of that site.
-- A runbook site takes the command after `--`, plus `--partial` or `--full`. `--full` counts only when every service in the site's `services` was switched to an image built from the commit.
+- A runbook site takes the command after `--`, plus `--partial` or `--full`. `--full` needs proof of every service in the site's `services`: read [Deploy proof](#deploy-proof) before running it.
 - When a check asks, the card's action is `deploy <branch> <site> <full commit>`; its yes holds for exactly those.
 - Change a switch the user decided on with `L preauth grant --layer project --action branch-target --branch <branch> --set auto_deploy=false --source <ID>`, and end one standing yes with `--close-always <merge|push|deploy>` instead of `--set` (plus `--site <site>` for deploy). Project grants of `merge`, `push` and the three old deploy actions are refused there.
 - A push to the production branch always asks; `auto_push = true` on it is an error.
@@ -167,14 +167,38 @@ For a project whose `.suite-gate.json` has `release_flow`. Which site a branch r
 
 When `release_flow.production_source` is true on the integration branch, a production deploy and `install-host` take only the remote tip of that branch, and the board, skills and host files ship together: `deploy_source` and `rollback_source` of the site run `scripts/release.py publish|rollback --commit <commit>`. Without `[branch_targets]`, give that command after `preauth do --action deploy-prod --commit <tip> --`. `release.py status` names the commit to go back to; an earlier release asks, as a rollback. Both stop before any change when an installed skill differs from what was last released or installed: ask the user, then add `--keep-skill NAME` or `--replace-skill NAME`.
 
-A deploy command of a `production` site, or of any project that turns the switch on, writes the commit it built to the file named in `LAT_RELEASE_PROOF` (`do` sets it, with the approved commit in `LAT_DEPLOY_COMMIT`). Without it `do` records a deploy that worked as failed and exits non-zero. At the end of a successful deploy script that built `$LAT_DEPLOY_COMMIT`:
+### Deploy proof
+
+`do` gives the command empty file paths in environment variables and the approved commit in `LAT_DEPLOY_COMMIT`. When the command ends 0 without the proof below, the site has already changed, but `do` records the deploy as failed and exits non-zero, and that commit is no full deploy to roll back to. So check before running it that the command writes what its row needs.
+
+| Deploy | Proof |
+|---|---|
+| Site with a configured command, `production` | the built commit in `LAT_RELEASE_PROOF` |
+| Site with a configured command, not `production` | none |
+| Runbook site, `--partial` | none |
+| Runbook site, `--full` | `LAT_DEPLOY_IMAGES`, and also `LAT_DEPLOY_BUILDS` or the built commit in `LAT_RELEASE_PROOF` |
+| `deploy-prod` without `[branch_targets]`, with `release_flow.production_source` on | the built commit in `LAT_RELEASE_PROOF` |
+
+A runbook's checkout must also still be clean and at the commit when the command ends, and a configured command must leave the site's `worktree` at the commit.
+
+For a runbook `--full`, the command writes one line per service:
+
+- `LAT_DEPLOY_IMAGES`: `<service> <image> <image ID>`, for the images really started. It must cover every entry of `services`, each with one image ID, in full (`sha256:` and 64 hex digits). `LAT_RELEASE_PROOF` never replaces this file.
+- `LAT_DEPLOY_BUILDS`: `<service> <image ID> <commit>`, recorded when each image was built. Once this file exists, every service in `LAT_DEPLOY_IMAGES` needs a line with the same image ID and the full approved commit, also when `LAT_RELEASE_PROOF` is written.
+- `LAT_RELEASE_PROOF` instead of a build record: only the full approved commit, and only when the command verified that all those images were built from it. If it names another commit, the deploy fails even with a build record.
+
+The checkout's `HEAD` or `$LAT_DEPLOY_COMMIT` does not show what an existing image was built from. Without a record from the build, build the images again from the commit.
+
+At the end of a successful script of a configured command that built `$LAT_DEPLOY_COMMIT` itself:
 
 ```bash
-built=$(git -C "$build_tree" rev-parse HEAD)   # read from what was built, not copied from the variable
+built=$(git -C "$build_tree" rev-parse HEAD)   # the tree this script just built from, not copied from the variable
 [ -z "${LAT_RELEASE_PROOF:-}" ] || printf '%s\n' "$built" >"$LAT_RELEASE_PROOF"
 ```
 
-**Hotfix**: branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit. Push it to `main`, then deploy that commit: `preauth do --action deploy --branch main --commit <commit> --hotfix` when `main` has no site of its own, otherwise `main`'s usual deploy. Afterwards merge `main` into `dev`; a `preview` without the hotfix can go neither to `main` nor to production, so send a new one from `dev`.
+### Hotfix
+
+Branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit. Push it to `main`, then deploy that commit: `preauth do --action deploy --branch main --commit <commit> --hotfix` when `main` has no site of its own, otherwise `main`'s usual deploy. Afterwards merge `main` into `dev`; a `preview` without the hotfix can go neither to `main` nor to production, so send a new one from `dev`.
 
 ## Unattended mode
 
