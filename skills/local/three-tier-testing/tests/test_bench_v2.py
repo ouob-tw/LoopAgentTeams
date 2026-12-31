@@ -1,12 +1,14 @@
 """Check the benchmark's fixture and measurement boundaries without timing budgets."""
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -43,6 +45,33 @@ class BenchV2Test(unittest.TestCase):
                             for r in records))
         passed = {r.get('fingerprint') for r in records if r['reusable']}
         self.assertEqual(passed.intersection(fingerprints), set(fingerprints[:8]))
+
+    def test_failure_timer_ends_after_run_releases_resources(self):
+        from gate import full_run, runner
+
+        argv = ['/usr/bin/python3', '-c', 'raise SystemExit(1)']
+        child = SimpleNamespace(args=['launcher', *argv])
+        events = []
+        gate = SimpleNamespace(ran=None, release=lambda: events.append('released'))
+
+        def clock():
+            if not events:
+                events.append('child exit observed')
+                return 1_000_000
+            self.assertEqual(events, ['child exit observed', 'released', 'run returned'])
+            events.append('end timestamp')
+            return 4_000_000
+
+        def run(*args):
+            code = runner._drive(gate, lambda: subprocess.Popen.wait(child))
+            events.append('run returned')
+            return code
+
+        with (patch.object(full_run, 'cmd_run', side_effect=run),
+              patch.object(subprocess.Popen, 'wait', return_value=1),
+              patch.object(bench_v2.time, 'monotonic_ns', side_effect=clock)):
+            self.assertEqual(bench_v2.exit_to_run_return(argv), 3)
+        self.assertEqual(events[-1], 'end timestamp')
 
     def test_fixed_selection_has_ten_files_and_five_hundred_distinct_rules(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:

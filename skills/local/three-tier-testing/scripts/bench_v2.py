@@ -12,6 +12,8 @@ import contextlib
 import json
 import os
 import runpy
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -201,7 +203,7 @@ def benchmark_queries(suites):
     return estimate, dict(status, max_bytes=max(sizes), bytes=sizes)
 
 
-def benchmark_hook():
+def benchmark_hook(scratch):
     payload = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
                           'tool_input': {'command': 'git status'}, 'cwd': str(REPO)}).encode()
 
@@ -212,20 +214,23 @@ def benchmark_hook():
     adapter = SCRIPTS.parents[1] / 'host-guard/scripts/agy-hook.py'
     if not adapter.is_file():
         return direct, {'status': 'unavailable'}
+    registration = runpy.run_path(str(adapter))
+    spec = registration['wanted_hooks'](skills=SCRIPTS.parents[1], home=scratch)['suite-gate']
+    handler, = registration['handlers']({'PreToolUse': spec['PreToolUse']})
+    argv = shlex.split(handler['command'])
     payload = json.dumps({'hookEventName': 'PreToolUse', 'cwd': str(REPO), 'toolCall': {
         'name': 'run_command', 'args': {'CommandLine': 'git status'}}}).encode()
 
     def wrapped():
-        # Match the AGY launcher's uv boundary and forward to the same standalone hook.
-        return subprocess.run(['uv', 'run', '--no-project', 'python', str(adapter), 'run', str(HOOK)],
-                              cwd=REPO, input=payload, capture_output=True, check=True, timeout=30)
+        return subprocess.run(argv, cwd=REPO, input=payload, capture_output=True,
+                              check=True, timeout=handler['timeout'])
 
     def forwarded(result):
         require(not result.stderr and json.loads(result.stdout) == {},
                 'AGY adapter did not return a clean allow')
 
     result = measure(wrapped, forwarded)
-    return direct, dict(result, overhead_ms=result['median_ms'] - direct['median_ms'])
+    return direct, dict(result, argv=argv, overhead_ms=result['median_ms'] - direct['median_ms'])
 
 
 def object_snapshot(objects):
@@ -297,16 +302,33 @@ def benchmark_fingerprints(scratch, commit, registry, suites, reference):
     return dict(timing, dirty_object_changes=writes, legacy_comparisons=legacy_checked)
 
 
-def benchmark_failure(scratch):
-    from gate import config, runner
+def exit_to_run_return(argv):
+    from gate.full_run import cmd_run
 
-    marker = scratch / 'before-exit'
-    child = '''import os, sys, time
-with open(sys.argv[1], 'w') as marker:
-    marker.write(str(time.monotonic_ns()))
-os._exit(1)
-'''
-    argv = [SYSTEM_PYTHON, '-c', child, str(marker)]
+    exited = None
+    original_wait = subprocess.Popen.wait
+
+    def observe_wait(child, *args, **kwargs):
+        nonlocal exited
+        code = original_wait(child, *args, **kwargs)
+        if exited is None and child.args[-len(argv):] == argv:
+            exited = time.monotonic_ns()
+        return code
+
+    # The local runner starts the child through a shell launcher that execs argv.
+    # Start at the first completed wait for that child, and end after cmd_run's
+    # release and cleanup path has returned.
+    with patch.object(subprocess.Popen, 'wait', new=observe_wait):
+        code = cmd_run(None, None, 'benchmark exit-1 dispatch', argv)
+        returned = time.monotonic_ns()
+    require(code == 1 and exited is not None, 'run did not observe the expected child exit 1')
+    return (returned - exited) / 1_000_000
+
+
+def benchmark_failure(scratch):
+    from gate import runner
+
+    argv = [SYSTEM_PYTHON, '-c', 'import os; os._exit(1)']
     dispatch, overhead, call_counts = [], [], []
     original = runner.reaped_records
 
@@ -318,20 +340,24 @@ os._exit(1)
         require(result == [], 'exit 1 received reaper records')
         return result
 
-    # Let a real subprocess fail through execute, including capture and recording.
-    # Use the subprocess session path without starting a host systemd scope.
-    for _ in range(SAMPLES + 1):
-        gate = runner.Gate(argv, REPO, None, config.load_config())
-        with ((scratch / 'failure-stderr.log').open('w') as stderr,
-              patch.object(gate, '_scope_ready', return_value=False),
+    # The query fixture has a running holder and queued waiter. Give the real
+    # local run its own empty state so it can acquire and release a slot.
+    signals = {sig: signal.getsignal(sig) for sig in runner.SIGNALS}
+    try:
+        with (patch.dict(os.environ, {'SUITE_GATE_STATE_DIR': str(scratch / 'failure-state')}),
+              contextlib.chdir(REPO),
+              (scratch / 'failure-stderr.log').open('w') as stderr,
+              patch.object(runner.Gate, '_scope_ready', return_value=False),
               patch.object(runner, 'reaped_records', new=timed_dispatch),
-              patch.object(runner, 'reaped_during', return_value=[]) as poll,
               contextlib.redirect_stderr(stderr)):
-            code = gate.execute(gate.fingerprint())
-            returned = time.monotonic_ns()
-        require(code == 1 and gate.record and gate.record['exit_code'] == 1, 'exit 1 was not recorded')
-        overhead.append((returned - int(marker.read_text())) / 1_000_000)
-        call_counts.append(poll.call_count)
+            for _ in range(SAMPLES + 1):
+                with patch.object(runner, 'reaped_during', return_value=[]) as poll:
+                    overhead.append(exit_to_run_return(argv))
+                call_counts.append(poll.call_count)
+    finally:
+        # The CLI entry point installs these for its short-lived process.
+        for sig, handler in signals.items():
+            signal.signal(sig, handler)
     require(len(dispatch) == SAMPLES + 1, 'execute did not dispatch reaping exactly once per run')
 
     now = datetime.now(timezone.utc)
@@ -393,9 +419,9 @@ def benchmark(scratch, reference):
     profiles = [suite_key(REPO, suite) for suite in suites]
     migration = migrate_fixture(suites, profiles, fingerprints, commit)
     estimate, status = benchmark_queries(suites)
-    hook, wrapper = benchmark_hook()
+    hook, wrapper = benchmark_hook(scratch)
     fingerprint_metric = benchmark_fingerprints(scratch, commit, registry, suites, reference)
-    reap, exit_to_return = benchmark_failure(scratch)
+    reap, run_return = benchmark_failure(scratch)
     fixed, real = benchmark_selection(scratch, registry)
     metrics = {
         'estimate': (estimate, 100, True),
@@ -412,7 +438,7 @@ def benchmark(scratch, reference):
                                    passed=result['median_ms'] <= limit and ok)
                         for name, (result, limit, ok) in metrics.items()},
             'observations': {'first_migration_status_ms': migration, 'agy_wrapper': wrapper,
-                             'exit_to_execute_return': exit_to_return, 'real_selection': real}}
+                             'exit_to_run_return': run_return, 'real_selection': real}}
 
 
 def print_table(result):
@@ -430,7 +456,7 @@ def print_table(result):
         'First migration via status (ms)': f"{observed['first_migration_status_ms']:.3f}",
         'AGY wrapper added (ms)': f"{observed['agy_wrapper']['overhead_ms']:.3f}"
         if 'overhead_ms' in observed['agy_wrapper'] else 'unavailable',
-        'Child exit marker to execute return (ms)': f"{observed['exit_to_execute_return']['median_ms']:.3f}",
+        'Observed child exit to run return (ms)': f"{observed['exit_to_run_return']['median_ms']:.3f}",
         'Real selection (ms)': f"{observed['real_selection']['median_ms']:.3f}",
     }
     for label, value in notes.items():
