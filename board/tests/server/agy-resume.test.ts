@@ -716,6 +716,36 @@ test('a paused agy whose restart cannot confirm exit keeps its pause and starts 
 	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)?.hcom).toBe('paused');
 }, 30_000);
 
+test('an ended paused agy absent from Herdr can be closed without a stop event or a pane close', async () => {
+	fixture.list([]);
+	const old = await pausable();
+	const herdr = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	herdrChanges({ agents: [{ ...herdr.agents[0], cwd: homeProject }] });
+	expect(await linkAction('pause')).toMatchObject({ ok: true });
+	herdrChanges({ agents: [], processes: {} });
+	expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === session)).toMatchObject({
+		hcom: 'paused', inHerdr: false, pausedUnconfirmed: true, folder: homeProject
+	});
+	const close = () => fixture.fetch('/api/agents/close', {
+		method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }), cookie
+	});
+	const refused = await close();
+	expect(refused.status).toBe(409);
+	expect(await refused.json()).toMatchObject({ ok: false, reason: expect.stringContaining('無法確認原本的程序已結束') });
+	expect(old.exitCode).toBeNull();
+	expect(existsSync(pauseFile())).toBe(true);
+
+	old.kill();
+	await old.exited;
+	const closed = await close();
+	expect(await closed.json()).toMatchObject({ ok: true, reason: expect.stringContaining('保留 Herdr 原本的窗格') });
+	expect(closed.status).toBe(200);
+	expect(existsSync(pauseFile())).toBe(false);
+	expect((await fixture.refresh(cookie)).agents.some((agent) => agent.id === session)).toBe(false);
+	expect(jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).filter((args) => args[0] === 'pane' && args[1] !== 'list')).toEqual([]);
+	expect(calls('kill')).toEqual([]);
+}, 30_000);
+
 test.each(['board close', 'terminal close'])('1126 suggestion: a paused agy leaves the pause list after %s', async (how) => {
 	const old = await pausable();
 	expect(await linkAction('pause')).toMatchObject({ ok: true });

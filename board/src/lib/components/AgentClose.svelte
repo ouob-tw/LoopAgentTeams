@@ -2,13 +2,12 @@
 	// An agent's close, asked for and then confirmed, and beside it the pause of its HCOM link (one
 	// linked now) or its resume (one paused), done at once, with an icon that tells what a pause does.
 	// One whose process has no hcom hooks gets neither: only a restart links it.
-	// An agent with a switch left unfinished is pointed to the command line to continue or give it up
-	// instead; one Herdr no longer lists is shown only for that. A controller's information page
-	// closes its agent this way too.
+	// An agent with a switch left unfinished is pointed to the command line to continue or give it up.
+	// A controller's information page closes its agent this way too.
 	import { getContext, type Snippet } from 'svelte';
 	import Info from '@lucide/svelte/icons/info';
 	import { AGENT_ACTION_LABEL, AGENT_HCOM_UNKNOWN_REASON, AGENT_NO_HOOKS_TEXT, AGENT_PAUSE_POINTS, agentCloseConfirmText } from '#lib/board/agent-actions.ts';
-	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
+	import { agentClosing, isPausedAgyFallback } from '#lib/board/agent-close.svelte.ts';
 	import { agentControl, AGY_CONTROL_WAIT, type AgyControlWait } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT, restartActivityText } from '#lib/board/models.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
@@ -29,6 +28,7 @@
 	// The same conditions as the agent list's menu; why not is said by the notes below.
 	const closable = $derived(agentClosing.blocked(agent) === null);
 	const closing = $derived(agentClosing.closing(agent.id));
+	const pausedAgyFallback = $derived(isPausedAgyFallback(agent));
 
 	const linkable = $derived(!agent.noHooks && (agent.hcom === 'linked' || agent.hcom === 'paused'));
 	const agyRestart = $derived(agent.client === 'agy' && (agent.hcom === 'none' || agent.hcom === 'paused'));
@@ -85,6 +85,24 @@
 	}
 </script>
 
+{#snippet closeButton()}
+	<button type="button" data-action="close" aria-busy={agent.client === 'agy' ? closing : undefined} disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{agent.client === 'agy' && closing ? '關閉中…' : label}</button>
+{/snippet}
+
+{#snippet closeConfirmation(text: string)}
+	<div class="confirm" role="group" aria-label="確認關閉">
+		<p class="warn">{text}</p>
+		<div class="actions">
+			<button type="button" class="danger" data-action="confirm-close" disabled={!closable} onclick={close}>確認關閉</button>
+			<button type="button" onclick={() => delete confirming[agent.id]}>取消</button>
+		</div>
+	</div>
+{/snippet}
+
+{#snippet lockedNote()}
+	<p class="note locked" data-note="test-device"><Lock size="1em" aria-hidden="true" />{TEST_DEVICE_NOT_OWNED}</p>
+{/snippet}
+
 <section class="controls" aria-label="操作">
 	{#if agent.restartActivity}
 		<p role="status">{restartActivityText(agent.restartActivity)}</p>
@@ -92,13 +110,21 @@
 		<p class="note">{agent.client === 'agy'
 			? '通訊仍暫停。請到 Herdr 確認 agy 的程序，或等正在進行的操作完成後再查看。'
 			: '通訊仍暫停。看板目前無法確認原程序是否已結束，請到 Herdr 查看。'}</p>
+		{#if pausedAgyFallback && !agent.switch}
+			{#if locked}{@render lockedNote()}{/if}
+			{#if confirming[agent.id]}
+				{@render closeConfirmation('確認 agy 已結束後，清除暫停紀錄並保留原本的 Herdr 窗格？')}
+			{:else}
+				<div class="actions">{@render closeButton()}</div>
+			{/if}
+		{/if}
 	{:else if !agent.inHerdr}
 		<p class="note">這個 Agent 已不在 Herdr 的清單上，因為模型切換未完成而保留在清單上；只能按下方輸入列模型旁的 ⚠ 繼續切換或放棄切換。</p>
 	{:else if agent.switch}
 		<p class="note">{AGENT_SWITCH_UNFINISHED_TEXT}：按下方輸入列模型旁的 ⚠ 處理。</p>
 	{:else}
 		{#if locked}
-			<p class="note locked" data-note="test-device"><Lock size="1em" aria-hidden="true" />{TEST_DEVICE_NOT_OWNED}</p>
+			{@render lockedNote()}
 		{:else if !closable}
 			<p class="note">{agent.client === 'agy' && agent.hcom === 'unknown' ? '無法確認 agy 的 HCOM 連線。請先到 Herdr 查看。' : AGENT_HCOM_UNKNOWN_REASON}</p>
 		{/if}
@@ -106,20 +132,14 @@
 			<p class="note" data-note="no-hooks">{AGENT_NO_HOOKS_TEXT}</p>
 		{/if}
 		{#if confirming[agent.id]}
-			<div class="confirm" role="group" aria-label="確認關閉">
-				<p class="warn">{agentCloseConfirmText(agent)}</p>
-				<div class="actions">
-					<button type="button" class="danger" data-action="confirm-close" onclick={close}>確認關閉</button>
-					<button type="button" onclick={() => delete confirming[agent.id]}>取消</button>
-				</div>
-			</div>
+			{@render closeConfirmation(agentCloseConfirmText(agent))}
 		{:else}
 			{#if agent.client === 'agy' && agent.hcom === 'paused' && linkable}
 				<p class="note">恢復通訊會使用 agy 的一個短回合，視權限模式而定，可能會在終端機詢問許可。重新啟動會接回同一段對話，無需模型回合。</p>
 			{/if}
 			<div class="actions">
 				{@render before?.()}
-				<button type="button" data-action="close" aria-busy={agent.client === 'agy' ? closing : undefined} disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{agent.client === 'agy' && closing ? '關閉中…' : label}</button>
+				{@render closeButton()}
 				{#if agent.noHooks || agyRestart || (agent.client === 'agy' && busy[agent.id] === 'relink')}
 					<button type="button" data-action="relink" aria-busy={agent.client === 'agy' ? busy[agent.id] === 'relink' : undefined} disabled={(!agyRestart && !closable) || !!busy[agent.id] || closing || (agent.client === 'agy' && locked)} onclick={relink}>{busy[agent.id] === 'relink' && agent.client === 'agy' ? '重新啟動中…' : busy[agent.id] && agent.client !== 'agy' ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
 				{/if}

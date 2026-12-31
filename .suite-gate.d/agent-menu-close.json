@@ -1,8 +1,8 @@
 {
   "map": [
     {
-      "paths": ["board/src/lib/board/agent-close.svelte.ts"],
-      "tests": ["board/tests/browser/agents-page.test.ts", "board/tests/browser/test-device-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/unattended-shortcut.test.ts"]
+      "paths": ["board/src/lib/board/agent-close.svelte.ts", "board/src/lib/components/AgentClose.svelte", "board/tests/unit/agent-close.test.ts"],
+      "tests": ["board/tests/unit/agent-close.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/browser/test-device-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/unattended-shortcut.test.ts"]
     },
     {
       "paths": ["board/src/lib/components/AgentList.svelte"],

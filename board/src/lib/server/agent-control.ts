@@ -106,7 +106,7 @@ export async function attempt(
 	action: AgentActionKind,
 	text: string | null,
 	act: (agent: Agent) => Promise<ActionResult>,
-	onGone?: () => Promise<ActionResult | null>,
+	onGone?: (agent: Agent | undefined) => Promise<ActionResult | null>,
 	client?: string
 ): Promise<{ status: number; body: AgentActionResponse; gone: boolean }> {
 	const listed = await (action === 'keys' ? inHerdrNow(board, agentId) : listedNow(board, agentId, client));
@@ -121,7 +121,7 @@ export async function attempt(
 	let pane = listed.agent?.herdr.pane ?? null;
 	if ('reason' in listed) {
 		reason = listed.reason;
-		const done = reason === AGENT_GONE_REASON && !listed.agent?.switch ? await onGone?.() : null;
+		const done = reason === AGENT_GONE_REASON && !listed.agent?.switch ? await onGone?.(listed.agent) : null;
 		if (done) {
 			({ route, reason, note, controllerClosed } = done);
 			pane = done.pane ?? pane;
@@ -644,7 +644,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			const claim = reserveTerminalInput(board.config, agentId, agent.client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			return close().finally(claim.release);
-		}, userClose && !agy ? async () => {
+		}, userClose && !agy ? async (agent) => {
 			const controller = everyController(await board.current()).find((known) => known.id === agentId);
 			if (eventRecordNow(board, agentId)) return null;
 			const pause = ordinaryPauseOf(board, agentId, 'agy');
@@ -653,7 +653,10 @@ export function closeAgent(board: Board, agentId: string, { userClose = false, o
 			if (!controller && !pause) return null;
 			const { helperError } = await board.sources();
 			if (controller && helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
-			if (pause) return closePause(pause, controller?.workspace ?? null, !!controller);
+			if (pause) {
+				const folder = agent?.client === 'agy' && agent.pausedUnconfirmed ? agent.folder : null;
+				return closePause(pause, controller?.workspace || folder, !!controller);
+			}
 			return controller ? queued(HERDR_CLOSES, () => closeByProcess(board, controller, () => finishController(controller.client))) : null;
 		} : undefined);
 		if (result.body.entry.controllerClosed) await board.refresh();

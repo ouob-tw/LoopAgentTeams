@@ -1945,6 +1945,49 @@ test.skipIf(!CHROME)("a controller's duty links show as new-tab links in the age
 	}
 }, TEST_MS);
 
+test.skipIf(!CHROME)('confirming close on an ended paused agy removes its fallback card and keeps the shell pane', async () => {
+	const id = 's-ended-pause';
+	const name = 'ended-pause';
+	const agy = herdrAgent(id, { client: 'agy' });
+	const pausedDir = join(fixture.dir, 'hcom-paused');
+	const pause = join(pausedDir, `${id}.json`);
+	try {
+		setHerdr([...AGENTS, agy]);
+		fixture.setHcom({ agents: [{ name, tool: 'antigravity', session_id: id, status: 'listening', launch_context: { pane_id: agy.pane_id } }] });
+		expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === id)).toMatchObject({ hcom: 'linked', inHerdr: true });
+		mkdirSync(pausedDir, { recursive: true });
+		writeFileSync(pause, JSON.stringify({ session_id: id, hcom_name: name, client: 'agy', pane: agy.pane_id, paused_at: new Date().toISOString() }));
+		fixture.setHcom({ agents: [] });
+		setHerdr(AGENTS, { panes: [{ pane_id: agy.pane_id, tab_id: agy.tab_id, workspace_id: agy.workspace_id, cwd: agy.cwd }] });
+		expect((await fixture.refresh(cookie)).agents.find((agent) => agent.id === id)).toMatchObject({
+			hcom: 'paused', inHerdr: false, pausedUnconfirmed: true
+		});
+		rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
+
+		await visit(1280);
+		await openTab();
+		const card = `.inbox [data-agent="${id}"]`;
+		await tab.until(`!!document.querySelector('${card}')`, 'the paused fallback card');
+		await openAgent(id);
+		await tab.until(`document.querySelector('.detail .controls')?.innerText.includes('通訊仍暫停')`, 'the paused agent page');
+		const close = '.detail [data-action="close"]';
+		expect(await tab.eval(`document.querySelector('${close}')?.disabled`)).toBe(false);
+		await click(close);
+		await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the close confirmation');
+		expect(existsSync(pause)).toBe(true);
+		await click('.detail [data-action="confirm-close"]');
+		expect(await notice(`已關閉 ${name}`, 'the close notice')).toContain('保留 Herdr 原本的窗格');
+		await tab.until(`!document.querySelector('${card}')`, 'the paused fallback card to leave');
+		expect(existsSync(pause)).toBe(false);
+		expect(herdrCalls()).toEqual([]);
+	} finally {
+		rmSync(pause, { force: true });
+		fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+		setHerdr(AGENTS);
+		await fixture.refresh(cookie);
+	}
+}, TEST_MS);
+
 test.skipIf(!CHROME)('the pause of the HCOM link shows for a linked agent, its resume for a paused one, neither for one not linked; pausing marks the controller paused', async () => {
 	const pausedDir = join(fixture.dir, 'hcom-paused');
 	rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
