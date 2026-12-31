@@ -2847,7 +2847,7 @@ def locked(lock_path):
 
 
 def settings_lock(target):
-    """The one lock of a settings file: grants, standing yeses, the board and lat_preauth_apply all hold it."""
+    """The one lock of a settings file: grants, standing yeses, the board and lat-preauth-apply all hold it."""
     return locked(target.with_name(f'.{target.name}.lock'))
 
 

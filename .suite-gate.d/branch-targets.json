@@ -5,7 +5,7 @@
   {"paths": ["skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/scripts/lat_site_locks.py",
              "skills/local/lat/tests/test_site_locks.py"],
    "tests": ["skills/local/lat/tests/test_site_locks.py"]},
-  {"paths": ["skills/local/lat/scripts/lat_preauth_apply.py", "skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/herdr-panel/settings.py",
+  {"paths": ["skills/local/lat/scripts/lat-preauth-apply.py", "skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/herdr-panel/settings.py",
              "skills/local/lat/tests/test_preauth_apply.py"],
    "tests": ["skills/local/lat/tests/test_preauth_apply.py"]}
 ]}

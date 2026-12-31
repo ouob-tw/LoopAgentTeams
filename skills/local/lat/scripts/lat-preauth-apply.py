@@ -1,6 +1,6 @@
 """Move one project's .lat/preauth.toml to [sites] and [branch_targets] without losing anyone's write.
 
-    lat_preauth_apply.py --workspace <project> --candidate <new preauth.toml> --expected-sha256 <hash>
+    lat-preauth-apply.py --workspace <project> --candidate <new preauth.toml> --expected-sha256 <hash>
 
 The file is outside Git and shared by every controller of the project, so this holds the lock `preauth grant` and
 the board take, from the check of the hash until the new settings are read back. The backup is put back only over

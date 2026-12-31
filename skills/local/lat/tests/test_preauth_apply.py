@@ -1,4 +1,4 @@
-"""lat_preauth_apply (ouob-tw/LoopAgentTeams-work#1155) as its own process, against the real board write and the real
+"""lat-preauth-apply.py (ouob-tw/LoopAgentTeams-work#1155) as its own process, against the real board write and the real
 `preauth grant`. A process stops at a named step until the test lets it go on, and the test sees in /proc/locks that
 another one waits for the lock, so no order here depends on time."""
 from hashlib import sha256
@@ -16,7 +16,7 @@ from test_preauth import SCRIPTS, SESSION, git
 from test_release_flow import ReleaseCase
 
 PANEL = SCRIPTS.parent / 'herdr-panel'
-APPLY, BOARD, LAT = SCRIPTS / 'lat_preauth_apply.py', PANEL / 'lat_panel.py', SCRIPTS / 'lat.py'
+APPLY, BOARD, LAT = SCRIPTS / 'lat-preauth-apply.py', PANEL / 'lat_panel.py', SCRIPTS / 'lat.py'
 # argv: a script, then `module.function` and before|after (or `-`), then the script's own arguments.
 STOP_AT = """
 import importlib, runpy, sys
