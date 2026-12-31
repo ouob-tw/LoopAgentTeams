@@ -73,20 +73,40 @@ export function parseAgyUsage(stdout: string): QuotaWindow[] | null {
 	return usageWindows(stdout)?.map(({ label, used, resetsAt }) => ({ label, used, resetsAt })) ?? null;
 }
 
+export type AgyRecoveryWindow = { window: '5h' | 'weekly'; remaining: number; resetsAt: number | null };
+
+// A real agy request hit its cap at 0.674% remaining. Require at least 1% in both windows
+// and stronger evidence for the previously limited windows.
+const USABLE = 0.01;
+const REFILLED = 0.05;
+
+export const limitingAgyWindows = (windows: AgyRecoveryWindow[]) =>
+	windows.filter(({ remaining }) => remaining < USABLE);
+
+export function agyRecoveryReset(limits: AgyRecoveryWindow[]): number | null {
+	return limits.length && limits.every(({ resetsAt }) => resetsAt !== null)
+		? Math.max(...limits.map(({ resetsAt }) => resetsAt!)) : null;
+}
+
+export function agyHasRecovered(limits: AgyRecoveryWindow[], windows: AgyRecoveryWindow[]): boolean {
+	// The panel proves that one window refused work. If usage was unreadable at that point,
+	// require a clear refill in both because the limiting window was never identified.
+	if (!limits.length) return windows.every(({ remaining }) => remaining >= REFILLED);
+	return limitingAgyWindows(windows).length === 0 && limits.every((limit) =>
+		windows.some(({ window, remaining, resetsAt }) => window === limit.window &&
+			(remaining >= REFILLED || (resetsAt !== null && limit.resetsAt !== null && resetsAt > limit.resetsAt))));
+}
+
 export async function readAgyRecoveryQuota(command: string[]) {
 	const run = await runCommand(command, ['usage', '--json'], { timeoutMs: READ_TIMEOUT_MS, env: agyEnv() });
 	const windows = run.failure ? null : usageWindows(run.stdout);
-	return (model: string) => {
+	return (model: string): AgyRecoveryWindow[] | null => {
 		const group = /^Gemini\b/.test(model) ? 'gemini' : /^(?:Claude|GPT)\b/.test(model) ? '3p' : null;
 		if (!group) return null;
-		const matching = windows?.filter(({ prefix, window }) => prefix === group && (window === '5h' || window === 'weekly'));
-		if (matching?.length !== 2 || matching[0].window === matching[1].window) return null;
-		const exhausted = matching.filter(({ remaining }) => remaining === 0);
-		return {
-			reset: exhausted.length && exhausted.every(({ resetsAt }) => resetsAt !== null)
-				? Math.max(...exhausted.map(({ resetsAt }) => resetsAt!)) : null,
-			available: matching.every(({ remaining }) => remaining !== null && remaining > 0)
-		};
+		const matching = windows?.flatMap(({ prefix, window, remaining, resetsAt }) =>
+			prefix === group && (window === '5h' || window === 'weekly') && remaining !== null
+				? [{ window, remaining, resetsAt } satisfies AgyRecoveryWindow] : []);
+		return matching?.length === 2 && matching[0].window !== matching[1].window ? matching : null;
 	};
 }
 

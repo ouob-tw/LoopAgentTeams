@@ -60,12 +60,17 @@ const CODEX_TRUNCATED_STATUS = /^\s*[^·]+ ·\s*…\s*$/;
 /** Whether this is the row under Codex's input box that names its model and folder. */
 export const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
 
-/** A narrow pane may end in the folder, context count, or start of a quota field. */
-function agyClippedFooter(footer: string): boolean {
-	const [model, folder, ...metrics] = footer.split(/ ·(?: |$)/);
-	return /^(?:Gemini|Claude|GPT)\b.+ (?:L|M|H|XH|MAX)$/.test(model) &&
-		/^(?:~(?:\/.*)?|\/.*)$/.test(folder ?? '') &&
-		metrics.every((field) => /^(?:C|Ct|Ctx(?: \d+(?:\.\d*)?[W%]?)?|5h?|7d?)?$/.test(field));
+const AGY_MODEL = /^(?:Gemini|Claude|GPT)\b.+ (?:L|M|H|XH|MAX)$/;
+const AGY_FOLDER = /^(?:~(?:\/.*)?|\/.*)$/;
+const AGY_METRIC = /^(?:Ctx \d+(?:\.\d+)?[W%]|(?:5h|7d) (?:\d{1,3}%|—))$/;
+const AGY_METRIC_PREFIX = /^(?:C(?:t(?:x(?: \d+(?:[W%]|\.(?:\d+[W%]?)?)?)?)?)?|5(?:h(?: (?:\d{1,3}%?|—))?)?|7(?:d(?: (?:\d{1,3}%?|—))?)?)?$/;
+
+/** Once the model and folder are visible, the final metric can end at any column. */
+function agyFooterLine(footer: string): string | null {
+	const [model, folder, ...metrics] = footer.split(/\s+·(?:\s+|$)/);
+	if (!AGY_MODEL.test(model) || !AGY_FOLDER.test(folder ?? '')) return null;
+	if (metrics.slice(0, -1).some((field) => !AGY_METRIC.test(field))) return null;
+	return AGY_METRIC_PREFIX.test(metrics.at(-1) ?? '') ? model : null;
 }
 
 /** Rows in a complete agy input frame at the bottom of the terminal. A frame still drawing
@@ -76,7 +81,7 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	const bottom = lines[end];
 	const footer = lines[end + 1];
 	if (end >= 2 && /^─{8,}$/.test(bottom) &&
-		(/ · .* · (?:5h|7d) /.test(footer) || agyClippedFooter(footer))) {
+		(/ · .* · (?:5h|7d) /.test(footer) || agyFooterLine(footer))) {
 		const first = lines.lastIndexOf(bottom, end - 1) + 1;
 		const input = lines[first];
 		const continuation = lines.slice(first + 1, end);
@@ -362,14 +367,12 @@ export function agyApprovalTail(screen: string): string | null {
 	return legend < 0 ? null : lines.slice(legend + 1).join('\n');
 }
 
-const AGY_FOOTER = /^((?:Gemini|Claude|GPT)\b[^·]+? (?:L|M|H|XH|MAX))\s+·\s+(?:~(?:\/\S*)?|\/\S+)(?:\s+·\s*(?:C|Ct|Ctx(?: \d+(?:\.\d*)?[W%]?)?|5h?(?: (?:\d{1,3}%|—))?|7d?(?: (?:\d{1,3}%|—))?))*$/;
-
 function agyFooter(rows: string[]): { model: string; length: number } | null {
 	const last = rows.at(-1)?.trim() ?? '';
-	const single = AGY_FOOTER.exec(last);
-	if (single) return { model: single[1], length: 1 };
-	const wrapped = AGY_FOOTER.exec(`${rows.at(-2)?.trim() ?? ''} ${last}`);
-	return wrapped ? { model: wrapped[1], length: 2 } : null;
+	const single = agyFooterLine(last);
+	if (single) return { model: single, length: 1 };
+	const wrapped = agyFooterLine(`${rows.at(-2)?.trim() ?? ''} ${last}`);
+	return wrapped ? { model: wrapped, length: 2 } : null;
 }
 
 export const agyFooterModel = (screen: string): string | null =>

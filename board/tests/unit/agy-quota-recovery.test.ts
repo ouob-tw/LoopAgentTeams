@@ -6,7 +6,7 @@ import type { Agent } from '../../src/lib/board/types.ts';
 import { createAgyQuotaRecovery } from '../../src/lib/server/agy-quota-recovery.ts';
 import type { Board } from '../../src/lib/server/board.ts';
 import { startTicks } from '../../src/lib/server/client-exit.ts';
-import { quotaScreen } from '../fixtures/agy-quota-screen.ts';
+import { agyAfterEsc, observedAgyQuota, quotaScreen } from '../fixtures/agy-quota-screen.ts';
 
 const NOW = Date.parse('2027-01-01T11:00:00Z');
 const MENU = quotaScreen;
@@ -26,22 +26,31 @@ function fixture() {
 		inHerdr: true, switch: null, controller: false, herdr: { pane: holder.pane }
 	} as unknown as Agent;
 	const state = {
-		now: NOW, screen: MENU, reset: NOW + 120_000, available: false, empty: true, running: holder,
-		reads: 0, escCloses: true, beforeEsc: () => {}, beforeSend: () => {}
+		now: NOW, screen: MENU, reset: NOW + 120_000, available: false, empty: true, running: holder as typeof holder | { unsure: string },
+		finds: 0, provider: undefined as typeof observedAgyQuota.limited | null | undefined, reads: 0, escCloses: true, beforeEsc: () => {}, beforeSend: () => {}
 	};
 	const events: string[] = [];
+	const agents = [agent];
 	const board = {
 		config: { pausedDir, agyCommand: ['unused'], now: () => state.now },
-		current: async () => ({ agents: [agent] }),
+		current: async () => ({ agents }),
 		sources: async () => ({ herdrError: null })
 	} as unknown as Board;
 	const start = () => createAgyQuotaRecovery(board, {
 		screen: async () => ({ text: state.screen }),
 		usage: async () => {
 			state.reads++;
-			return () => state.reset || state.available ? { reset: state.reset || null, available: state.available } : null;
+			const buckets = state.provider;
+			if (buckets === null) return () => null;
+			return () => buckets ? buckets.map((bucket) => ({
+				window: bucket.window as 'weekly' | '5h',
+				remaining: bucket.remaining_fraction, resetsAt: Date.parse(bucket.reset_time)
+			})) : state.reset || state.available ? [
+				{ window: '5h', remaining: state.available ? 1 : 0, resetsAt: state.reset || null },
+				{ window: 'weekly', remaining: 1, resetsAt: null }
+			] : null;
 		},
-		find: async () => state.running,
+		find: async () => { state.finds++; return state.running; },
 		empty: async () => state.empty,
 		status: async () => 'idle',
 		activity: async () => [],
@@ -62,7 +71,7 @@ function fixture() {
 	});
 	let tick = start();
 	return {
-		agent, pausedDir, state, events,
+		agent, agents, pausedDir, state, events,
 		restart() { tick = start(); },
 		async tick(ms = 0) { state.now += ms; await tick(); },
 		keys: () => events.filter((event) => event === 'Esc' || event === 'Continue')
@@ -102,15 +111,70 @@ test('non-LAT agy waits through restart, retries unavailable quota, then sends o
 	expect(f.keys()).toEqual(['Esc', 'Continue']);
 });
 
+test('the recorded weekly limit recovers hours before its announced reset, across a failed read', async () => {
+	const f = fixture();
+	f.state.now = Date.parse('2026-12-31T12:29:00Z');
+	f.state.provider = observedAgyQuota.limited;
+	await f.tick();
+	expect(f.events).toEqual(['test-agy agy 額度已用完。預計恢復時間為 2027-01-01 20:20（台灣時間）。']);
+	await f.tick(180_000);
+	expect(f.state.reads).toBe(2);
+	expect(f.keys()).toEqual([]);
+	f.state.provider = null;
+	await f.tick(180_000);
+	expect(f.state.reads).toBe(3);
+	expect(f.keys()).toEqual([]);
+	f.restart();
+	f.state.provider = observedAgyQuota.refilled;
+	await f.tick(Date.parse('2026-12-31T17:18:00Z') - f.state.now);
+	expect(f.keys()).toEqual(['Esc']);
+	expect(f.events).toHaveLength(2);
+});
+
+test('two blocked agents share one quota read at each due tick', async () => {
+	const f = fixture();
+	f.agents.push({ ...f.agent, id: 'other-session', name: 'other-agy' });
+	f.state.provider = observedAgyQuota.limited;
+	f.state.now = Date.parse('2026-12-31T12:29:00Z');
+	await f.tick();
+	expect(f.state.reads).toBe(1);
+	expect(f.events).toHaveLength(2);
+	await f.tick(179_999);
+	expect(f.state.reads).toBe(1);
+	await f.tick(1);
+	expect(f.state.reads).toBe(2);
+	expect(f.keys()).toEqual([]);
+});
+
 test('the local dialog time may label a notice but never authorizes Esc', async () => {
 	const f = fixture();
 	f.state.reset = 0;
 	await f.tick();
 	expect(f.events).toEqual(['test-agy agy 額度已用完。依視窗提示，預計 2027-01-02 20:20 恢復（台灣時間）。']);
-	f.state.available = true;
+	f.state.provider = observedAgyQuota.limited.map((bucket) => ({ ...bucket, remaining_fraction: 0.02 }));
 	await f.tick(2 * 86_400_000);
 	expect(f.state.reads).toBe(2);
 	expect(f.keys()).toEqual([]);
+	f.state.provider = observedAgyQuota.refilled;
+	await f.tick(180_000);
+	expect(f.keys()).toEqual(['Esc']);
+});
+
+test('a transient holder lookup failure stays retryable through restart with one notice', async () => {
+	const f = fixture();
+	f.state.running = { unsure: 'temporary HCOM list read failure' };
+	await f.tick();
+	expect(f.events).toHaveLength(1);
+	expect(f.keys()).toEqual([]);
+	f.restart();
+	f.state.running = holder;
+	await f.tick(10_000);
+	expect(f.state.finds).toBeGreaterThan(1);
+	expect(f.events).toHaveLength(1);
+	f.state.available = true;
+	await f.tick(110_000);
+	expect(f.keys()).toEqual(['Esc']);
+	expect(f.events).toHaveLength(2);
 });
 
 test('final reads prevent Esc after manual closure or a model change', async () => {
@@ -164,4 +228,32 @@ test('a draft, recent terminal input, or working conversation prevents Continue'
 		await f.tick(60_000);
 		expect(f.keys()).toEqual(['Esc']);
 	}
+});
+
+test('a clipped footer in both the quota panel and the idle composer still permits one Continue', async () => {
+	const f = fixture();
+	const clipped = 'Gemini Neon H · ~/work · Ctx 34.1W ·';
+	f.state.screen = MENU.replace(/Gemini Neon H.*$/, clipped);
+	await f.tick();
+	f.state.available = true;
+	await f.tick(120_000);
+	f.state.screen = INPUT.replace(/Gemini Neon H.*$/, clipped);
+	await f.tick(10_000);
+	await f.tick(60_000);
+	expect(f.keys()).toEqual(['Esc', 'Continue']);
+});
+
+test('the recorded post-Esc command avoids Continue even with a stale idle status and an empty composer', async () => {
+	const f = fixture();
+	await f.tick();
+	f.agent.hcom = 'linked';
+	f.agent.hcomName = 'test-agy';
+	f.state.escCloses = false;
+	f.state.available = true;
+	await f.tick(120_000);
+	f.state.screen = agyAfterEsc;
+	await f.tick(10_000);
+	await f.tick(60_000);
+	expect(f.keys()).toEqual(['Esc']);
+	expect(f.events).toHaveLength(2);
 });

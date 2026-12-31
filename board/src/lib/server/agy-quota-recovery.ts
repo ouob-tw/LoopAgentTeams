@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { agyFooterModel, agyQuotaDialog } from '../board/permissions.ts';
+import { agyFooterModel, agyInputFrame, agyQuotaDialog } from '../board/permissions.ts';
 import type { Agent } from '../board/types.ts';
 import { interruptAgent, relayToAgent } from './agent-control.ts';
 import { agyTerminalInputSince, reserveAgyInput } from './agy-input.ts';
-import { AGY_RETRY_MS, readAgyRecoveryQuota } from './agy-quota.ts';
+import { AGY_RETRY_MS, agyHasRecovered, agyRecoveryReset, limitingAgyWindows, readAgyRecoveryQuota, type AgyRecoveryWindow } from './agy-quota.ts';
 import { findAgy } from './agy-resume.ts';
 import type { Board } from './board.ts';
 import { notEmptyNow } from './client-exit.ts';
@@ -17,6 +17,7 @@ import { withLock, writeJson } from './state-file.ts';
 import { stillRuns, type ProcessRun } from './untracked-stop.ts';
 
 const POLL_MS = 10_000;
+const QUOTA_RECHECK_MS = 3 * 60_000;
 const IDLE_MS = 60_000;
 const SAFE_ID = /^[\w-]{1,128}$/;
 const CHANGED = 'agy 的畫面或執行狀態已變更，沒有執行。';
@@ -30,11 +31,18 @@ type Incident = {
 	model: string | null;
 	dialog: string | null;
 	run: ProcessRun | null;
-	reset: number | null;
+	pane?: string;
+	limits?: AgyRecoveryWindow[];
 	nextRead: number;
 	baseline?: string;
 	readyAt?: number;
 };
+
+function nextQuotaRead(now: number, limits: AgyRecoveryWindow[], readable: boolean): number {
+	// Check individual resets as they fall due, including when two windows are depleted.
+	const interval = readable ? QUOTA_RECHECK_MS : AGY_RETRY_MS;
+	return Math.min(now + interval, ...limits.flatMap(({ resetsAt }) => resetsAt !== null && resetsAt > now ? [resetsAt] : []));
+}
 
 function digest(screen: string): string {
 	// Quota and context counters in the last row may change without any conversation activity.
@@ -95,8 +103,12 @@ export function createAgyQuotaRecovery(board: Board, io = {
 	async function idle(agent: Agent, state: Incident, screen: string): Promise<boolean> {
 		const id = agent.id!;
 		const pane = agent.herdr.pane;
-		if (agyFooterModel(screen) !== state.model || agyQuotaDialog(screen) ||
+		const frame = agyInputFrame(screen);
+		if (!frame || agyFooterModel(screen) !== state.model || agyQuotaDialog(screen) ||
 			(state.baseline && digest(screen) !== state.baseline)) return false;
+		// HCOM can already have delivered a message while still reporting the agent as listening.
+		const preceding = screen.trimEnd().split('\n')[frame.first - 2]?.trim();
+		if (preceding && /^[\u2801-\u28ff]\s+Running command(?:\.{3}|…)(?:\s|$)/.test(preceding)) return false;
 		const status = await io.status(pane, id);
 		if (status !== 'idle' && status !== 'done') return false;
 		if (agent.hcomName && agent.hcom === 'linked') {
@@ -134,7 +146,18 @@ export function createAgyQuotaRecovery(board: Board, io = {
 		} finally { claim.release(); }
 	}
 
-	async function inspect(agent: Agent, quota: (after?: number) => ReturnType<typeof io.usage>) {
+	async function bind(agent: Agent, model: string, resetText: string): Promise<ProcessRun | null> {
+		if (!agent.id) return null;
+		const pane = agent.herdr.pane;
+		const run = await io.find(agent.id);
+		if (!('pane' in run) || run.pane !== pane) return null;
+		const fresh = await io.screen(pane);
+		const dialog = 'text' in fresh ? agyQuotaDialog(fresh.text) : null;
+		return dialog?.kind === 'known' && dialog.model === model && dialog.resetText === resetText && stillRuns(run)
+			? { pid: run.pid, ticks: run.ticks } : null;
+	}
+
+	async function inspect(agent: Agent, now: number, quota: () => ReturnType<typeof io.usage>) {
 		const { id, herdr: { pane } } = agent;
 		const key = id && SAFE_ID.test(id) ? id : `pane-${createHash('sha256').update(pane).digest('hex')}`;
 		const file = join(dir, key + '.json');
@@ -142,7 +165,6 @@ export function createAgyQuotaRecovery(board: Board, io = {
 		const screen = await io.screen(pane);
 		if ('reason' in screen) return;
 		const dialog = agyQuotaDialog(screen.text);
-		const now = config.now();
 
 		if (!dialog) {
 			if (!state) return;
@@ -171,30 +193,40 @@ export function createAgyQuotaRecovery(board: Board, io = {
 		if (state?.phase === 'manual') return;
 		if (state?.phase === 'waiting') {
 			if (dialog.kind !== 'known' || dialog.model !== state.model || dialog.resetText !== state.dialog ||
-				(state.run && !stillRuns(state.run))) {
+				(state.pane && state.pane !== pane) || (state.run && !stillRuns(state.run))) {
 				save(file, state, { ...state, phase: 'manual' });
 				return;
 			}
-			if (now < Math.max(state.reset ?? 0, state.nextRead) || !id) return;
-			const fresh = (await quota(state.reset ?? undefined))(dialog.model);
-			if (state.reset !== null && fresh?.available) {
+			if (!state.run) {
+				const run = await bind(agent, dialog.model, dialog.resetText);
+				if (run) save(file, state, { ...state, run });
+				// Refresh quota on schedule even while the holder lookup is unavailable.
+				if (run) return;
+			}
+			// Earlier versions persisted only a reset. Establish a window baseline on the next read.
+			if (!id || (state.limits && now < state.nextRead)) return;
+			const fresh = (await quota())(dialog.model);
+			const limits = state.limits ?? [];
+			if (state.run && fresh && agyHasRecovered(limits, fresh)) {
 				await act(agent, file, state, 'esc', screen.text);
 			} else {
-				save(file, state, { ...state, reset: fresh?.reset == null ? state.reset : Math.max(state.reset ?? 0, fresh.reset),
-					nextRead: now + AGY_RETRY_MS });
+				const newlyLimited = fresh ? limitingAgyWindows(fresh) : [];
+				const tracked = [...limits, ...newlyLimited.filter(({ window }) => !limits.some((limit) => limit.window === window))];
+				const due = nextQuotaRead(now, newlyLimited.length ? newlyLimited : tracked, fresh !== null);
+				save(file, state, { ...state, limits: tracked, nextRead: due });
 			}
 			return;
 		}
 
 		const model = dialog.kind === 'known' ? dialog.model : null;
 		const fresh = model && config.agyCommand ? (await quota())(model) : null;
-		const reset = fresh ? fresh.reset : null;
-		const run = id && model ? await io.find(id) : null;
-		const holder = run && 'pane' in run && run.pane === pane ? { pid: run.pid, ticks: run.ticks } : null;
+		const limits = fresh ? limitingAgyWindows(fresh) : [];
+		const reset = agyRecoveryReset(limits);
 		const resetText = dialog.kind === 'known' ? dialog.resetText : undefined;
+		const holder = model && resetText ? await bind(agent, model, resetText) : null;
 		const waiting: Incident = {
-			phase: model && holder && config.agyCommand ? 'waiting' : 'manual',
-			at: now, model, dialog: resetText ?? null, run: holder, reset, nextRead: reset ?? now + AGY_RETRY_MS
+			phase: model && id && config.agyCommand ? 'waiting' : 'manual',
+			at: now, model, dialog: resetText ?? null, run: holder, pane, limits, nextRead: nextQuotaRead(now, limits, !!fresh)
 		};
 		if (save(file, state, waiting))
 			await io.notice(agent, 'agy 額度已用完。' + noticeTime(reset, resetText, now) +
@@ -210,15 +242,10 @@ export function createAgyQuotaRecovery(board: Board, io = {
 			const { herdrError } = await board.sources();
 			if (herdrError) return;
 			const agents = snapshot.agents.filter((agent) => agent.inHerdr && agent.client === 'agy' && !agent.switch);
-			let usage: { started: number; read: ReturnType<typeof io.usage> } | undefined;
-			const quota = (after = 0) => {
-				if (!usage || usage.started < after) usage = {
-					started: config.now(),
-					read: config.agyCommand ? io.usage(config.agyCommand) : Promise.resolve(() => null)
-				};
-				return usage.read;
-			};
-			for (const agent of agents) await inspect(agent, quota).catch((error) =>
+			const now = config.now();
+			let usage: ReturnType<typeof io.usage> | undefined;
+			const quota = () => usage ??= config.agyCommand ? io.usage(config.agyCommand) : Promise.resolve(() => null);
+			for (const agent of agents) await inspect(agent, now, quota).catch((error) =>
 				log('ERROR', 'board.agy-quota', 'recovery_failed', { agent_id: agent.id, ...exceptionFields(error) }));
 		} finally { running = false; }
 	};
