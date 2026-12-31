@@ -2846,6 +2846,11 @@ def locked(lock_path):
         yield
 
 
+def settings_lock(target):
+    """The one lock of a settings file: grants, standing yeses, the board and lat-preauth-apply all hold it."""
+    return locked(target.with_name(f'.{target.name}.lock'))
+
+
 def controller_workspace(args):
     """Where this controller's session record lives; `grant` has no --controller-workspace."""
     return Path(getattr(args, 'controller_workspace', None) or args.workspace or Path.cwd())
@@ -4067,7 +4072,7 @@ def cmd_grant(args):
     target = global_path() if args.layer == 'global' else shared_lat_dir(top) / 'preauth.toml'
     superseded_grant(args, target)
     # The session lock also serializes this round's log; the file lock covers other sessions.
-    with locked(session_lock(top, session)), locked(target.with_name(f'.{target.name}.lock')):
+    with locked(session_lock(top, session)), settings_lock(target):
         return grant_locked(args, top, session, target, values)
 
 

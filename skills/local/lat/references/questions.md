@@ -106,10 +106,10 @@ The vote opens only when the global `advisor.must_ask` has the exact entry `不�
 
 ## Preauthorization
 
-- `preauth check --action merge|push|deploy-test|deploy-preview|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
-- A project whose main checkout must stay put (it serves production) names the worktree its test site deploys from: `worktree = "<path>"` under `[actions.deploy-test]` in the project `.lat/preauth.toml`, a relative path starting at the main checkout. That worktree must belong to the repository, be clean and stand at the integration branch tip; `do` runs the command there and the deploy history names it. Other actions and the global layer refuse the key.
+- `preauth check --action merge|push|deploy|install-host` returning allow means run `preauth do` without asking (a project without `[branch_targets]` has `deploy-test`, `deploy-preview` and `deploy-prod` instead of `deploy`: [Branches and sites](#branches-and-sites)). Run the production deploy check early in a round that will ship and schedule the tests it lists.
+- A project whose main checkout must stay put (it serves production) names the worktree a site deploys from: `worktree = "<path>"` under `[sites.<name>]` in the project `.lat/preauth.toml`, a relative path starting at the main checkout. That worktree must belong to the repository and be clean; `do` puts it at the approved commit and runs the command there. Without `[branch_targets]` the key goes under `[actions.deploy-test]`, and the worktree must already stand at the integration branch tip.
 - `fix` means every reason has an agent fix (`Fix:` lines): hand it back to the owning agent and check again; never ask the user. When the output adds `Only records are missing`, the review and tests were really done and no agent can supply the record, use [Action questions](#action-questions). From the fourth send-back of the same action and commit it escalates: get it fixed, or ask the user (showing every reason); only an answer given after the escalation lets `do --question` waive the `Fix` items. Before that the verdict line of a mixed ask names only the user's reasons, `ask --action` refuses to make a card and lists what to fix and `do --question` refuses while any `Agent fix first` line remains. A merge whose only fixable reasons are missing records is the exception, as is one the advisors may settle: it gets a card at once and its yes runs.
-- When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. `ask --action` also needs `--confirm-option LETTER`, the option that means yes: the tool writes every current reason on the card (it first prints them numbered; give a Traditional Chinese line for each with `--reason-zh N=…`, and the original wording goes into the details), and `do --question` runs only the action and commit the question named, when the user picked that option and no reason has appeared that the card did not show; pass `ask` the same `--workspace` as `do`. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
+- When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch; `deploy` takes `deploy <branch> <site> <full commit>`), then run `preauth do --question <ID>` after the answer. `ask --action` also needs `--confirm-option LETTER`, the option that means yes: the tool writes every current reason on the card (it first prints them numbered; give a Traditional Chinese line for each with `--reason-zh N=…`, and the original wording goes into the details), and `do --question` runs only the action and commit the question named, when the user picked that option and no reason has appeared that the card did not show; pass `ask` the same `--workspace` as `do`. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
 
 - The push check reads ticket references (`#N`, `owner/repo#N`) anywhere in each unpushed commit message. An `owner/repo#N` whose owner and repo have no lowercase letter (`CRLF/PKCS#8`, `TCP/IP#1`) is plain text, not a ticket, unless that repo is the project's own tracker or a repo a ledger ticket names. The commit-msg hook's `cites()` does not apply this exception. When `allow=true` covers the push, its branch is listed and it does not release, commits without a ticket of this project are only noted: `check` still says allow, and the note goes into the action record and the delivery report. Keep the history as it is. They stay a reason for any other push, and while the user has refused this push or still has a question about it.
 - A yes may carry a remark (「A 之後記得回報」): `do` shows it and runs only with `--note-read '<how you handled it>'`. Only agreement, not being asked again, and small chores (「記得回報」「順便開票」) are accepted; any other remark is no yes: ask again.
@@ -123,40 +123,82 @@ The vote opens only when the global `advisor.must_ask` has the exact entry `不�
 
 - a merge or a push to any branch that does not release, also one `actions.*.branches` does not list,
 - a merge into a branch that does not release when only records are missing: no done impl row, no independent review, or no finished QA. The card must state the review and the tests that were really done; no `--cannot-fix` is needed first. When a ledger holds a QA FAIL or an open 甲 or 乙 on the merged tickets, the check lists it and the user decides on a card that shows it,
-- a test or preview deploy,
-- a redeploy or rollback in production: a commit with a successful full `deploy-prod` record for the same project and target, also under `allow=false`.
+- a deploy to a site that is not a production site,
+- a redeploy or rollback in production: a commit with a successful full deploy record for the same project and site, for `deploy-prod` also under `allow = false`; a written `auto_deploy = false` leaves it to the user.
 
 The user alone answers:
 
-- a push or merge into `main`, `master`, the `release_flow` production branch or a branch in `actions.deploy-prod.branches`, in any spelling,
-- a production deploy of any other commit or target (a first production deploy) and a hotfix release,
-- a merge, push or test deploy that a written `allow=false` refuses,
+- a push or merge into `main`, `master`, the `release_flow` production branch or (without `[branch_targets]`) a branch in `actions.deploy-prod.branches`, in any spelling,
+- a production deploy of any other commit or site (a first production deploy) that the settings do not already allow, and a hotfix release,
+- a merge, push or other deploy that a written `auto_* = false` or `allow = false` refuses,
 - an action stopped by a gate: failed or missing pre-merge tests, a QA FAIL, an open 甲 or 乙 on any LAT ledger of the two projects, holds, hours and the checkout,
 - an action the user was asked about and did not say yes to, or has not answered yet, a withdrawn question included. This holds the commit asked about and every later commit that contains it, for the same action and target, until the user says yes, after that no or after that question was asked or reopened, to a commit that contains it. It never holds a commit without that work, such as a rollback to an earlier one. A record from before questions stored their yes option holds only its own commit, and only when pending or plainly refusing.
 
+## Branches and sites
+
+`preauth show` prints which form a project's `.lat/preauth.toml` uses.
+
+**With `[branch_targets]`**, `[sites.<name>]` defines each site once (URL, whether it is a `production` site, deploy and rollback command or runbook), and `[branch_targets.<branch>]` gives each branch its site, `require_full_suite` and three switches: `auto_merge`, `auto_push`, `auto_deploy`. A branch without a site deploys nowhere.
+
+- Deploy with `L preauth do --action deploy --branch <branch> --commit <commit>`, without a command: the settings hold it. The commit is the branch tip: the remote one, or for the integration branch also the local one. Add `--rollback` for an earlier full deploy of that site.
+- A runbook site takes the command after `--`, plus `--partial` or `--full`. `--full` needs proof of every service in the site's `services`: read [Deploy proof](#deploy-proof) before running it.
+- When a check asks, the card's action is `deploy <branch> <site> <full commit>`; its yes holds for exactly those.
+- Change a switch the user decided on with `L preauth grant --layer project --action branch-target --branch <branch> --set auto_deploy=false --source <ID>`, and end one standing yes with `--close-always <merge|push|deploy>` instead of `--set` (plus `--site <site>` for deploy). Project grants of `merge`, `push` and the three old deploy actions are refused there.
+- A push to the production branch always asks; `auto_push = true` on it is an error.
+
+**Shared site**: when two branches name one site, a deploy of the later branch (dev < preview < main) locks it from its start. Until then the earlier branch cannot deploy there, while its merges and pushes go on. The later branch may deploy again to fix what the acceptance found. The lock ends when the locked commit reaches the remote production branch through `preauth do`. If the user gives the acceptance up, use the board or `L preauth site-unlock --site <site> --expected-revision <revision>`; a refusal prints the current lock.
+
+**Without `[branch_targets]`**, the project still uses `[actions.*]`: `deploy-test`, `deploy-preview` and `deploy-prod`, each with its command after `--`, cards named `deploy-prod <commit>`, and `L preauth grant --layer project|global --action <action> --allow true|false --source <ID>`. The global layer keeps these as the default of such projects only.
+
 ## Preview and production releases
 
-For a project whose `.suite-gate.json` has `release_flow`. Branch names below are LoopAgentTeams's.
+For a project whose `.suite-gate.json` has `release_flow`. Which site a branch reaches is in its settings. LoopAgentTeams: `dev` → preview site, `preview` → production site after every full suite, `main` → no site, the stable milestone. A project without `[branch_targets]` deploys `preview` with `deploy-preview` and production from `main` with `deploy-prod`.
 
-**Preview**, only when the user asks to try the work:
+**Sending `preview`**, only when the user asks for it:
 
-1. Run `uv run --no-project python <three-tier-testing>/scripts/suite-gate.py estimate --commit <dev commit>`, tell the user the expected wait and ready time, and record it: `L preauth do --kind preview-notice --commit <commit> --outcome started --note '<what you told them>'`.
-2. `preview` takes a `dev` commit that contains remote `main`, with a pass of every full suite (`suite-gate.py run --registered --purpose release`). A failed suite may be rerun once with `--rerun '<why>'`; after a second failure, whatever ran it, that content cannot be previewed: fix it on `dev`.
-3. `preauth do --action push --branch preview`, then `preauth do --action deploy-preview --commit <commit> -- <deploy command>` (the commit must be the remote `preview` tip). The user's request to try it is the authorization when the settings allow both.
+1. Run `uv run --no-project python <three-tier-testing>/scripts/suite-gate.py estimate --commit <dev commit>`, tell the user the expected wait and ready time, and which site it will change, and record it: `L preauth do --kind preview-notice --commit <commit> --outcome started --note '<what you told them>'`.
+2. `preview` takes a `dev` commit that contains remote `main`, with a pass of every full suite (`suite-gate.py run --registered --purpose release`). A failed suite may be rerun once with `--rerun '<why>'`; after a second failure, whatever ran it, that content cannot be sent: fix it on `dev`.
+3. `preauth do --action push --branch preview`, then deploy `preview` as above. The user's request is the authorization when the settings allow both.
 4. In the same turn the site is updated or a suite has failed for good, tell the user (on failure, which feature's tests) and record it with `--outcome succeeded|failed`.
 
-**Production**: push the remote `preview` tip to `main`; its suite passes are reused. The hook accepts a `main` push only after `do --question` recorded the user's yes for that exact commit, and refuses deleting `preview` or `main`. The latest answer about that push decides: a later no, or a question still open, ends an earlier yes. The check always asks, and its reasons list the batch's tickets, the passes that needed a rerun and the skill changes only tests checked, so ask with `--action 'push main <commit>'`.
+**Pushing `main`**: push the remote `preview` tip to `main`; its suite passes are reused. The hook accepts a `main` push only after `do --question` recorded the user's yes for that exact commit, and refuses deleting `preview` or `main`. The latest answer about that push decides: a later no, or a question still open, ends an earlier yes. The check always asks, and its reasons list the batch's tickets, the passes that needed a rerun and the skill changes only tests checked, so ask with `--action 'push main <commit>'`.
 
-**Source switch**: when `release_flow.production_source` is true on the integration branch, `deploy-prod` and `install-host` take only the remote `main` tip (`--commit <tip>`). Ship all parts with `preauth do --action deploy-prod --commit <tip> -- uv run --no-project python scripts/release.py publish --commit <tip>`. Go back to an earlier release the same way with `release.py rollback --commit <commit>` (`release.py status` names it); that check asks, as a rollback. Both stop before any change when an installed skill differs from what was last released or installed: ask the user, then add `--keep-skill NAME` or `--replace-skill NAME`.
+**Production source**: production ships from the branch bound to the `production` site, or from `main` without `[branch_targets]`. When that branch is not `main`, a new version and an `install-host` must contain the remote `main` tip, so that an old `preview` cannot take back a hotfix: merge `main` into `dev` and send it again.
 
-A project that turns the switch on has its deploy command write the commit it built to the file named in `LAT_RELEASE_PROOF` (`do` sets it, with the approved commit in `LAT_DEPLOY_COMMIT`). Without it `do` records a deploy that worked as failed and exits non-zero. At the end of a successful deploy script that built `$LAT_DEPLOY_COMMIT`:
+When `release_flow.production_source` is true on the integration branch, a production deploy and `install-host` take only the remote tip of that branch, and the board, skills and host files ship together: `deploy_source` and `rollback_source` of the site run `scripts/release.py publish|rollback --commit <commit>`. Without `[branch_targets]`, give that command after `preauth do --action deploy-prod --commit <tip> --`. `release.py status` names the commit to go back to; an earlier release asks, as a rollback. Both stop before any change when an installed skill differs from what was last released or installed: ask the user, then add `--keep-skill NAME` or `--replace-skill NAME`.
+
+### Deploy proof
+
+`do` gives the command empty file paths in environment variables and the approved commit in `LAT_DEPLOY_COMMIT`. When the command ends 0 without the proof below, the site has already changed, but `do` records the deploy as failed and exits non-zero, and that commit is no full deploy to roll back to. So check before running it that the command writes what its row needs.
+
+| Deploy | Proof |
+|---|---|
+| Site with a configured command, `production` | the built commit in `LAT_RELEASE_PROOF` |
+| Site with a configured command, not `production` | none |
+| Runbook site, `--partial` | none |
+| Runbook site, `--full` | `LAT_DEPLOY_IMAGES`, and also `LAT_DEPLOY_BUILDS` or the built commit in `LAT_RELEASE_PROOF` |
+| `deploy-prod` without `[branch_targets]`, with `release_flow.production_source` on | the built commit in `LAT_RELEASE_PROOF` |
+
+A runbook's checkout must also still be clean and at the commit when the command ends, and a configured command must leave the site's `worktree` at the commit.
+
+For a runbook `--full`, the command writes one line per service:
+
+- `LAT_DEPLOY_IMAGES`: `<service> <image> <image ID>`, for the images really started. It must cover every entry of `services`, each with one image ID, in full (`sha256:` and 64 hex digits). `LAT_RELEASE_PROOF` never replaces this file.
+- `LAT_DEPLOY_BUILDS`: `<service> <image ID> <commit>`, recorded when each image was built. Once this file exists, every service in `LAT_DEPLOY_IMAGES` needs a line with the same image ID and the full approved commit, also when `LAT_RELEASE_PROOF` is written.
+- `LAT_RELEASE_PROOF` instead of a build record: only the full approved commit, and only when the command verified that all those images were built from it. If it names another commit, the deploy fails even with a build record.
+
+The checkout's `HEAD` or `$LAT_DEPLOY_COMMIT` does not show what an existing image was built from. Without a record from the build, build the images again from the commit.
+
+At the end of a successful script of a configured command that built `$LAT_DEPLOY_COMMIT` itself:
 
 ```bash
-built=$(git -C "$build_tree" rev-parse HEAD)   # read from what was built, not copied from the variable
+built=$(git -C "$build_tree" rev-parse HEAD)   # the tree this script just built from, not copied from the variable
 [ -z "${LAT_RELEASE_PROOF:-}" ] || printf '%s\n' "$built" >"$LAT_RELEASE_PROOF"
 ```
 
-**Hotfix**: branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit. Afterwards merge `main` into `dev`; a preview still waiting can no longer go to `main`, so send a new one from `dev`.
+### Hotfix
+
+Branch `hotfix/<ticket>-<short description>` from remote `main`. It needs every full suite, a final independent review on the work ledger with no open 甲 or 乙, and the user's yes on a card whose hotfix line says 急修 and names the commit. Push it to `main`, then deploy that commit: `preauth do --action deploy --branch main --commit <commit> --hotfix` when `main` has no site of its own, otherwise `main`'s usual deploy. Afterwards merge `main` into `dev`; a `preview` without the hotfix can go neither to `main` nor to production, so send a new one from `dev`.
 
 ## Unattended mode
 

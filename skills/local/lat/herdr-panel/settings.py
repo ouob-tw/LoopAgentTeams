@@ -8,7 +8,7 @@ import tomllib
 from lat_preauth import (ACTIONS, BRANCH_ACTIONS, SUPERSEDED, SWITCHES, Refused, action_settings,
                          advisor_settings, board_writes_path, branch_targets, edit_section, file_layer,
                          global_path, load_layers, locked, project_folder, releases, restore,
-                         section, shared_lat_dir, toml_value, validate, write_text_atomic)
+                         section, settings_lock, shared_lat_dir, toml_value, validate, write_text_atomic)
 from lat_preauth_always import close_action, in_effect
 from lat_site_locks import LockRefused, ProjectLocks
 import lat_spend
@@ -326,7 +326,7 @@ def board_write(layer, workspace, expected_sha256, changes, *, unattended=False)
         return dict(status='refused', reason=f'--changes must set some of {", ".join(INITIAL)}')
     try:
         target = global_path() if layer == 'global' else shared_lat_dir(project_folder(workspace)) / 'preauth.toml'
-        with locked(target.with_name(f'.{target.name}.lock')):
+        with settings_lock(target):
             result = save(layer, target, expected_sha256, changes, unattended)
             if result['status'] == 'ok' and not unattended:
                 # Read before anyone else may write: its hash must be of this write, not of a later one.
