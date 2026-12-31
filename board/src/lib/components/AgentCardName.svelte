@@ -2,12 +2,14 @@
 	// An agent's name on its card in the Herdr tab's list: its Herdr tab first, as Herdr tells agents
 	// apart by their tabs, then ` · <hcom name>` in small print. When the tab's label alone does not
 	// fit and is cut short, the hcom name is left out rather than squeezed in after it.
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { cardName } from '#lib/board/agents.ts';
 	import type { Agent } from '#lib/board/types.ts';
 
 	let { agent }: { agent: Agent } = $props();
 
 	const name = $derived(cardName(agent));
+	const closing = $derived(agentClosing.closing(agent.id));
 	let root = $state<HTMLElement>();
 	let title = $state<HTMLElement>();
 	/** Whether the title alone is wider than the room the card leaves it. */
@@ -30,8 +32,8 @@
 </script>
 
 <strong class="card-name" bind:this={root}
-	><span class="title" bind:this={title}>{name.title}</span
-	>{#if name.hcom && !cut}<span class="hcom"><span class="dot" aria-hidden="true">·</span>{name.hcom}</span>{/if}</strong
+	><span class="title" class:closing-name={closing} bind:this={title}>{name.title}</span
+	>{#if name.hcom && !cut}<span class="hcom" class:closing-name={closing}><span class="dot" aria-hidden="true">·</span>{name.hcom}</span>{/if}</strong
 >
 
 <style>

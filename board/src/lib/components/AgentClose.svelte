@@ -86,7 +86,7 @@
 </script>
 
 {#snippet closeButton()}
-	<button type="button" data-action="close" aria-busy={agent.client === 'agy' ? closing : undefined} disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{agent.client === 'agy' && closing ? '關閉中…' : label}</button>
+	<button type="button" data-action="close" aria-busy={closing} disabled={!closable || !!busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{closing ? '關閉中…' : label}</button>
 {/snippet}
 
 {#snippet closeConfirmation(text: string)}

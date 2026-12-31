@@ -12,6 +12,7 @@
 		status,
 		text,
 		name,
+		closing,
 		warnings,
 		unfolded = $bindable()
 	}: {
@@ -19,6 +20,8 @@
 		/** The status in words. */
 		text: string;
 		name: string;
+		/** Whether its close is under way. */
+		closing: boolean;
 		warnings: string[];
 		/** Whether the card shows below. */
 		unfolded: boolean;
@@ -29,7 +32,7 @@
 <div class="bar screen-bar">
 	{#if screenView.phone}<button type="button" class="back" aria-label="返回" onclick={() => back?.()}>←</button>{/if}
 	<span class="status"><StatusMark {status} decorative />{text}</span>
-	<b title={name}>{name}</b>
+	<b class:closing-name={closing} title={name}>{name}</b>
 	{#each warnings as warning (warning)}<span class="warning">⚠ {warning}</span>{/each}
 	<button type="button" aria-expanded={unfolded} onclick={() => (unfolded = !unfolded)}>
 		{unfolded ? '收回' : '展開'}<span class="chevron" class:open={unfolded}><ChevronDown size="1em" /></span>

@@ -43,6 +43,7 @@
 	import { everyController, type InboxItem, type KnownAgent } from '#lib/board/types.ts';
 	import AgentInfo from '#lib/components/AgentInfo.svelte';
 	import AgentList from '#lib/components/AgentList.svelte';
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { askRows, type AskRow } from '#lib/board/ask-inbox.ts';
 	import BoardAskCard from '#lib/components/BoardAskCard.svelte';
 	import ClosedAgentInfo from '#lib/components/ClosedAgentInfo.svelte';
@@ -960,8 +961,9 @@
 </script>
 
 {#snippet names(owner: { project: string; hcomName: string })}
-	<strong>{owner.project}</strong>
-	<span class="handle" title="@{owner.hcomName}">@{lastSegment(owner.hcomName)}</span>
+	{@const closing = agentClosing.closing(controller?.id ?? null)}
+	<strong class:closing-name={closing}>{owner.project}</strong>
+	<span class="handle" class:closing-name={closing} title="@{owner.hcomName}">@{lastSegment(owner.hcomName)}</span>
 {/snippet}
 
 <!-- A tab's number: Herdr's agents, and the event tasks waiting for their event (none: no mark). -->
@@ -1190,8 +1192,8 @@
 					<button onclick={() => navigation.back()} aria-label="返回">←</button>
 					{#if agent}
 						<button class="whose" title="{agent.folder} {agent.name}" onclick={scrollToTop}>
-							<strong>{folderName(agent.folder)}</strong>
-							<span class="handle">{agent.hcomName ? `@${shortName(agent)}` : agent.name}</span>
+							<strong class:closing-name={agentClosing.closing(agent.id)}>{folderName(agent.folder)}</strong>
+							<span class="handle" class:closing-name={agentClosing.closing(agent.id)}>{agent.hcomName ? `@${shortName(agent)}` : agent.name}</span>
 						</button>
 					{:else if shownClosed}
 						<button class="whose" title="{shownClosed.folder} {shownClosed.hcomName ? `@${shownClosed.hcomName}` : (leftName ?? '')}" onclick={scrollToTop}>

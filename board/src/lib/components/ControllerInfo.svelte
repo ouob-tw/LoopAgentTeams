@@ -30,6 +30,7 @@
 	import type { Translation } from '#lib/board/translate.ts';
 	import type { PlacedTarget } from '#lib/board/transcript.ts';
 	import type { Usage } from '#lib/board/usage.ts';
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import AgentClose from './AgentClose.svelte';
 	import AgentLog from './AgentLog.svelte';
 	import ControllerHeader from './ControllerHeader.svelte';
@@ -126,15 +127,15 @@
 		!agent && !idleAgent && !controller.eventWait && (controller.session_status === 'inactive' || (controller.session_status === undefined && !controller.herdr))
 	);
 	let confirmInactive = $state<string | null>(null);
-	let closingInactive = $state(false);
+	const closingInactive = $derived(agentClosing.closing(controller.id));
 	async function closeInactiveController() {
 		const { id, hcomName } = controller;
-		closingInactive = true;
-		const result = await agentControl.close(id);
-		closingInactive = false;
-		confirmInactive = null;
-		if (!result.ok) toasts.show('failed', result.reason ?? '關閉主控失敗');
-		else toasts.show('ok', result.reason || `已關閉 ${hcomName}。`);
+		await agentClosing.during(id, async () => {
+			const result = await agentControl.close(id);
+			confirmInactive = null;
+			if (!result.ok) toasts.show('failed', result.reason ?? '關閉主控失敗');
+			else toasts.show('ok', result.reason || `已關閉 ${hcomName}。`);
+		});
 	}
 	$effect(() => {
 		if (!folded) unfolded = false;
@@ -209,7 +210,7 @@
 	onopen={() => (pendingCount ? onopen(questions[0]) : (tab = 'transcript'))}
 />
 {#if folded}
-	<ScreenBar status={controller.restartActivity ? 'working' : terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} text={restartActivityText(controller.restartActivity) ?? agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} {warnings} bind:unfolded />
+	<ScreenBar status={controller.restartActivity ? 'working' : terminal === 'waiting' ? 'waiting' : terminal === 'unknown' ? 'unknown' : controller.status} text={restartActivityText(controller.restartActivity) ?? agyTerminalLabel(terminal) ?? STATUS_LABEL[controller.status]} name={lastSegment(controller.hcomName)} closing={agentClosing.closing(controller.id)} {warnings} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
 <ControllerHeader {controller} {tabMoves} usage={shown} {terminal} />
@@ -222,7 +223,7 @@
 {:else if closableHere && !controller.restartActivity}
 	<section class="controls" aria-label="操作">
 		{#if confirmInactive === controller.id}
-			<button type="button" class="danger" data-action="confirm-close" aria-busy={controller.client === 'agy' ? closingInactive : undefined} disabled={closingInactive} onclick={closeInactiveController}>{controller.client === 'agy' && closingInactive ? '關閉中…' : '確認關閉'}</button>
+			<button type="button" class="danger" data-action="confirm-close" aria-busy={closingInactive} disabled={closingInactive} onclick={closeInactiveController}>{closingInactive ? '關閉中…' : '確認關閉'}</button>
 			<button type="button" disabled={closingInactive} onclick={() => (confirmInactive = null)}>取消</button>
 		{:else}
 			<button type="button" data-action="close" disabled={testDevice.locks(controller.id)} onclick={() => (confirmInactive = controller.id)}>關閉</button>

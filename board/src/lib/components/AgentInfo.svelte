@@ -9,6 +9,7 @@
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import { onMount } from 'svelte';
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_MARK, agentWarnings, folderName, shortName, tabShown } from '#lib/board/agents.ts';
 	import { placeText } from '#lib/board/format.ts';
@@ -68,6 +69,7 @@
 	$effect(() => {
 		if (!folded) unfolded = false;
 	});
+	const closing = $derived(agentClosing.closing(agent.id));
 	const statusMark = $derived(agent.restartActivity ? 'working' : AGENT_MARK[agent.status]);
 	const statusText = $derived(restartActivityText(agent.restartActivity) ?? (agent.agyTerminal === 'waiting' ? AGY_TERMINAL_WAIT : agent.asking ? ASKING_STATUS_TEXT : agent.agyTerminal === 'unknown' ? AGY_TERMINAL_UNKNOWN : AGENT_STATUS_LABEL[agent.status]));
 
@@ -123,14 +125,14 @@
 
 <VoiceHead title={shortName(agent)} waiting={asks.length ? '等你回答' : null} onopen={() => (tab = 'transcript')} />
 {#if folded}
-	<ScreenBar status={statusMark} text={statusText} name={shortName(agent)} warnings={agentWarnings(agent)} bind:unfolded />
+	<ScreenBar status={statusMark} text={statusText} name={shortName(agent)} {closing} warnings={agentWarnings(agent)} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
 <article class="profile" data-agent={agent.id}>
 	<header>
 		<span class="status"><StatusMark status={statusMark} decorative />{statusText}</span>
-		<h2 title={agent.name}>{shortName(agent)}</h2>
-		{#if tabShown(agent)}<span class="handle"><span class="dot" aria-hidden="true">·</span>{tabShown(agent)}</span>{/if}
+		<h2 class:closing-name={closing} title={agent.name}>{shortName(agent)}</h2>
+		{#if tabShown(agent)}<span class="handle" class:closing-name={closing}><span class="dot" aria-hidden="true">·</span>{tabShown(agent)}</span>{/if}
 		<!-- Linked shows no badge, as on the list. -->
 		<span class="chip">{folderName(agent.folder)}{#if agent.hcom !== 'linked'}・<HcomBadge hcom={agent.hcom} />{/if}</span>
 		{#if agent.controller}

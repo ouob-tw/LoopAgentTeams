@@ -5,6 +5,7 @@
 	// and the duty it recorded; the phase and the duty take up to two lines each, then end in an
 	// ellipsis (#862). Hovering the card, or pressing and holding it on a touch screen, explains it
 	// with all of them whole.
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
@@ -23,6 +24,7 @@
 	const explainer = new Explainer<string>((id) => onopen(id), { hoverable: true });
 	const tipId = $derived(`roster-tip-${controller.id}`);
 	const delegated = $derived(unseenCount(controller));
+	const closing = $derived(agentClosing.closing(controller.id));
 </script>
 
 <button
@@ -40,10 +42,10 @@
 	onblur={explainer.dismiss}
 	oncontextmenu={(event) => event.preventDefault()}
 >
-	<strong class="project">{controller.project}</strong>
+	<strong class="project" class:closing-name={closing}>{controller.project}</strong>
 	<span class="who">
 		{#if controller.restartActivity}{restartActivityText(controller.restartActivity)}{:else}<StatusMark status={controller.status} />{/if}
-		<span class="handle" title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
+		<span class="handle" class:closing-name={closing} title="@{controller.hcomName}">@{lastSegment(controller.hcomName)}</span>
 		{#if controller.paused}
 			<HcomBadge hcom="paused" />
 		{/if}
