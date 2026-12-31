@@ -348,7 +348,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 				const look = async (): Promise<ActionResult | null> => {
 					const screen = await readPaneScreen(config(), pane);
 					if (over()) return refuse(504, STEER_REASON.timedOut);
-					if ('reason' in screen) return refuse(502, `${screen.reason}，沒有插隊。`);
+					if ('reason' in screen) return refuse(502, STEER_REASON.paneReadFailed);
 					before = parseQueuedMessages(client, screen.text).items;
 					const latest = before.at(-1);
 					if (!latest) return queueShown(client, screen.text) ? { route: null, reason: STEER_REASON.unreadable } : { route: null, reason: null, alreadyDelivered: true };

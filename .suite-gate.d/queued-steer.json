@@ -2,6 +2,19 @@
   "map": [
     {
       "paths": [
+        "board/src/lib/components/Transcript.svelte",
+        "board/src/lib/components/AgentLog.svelte",
+        "board/src/lib/board/agent-control.svelte.ts",
+        "board/src/lib/board/agent-actions.ts",
+        "board/tests/fixtures/queued-messages.ts",
+        "board/tests/browser/queued-steer.test.ts"
+      ],
+      "tests": [
+        "board/tests/browser/queued-steer.test.ts"
+      ]
+    },
+    {
+      "paths": [
         "board/src/lib/board/queued-messages.ts",
         "board/src/lib/board/permissions.ts",
         "board/src/lib/board/screen.ts",

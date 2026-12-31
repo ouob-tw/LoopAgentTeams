@@ -128,7 +128,7 @@ test('a screen that cannot be read is a failure, never "already delivered"', asy
 	const [gone, none] = await typedBy(() => steer({ session: 's-claude' }));
 	expect(gone.status).toBe(502);
 	expect(gone.body.ok).toBe(false);
-	expect(gone.body.reason).toContain('not found');
+	expect(gone.body.reason).toBe(STEER_REASON.paneReadFailed);
 	expect(gone.body.alreadyDelivered).toBeUndefined();
 	expect(none).toEqual([]);
 	// A queue whose messages ran off the top of the screen.
