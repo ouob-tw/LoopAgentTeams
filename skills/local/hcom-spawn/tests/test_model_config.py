@@ -25,6 +25,9 @@ tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 env = os.environ
 with open(env['FAKE_LOG'], 'a') as log:
     log.write(json.dumps([tool, *args]) + '\n')
+if 'FAKE_ENV_LOG' in env:
+    with open(env['FAKE_ENV_LOG'], 'a') as log:
+        log.write(json.dumps(sorted(name for name in env if name.startswith('HCOM_'))) + '\n')
 def models(*names, **more):
     return [dict(slug=n, visibility='list', supported_reasoning_levels=[dict(effort=e) for e in
             ('low', 'medium', 'high', 'xhigh')], **more) for n in names]
@@ -335,6 +338,20 @@ class Editing(Settings):
 
 
 class Existence(Settings):
+    def test_background_model_checks_do_not_inherit_the_controllers_identity(self):
+        log = self.home / 'client-env'
+        for item, model in (('models.opus', 'claude-opus-9'), ('models.sol', 'gpt-9-hidden'),
+                            ('uses.ui-copy', 'gemini-9-high'), ('uses.translate', 'gpt-9-new')):
+            with self.subTest(item=item):
+                log.unlink(missing_ok=True)
+                self.assertEqual(self.run_cli(
+                    'try', item, model, FAKE_ENV_LOG=str(log),
+                    HCOM_DIR=str(self.home / 'hcom'), HCOM_PROCESS_ID='controller',
+                    HCOM_INSTANCE_NAME='controller', HCOM_CLAUDE_ACTOR='fake-token',
+                )['checked'], 'trial')
+                self.assertTrue(log.exists())
+                self.assertTrue(all(json.loads(line) == ['HCOM_DIR'] for line in log.read_text().splitlines()))
+
     def test_a_listed_model_is_not_tried_and_its_efforts_are_checked(self):
         self.assertEqual(self.run_cli('set', 'models.sol', 'gpt-9-sol')['checked'], 'list')
         self.assertEqual(self.run_cli('set', 'uses.ui-copy', 'gemini-4-hydrogen-medium')['checked'], 'list')

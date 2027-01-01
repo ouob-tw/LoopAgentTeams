@@ -34,6 +34,26 @@ case "$FAKE_END" in
 esac
 wait
 '''
+IDENTITY_VOTER = '''#!/bin/sh
+for name in $FAKE_IDENTITY_NAMES; do
+    if printenv "$name" >/dev/null; then exit 41; fi
+done
+[ "$HCOM_DIR" = "$FAKE_PIDS/hcom" ] && [ "$GEMINI_CLI_HOME" = "$FAKE_PIDS/agy" ] || exit 42
+[ "$CODEX_HOME" = "$FAKE_PIDS/codex-home" ] && [ "$CLAUDE_CONFIG_DIR" = "$FAKE_PIDS/claude" ] || exit 43
+case "$*" in *"--model test-model"*) ;; *) exit 44;; esac
+case "${0##*/}" in
+    agy)
+        case "$*" in
+            *"Previous opinions:"*) vote=A;;
+            *)
+                if [ ! -f "$FAKE_PIDS/agy-first" ]; then touch "$FAKE_PIDS/agy-first"; exit 3; fi
+                vote=C;;
+        esac;;
+    claude) vote=B;;
+    codex) vote=A;;
+esac
+printf '{"vote":"%s","reason":"fits","must_ask":"none"}\\n' "$vote"
+'''
 CONSULT = '''
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -66,6 +86,7 @@ class VotersEnd(unittest.TestCase):
         self.pids.mkdir()
         programs = Path(home.name, 'bin')
         programs.mkdir()
+        self.programs = programs
         for tool in TOOLS:
             (programs / tool).write_text(WRAPPER)
             (programs / tool).chmod(0o755)
@@ -99,6 +120,27 @@ class VotersEnd(unittest.TestCase):
 
     def test_a_vote_that_times_out_ends_all_its_processes(self):
         self.assertEqual(self.vote(TOOLS, 'hang', 8), [(None, 'TimeoutExpired', 'invalid')] * 3)
+
+    def test_votes_retries_and_debate_do_not_inherit_the_controllers_hcom_identity(self):
+        identity = dict.fromkeys((
+            'HCOM_PROCESS_ID', 'HCOM_INSTANCE_NAME', 'HCOM_TOOL', 'HCOM_TAG',
+            'HCOM_LAUNCHED', 'HCOM_LAUNCHED_BY', 'HCOM_LAUNCHED_PRESET', 'HCOM_LAUNCH_BATCH_ID',
+            'HCOM_LAUNCH_EVENT_ID', 'HCOM_LAUNCH_START_EVENT_ID', 'HCOM_PTY_MODE', 'HCOM_BACKGROUND',
+            'HCOM_CLAUDE_ACTOR', 'HCOM_CLAUDE_ACTOR_SESSION',
+        ), 'fake-controller')
+        for tool in TOOLS:
+            (self.programs / tool).write_text(IDENTITY_VOTER)
+        with (patch.dict(os.environ, identity, FAKE_IDENTITY_NAMES=' '.join(identity),
+                         HCOM_DIR=str(self.pids / 'hcom'), GEMINI_CLI_HOME=str(self.pids / 'agy'),
+                         CODEX_HOME=str(self.pids / 'codex-home'), CLAUDE_CONFIG_DIR=str(self.pids / 'claude')),
+              patch.object(votes, 'plan', return_value=('test-model', 'medium'))):
+            choice, _, history = votes.consult(dict(card='## Pick', direct_ticket=False), ['A', 'B', 'C'],
+                                               False, [])
+            self.assertEqual(choice, 'A', history)
+            self.assertIn('- 0 agy test-model failed must_ask=invalid — CalledProcessError', history)
+            self.assertIn('- 0 agy test-model C must_ask=none — fits', history)
+            self.assertIn('- 1 agy test-model A must_ask=none — fits', history)
+            self.assertTrue(all(os.environ[name] == value for name, value in identity.items()))
 
     def test_a_vote_that_ends_leaves_no_child_and_does_not_wait_for_one(self):
         for end, expected in (('reply', ('A', 'fits', 'none')), ('fail', (None, 'CalledProcessError', 'invalid'))):
