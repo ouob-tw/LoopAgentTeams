@@ -1,5 +1,6 @@
 """`run`: one full suite, or every registered one in a clean checkout."""
 
+import contextlib
 import functools
 import shlex
 import signal
@@ -228,7 +229,7 @@ def cmd_run_registered(names, rerun, purpose, reason):
     def named(suite, name):
         return name.strip() == suite['command'] or dir_key(name) == suite['cwd']
 
-    def run_suites(checkout):
+    def run_suites(checkout, checkouts):
         registry = load_registry(checkout) or {}
         try:
             suites = read_full_suites(registry)
@@ -250,14 +251,30 @@ def cmd_run_registered(names, rerun, purpose, reason):
             suites = [s for s in suites if any(named(s, n) for n in names)]
         flags = (*purpose_flags(purpose, reason), *(('--rerun', rerun.strip()) if rerun else ()))
         started, results, prepare = [], [], functools.cache(prepare_dependencies)
+        occupied = {checkout: []}
         try:
             for suite in suites:
                 warn(f"full suite in {suite['cwd']}: {suite['command']}")
-                cwd = suite_cwd(checkout, suite)
+                directory = Path(suite['cwd'])
+                target = next((path for path, dirs in occupied.items()
+                               if all(not (directory.is_relative_to(d) or d.is_relative_to(directory))
+                                      for d in dirs)), None)
+                if target is None:
+                    # Register cleanup before a signal can interrupt entering the worktree.
+                    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+                    try:
+                        target = checkouts.enter_context(head_checkout(root, commit))
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+                    copy_included(root, target, registry)
+                    occupied[target] = []
+                # Preparation can leave files behind even when it fails.
+                occupied[target].append(directory)
+                cwd = suite_cwd(target, suite)
                 prep_failure = prepare(cwd)
                 if not prep_failure and (rerun or not reusable_record(
                         fingerprint(cwd, [suite['command']])['fingerprint'])):
-                    prep_failure = missing_here(checkout, cwd)
+                    prep_failure = missing_here(target, cwd)
                 if prep_failure:
                     prepare_failed(suite['cwd'], prep_failure)
                     results.append((suite, None))
@@ -283,6 +300,6 @@ def cmd_run_registered(names, rerun, purpose, reason):
         return next((code for code in codes if code), 0)
 
     def body():
-        with head_checkout(root, commit) as checkout:
-            return run_suites(checkout)
+        with head_checkout(root, commit) as checkout, contextlib.ExitStack() as checkouts:
+            return run_suites(checkout, checkouts)
     return _guarded(body)

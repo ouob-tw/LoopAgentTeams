@@ -3177,6 +3177,106 @@ class QueueTests(GateCase):
         self.assertEqual(self.runs(), 1)
 
 
+class RegisteredCheckoutTests(AffectedCase):
+    def test_nested_suites_can_build_the_same_path_concurrently(self):
+        self.touch('.gitignore', '/web/build-test\n/fixture-input\n')
+        self.touch('fixture-input', 'included\n')
+        self.registry['fingerprint_include'] = ['fixture-input']
+        for suite, name, other in zip(self.registry['full_suites'], ('root', 'web'), ('web', 'root')):
+            suite['command'] = (
+                'cd "$(git rev-parse --show-toplevel)" && '
+                'test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD" && '
+                f'echo {name} > web/build-test && touch {self.tmp / name} && '
+                f'while [ ! -f {self.tmp / other} ]; do sleep 0.05; done; '
+                f'test "$(cat web/build-test)" = {name} || '
+                f'{{ echo "{name} build was overwritten" >&2; exit 1; }}; '
+                'test "$(cat fixture-input)" = included')
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'two suites with the same build path')
+        self.env['EXPECTED_HEAD'] = rev(self.repo, 'HEAD')
+        fingerprints = None
+        for flags in ((), ('--rerun', 'verify parallel builds again')):
+            with self.subTest(flags=flags):
+                result = self.gate('run', '--registered', '.', 'web', '--purpose', 'release', *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count('temporary checkout:'), 2, result.stderr)
+                latest = {r['rel_cwd']: r['fingerprint'] for r in self.records()[-2:]}
+                self.assertEqual(set(latest), {'.', 'web'})
+                if fingerprints is not None:
+                    self.assertEqual(latest, fingerprints)
+                fingerprints = latest
+                for name in ('root', 'web'):
+                    (self.tmp / name).unlink()
+                self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+        self.assertEqual(gate_call(self, 'lacking_full_suites', rev(self.repo, 'HEAD')), [])
+        with unittest.mock.patch.dict(os.environ, self.env):
+            _, lacking = gate.lacking_folder_suites(
+                self.repo, gate.load_registry(self.repo), ['web'], rev(self.repo, 'HEAD'))
+        self.assertEqual(lacking, [])
+        self.assertEqual(len(self.records()), 4)
+
+    def test_selected_disjoint_suites_share_one_checkout(self):
+        self.touch('web-extra/README.md')
+        self.registry['full_suites'].append({'cwd': 'web-extra', 'command': 'exit 9'})
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'add a disjoint suite and omit its ancestor')
+        result = self.gate('run', '--registered', 'web', 'web-extra', '--reason', 'subset')
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertEqual(result.stderr.count('temporary checkout:'), 1, result.stderr)
+        self.assertEqual(self.full_runs(), ['web'])
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+        result = self.gate('run', '--registered', '--reason', 'include ancestor',
+                           '--rerun', 'run all after selecting a subset')
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertEqual(result.stderr.count('temporary checkout:'), 2, result.stderr)
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+
+    def test_failed_preparation_removes_the_extra_checkout(self):
+        self.touch('web/package-lock.json', '{}')
+        npm = self.tmp / 'bin/npm'
+        npm.write_text('#!/bin/sh\nexit 3\n')
+        npm.chmod(0o755)
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'suite with a lockfile')
+        result = self.gate('run', '--registered', '--reason', 'preparation failure')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count('temporary checkout:'), 2, result.stderr)
+        self.assertIn('npm ci exited 3', result.stderr)
+        self.assertEqual(self.full_runs(), ['root'])
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+
+    def test_failed_preparation_cannot_leave_files_for_a_nested_suite(self):
+        self.touch('.gitignore', '/web/build-test\n')
+        self.touch('package-lock.json', '{}')
+        npm = self.tmp / 'bin/npm'
+        npm.write_text('#!/bin/sh\ntouch web/build-test\nexit 3\n')
+        npm.chmod(0o755)
+        self.registry['full_suites'][1]['command'] = f'test ! -e build-test && {self.full("web")}'
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'suite that writes files before preparation fails')
+        result = self.gate('run', '--registered', '--reason', 'partial preparation')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.full_runs(), ['web'], result.stderr)
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+
+    def test_affected_fallback_runs_nested_suites_in_order_in_one_checkout(self):
+        self.touch('.gitignore', '/web/build-test\n')
+        root, web = self.registry['full_suites']
+        root['command'] = f'echo root > web/build-test && {self.full("root")}'
+        web['command'] = f'test "$(cat build-test)" = root && {self.full("web")}'
+        self.write_registry()
+        self.touch('README.md')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'unmapped change in a project with nested suites')
+        result = self.gate('affected', '--base', 'main', '--purpose', 'post-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('temporary checkout:'), 1, result.stderr)
+        self.assertEqual(self.full_runs(), ['root', 'web'])
+
+
 class RegisteredStopTests(AffectedCase):
     def registered_run(self):
         """(gate process, pids of the two registered suites it started)"""
@@ -3219,6 +3319,17 @@ class RegisteredStopTests(AffectedCase):
             time.sleep(0.0005)
         code, _, err = self.finish(proc)
         self.assertEqual(code, 128 + signal.SIGTERM, err)
+        self.assertEqual(err.count('temporary checkout:'), 2, err)
+        self.assertEqual([running_since(p) for p in suites], [None, None], err)
+        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
+        self.assertEqual(self.records(), [])
+
+    def test_interrupt_stops_both_suites_and_removes_both_checkouts(self):
+        proc, suites = self.registered_run()
+        proc.send_signal(signal.SIGINT)
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 128 + signal.SIGINT, err)
+        self.assertEqual(err.count('temporary checkout:'), 2, err)
         self.assertEqual([running_since(p) for p in suites], [None, None], err)
         self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
         self.assertEqual(self.records(), [])
@@ -3276,7 +3387,8 @@ class NewTestsBeforeFullSuitesTests(AffectedCase):
     def test_a_file_one_suite_writes_does_not_refuse_the_next(self):
         self.registry['affected']['map'][1]['tests'] = ['tests/test_util.py', 'tests/test_app.py']
         root, web = self.registry['full_suites']
-        root['command'] = f'touch tests/test_made.py; sleep 3; rm tests/test_made.py; {self.full("root")}'
+        root['cwd'] = 'src'  # disjoint from web, so the suites still see the same checkout
+        root['command'] = f'touch ../tests/test_made.py; sleep 3; rm ../tests/test_made.py; {self.full("root")}'
         (self.repo / 'web/package-lock.json').write_text('{}')
         npm = self.tmp / 'bin/npm'  # the suite in web starts once the file is there
         npm.write_text('#!/bin/sh\nuntil [ -e ../tests/test_made.py ]; do sleep 0.05; done\n')
