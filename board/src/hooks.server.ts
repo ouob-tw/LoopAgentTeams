@@ -3,6 +3,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit/hooks';
 import { randomUUID } from 'node:crypto';
 import { DEVICE_COOKIE } from '#lib/server/auth.ts';
+import { watchAgyQuota } from '#lib/server/agy-quota-recovery.ts';
 import { getBoard } from '#lib/server/board.ts';
 import type { BoardConfig } from '#lib/server/config.ts';
 import { actingAs } from '#lib/server/acting.ts';
@@ -27,10 +28,12 @@ import { LINE_PASS_REFUSALS } from '#lib/server/line-pass-rules.ts';
 export const init: ServerInit = () => {
 	const board = getBoard();
 	void board.refresh();
+	const stopQuotaWatch = watchAgyQuota(board);
 	// Open event streams would otherwise hold the server open after a stop signal. The devices' last
 	// requests of the past minute are written down so a restart does not shorten their idle time.
 	for (const signal of ['SIGINT', 'SIGTERM'] as const)
 		process.once(signal, () => {
+			stopQuotaWatch();
 			board.close();
 			try {
 				saveSeen(board.config.stateDir);

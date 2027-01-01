@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import type { QuotaSnapshot } from '../../src/lib/board/quota.ts';
-import { AGY_REASONS, AGY_RETRY_MS, AGY_USAGE_INTERVAL_MS, createAgyQuotaReader, parseAgyEmail, parseAgyUsage } from '../../src/lib/server/agy-quota.ts';
+import { AGY_REASONS, AGY_RETRY_MS, AGY_USAGE_INTERVAL_MS, createAgyQuotaReader, agyHasRecovered, agyRecoveryReset, limitingAgyWindows, parseAgyEmail, parseAgyUsage, readAgyRecoveryQuota } from '../../src/lib/server/agy-quota.ts';
+import { observedAgyQuota } from '../fixtures/agy-quota-screen.ts';
 import { FILE_STALE_MS, quotaFile, quotaJson, quotaText, readQuotaFile, writeQuotaFile } from '../../src/lib/server/quota-file.ts';
 
 const NOW = Date.parse('2026-12-19T09:00:00Z');
@@ -53,6 +54,53 @@ test('usage: a left-out fraction is spent when the window has a reset, unknown w
 	expect(one({})).toEqual([{ label: 'New models 5 小時', used: null, resetsAt: null }]);
 	expect(one({ remaining_fraction: 7 })?.[0].used).toBeNull();
 	for (const text of ['', 'not json', '{}', printed({ groups: [] }), printed({ groups: [{ buckets: [{ id: 1 }] }] })]) expect(parseAgyUsage(text)).toBeNull();
+});
+
+test('recovery checks both UTC windows of the displayed model group in a fresh usage read', async () => {
+	const command = ['node', join(import.meta.dir, '../fake-agy-quota.mjs'), dir];
+	const data = usage(0);
+	data.groups[0].buckets[0].remaining_fraction = 0;
+	plan({ email: 'recovery@example.com', usage: data });
+	const both = await readAgyRecoveryQuota(command);
+	const depleted = limitingAgyWindows(both('Gemini Neon H')!);
+	expect(agyRecoveryReset(depleted)).toBe(Date.parse(WEEK));
+	expect(limitingAgyWindows(both('GPT H')!)).toEqual([]);
+	data.groups[0].buckets[1].remaining_fraction = 1;
+	plan({ email: 'recovery@example.com', usage: data });
+	const weekly = (await readAgyRecoveryQuota(command))('Gemini Neon H')!;
+	expect(agyRecoveryReset(limitingAgyWindows(weekly))).toBe(Date.parse(WEEK));
+	expect(agyHasRecovered(depleted, weekly)).toBe(false);
+	data.groups[0].buckets[0].remaining_fraction = 1;
+	data.groups[0].buckets[1].remaining_fraction = 0;
+	plan({ email: 'recovery@example.com', usage: data });
+	const fiveHour = (await readAgyRecoveryQuota(command))('Gemini Neon H')!;
+	expect(agyRecoveryReset(limitingAgyWindows(fiveHour))).toBe(Date.parse(FIVE));
+	expect(agyHasRecovered(depleted, fiveHour)).toBe(false);
+	data.groups[0].buckets.pop();
+	plan({ email: 'recovery@example.com', usage: data });
+	expect((await readAgyRecoveryQuota(command))('Gemini Neon H')).toBeNull();
+	plan({ email: 'recovery@example.com', usageExit: 1 });
+	expect((await readAgyRecoveryQuota(command))('Gemini Neon H')).toBeNull();
+});
+
+test('real sub-percent weekly quota needs a refill or a rolled window and usable quota in both buckets', async () => {
+	const command = ['node', join(import.meta.dir, '../fake-agy-quota.mjs'), dir];
+	const read = async (buckets: typeof observedAgyQuota.limited) => {
+		plan({ email: 'recovery@example.com', usage: { groups: [{ buckets }] } });
+		return (await readAgyRecoveryQuota(command))('Gemini Neon H')!;
+	};
+	const low = await read(observedAgyQuota.limited);
+	const limits = limitingAgyWindows(low);
+	expect(limits.map(({ window }) => window)).toEqual(['weekly']);
+	expect(agyRecoveryReset(limits)).toBe(Date.parse('2027-01-01T12:20:19Z'));
+	expect(agyHasRecovered(limits, low)).toBe(false);
+	const weekly = low.find(({ window }) => window === 'weekly')!;
+	const fiveHour = low.find(({ window }) => window === '5h')!;
+	expect(agyHasRecovered(limits, [{ ...weekly, remaining: 0.02 }, fiveHour])).toBe(false);
+	expect(agyHasRecovered(limits, [{ ...weekly, remaining: 0.05 }, fiveHour])).toBe(true);
+	expect(agyHasRecovered(limits, [{ ...weekly, remaining: 0.02, resetsAt: weekly.resetsAt! + 60_000 }, fiveHour])).toBe(true);
+	expect(agyHasRecovered(limits, [{ ...weekly, remaining: 0.02, resetsAt: weekly.resetsAt! + 60_000 }, { ...fiveHour, remaining: 0.009 }])).toBe(false);
+	expect(agyHasRecovered(limits, await read(observedAgyQuota.refilled))).toBe(true);
 });
 
 test('the email of `agy login --status`', () => {

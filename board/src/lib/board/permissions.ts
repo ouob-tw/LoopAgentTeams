@@ -60,12 +60,17 @@ const CODEX_TRUNCATED_STATUS = /^\s*[^·]+ ·\s*…\s*$/;
 /** Whether this is the row under Codex's input box that names its model and folder. */
 export const codexStatus = (row: string) => CODEX_STATUS.test(row) || CODEX_TRUNCATED_STATUS.test(row);
 
-/** A narrow pane may end in the folder, context count, or start of a quota field. */
-function agyClippedFooter(footer: string): boolean {
-	const [model, folder, ...metrics] = footer.split(/ ·(?: |$)/);
-	return /^(?:Gemini|Claude|GPT)\b.+ (?:L|M|H|XH|MAX)$/.test(model) &&
-		/^(?:~(?:\/.*)?|\/.*)$/.test(folder ?? '') &&
-		metrics.every((field) => /^(?:C|Ct|Ctx(?: \d+(?:\.\d*)?[W%]?)?|5h?|7d?)?$/.test(field));
+const AGY_MODEL = /^(?:Gemini|Claude|GPT)\b.+ (?:L|M|H|XH|MAX)$/;
+const AGY_FOLDER = /^(?:~(?:\/.*)?|\/.*)$/;
+const AGY_METRIC = /^(?:Ctx \d+(?:\.\d+)?[W%]|(?:5h|7d) (?:\d{1,3}%|—))$/;
+const AGY_METRIC_PREFIX = /^(?:C(?:t(?:x(?: \d+(?:[W%]|\.(?:\d+[W%]?)?)?)?)?)?|5(?:h(?: (?:\d{1,3}%?|—))?)?|7(?:d(?: (?:\d{1,3}%?|—))?)?)?$/;
+
+/** Once the model and folder are visible, the final metric can end at any column. */
+function agyFooterLine(footer: string): string | null {
+	const [model, folder, ...metrics] = footer.split(/\s+·(?:\s+|$)/);
+	if (!AGY_MODEL.test(model) || !AGY_FOLDER.test(folder ?? '')) return null;
+	if (metrics.slice(0, -1).some((field) => !AGY_METRIC.test(field))) return null;
+	return AGY_METRIC_PREFIX.test(metrics.at(-1) ?? '') ? model : null;
 }
 
 /** Rows in a complete agy input frame at the bottom of the terminal. A frame still drawing
@@ -76,7 +81,7 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	const bottom = lines[end];
 	const footer = lines[end + 1];
 	if (end >= 2 && /^─{8,}$/.test(bottom) &&
-		(/ · .* · (?:5h|7d) /.test(footer) || agyClippedFooter(footer))) {
+		(/ · .* · (?:5h|7d) /.test(footer) || agyFooterLine(footer))) {
 		const first = lines.lastIndexOf(bottom, end - 1) + 1;
 		const input = lines[first];
 		const continuation = lines.slice(first + 1, end);
@@ -362,26 +367,48 @@ export function agyApprovalTail(screen: string): string | null {
 	return legend < 0 ? null : lines.slice(legend + 1).join('\n');
 }
 
-/** The active native menu, as agy 1.6.4 renders it. The menu has no composer below it. */
-export function agyQuotaMenu(text: string): boolean {
-	if (agyInputText(text) !== null) return false;
-	const rows = text.trim().split('\n').map((row) => row.trim());
-	const title = rows.findLastIndex((row) => /^Quota limit reached\s*\([^)]+\)$/.test(row));
-	if (title < 0) return false;
-	const menu = rows.slice(title + 1).filter(Boolean);
-	const choices = menu.map((row) => row.replace(/^>\s*/, ''));
-	const order = choices.indexOf('Add AI credits') < choices.indexOf('Switch model') &&
-		choices.indexOf('Switch model') < choices.indexOf('Not now');
-	const legend = menu.findIndex((row) => row.startsWith('Keyboard:'));
-	if (legend < 0) return false;
-	// Joining physical rows allows the legend to wrap. Nothing newer can follow the model footer.
-	const before = menu.slice(0, legend).join(' ');
-	const tail = menu.slice(legend).join(' ');
-	return order && choices.includes('Add AI credits') && choices.includes('Switch model') && choices.includes('Not now') &&
-		menu.some((row) => /^>\s+(Upgrade to AI Ultra|Add AI credits|Switch model|Not now)$/.test(row)) &&
-		/Wait until quota resets\s+\d{1,2}:\d{2}(?:\s+[AP]M)?$/.test(before) &&
-		/^Keyboard:\s*↑\/↓\s+Navigate\s+enter\s+Select\s+esc\s+Close\s+(?:Gemini|Claude|GPT)\b[^·]+·\s+(?:~\/|\/)\S+(?:\s+·\s+(?:5h|7d)\s+(?:\d{1,3}%|—)){0,2}$/.test(tail);
+function agyFooter(rows: string[]): { model: string; length: number } | null {
+	const last = rows.at(-1)?.trim() ?? '';
+	const single = agyFooterLine(last);
+	if (single) return { model: single, length: 1 };
+	const wrapped = agyFooterLine(`${rows.at(-2)?.trim() ?? ''} ${last}`);
+	return wrapped ? { model: wrapped, length: 2 } : null;
 }
+
+export const agyFooterModel = (screen: string): string | null =>
+	agyFooter(screen.trimEnd().split('\n'))?.model ?? null;
+
+export type AgyQuotaDialog = { kind: 'known'; model: string; resetText: string } | { kind: 'unknown' };
+
+/** A native panel at the bottom of the screen, including narrow wrapped rows. */
+export function agyQuotaDialog(text: string): AgyQuotaDialog | null {
+	// A composer before a panel can be a draft. A composer after it makes the panel history.
+	const rows = text.trimEnd().split('\n');
+	const heading = rows.findLastIndex((row) => /^Antigravity CLI\s+quota limit reached\s*$/i.test(row.trim()));
+	if (agyInputText(text) !== null) return null;
+	const tail = rows.slice(heading + 1).map((row) => row.trim()).filter(Boolean);
+	if (!/^Quota limit reached\s*\(/i.test(tail.join(' '))) return null;
+	const footer = agyFooter(tail);
+	const model = footer?.model;
+	const menu = tail.slice(0, -(footer?.length ?? 1));
+	const legend = menu.findIndex((row) => row.startsWith('Keyboard:'));
+	const choices = menu.map((row) => row.replace(/^>\s*/, ''));
+	const add = choices.indexOf('Add AI credits');
+	const change = choices.indexOf('Switch model');
+	const wait = choices.indexOf('Not now');
+	const selected = menu.filter((row) => row.startsWith('>'));
+	const resetText = /Wait until quota resets\s+(.+?)$/.exec(menu.slice(0, legend).join(' '))?.[1];
+	const draft = rows.slice(0, Math.max(0, heading)).some((row) => /^>\s+\S/.test(row));
+	if (model && add >= 0 && add < change && change < wait && wait < legend && !draft &&
+		selected.length === 1 && /^>\s+(Upgrade to AI Ultra|Add AI credits|Switch model|Not now)$/.test(selected[0]) &&
+		/^Keyboard:\s*↑\/↓\s+Navigate\s+enter\s+Select\s+esc\s+Close$/.test(menu.slice(legend).join(' ')) && resetText)
+		return { kind: 'known', model, resetText };
+
+	// A changed layout warrants a notice only with corroborating panel chrome.
+	return heading >= 0 && (model || tail.some((row) => row.startsWith('Keyboard:'))) ? { kind: 'unknown' } : null;
+}
+
+export const agyQuotaMenu = (text: string): boolean => agyQuotaDialog(text)?.kind === 'known';
 
 export type AgyTerminal = 'clear' | 'waiting' | 'unknown';
 export const AGY_TERMINAL_WAIT = '等你到終端機確認';

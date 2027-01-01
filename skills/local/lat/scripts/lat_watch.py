@@ -166,9 +166,10 @@ def wait_path(root, info):
     return root / 'waits' / f"{name(info['tool'])}-{name(info['session_id'])}.json"
 
 
-def process_start(pid):
+def process_start(pid, *, running=False):
     try:
-        return int(Path(f'/proc/{int(pid)}/stat').read_text().rsplit(')', 1)[1].split()[19])
+        fields = Path(f'/proc/{int(pid)}/stat').read_text().rsplit(')', 1)[1].split()
+        return None if running and fields[0] in ('Z', 'X') else int(fields[19])
     except (OSError, IndexError, ValueError):
         return None
 
@@ -204,12 +205,28 @@ def agy_prompt(term, info):
     ready nor wakes it for a message (#968). The cursor stays at the start of the box under a hint
     and moves behind typed text."""
     lines, cursor = term.get('lines'), term.get('cursor')
+    if agy_quota_panel(lines):
+        return dict(term, ready=False, prompt_empty=False)
     if info['status'] != 'listening' or not isinstance(lines, list) or not isinstance(cursor, list):
         return term
     row, column = (cursor + [None, None])[:2]
     if column != 2 or type(row) is not int or not 0 <= row < len(lines) or not str(lines[row]).startswith('>'):
         return term
     return dict(term, ready=True, prompt_empty=True, input_text='')
+
+
+def agy_quota_panel(lines):
+    if not isinstance(lines, list):
+        return False
+    rows = [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+    for index in range(len(rows) - 1, -1, -1):
+        if re.match(r'Quota limit reached\b', rows[index], re.I):
+            header = ' '.join(rows[max(0, index - 2):index])
+            tail = rows[index + 1:]
+            return (not any(re.fullmatch(r'─{8,}', row) for row in tail)
+                    and (bool(re.search(r'Antigravity CLI\s+quota limit reached$', header, re.I))
+                         or (index == 0 and 'Not now' in tail and any(row.startswith('Keyboard:') for row in tail))))
+    return False
 
 
 def ready(term):
@@ -229,17 +246,93 @@ def notify(agents, owner, agent, message, user=False):
             pass  # The conversation still has the notice on hosts without Herdr.
 
 
+def paused_folder():
+    base = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    override = Path(os.environ.get('LAT_HCOM_PAUSED_DIR', ''))
+    return override if override.is_absolute() else base / 'lat/hcom-paused'
+
+
+@contextlib.contextmanager
+def agy_terminal_claim(info):
+    """Share the board's agy-input message-terminal reservation and retain evidence of input."""
+    folder = paused_folder() / 'agy-input'
+    lock = folder / 'lock'
+    pid = os.getpid()
+    ticks = process_start(pid)
+    sid = name(info['session_id'])
+    claim = None
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        try:
+            if time.time() - lock.stat().st_mtime > 5:
+                lock.rmdir()  # Board's directory lock uses the same stale interval.
+        except OSError:
+            pass
+        yield False
+        return
+    except OSError:
+        yield True
+        return
+    try:
+        for path in folder.glob(f'{sid}-*-message-terminal'):
+            if not re.fullmatch(r'\d+-\d+-message-terminal', path.name[len(sid) + 1:]):
+                continue
+            entry = read(path)
+            owner = entry.get('owner') or {}
+            started = owner.get('ticks')
+            if started and process_start(owner.get('pid'), running=True) == started:
+                settled = entry.get('settledAt')
+                if settled is None or settled > time.time() * 1000 - 15_000:
+                    break
+        else:
+            identity = dict(pid=pid, ticks=ticks)
+            path = folder / f'{sid}-{pid}-{ticks}-message-terminal'
+            write(path, dict(id=f'{pid}-{time.time_ns()}', owner=identity, run=identity, stage='reserved', unknownAt=None))
+            claim = path
+    except (OSError, ValueError, TypeError, AttributeError):
+        yield_without_claim = True
+    else:
+        yield_without_claim = False
+    finally:
+        lock.rmdir()
+    if claim is None:
+        yield yield_without_claim
+        return
+
+    # Mark the attempt before the external write. Keep the receipt even if hcom times out.
+    def sending():
+        entry = read(claim)
+        write(claim, dict(entry, stage='sending', unknownAt=int(time.time() * 1000)))
+
+    try:
+        yield sending
+    finally:
+        entry = read(claim)
+        if entry.get('stage') == 'sending':
+            write(claim, dict(entry, settledAt=int(time.time() * 1000)))
+        else:
+            claim.unlink(missing_ok=True)
+
+
 def inject(root, me, agent, info, now, kind, text):
-    # Recheck after event/ledger queries and locks. Never submit a newly typed draft.
-    term, issue = terminal(me, info)
-    expected = 'model-capacity' if kind == 'capacity-continue' else None
-    if not ready(term) or (issue.kind if issue else None) != expected:
-        raise ValueError('Terminal changed before delivery. Retry next cycle.')
-    command('hcom', 'term', 'inject', info['name'], text, '--enter', '--name', me)
+    reservation = agy_terminal_claim(info) if info['tool'] == 'agy' else contextlib.nullcontext(True)
+    with reservation as claim:
+        # Recheck after event/ledger queries and locks. Never submit a newly typed draft.
+        term, issue = terminal(me, info)
+        expected = 'model-capacity' if kind == 'capacity-continue' else None
+        if not claim or (info['tool'] == 'agy' and agy_quota_panel(term.get('lines'))):
+            return False
+        if not ready(term) or (issue.kind if issue else None) != expected:
+            raise ValueError('Terminal changed before delivery. Retry next cycle.')
+        if callable(claim):
+            claim()
+        command('hcom', 'term', 'inject', info['name'], text, '--enter', '--name', me)
     path = root / agent / 'nudges.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a') as stream:
         print(json.dumps(dict(at=now, nudges=[kind])), file=stream)
+    return True
 
 
 def events(me, *filters, timeout=30):
@@ -327,7 +420,8 @@ def stalled(root, owner, agent, agents, state, status, empty, now, term=None, un
             notify(agents, owner, agent, 'Not ready on an unrecognized screen: ' + ' | '.join(shown[-6:])[-400:])
             state['reported'] = now
     elif empty and age >= (600 if status == 'listening' or unread else 1200):
-        inject(root, caller(agents, owner), agent, agents[agent], now, 'nudge', '[lat-watch] Read unread HCOM messages and finish unblocked work.')
+        if not inject(root, caller(agents, owner), agent, agents[agent], now, 'nudge', '[lat-watch] Read unread HCOM messages and finish unblocked work.'):
+            return
         state['nudged'] = now
 
 
@@ -387,7 +481,8 @@ def capacity(root, me, info, state, now, term):
         if claim.get('start') and process_start(claim['pid']) == claim['start']:
             return True
         if 'continued' not in state and ready(term) and info['status'] != 'inactive':
-            inject(root, me, agent, info, now, 'capacity-continue', 'Continue')
+            if not inject(root, me, agent, info, now, 'capacity-continue', 'Continue'):
+                return True
             state['continued'] = now
             write(base / f'{agent}.continued.json', dict(at=now, transcript=info.get('transcript_path'),
                                                          size=state['marker'][1]))
@@ -427,6 +522,9 @@ def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
     if agent == owner and usable and not info.get('unread_count') and asked(root, info['session_id'], now):
         state['stall'] = stall = dict(since=now)  # DECIDE ended the turn: the user's answer comes next.
     state.update(status=status, busy=not empty and status == 'active')
+    if info['tool'] == 'agy' and agy_quota_panel(term.get('lines')):
+        check_wait(root, owner, agent, agents, state, now, False)
+        return
     if issue:
         check_wait(root, owner, agent, agents, state, now, False)
         if issue.kind == 'crash' and now - stall['since'] < 1200:
@@ -445,16 +543,16 @@ def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
         state['stall'] = stall = dict(since=now)
     if info['tool'] == 'agy' and usable and info.get('unread_count') and now - state.get('woken', 0) >= 300:
         # hcom's own wake does not reach an idle agy; its prompt hook then delivers the messages.
-        inject(root, me, agent, info, now, 'wake', '<hcom>')
-        state['woken'] = now
+        if inject(root, me, agent, info, now, 'wake', '<hcom>'):
+            state['woken'] = now
         return
     if check_wait(root, owner, agent, agents, state, now, usable):
         return
     if pending and usable:
         key, text = pending[0]
-        inject(root, me, agent, info, now, 'ledger-reminder', text)
-        state['sent'][key] = now
-        stall['nudged'] = now
+        if inject(root, me, agent, info, now, 'ledger-reminder', text):
+            state['sent'][key] = now
+            stall['nudged'] = now
     elif status in ('listening', 'active', 'blocked') and not quiet:
         stalled(root, owner, agent, agents, stall, status, empty, now, term, info.get('unread_count') or 0)
 
@@ -1049,7 +1147,8 @@ def check_wait(root, owner, agent, agents, state, now, usable):
             elif not usable:
                 return True
             else:
-                inject(root, caller(agents, owner), agent, agents[agent], now, 'alarm-ring', '[lat-watch] Alarm: ' + wait['reason'])
+                if not inject(root, caller(agents, owner), agent, agents[agent], now, 'alarm-ring', '[lat-watch] Alarm: ' + wait['reason']):
+                    return True
                 stall['nudged'] = now
         elif release(wait, agents, owner, root, now):
             wait['expiries'] = 0
@@ -1063,7 +1162,8 @@ def check_wait(root, owner, agent, agents, state, now, usable):
                 notify(agents, owner, agent, 'Repeated wait expiry for ' + wait['target'])
                 wait['reported'] = True
                 write(path, wait)
-            inject(root, caller(agents, owner), agent, agents[agent], now, 'wait-expired', '[lat-watch] Wait expired: ' + wait['target'])
+            if not inject(root, caller(agents, owner), agent, agents[agent], now, 'wait-expired', '[lat-watch] Wait expired: ' + wait['target']):
+                return True
             wait['expiries'] = wait.get('expiries', 0) + 1
             stall['nudged'] = now
         else:
