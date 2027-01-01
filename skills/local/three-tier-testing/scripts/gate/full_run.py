@@ -6,23 +6,25 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 from .affected import change_base, changed_files, select_tests, unselected_new_tests, warn_unselected
 from .common import (
     Interrupted, SCRIPT, SIGNALS, affected_command, dir_key, gate_command, git_paths, head_commit,
-    post_merge_command, rel_cwd, repo_root, warn)
-from .config import is_mapped, load_config, load_registry, read_full_suites, read_map, suite_cwd
+    ignored_files, post_merge_command, rel_cwd, repo_root, warn)
+from .config import (
+    include_patterns, is_mapped, load_config, load_registry, read_full_suites, read_map, suite_cwd)
 from .fingerprint import fingerprint
 from .host import _child_setup, _end_with_parent
 from .output import relay_lines
 from .release import rerun_refused
 from .runner import (
-    Gate, _drive, _guarded, copy_included, head_checkout, missing_here, prepare_dependencies,
+    Gate, _drive, _guarded, copy_checkout_inputs, head_checkout, missing_here, prepare_dependencies,
     prepare_failed)
 from .shell import normalize_command
-from .storage import reusable_record
+from .storage import reusable_record, state_dir
 
 PURPOSE_CHOICES = ('--purpose release (before a release), --purpose post-merge (after a batch '
                    'is merged, only in a project without an affected-test map), or --reason '
@@ -239,7 +241,6 @@ def cmd_run_registered(names, rerun, purpose, reason):
         refused = new_tests_refused(checkout, purpose)
         if refused:
             return refused
-        copy_included(root, checkout, registry)
         unknown = [n for n in names if not any(named(s, n) for s in suites)]
         if unknown:
             warn(f"run --registered: no registered full suite {', '.join(unknown)}; the "
@@ -249,13 +250,26 @@ def cmd_run_registered(names, rerun, purpose, reason):
             return 2
         if names:
             suites = [s for s in suites if any(named(s, n) for n in names)]
+        # Compare all paths in the same pristine worktree, before any suite can change it.
+        directories = [suite_cwd(checkout, suite).resolve() for suite in suites]
+        files = ignored_files(root, include_patterns(registry))
+        inputs = None
+        if files:
+            # Keep the captured inputs outside the worktrees that preparation and tests can edit.
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+            try:
+                inputs = Path(checkouts.enter_context(
+                    tempfile.TemporaryDirectory(prefix='inputs-', dir=state_dir())))
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            copy_checkout_inputs(root, inputs, files)
+            copy_checkout_inputs(inputs, checkout, files)
         flags = (*purpose_flags(purpose, reason), *(('--rerun', rerun.strip()) if rerun else ()))
         started, results, prepare = [], [], functools.cache(prepare_dependencies)
         occupied = {checkout: []}
         try:
-            for suite in suites:
+            for suite, directory in zip(suites, directories):
                 warn(f"full suite in {suite['cwd']}: {suite['command']}")
-                directory = Path(suite['cwd'])
                 target = next((path for path, dirs in occupied.items()
                                if all(not (directory.is_relative_to(d) or d.is_relative_to(directory))
                                       for d in dirs)), None)
@@ -266,7 +280,8 @@ def cmd_run_registered(names, rerun, purpose, reason):
                         target = checkouts.enter_context(head_checkout(root, commit))
                     finally:
                         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-                    copy_included(root, target, registry)
+                    if inputs is not None:
+                        copy_checkout_inputs(inputs, target, files)
                     occupied[target] = []
                 # Preparation can leave files behind even when it fails.
                 occupied[target].append(directory)

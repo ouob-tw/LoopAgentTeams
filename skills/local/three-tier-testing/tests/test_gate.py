@@ -3198,6 +3198,8 @@ class RegisteredCheckoutTests(AffectedCase):
         fingerprints = None
         for flags in ((), ('--rerun', 'verify parallel builds again')):
             with self.subTest(flags=flags):
+                for name in ('root', 'web'):
+                    (self.tmp / name).unlink(missing_ok=True)
                 result = self.gate('run', '--registered', '.', 'web', '--purpose', 'release', *flags)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr.count('temporary checkout:'), 2, result.stderr)
@@ -3206,8 +3208,6 @@ class RegisteredCheckoutTests(AffectedCase):
                 if fingerprints is not None:
                     self.assertEqual(latest, fingerprints)
                 fingerprints = latest
-                for name in ('root', 'web'):
-                    (self.tmp / name).unlink()
                 self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
         self.assertEqual(gate_call(self, 'lacking_full_suites', rev(self.repo, 'HEAD')), [])
         with unittest.mock.patch.dict(os.environ, self.env):
@@ -3215,6 +3215,48 @@ class RegisteredCheckoutTests(AffectedCase):
                 self.repo, gate.load_registry(self.repo), ['web'], rev(self.repo, 'HEAD'))
         self.assertEqual(lacking, [])
         self.assertEqual(len(self.records()), 4)
+
+    def test_registered_symlink_to_nested_directory_gets_a_separate_checkout(self):
+        self.touch('.gitignore', '/web/src/build-test\n')
+        (self.repo / 'alias').symlink_to('web/src', target_is_directory=True)
+        self.registry['full_suites'] = [
+            {'cwd': directory, 'command': (
+                f'echo {name} > {output} && touch {self.tmp / name} && '
+                f'while [ ! -f {self.tmp / other} ]; do sleep 0.05; done; '
+                f'test "$(cat {output})" = {name} || '
+                f'{{ echo "{name} build was overwritten" >&2; exit 1; }}')}
+            for directory, output, name, other in (
+                ('web', 'src/build-test', 'parent', 'nested'),
+                ('alias', 'build-test', 'nested', 'parent'))]
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'a registered alias for a nested directory')
+        result = self.gate('run', '--registered', 'web', 'alias', '--reason', 'symlink overlap')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('temporary checkout:'), 2, result.stderr)
+
+    def test_registered_suites_use_one_included_input_snapshot(self):
+        self.touch('.gitignore', '/fixture-input\n')
+        self.touch('fixture-input', 'old\n')
+        self.touch('package-lock.json', '{}')
+        npm = self.tmp / 'bin/npm'
+        npm.write_text(f'#!/bin/sh\necho new > {self.repo / "fixture-input"}\n')
+        npm.chmod(0o755)
+        self.registry['fingerprint_include'] = ['fixture-input']
+        root, web = self.registry['full_suites']
+        root['command'] = f'cat fixture-input > {self.tmp / "root-input"}'
+        web['command'] = f'cat ../fixture-input > {self.tmp / "web-input"}'
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'an included input updated during preparation')
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.repo / 'fixture-input').read_text(), 'new\n')
+        self.assertEqual([(self.tmp / f'{name}-input').read_text() for name in ('root', 'web')],
+                         ['old\n', 'old\n'])
+        self.touch('fixture-input', 'old\n')
+        self.assertEqual(gate_call(self, 'lacking_full_suites', rev(self.repo, 'HEAD')), [])
+        self.assertEqual(list(self.state.glob('inputs-*')), [])
 
     def test_selected_disjoint_suites_share_one_checkout(self):
         self.touch('web-extra/README.md')
@@ -3317,18 +3359,16 @@ class RegisteredStopTests(AffectedCase):
         while proc.poll() is None:
             proc.send_signal(signal.SIGTERM)
             time.sleep(0.0005)
-        code, _, err = self.finish(proc)
-        self.assertEqual(code, 128 + signal.SIGTERM, err)
-        self.assertEqual(err.count('temporary checkout:'), 2, err)
-        self.assertEqual([running_since(p) for p in suites], [None, None], err)
-        self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
-        self.assertEqual(self.records(), [])
+        self.assert_interrupted_run(proc, suites, signal.SIGTERM)
 
     def test_interrupt_stops_both_suites_and_removes_both_checkouts(self):
         proc, suites = self.registered_run()
         proc.send_signal(signal.SIGINT)
+        self.assert_interrupted_run(proc, suites, signal.SIGINT)
+
+    def assert_interrupted_run(self, proc, suites, signum):
         code, _, err = self.finish(proc)
-        self.assertEqual(code, 128 + signal.SIGINT, err)
+        self.assertEqual(code, 128 + signum, err)
         self.assertEqual(err.count('temporary checkout:'), 2, err)
         self.assertEqual([running_since(p) for p in suites], [None, None], err)
         self.assertEqual(list((self.state / 'checkouts').iterdir()), [])
