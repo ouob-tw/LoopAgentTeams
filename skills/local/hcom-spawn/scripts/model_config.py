@@ -558,6 +558,12 @@ def end(process):
     process.wait()
 
 
+def client_env():
+    """Keep client settings and the HCOM directory without lending the caller's identity."""
+    return {name: value for name, value in os.environ.items()
+            if not name.startswith('HCOM_') or name == 'HCOM_DIR'}
+
+
 def call(command, text='', seconds=None):
     """(exit code, stdout, stderr) of a client started in an empty folder; TimeoutExpired, OSError."""
     seconds = seconds or TRIAL_SECONDS
@@ -567,7 +573,7 @@ def call(command, text='', seconds=None):
             given.write(text.encode())
             given.seek(0)
             process = subprocess.Popen(command, stdin=given, stdout=out, stderr=err, cwd=folder,
-                                       start_new_session=True)
+                                       start_new_session=True, env=client_env())
         try:
             process.wait(seconds)
         except subprocess.TimeoutExpired as error:
@@ -644,7 +650,7 @@ def app_server(model):
     """One turn as the board asks for tidying and translation (board/src/lib/server/codex-turn.ts)."""
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=err, text=True, cwd=folder, start_new_session=True)
+                                   stderr=err, text=True, cwd=folder, start_new_session=True, env=client_env())
         late, said = threading.Event(), []
         timer = threading.Timer(TRIAL_SECONDS, lambda: (late.set(), end(process)))
         timer.start()

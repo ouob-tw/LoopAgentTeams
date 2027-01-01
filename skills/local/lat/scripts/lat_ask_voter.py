@@ -60,8 +60,12 @@ def main(seconds, lifeline, *command):
         ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     if select.select([lifeline], [], [], 0)[0]:
         return TIMED_OUT
+    # Keep the controller's reaper markers on this guard. Only the client must be
+    # anonymous to HCOM; keep its database location and the client's own settings.
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith('HCOM_') or name == 'HCOM_DIR'}
     try:
-        program = subprocess.Popen(command, start_new_session=True)
+        program = subprocess.Popen(command, start_new_session=True, env=env)
     except OSError:
         return NOT_FOUND
     try:
