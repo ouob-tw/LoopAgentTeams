@@ -1110,7 +1110,11 @@ def clean_checkout(root, commit):
 
 
 def copy_included(root, checkout, registry):
-    for rel in ignored_files(root, include_patterns(registry)):
+    copy_checkout_inputs(root, checkout, ignored_files(root, include_patterns(registry)))
+
+
+def copy_checkout_inputs(root, checkout, files):
+    for rel in files:
         target = checkout / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / rel, target)
