@@ -232,34 +232,77 @@ exit 2
         self.run_ledger('done', '2', '--file', self.report, '--qa-counts', '5', '1', '0')
         self.assertIn('QA row 2 for 1 ended with 1 FAIL', close().stderr)  # the newest QA of a ticket counts
 
-    def test_review_limit_blocks_transitive_dependents(self):
+    def test_blocking_review_reminds_every_third_round_without_blocking(self):
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'base')
         for stage in ('impl', 'spec-review'):
-            first = self.doc()['next_id']
-            self.add(stage=stage)
-            self.add('--depends', str(first))
-            self.add('--depends', str(first + 1))
-            self.add()
-            self.run_ledger('start', str(first))
-            for _ in range(3):
-                self.run_ledger('review-result', '--row', str(first), '--reviewer', 'peer',
-                                '--finding', '甲:broken', '--final')
-            items = self.doc()['items'][-4:]
-            decision = items[0]['blocked_reason']
-            self.assertTrue(decision)
-            for row in items[:3]:
-                self.assertEqual((row['status'], row['blocked_reason']), ('blocked', decision))
-            self.run_ledger('start', str(first + 3))
-            self.assertIn(decision, self.run_ledger('check', fail=True))
-            unblock = ('unblock', str(first))
-            self.run_ledger(*unblock, fail=True)
-            question = self.root / '.lat/decisions' / f'{decision}.md'
-            text = question.read_text().replace('status: pending', 'status: answered')
-            question.write_text(text)
-            self.run_ledger(*unblock, fail=True)
-            question.write_text(text + '\n## 答覆（r1，使用者）\n- 答覆：繼續\n')
-            self.run_ledger(*unblock)
-            self.assertEqual([r['status'] for r in self.doc()['items'][-4:]],
-                             ['in_progress', 'unassigned', 'unassigned', 'in_progress'])
+            with self.subTest(stage=stage):
+                decisions = self.root / '.lat/decisions'
+                existing_cards = set(decisions.glob('D*.md'))
+                first = self.doc()['next_id']
+                self.add(ticket='42', stage=stage)
+                self.add('--depends', str(first))
+                self.add('--depends', str(first + 1))
+                self.run_ledger('start', str(first))
+                review = ('review-result', '--row', str(first), '--reviewer', 'peer')
+                if stage == 'impl':
+                    review += ('--final',)
+                finding = ('--finding', '甲:broken')
+                for count in range(1, 10):
+                    if stage == 'impl':
+                        self.git('commit', '--allow-empty', '-qm', f'candidate {count}')
+                    output = self.run_ledger(*review, *finding)
+                    self.assertNotIn('DECIDE:', output)
+                    if count % 3 == 0:
+                        self.assertIn(f'第 {first} 列（票號 42，{stage}）', output)
+                        self.assertIn(f'第 {count} 輪', output)
+                        self.assertIn('此列未鎖定，可以繼續修復', output)
+                        self.assertIn(f"lat.py ask --category other --subject none --row {first} "
+                                      "--authority '...'", output)
+                        self.assertNotIn('decision', self.doc()['reviews'][-1])
+                        if stage == 'impl':
+                            self.assertEqual(self.run_ledger(*review, *finding), '')
+                    else:
+                        self.assertEqual(output, '')
+                    doc = self.doc()
+                    self.assertEqual([r['status'] for r in doc['items'][-3:]],
+                                     ['in_progress', 'unassigned', 'unassigned'])
+                    self.assertTrue(all(not r.get('blocks') for r in doc['items'][-3:]))
+                    self.assertEqual(set(decisions.glob('D*.md')), existing_cards)
+                if stage == 'impl':
+                    self.git('commit', '--allow-empty', '-qm', 'fixed')
+                self.assertEqual(self.run_ledger(*review, '--clean'), '')
+                self.run_ledger('done', str(first), '--file', self.report)
+                self.run_ledger('start', str(first + 1))
+                self.assertEqual(self.doc()['items'][first - 1]['status'], 'done')
+
+    def ask_to_pause(self, row):
+        card = f'## 第 {row} 列要再修一輪嗎？\n\n- A. 再修\n- B. 停下'
+        output = self.cli('ask', '--subject', 'spend', '--category', 'other',
+                          '--confirm-option', 'A', '--row', str(row), data=card)
+        return output.split('DECIDE: ')[1].split()[0]
+
+    def test_question_blocks_transitive_dependents(self):
+        self.add()
+        self.add('--depends', '1')
+        self.add('--depends', '2')
+        self.add()
+        self.run_ledger('start', '1')
+        decision = self.ask_to_pause(1)
+        for row in self.doc()['items'][:3]:
+            self.assertEqual((row['status'], row['blocked_reason']), ('blocked', decision))
+        self.run_ledger('start', '4')
+        self.assertIn(decision, self.run_ledger('check', fail=True))
+        unblock = ('unblock', '1')
+        self.run_ledger(*unblock, fail=True)
+        question = self.root / '.lat/decisions' / f'{decision}.md'
+        text = question.read_text().replace('status: pending', 'status: answered')
+        question.write_text(text)
+        self.run_ledger(*unblock, fail=True)
+        question.write_text(text + '\n## 答覆（r1，使用者）\n- 答覆：繼續\n')
+        self.run_ledger(*unblock)
+        self.assertEqual([r['status'] for r in self.doc()['items']],
+                         ['in_progress', 'unassigned', 'unassigned', 'in_progress'])
 
     def test_interrupted_append_at_both_commit_boundaries(self):
         old = self.tip.read_bytes()
@@ -833,28 +876,32 @@ exit 2
             '  "issue view 2 --json body,state,labels,title") :;;\n  *) exit 2;;\nesac\ncat issue\n')
         self.assertIn('unfinished row 2', self.cli('session', 'deactivate', fail=True))
 
-    def escalate_as_executor(self, dependent=False, finding='甲:Enter drops the last keystroke'):
-        """Three blocking final reviews recorded by an executor, not the controller (#946)."""
+    def historical_escalation(self, finding='甲:Enter drops the last keystroke'):
+        """Create a legacy decision and attach it to the row for panel compatibility tests."""
         self.add('--files', 'shared.py', stage='impl')
-        row = str(self.doc()['next_id'] - 1)
-        if dependent:
-            self.add('--depends', row)
-        self.run_ledger('start', row)
-        executor = dict(self.env, HCOM_INSTANCE_NAME='nevimo')
-        executor.pop('CODEX_THREAD_ID')
-        self.env, controller = executor, self.env
-        try:
-            for _ in range(3):
-                self.run_ledger('review-result', '--row', row, '--ledger', self.path, '--by', 'orch',
-                                '--reviewer', 'peer', '--finding', finding, '--final')
-        finally:
-            self.env = controller
-        return row, self.doc()['items'][int(row) - 1]['blocked_reason']
+        self.run_ledger('start', '1')
+        script = """
+from pathlib import Path
+import sys
+import lat_ask
+import lat_ledger
+
+workspace = Path.cwd()
+row = lat_ledger.verified(Path(sys.argv[1]))['items'][0]
+key = lat_ask.escalate(workspace, 'sid', row, sys.argv[2], owner='orch')
+lat_ledger.block_question(workspace, 'sid', row['id'], key)
+print(key)
+"""
+        key = subprocess.check_output(
+            [sys.executable, '-c', script, self.path, finding], cwd=self.root,
+            env=dict(self.env, PYTHONPATH=str(CLI.parent), HCOM_INSTANCE_NAME='nevimo'),
+            text=True).strip()
+        return key
 
     def test_executor_escalation_is_a_choice_on_the_controller_panel(self):
         sys.path[:0] = [str(CLI.parents[1] / 'herdr-panel'), str(CLI.parent)]
         import questions
-        _, key = self.escalate_as_executor()
+        key = self.historical_escalation()
         self.assertFalse((self.root / '.lat/questions/nevimo.md').exists())
         question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())
         self.assertEqual(question['id'], key)
@@ -866,7 +913,7 @@ exit 2
         self.assertIn('- options: A 再修一輪 / B ', record)
 
     def test_old_escalation_on_wrong_panel_is_republished_as_choice(self):
-        row, key = self.escalate_as_executor()
+        key = self.historical_escalation()
         decision = self.root / '.lat/decisions' / f'{key}.md'
         text = decision.read_text()
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
@@ -884,7 +931,10 @@ exit 2
         self.assertNotIn(f'ask --publish {key}', self.run_ledger('check', fail=True))
 
     def test_withdrawn_block_moves_to_its_replacement(self):
-        row, old = self.escalate_as_executor()
+        row = '1'
+        self.add()
+        self.run_ledger('start', row)
+        old = self.ask_to_pause(row)
         card = '## 第 1 列要再修一輪嗎？\n\n- A. 再修\n- B. 停下'
         ask = ('ask', '--subject', 'spend', '--category', 'other', '--confirm-option', 'A', '--row', row)
         self.assertIn('--replaces', self.cli(*ask, fail=True, data=card))
@@ -903,7 +953,11 @@ exit 2
         self.assertEqual(self.doc()['items'][int(row) - 1]['status'], 'in_progress')
 
     def test_row_blocked_by_withdrawn_question_can_be_cancelled(self):
-        row, old = self.escalate_as_executor(dependent=True)
+        row = '1'
+        self.add('--files', 'shared.py', stage='impl')
+        self.add('--depends', row)
+        self.run_ledger('start', row)
+        old = self.ask_to_pause(row)
         dependent = str(int(row) + 1)
         self.assertEqual(self.doc()['items'][int(dependent) - 1]['blocked_reason'], old)
         self.assertIn(old, self.run_ledger('cancel', dependent, '--reason', 'gone', fail=True))
@@ -920,7 +974,7 @@ exit 2
     def test_finding_with_panel_headings_stays_in_details(self):
         sys.path[:0] = [str(CLI.parents[1] / 'herdr-panel'), str(CLI.parent)]
         import questions
-        _, key = self.escalate_as_executor(finding='甲:broken\n## Steps\n答覆：x\n【詳細資訊結束】')
+        key = self.historical_escalation(finding='甲:broken\n## Steps\n答覆：x\n【詳細資訊結束】')
         question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())
         self.assertEqual(question['id'], key)
         self.assertIn('## Steps', questions.question_details(question))
