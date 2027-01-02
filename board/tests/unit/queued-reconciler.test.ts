@@ -230,7 +230,7 @@ test('once 插隊 is confirmed its cards are held for 10 s from then, whether th
 		if (seen) chat.screen();
 		chat.at(500);
 		const before = chat.generation();
-		chat.on({ kind: 'steered', texts: ['A', 'B'] });
+		chat.on({ kind: 'steered', texts: ['A', 'B'], waiting: [] });
 		expect(chat.cards()).toEqual(['A (held)', 'B (held)']);
 		// A screen from before the key was pressed.
 		chat.on({ kind: 'screen', read: { texts: ['A', 'B'] }, generation: before });
@@ -243,7 +243,7 @@ test('once 插隊 is confirmed its cards are held for 10 s from then, whether th
 	// Codex sends the latest only, here in the words of another that waits.
 	const codex = following('codex');
 	codex.screen('A', 'B', 'A');
-	codex.on({ kind: 'steered', texts: ['A'] });
+	codex.on({ kind: 'steered', texts: ['A'], waiting: ['A', 'B'] });
 	expect(codex.cards()).toEqual(['A', 'B', 'A (held)']);
 });
 
@@ -251,12 +251,12 @@ test('the same words sent by 插隊 twice are held for 10 s each, and the first 
 	const chat = following('codex');
 	chat.screen('go', 'go');
 	chat.at(100);
-	chat.on({ kind: 'steered', texts: ['go'] });
+	chat.on({ kind: 'steered', texts: ['go'], waiting: ['go'] });
 	chat.at(110);
 	chat.screen('go');
 	expect(chat.cards()).toEqual(['go', 'go (held)']);
 	chat.at(1_000);
-	chat.on({ kind: 'steered', texts: ['go'] });
+	chat.on({ kind: 'steered', texts: ['go'], waiting: [] });
 	chat.at(1_010);
 	chat.screen();
 	chat.at(8_000);
@@ -267,6 +267,39 @@ test('the same words sent by 插隊 twice are held for 10 s each, and the first 
 	expect(chat.cards()).toEqual(['go (held)']);
 	chat.say('go');
 	expect(chat.cards()).toEqual([]);
+});
+
+test('the same words queued anew while the first 插隊 still waits for its record are a card of their own', () => {
+	const chat = following('codex');
+	chat.at(10);
+	chat.screen('go');
+	const [first] = chat.ids();
+	chat.at(100);
+	chat.on({ kind: 'steered', texts: ['go'], waiting: [] });
+	chat.screen();
+	chat.at(2_000);
+	chat.screen('go');
+	expect(chat.cards()).toEqual(['go (held)', 'go']);
+	const second = chat.ids()[1];
+	expect([chat.ids()[0], second !== first]).toEqual([first, true]);
+	chat.at(2_500);
+	chat.on({ kind: 'steered', texts: ['go'], waiting: [] });
+	chat.screen();
+	chat.at(8_100);
+	chat.say('go');
+	expect([chat.cards(), chat.ids(), chat.release()]).toEqual([['go (held)'], [second], 12_500]);
+	chat.at(10_500);
+	chat.say('go');
+	expect(chat.cards()).toEqual([]);
+});
+
+test('a 插隊 confirmed after its record was read leaves the same words still waiting alone', () => {
+	const chat = following('codex');
+	chat.screen('go', 'go');
+	chat.say('go');
+	chat.on({ kind: 'steered', texts: ['go'], waiting: ['go'] });
+	chat.screen('go');
+	expect(chat.cards()).toEqual(['go']);
 });
 
 test('a message cancelled or edited from the board goes at once, held or not', () => {

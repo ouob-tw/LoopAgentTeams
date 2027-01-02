@@ -21,8 +21,8 @@ export type QueueEvent =
 	| { kind: 'page'; page: TranscriptPage }
 	/** A reading begun while the queue was at `generation`. */
 	| { kind: 'screen'; read: QueueRead; generation: number }
-	/** The board saw these leave the queue by 插隊. */
-	| { kind: 'steered'; texts: readonly string[] }
+	/** The board saw these leave the queue by 插隊, with these still `waiting` on the same screen. */
+	| { kind: 'steered'; texts: readonly string[]; waiting: readonly string[] }
 	/** The board took these out of the queue: cancelled, or edited and queued anew. */
 	| { kind: 'dismissed'; texts: readonly string[] }
 	/** Nothing but the time has changed. */
@@ -36,7 +36,8 @@ interface Card {
 	heldUntil: number | null;
 	/** It was held at some time, so the screen was already without it. */
 	left: boolean;
-	/** The board confirmed the 插隊 that sent it: a later one in the same words sent another card. */
+	/** The board confirmed the 插隊 that sent it: the same words on the screen, or sent by a
+	 *  later one, are another message. */
 	confirmed: boolean;
 }
 
@@ -101,7 +102,8 @@ export function reconcileQueue(before: QueueState, event: QueueEvent, now: numbe
 		case 'screen':
 			return event.generation === state.generation ? withScreen(state, event.read, now) : state;
 		case 'steered': {
-			const sent = found(state, event.texts);
+			// Its record may have been read first and its card be gone: the ones that still wait are not it.
+			const sent = found(state, event.texts, event.waiting);
 			return { ...state, generation: state.generation + 1, cards: cards.map((card) => (sent.has(card) ? { ...card, heldUntil: now + STEER_HANDOFF_HOLD_MS, left: true, confirmed: true } : card)) };
 		}
 		case 'dismissed': {
@@ -173,7 +175,7 @@ function withScreen(state: QueueState, read: QueueRead, now: number): QueueState
 		const place = places[index];
 		if (place !== null) {
 			holdUpTo(place);
-			cards.push({ ...state.cards[at++], text, heldUntil: null, confirmed: false });
+			cards.push({ ...state.cards[at++], text, heldUntil: null });
 		} else if (added.has(index)) {
 			holdUpTo(places.slice(index).find((later) => later !== null) ?? state.cards.length);
 			cards.push({ id: `q${nextId++}`, text, heldUntil: null, left: false, confirmed: false });
@@ -183,24 +185,27 @@ function withScreen(state: QueueState, read: QueueRead, now: number): QueueState
 	return { ...state, failures: 0, cards, nextId, lagging };
 }
 
-/** Which card each row of the screen is, in order; null for one that has none. */
+/** Which card each row of the screen is, in order; null for one that has none. One the board saw sent
+ *  is no row's any more. */
 function placesOf(client: SteerClient, cards: readonly Card[], texts: readonly string[]): (number | null)[] {
 	let from = 0;
 	return texts.map((text) => {
-		const exact = cards.findIndex((card, index) => index >= from && card.text === text);
-		const place = exact >= 0 ? exact : cards.findIndex((card, index) => index >= from && sameMessage(client, card.text, text));
+		const exact = cards.findIndex((card, index) => index >= from && !card.confirmed && card.text === text);
+		const place = exact >= 0 ? exact : cards.findIndex((card, index) => index >= from && !card.confirmed && sameMessage(client, card.text, text));
 		if (place < 0) return null;
 		from = place + 1;
 		return place;
 	});
 }
 
-/** The card of each of these messages the board acted on, but for those it sent before: one that left the screen before one that did
- *  not, and the later of two, as Codex gives up its latest. */
-function found({ client, cards }: QueueState, texts: readonly string[]): Set<Card> {
+/** The card of each of these messages the board acted on, but for those it sent before: one that left
+ *  the screen before one that did not, and the later of two, as Codex gives up its latest. None when
+ *  there are no more such cards than messages still `waiting`. */
+function found({ client, cards }: QueueState, texts: readonly string[], waiting: readonly string[] = []): Set<Card> {
 	const taken = new Set<Card>();
 	for (const text of texts.toReversed()) {
 		const fits = cards.filter((card) => !taken.has(card) && !card.confirmed && sameMessage(client, card.text, text));
+		if (fits.length <= waiting.filter((other) => sameMessage(client, other, text)).length) continue;
 		const card = fits.findLast((one) => one.heldUntil !== null) ?? fits.at(-1);
 		if (card) taken.add(card);
 	}

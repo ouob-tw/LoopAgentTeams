@@ -322,8 +322,9 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 	// A timer may fire a little early, so the last moments count as over.
 	const over = () => left() <= 10;
 	const pressed: KeyInput[] = [];
-	/** The messages seen to leave the queue. */
+	/** The messages seen to leave the queue, and those that still waited then. */
 	let sent: string[] = [];
+	let waiting: string[] = [];
 	/** What to say should time run out now. */
 	let late: string = STEER_REASON.timedOut;
 	/** The status of a refusal, where it is not 409. */
@@ -364,7 +365,8 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 				};
 
 				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
-				const confirmed = (): ActionResult => {
+				const confirmed = (after: ScreenMessage[] = []): ActionResult => {
+					waiting = after.map((message) => message.text);
 					sent = (client === 'codex' ? before.slice(-1) : before).map((message) => message.text);
 					return done(null);
 				};
@@ -423,7 +425,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					}
 					const after = parseQueuedMessages(client, now.text).items;
 					if (!latestLeft(before, after) || (!after.length && queueShown(client, now.text))) late = STEER_REASON.unconfirmed;
-					else if (inputForSteer(client, now.text) === 'empty') return confirmed();
+					else if (inputForSteer(client, now.text) === 'empty') return confirmed(after);
 					else late = codexComposer(now.text) === recalled ? STEER_REASON.leftInInput : STEER_REASON.unconfirmed;
 				}
 				return done(late);
@@ -445,7 +447,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 		// The race's loser fails unheard.
 		run.catch(() => {});
 		readScreenSoon(board, agentId);
-		if (sent.length) queueChanged(board, agentId, { kind: 'steered', texts: sent });
+		if (sent.length) queueChanged(board, agentId, { kind: 'steered', texts: sent, waiting });
 		else readQueueSoon(board, agentId);
 	}
 }
