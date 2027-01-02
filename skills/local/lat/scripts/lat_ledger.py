@@ -246,6 +246,7 @@ CARD = ('model', 'branch', 'worktree', 'base-commit', 'owned-resources', 'live-a
         'preflight', 'visual-acceptance', 'full-suite', 'runs', 'temp-paths', 'tag')
 STAGES = 'impl review qa-draft qa merge spec-review research advisor other'.split()
 KINDS = ('file', 'commit', 'gate')
+COMMIT_ID = re.compile('[a-fA-F0-9]{7,64}')
 # Review and QA reports have their own required formats (findings table, result per requirement).
 SPLIT_REPORT_STAGES = ('impl', 'research', 'other')
 REPORT_HEADINGS = ('. Give it two headings: `## Observed` (each line with the command, file:line or screenshot '
@@ -300,6 +301,34 @@ def replace_command(row, pairs):
     return f"ledger amend {row['id']} {swaps} --reason WHY"
 
 
+def replace_commit_command(row, old):
+    return f"ledger amend {row['id']} --replace-commit {shlex.quote(old)} NEW --reason WHY"
+
+
+def commit_context(doc, row, *, require_integration=False):
+    present = row['worktree'] and Path(row['worktree']).is_dir()
+    repo = row['worktree'] if present else doc['workspace']
+    try:
+        import lat_preauth
+        named = lat_preauth.integration_branch(doc, lat_preauth.load_layers(Path(doc['workspace']))[0])
+    except Exception:  # noqa: BLE001 - unreadable settings leave the old evidence check in place
+        if require_integration:
+            raise
+        named = None
+    branches = [named[0] if named else 'HEAD']
+    if row['branch'] and (present or not row['worktree']):
+        branches.append('refs/heads/' + row['branch'])
+    elif present:  # a detached QA checkout, before the merge: what it holds or started on
+        branches += ['HEAD', *filter(None, [row.get('candidate')])]
+    return repo, named, branches
+
+
+def commit_reachable(repo, value, branches):
+    return COMMIT_ID.fullmatch(value) and any(
+        subprocess.run(['git', 'merge-base', '--is-ancestor', value, branch],
+                       cwd=repo, capture_output=True).returncode == 0 for branch in branches)
+
+
 def verify(doc, row):
     for kind in set(row['evidence_kinds']) | set(row['evidence']):
         values = row['evidence'].get(kind)
@@ -314,26 +343,15 @@ def verify(doc, row):
                     why = (': it is gone. Replace every gone file in one command: '
                            + replace_command(row, [(gone, 'NEW') for gone in gone_files(doc, row)]))
             elif kind == 'commit':
-                present = row['worktree'] and Path(row['worktree']).is_dir()
-                repo = row['worktree'] if present else doc['workspace']
-                try:  # the branch the merge check uses
-                    import lat_preauth
-                    named = lat_preauth.integration_branch(doc, lat_preauth.load_layers(Path(doc['workspace']))[0])
-                except Exception:  # noqa: BLE001 - unreadable settings leave the old behaviour
-                    named = None
-                branches = [named[0] if named else 'HEAD']
-                if row['branch'] and (present or not row['worktree']):
-                    branches.append('refs/heads/' + row['branch'])
-                elif present:  # a detached QA checkout, before the merge: what it holds or started on
-                    branches += ['HEAD', *filter(None, [row.get('candidate')])]
-                ok = re.fullmatch('[a-fA-F0-9]{7,64}', value) and any(
-                    subprocess.run(['git', 'merge-base', '--is-ancestor', value, branch],
-                                   cwd=repo, capture_output=True).returncode == 0 for branch in branches)
-                if not ok and not re.fullmatch('[a-fA-F0-9]{7,64}', value):
+                repo, named, branches = commit_context(doc, row)
+                ok = commit_reachable(repo, value, branches)
+                if not ok and not COMMIT_ID.fullmatch(value):
                     why = ': give a commit ID of 7 to 64 hex characters'
                 elif not ok and named:
                     why = (f': it is not on `{named[0]}`, the integration branch, or anything else this row '
                            f'is checked against in {repo}')
+                    if row['status'] == 'done' and row['stage'] != 'impl':
+                        why += f'. If rebased, run `{replace_commit_command(row, value)}`'
                 elif not ok:
                     here = subprocess.run(['git', 'branch', '--show-current'], cwd=repo,
                                           capture_output=True, text=True).stdout.strip() or 'a detached HEAD'
@@ -731,6 +749,50 @@ def replace_files(doc, row, swaps):
                          + replace_command(row, [(old, named.get(old, 'NEW')) for old in gone]))
 
 
+def commit_patch_id(repo, value):
+    if not COMMIT_ID.fullmatch(value):
+        raise ValueError(f'{value}: give a commit ID of 7 to 64 hex characters')
+    try:
+        def git(*args, **kwargs):
+            return subprocess.run(['git', *args], cwd=repo, capture_output=True, check=True, **kwargs).stdout
+
+        sha = git('rev-parse', '--verify', f'{value}^{{commit}}').decode().strip()
+        header = git('cat-file', 'commit', sha).split(b'\n\n', 1)[0]
+        parents = [line[7:].decode() for line in header.splitlines() if line.startswith(b'parent ')]
+        if len(parents) > 1:
+            raise ValueError(f'{value} is a merge commit; replace-commit requires a single patch')
+        patch = git('diff-tree', '--root', '-r', '-p', '--no-commit-id', '--binary', '--no-color', '--no-renames',
+                    '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--submodule=short',
+                    *parents, sha, '--')
+        patch_id = git('patch-id', '--stable', input=patch).split()
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.decode(errors='replace').strip()
+        raise ValueError(f'Cannot compute patch-id for {value} in {repo}: {detail}') from error
+    if not patch_id:
+        raise ValueError(f'{value} has an empty patch-id')
+    return sha, patch_id[0]
+
+
+def replace_commit(doc, row, old, new):
+    commits = row['evidence'].get('commit', [])
+    if old not in commits:
+        raise ValueError(f"{old} is not a commit entry of row {row['id']}; its entries: {', '.join(commits) or 'none'}")
+    repo, named, branches = commit_context(doc, row, require_integration=True)
+    if commit_reachable(repo, old, branches):
+        raise ValueError(f'{old} still passes the commit evidence check')
+    if not named:
+        raise ValueError('No integration branch is configured for replace-commit')
+    _, old_patch = commit_patch_id(repo, old)
+    sha, new_patch = commit_patch_id(repo, new)
+    if not commit_reachable(repo, sha, ['refs/heads/' + named[0]]):
+        raise ValueError(f'{new} is not on `{named[0]}`, the integration branch in {repo}. '
+                         f'Run `{replace_commit_command(row, old)}` with a commit on that branch')
+    if old_patch != new_patch:
+        raise ValueError(f'{old} and {new} have different stable patch-ids')
+    row['evidence']['commit'] = [sha if value == old else value for value in commits]
+    return dict(replaced_commit=[old, sha], introduced_commit=sha not in commits)
+
+
 def late_fix_route(row):
     """A commit added to a closed impl row has no review and no way to get one, so it takes a new row."""
     base = (row['evidence'].get('commit') or [row.get('candidate')])[-1]
@@ -760,19 +822,25 @@ def transition(doc, args):
         # More evidence for work that stays done: nothing that reads the row sees it reopened.
         added = {k: getattr(args, k) for k in KINDS if getattr(args, k)}
         swaps = args.replace_file
+        commit_swap = args.replace_commit
         if args.by not in (doc['orchestrator'], row['agent']):
             raise ValueError(f"Only the controller {doc['orchestrator']} or the row's agent {row['agent']} amends it")
         if 'commit' in added and row['stage'] == 'impl':
             raise ValueError(late_fix_route(row))
+        if commit_swap and row['stage'] == 'impl':
+            raise ValueError('An implementation (impl) row cannot use --replace-commit')
+        if commit_swap and row['stage'] not in ('other', 'research') and args.by != row['agent']:
+            raise ValueError(f"Only {row['agent']}, who did row {args.row}, can use --replace-commit on it")
         if 'commit' in added and args.by != row['agent']:
             # A commit on a row says its agent reviewed, built or tested that commit: only that agent can say so.
             raise ValueError(f"Only {row['agent']}, who did row {args.row}, can add a commit to it: ask it to run "
                              f'ledger amend {args.row} --commit SHA --reason WHY. You can add --file and --gate')
-        if row['status'] != 'done' or not (added or swaps) or not args.reason.strip():
+        if row['status'] != 'done' or not (added or swaps or commit_swap) or not args.reason.strip():
             raise ValueError('Give a done row, a nonempty --reason and the evidence to add (--file, --commit or '
-                             '--gate) or a gone file to replace (--replace-file OLD NEW)')
+                             '--gate) or evidence to replace (--replace-file OLD NEW or --replace-commit OLD NEW)')
         if swaps:
             replace_files(doc, row, swaps)
+        commit_repair = replace_commit(doc, row, *commit_swap) if commit_swap else {}
         if added.get('commit') and not row['evidence'].get('commit') and row.get('candidate'):
             row['covers_candidate'] = True  # the merge check still counts the commit it closed on
         for kind, values in added.items():
@@ -780,7 +848,7 @@ def transition(doc, args):
         verify(doc, row)
         keep_one_of_each(row)
         row['history'].append(dict(at=now(), action='amend', by=args.by, reason=args.reason.strip(), added=added,
-                                   **(dict(replaced=swaps) if swaps else {})))
+                                   **(dict(replaced=swaps) if swaps else {}), **commit_repair))
         return
     if row['status'] == 'blocked' and action == 'cancel' and withdrawn(doc, row):
         # Cancelling drops this row's work and never answers the question. Rows this row's own
@@ -1018,6 +1086,8 @@ def register(groups):
         more.add_argument('--' + kind, action='append')
     more.add_argument('--replace-file', nargs=2, action='append', default=[], metavar=('OLD', 'NEW'),
                       help='Replace a file evidence entry that no longer exists')
+    more.add_argument('--replace-commit', nargs=2, metavar=('OLD', 'NEW'),
+                      help='Replace commit evidence that no longer passes with the same patch on the integration branch')
     for action in actions.choices.values():
         action.add_argument('--by', default=os.environ.get('HCOM_INSTANCE_NAME'))
         action.add_argument('--ledger', type=Path)
