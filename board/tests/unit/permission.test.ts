@@ -1,6 +1,6 @@
 // What a resume adds to the arguments hcom stored: to keep a Claude or Codex session's permission mode, or, for the board's restart, to bring a Claude session back in bypass permissions.
 import { expect, test } from 'bun:test';
-import { agyInputFrame } from '../../src/lib/board/permissions.ts';
+import { agyInputFrame, agyInputText, inputBoxEmpty } from '../../src/lib/board/permissions.ts';
 import { bypassArgs, codexKeepArgs, permissionArgs } from '../../src/lib/server/permission.ts';
 
 test('the mode is added when the stored arguments leave it to the default or give another', () => {
@@ -89,6 +89,57 @@ const clippedAgyFooters = [
 	'Gemini Neon H · ~/LoopAgentTeams(自',
 	'Gemini Neon H · ~/LoopAgentTeams(跳過確'
 ];
+
+// Recorded from w4K:p3 in ouob-tw/LoopAgentTeams-work#1178.
+const agyBackgroundScreen = `─────────────────────────────────────────────────────────────
+>
+─────────────────────────────────────────────────────────────
+> ● [15:07:18] cd /home/swy/course && pd run --ite... running
+─────────────────────────────────────────────────────────────
+Gemini Neon H · ~/course(bypass) · Ctx 36.8W · 5h 89% · 7d 94`;
+
+test('agy sees an empty composer above the background command in the recorded screen', () => {
+	expect(agyInputText(agyBackgroundScreen)).toBe('');
+	expect(inputBoxEmpty('agy', agyBackgroundScreen)).toBe(true);
+});
+
+const [agyBorder, , , agyBackgroundRow, , agyBackgroundFooter] = agyBackgroundScreen.split('\n');
+
+test.each(['keep this draft', 'keep this draft\n  and this line', agyBackgroundRow.slice(2)])(
+	'agy reads the real draft above the background command: %s', (draft) => {
+		const screen = agyBackgroundScreen.replace('\n>\n', `\n> ${draft}\n`);
+		expect(agyInputText(screen)).toBe(draft);
+		expect(inputBoxEmpty('agy', screen)).toBe(false);
+	}
+);
+
+test('agy treats status-shaped text in a lone composer as a draft', () => {
+	const screen = [agyBorder, agyBackgroundRow, agyBorder, agyBackgroundFooter].join('\n');
+	expect(agyInputText(screen)).toBe(agyBackgroundRow.slice(2));
+	expect(inputBoxEmpty('agy', screen)).toBe(false);
+});
+
+test.each(['> ', '  '])('agy skips a background frame with multiple commands and a %j row prefix', (prefix) => {
+	const screen = agyBackgroundScreen.replace(agyBackgroundRow, `${agyBackgroundRow}\n${prefix}● [15:08:19] bun run dev running`);
+	expect(agyInputFrame(screen)).toEqual({ text: '', first: 1, end: 2 });
+	expect(inputBoxEmpty('agy', screen)).toBe(true);
+});
+
+test('agy does not skip a frame containing status-shaped text and an ordinary draft line', () => {
+	const draft = `${agyBackgroundRow}\n  keep this line`;
+	const screen = agyBackgroundScreen.replace(agyBackgroundRow, draft);
+	expect(agyInputText(screen)).toBe(draft.slice(2));
+	expect(inputBoxEmpty('agy', screen)).toBe(false);
+});
+
+test.each([
+	['composer top border', agyBackgroundScreen.split('\n').slice(1).join('\n')],
+	['composer bottom border', [agyBorder, '>', agyBackgroundRow, agyBorder, agyBackgroundFooter].join('\n')],
+	['background bottom border', [agyBorder, '>', agyBorder, agyBackgroundRow, agyBackgroundFooter].join('\n')],
+	['footer', agyBackgroundScreen.split('\n').slice(0, -1).join('\n')]
+])('agy cannot certify an empty composer without the %s', (_missing, screen) => {
+	expect(inputBoxEmpty('agy', screen)).toBe(false);
+});
 
 for (const footer of clippedAgyFooters) {
 	test(`agy reads a narrow input frame ending in ${footer}`, () => {

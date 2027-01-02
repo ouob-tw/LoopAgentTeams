@@ -64,6 +64,7 @@ const AGY_MODEL = /^(?:Gemini|Claude|GPT)\b.+ (?:L|M|H|XH|MAX)$/;
 const AGY_FOLDER = /^(?:~(?:\/.*)?|\/.*)$/;
 const AGY_METRIC = /^(?:Ctx \d+(?:\.\d+)?[W%]|(?:5h|7d) (?:\d{1,3}%|—))$/;
 const AGY_METRIC_PREFIX = /^(?:C(?:t(?:x(?: \d+(?:[W%]|\.(?:\d+[W%]?)?)?)?)?)?|5(?:h(?: (?:\d{1,3}%?|—))?)?|7(?:d(?: (?:\d{1,3}%?|—))?)?)?$/;
+const AGY_BACKGROUND_COMMAND = /^● \[\d{2}:\d{2}:\d{2}\] .+ running$/;
 
 /** Once the model and folder are visible, the final metric can end at any column. */
 function agyFooterLine(footer: string): string | null {
@@ -82,12 +83,17 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	const footer = lines[end + 1];
 	if (end >= 2 && /^─{8,}$/.test(bottom) &&
 		(/ · .* · (?:5h|7d) /.test(footer) || agyFooterLine(footer))) {
-		const first = lines.lastIndexOf(bottom, end - 1) + 1;
-		const input = lines[first];
-		const continuation = lines.slice(first + 1, end);
-		if (first > 0 && first < end && (input === '>' || input.startsWith('> ')) &&
-			continuation.every((line) => !line || line.startsWith('  ')))
-			return { text: [input.slice(2), ...continuation].join('\n'), first, end };
+		const divider = lines.lastIndexOf(bottom, end - 1);
+		const status = lines.slice(divider + 1, end);
+		// A status-shaped row on its own can still be a draft. Skip the bar only
+		// when it shares a border with a complete composer immediately above it.
+		if (status[0]?.startsWith('> ') && status.every((row) =>
+			(row.startsWith('> ') || row.startsWith('  ')) && AGY_BACKGROUND_COMMAND.test(row.slice(2)))) {
+			const composer = readAgyFrame(lines, divider, bottom);
+			if (composer) return composer;
+		}
+		const composer = readAgyFrame(lines, end, bottom);
+		if (composer) return composer;
 	}
 	if (!includePartial) return null;
 	// A repaint can leave the prompt and its wrapped text with neither border nor the footer.
@@ -98,6 +104,16 @@ export function agyInputFrame(screen: string, includePartial = false): { text: s
 	while (partialEnd < lines.length && (!lines[partialEnd] || lines[partialEnd].startsWith('  '))) partialEnd++;
 	const text = [lines[first].slice(2), ...lines.slice(first + 1, partialEnd)].join('\n');
 	return text.trim() ? { text, first, end: partialEnd } : null;
+}
+
+function readAgyFrame(lines: string[], end: number, border: string) {
+	if (end < 2) return null;
+	const first = lines.lastIndexOf(border, end - 1) + 1;
+	const input = lines[first];
+	if (first === 0 || first >= end || (input !== '>' && !input.startsWith('> '))) return null;
+	const continuation = lines.slice(first + 1, end);
+	if (!continuation.every((line) => !line || line.startsWith('  '))) return null;
+	return { text: [input.slice(2), ...continuation].join('\n'), first, end };
 }
 
 export const agyInputText = (screen: string): string | null => agyInputFrame(screen)?.text ?? null;

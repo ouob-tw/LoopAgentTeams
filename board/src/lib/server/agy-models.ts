@@ -106,9 +106,8 @@ const paneEfforts: Readonly<Record<string, string>> = { L: 'low', M: 'medium', H
 
 /** Accept only the complete status row attached to the current input frame, never a row in history. */
 export function agyPaneSettingsMatch(config: object, screen: string, expected: { model: string | null; effort: string | null }, offered: readonly string[]): boolean {
-	const frame = agyInputFrame(screen);
-	if (!frame) return false;
-	const footer = screen.trimEnd().split('\n')[frame.end + 1];
+	if (!agyInputFrame(screen)) return false;
+	const footer = screen.trimEnd().split('\n').at(-1) ?? '';
 	const separator = footer.indexOf(' · ');
 	if (separator < 0) return false;
 	const match = /^(.+?) ([A-Z]+)$/.exec(footer.slice(0, separator));
