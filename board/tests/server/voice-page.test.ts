@@ -266,12 +266,14 @@ test('however long the call, the backend\'s conversation stays within a limit: e
 }, 40_000);
 
 test('the voice is told before every sentence whose page it is about, also when nothing on it changed, and when that is not known', async () => {
-	const { fixture, speak, starts, handsOff } = await call();
+	const { fixture, speak, starts, handsOff, finishes } = await call();
 	const told = () => sent(fixture, 'thread/realtime/appendText').map(({ role, text }) => [role, /「(kilo|bure)」/.exec(text)?.[1] ?? null]);
 	await speak('s-shop', '跟 bure 說好');
 	await speak('s-shop', '跟他說改用紫色');
 	await speak('s-poster', '叫他停');
-	await handsOff(await starts('s-shop', '叫他等', true));
+	const unclear = await starts('s-shop', '叫他等', true);
+	await handsOff(unclear);
+	await finishes(unclear);
 	await speak(null, '叫他走');
 	expect(told()).toEqual([['developer', 'kilo'], ['developer', 'kilo'], ['developer', 'bure'], ['developer', null], ['developer', null]]);
 	// Before the hand-off that has the voice answer.
