@@ -795,27 +795,34 @@ exit 2
         self.git('add', 'delivered')
         self.git('commit', '-qm', 'deliver')
         old = self.git('rev-parse', '--short=8', 'HEAD')
+        (self.root / 'follow-up').write_text('follow-up result\n')
+        self.git('add', 'follow-up')
+        self.git('commit', '-qm', 'follow up')
+        follow_up = self.git('rev-parse', 'HEAD')
         self.add('--agent', 'departed', '--branch', 'feature', '--evidence', 'commit')
         self.run_ledger('start', '1', '--by', 'departed')
-        self.run_ledger('done', '1', '--by', 'departed', '--commit', old)
+        self.run_ledger('done', '1', '--by', 'departed', '--commit', old, '--commit', follow_up)
         self.git('switch', '-q', 'dev')
         self.git('commit', '--allow-empty', '-qm', 'new base')
         self.git('rebase', '-q', 'dev', 'feature')
         self.git('switch', '-q', 'dev')
         self.git('merge', '-q', '--ff-only', 'feature')
         self.git('branch', '-D', 'feature')
-        new = self.git('rev-parse', 'HEAD')
+        new = self.git('rev-parse', 'HEAD^')
+        new_follow_up = self.git('rev-parse', 'HEAD')
 
         refusal = self.run_ledger('check', fail=True)
         self.assertIn(f'invalid commit evidence: {old}', refusal)
         self.assertIn(f'ledger amend 1 --replace-commit {old} NEW --reason WHY', refusal)
         self.cli('session', 'deactivate', fail=True)
-        self.run_ledger('amend', '1', '--replace-commit', old, new[:8], '--reason', 'rebased before landing')
+        self.run_ledger('amend', '1', '--replace-commit', old, new[:8],
+                        '--replace-commit', follow_up, new_follow_up, '--reason', 'rebased before landing')
         row, = self.doc()['items']
-        self.assertEqual((row['status'], row['evidence']['commit']), ('done', [new]))
+        self.assertEqual((row['status'], row['evidence']['commit']), ('done', [new, new_follow_up]))
         entry = row['history'][-1]
-        self.assertEqual((entry['by'], entry['reason'], entry['replaced_commit']),
-                         ('orch', 'rebased before landing', [old, new]))
+        self.assertEqual((entry['by'], entry['reason']), ('orch', 'rebased before landing'))
+        self.assertEqual([(repair['old'], repair['new']) for repair in entry['replaced_commits']],
+                         [(old, new), (follow_up, new_follow_up)])
         self.run_ledger('check')
         self.cli('session', 'deactivate')
 
@@ -831,7 +838,7 @@ exit 2
         self.run_ledger('start', '1', '--by', 'worker')
         self.run_ledger('done', '1', '--by', 'worker', '--commit', old)
         amend = ('amend', '1', '--reason', 'rebased', '--replace-commit')
-        self.assertIn('still passes', self.run_ledger(*amend, old, base, fail=True))
+        self.assertIn('still passes', self.run_ledger(*amend, old, old, fail=True))
 
         self.git('switch', '-q', 'dev')
         self.git('commit', '--allow-empty', '-qm', 'advance dev')
@@ -861,6 +868,8 @@ exit 2
         self.git('merge', '-qm', 'merge rebased work', 'landed')
         merge = self.git('rev-parse', 'HEAD')
         self.assertIn('is a merge commit', self.run_ledger(*amend, old, merge, fail=True))
+        refusal = self.run_ledger(*amend, base, new, '--replace-commit', old, new, fail=True)
+        self.assertIn(f'{base} is not a commit entry', refusal)
         self.assertEqual([path.read_bytes() for path in files], before)
         self.git('reflog', 'expire', '--expire=all', '--all')
         self.git('gc', '--prune=now')

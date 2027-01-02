@@ -351,7 +351,8 @@ def verify(doc, row):
                     why = (f': it is not on `{named[0]}`, the integration branch, or anything else this row '
                            f'is checked against in {repo}')
                     if row['status'] == 'done' and row['stage'] != 'impl':
-                        why += f'. If rebased, run `{replace_commit_command(row, value)}`'
+                        why += (f'. If rebased, run `{replace_commit_command(row, value)}` and repeat '
+                                '--replace-commit for each stale commit')
                 elif not ok:
                     here = subprocess.run(['git', 'branch', '--show-current'], cwd=repo,
                                           capture_output=True, text=True).stdout.strip() or 'a detached HEAD'
@@ -773,24 +774,30 @@ def commit_patch_id(repo, value):
     return sha, patch_id[0]
 
 
-def replace_commit(doc, row, old, new):
+def replace_commits(doc, row, swaps):
     commits = row['evidence'].get('commit', [])
-    if old not in commits:
-        raise ValueError(f"{old} is not a commit entry of row {row['id']}; its entries: {', '.join(commits) or 'none'}")
     repo, named, branches = commit_context(doc, row, require_integration=True)
-    if commit_reachable(repo, old, branches):
-        raise ValueError(f'{old} still passes the commit evidence check')
     if not named:
         raise ValueError('No integration branch is configured for replace-commit')
-    _, old_patch = commit_patch_id(repo, old)
-    sha, new_patch = commit_patch_id(repo, new)
-    if not commit_reachable(repo, sha, ['refs/heads/' + named[0]]):
-        raise ValueError(f'{new} is not on `{named[0]}`, the integration branch in {repo}. '
-                         f'Run `{replace_commit_command(row, old)}` with a commit on that branch')
-    if old_patch != new_patch:
-        raise ValueError(f'{old} and {new} have different stable patch-ids')
-    row['evidence']['commit'] = [sha if value == old else value for value in commits]
-    return dict(replaced_commit=[old, sha], introduced_commit=sha not in commits)
+    replacements = {}
+    for old, new in swaps:
+        if old not in commits:
+            raise ValueError(f"{old} is not a commit entry of row {row['id']}; its entries: {', '.join(commits) or 'none'}")
+        if old in replacements:
+            raise ValueError(f'Give only one replacement for {old}')
+        _, old_patch = commit_patch_id(repo, old)
+        sha, new_patch = commit_patch_id(repo, new)
+        if old_patch != new_patch:
+            raise ValueError(f'{old} and {new} have different stable patch-ids')
+        replacements[old] = sha
+    for old, sha in replacements.items():
+        if commit_reachable(repo, old, branches):
+            raise ValueError(f'{old} still passes the commit evidence check')
+        if not commit_reachable(repo, sha, ['refs/heads/' + named[0]]):
+            raise ValueError(f'{sha} is not on `{named[0]}`, the integration branch in {repo}. '
+                             f'Run `{replace_commit_command(row, old)}` with a commit on that branch')
+    row['evidence']['commit'] = [replacements.get(value, value) for value in commits]
+    return [dict(old=old, new=sha, introduced=sha not in commits) for old, sha in replacements.items()]
 
 
 def late_fix_route(row):
@@ -822,25 +829,25 @@ def transition(doc, args):
         # More evidence for work that stays done: nothing that reads the row sees it reopened.
         added = {k: getattr(args, k) for k in KINDS if getattr(args, k)}
         swaps = args.replace_file
-        commit_swap = args.replace_commit
+        commit_swaps = args.replace_commit
         if args.by not in (doc['orchestrator'], row['agent']):
             raise ValueError(f"Only the controller {doc['orchestrator']} or the row's agent {row['agent']} amends it")
         if 'commit' in added and row['stage'] == 'impl':
             raise ValueError(late_fix_route(row))
-        if commit_swap and row['stage'] == 'impl':
+        if commit_swaps and row['stage'] == 'impl':
             raise ValueError('An implementation (impl) row cannot use --replace-commit')
-        if commit_swap and row['stage'] not in ('other', 'research') and args.by != row['agent']:
+        if commit_swaps and row['stage'] not in ('other', 'research') and args.by != row['agent']:
             raise ValueError(f"Only {row['agent']}, who did row {args.row}, can use --replace-commit on it")
         if 'commit' in added and args.by != row['agent']:
             # A commit on a row says its agent reviewed, built or tested that commit: only that agent can say so.
             raise ValueError(f"Only {row['agent']}, who did row {args.row}, can add a commit to it: ask it to run "
                              f'ledger amend {args.row} --commit SHA --reason WHY. You can add --file and --gate')
-        if row['status'] != 'done' or not (added or swaps or commit_swap) or not args.reason.strip():
+        if row['status'] != 'done' or not (added or swaps or commit_swaps) or not args.reason.strip():
             raise ValueError('Give a done row, a nonempty --reason and the evidence to add (--file, --commit or '
                              '--gate) or evidence to replace (--replace-file OLD NEW or --replace-commit OLD NEW)')
         if swaps:
             replace_files(doc, row, swaps)
-        commit_repair = replace_commit(doc, row, *commit_swap) if commit_swap else {}
+        repairs = replace_commits(doc, row, commit_swaps) if commit_swaps else []
         if added.get('commit') and not row['evidence'].get('commit') and row.get('candidate'):
             row['covers_candidate'] = True  # the merge check still counts the commit it closed on
         for kind, values in added.items():
@@ -848,7 +855,8 @@ def transition(doc, args):
         verify(doc, row)
         keep_one_of_each(row)
         row['history'].append(dict(at=now(), action='amend', by=args.by, reason=args.reason.strip(), added=added,
-                                   **(dict(replaced=swaps) if swaps else {}), **commit_repair))
+                                   **(dict(replaced=swaps) if swaps else {}),
+                                   **(dict(replaced_commits=repairs) if repairs else {})))
         return
     if row['status'] == 'blocked' and action == 'cancel' and withdrawn(doc, row):
         # Cancelling drops this row's work and never answers the question. Rows this row's own
@@ -1086,8 +1094,8 @@ def register(groups):
         more.add_argument('--' + kind, action='append')
     more.add_argument('--replace-file', nargs=2, action='append', default=[], metavar=('OLD', 'NEW'),
                       help='Replace a file evidence entry that no longer exists')
-    more.add_argument('--replace-commit', nargs=2, metavar=('OLD', 'NEW'),
-                      help='Replace commit evidence that no longer passes with the same patch on the integration branch')
+    more.add_argument('--replace-commit', nargs=2, action='append', default=[], metavar=('OLD', 'NEW'),
+                      help='Replace stale commit evidence with the same patch on the integration branch (repeatable)')
     for action in actions.choices.values():
         action.add_argument('--by', default=os.environ.get('HCOM_INSTANCE_NAME'))
         action.add_argument('--ledger', type=Path)

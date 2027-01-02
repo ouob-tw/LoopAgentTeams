@@ -1446,11 +1446,10 @@ def covered_commits(row, *, require_attestation=False):
     if require_attestation:
         # A patch-id repair restores reachability. QA coverage requires a claim about the exact commit.
         for entry in row.get('history', []):
-            if swap := entry.get('replaced_commit'):
-                old, new = swap
-                repaired.discard(old)
-                if entry['introduced_commit']:
-                    repaired.add(new)
+            for repair in entry.get('replaced_commits', []):
+                repaired.discard(repair['old'])
+                if repair['introduced']:
+                    repaired.add(repair['new'])
             repaired.difference_update(entry.get('added', {}).get('commit', []))
     explicit = [sha for sha in commits if sha not in repaired]
     if not commits or row.get('covers_candidate'):
