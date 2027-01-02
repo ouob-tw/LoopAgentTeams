@@ -460,6 +460,7 @@ test('a second agy is never made beside one that still has the conversation open
 });
 
 const agyScreen = (input = '') => ['─'.repeat(45), `> ${input}`, '─'.repeat(45), 'Gemini Helium L · /tmp · 5h 100% · 7d 26%'].join('\n');
+const agyBackgroundScreen = () => agyScreen().replace('\nGemini', `\n> ● [15:07:18] bun run dev running\n${'─'.repeat(45)}\nGemini`);
 const grey = (text: string) => `\x1b[38;5;8m${text}\x1b[0m`;
 
 function agyInputScreens(target: string, input: string, styled: string) {
@@ -495,6 +496,15 @@ async function pausable(status = 'idle', says: object = {}, cwd = homeProject, a
 	herdrChanges({ screens: { [pane]: [agyScreen()] } });
 	return held;
 }
+
+test('pausing agy with an empty composer above a background command stops its link', async () => {
+	await pausable();
+	herdrChanges({ screens: { [pane]: [agyBackgroundScreen()] } });
+	const result = await linkAction('pause');
+	expect(result).toMatchObject({ ok: true, reason: null });
+	expect(calls('stop')).toEqual([['stop', 'lead']]);
+	expect(existsSync(pauseFile())).toBe(true);
+});
 
 test('a paused agy stays visible without its HCOM record and accepts a new name in the moved pane', async () => {
 	const old = await pausable();
@@ -2916,6 +2926,7 @@ test('agy pane matching needs a complete footer and compares exact known labels'
 		expect(agyPaneSettingsMatch({}, screen, { model, effort: 'low' }, observedAgyFamilies)).toBe(false);
 	}
 	const expected = { model: 'gemini-helium', effort: 'low' };
+	expect(agyPaneSettingsMatch({}, agyBackgroundScreen(), expected, observedAgyFamilies)).toBe(true);
 	for (const screen of [
 		'agy said Gemini Helium L · /tmp · 5h 100% · 7d 26%',
 		agyScreen() + '\nSelect model',
