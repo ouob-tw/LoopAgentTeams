@@ -155,8 +155,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	let queued = $state<QueuedMessage[]>([]);
 	/** The conversation a 插隊 is under way for; null when none is. */
 	let steering = $state<string | null>(null);
-	/** The queue a 插隊 was done on: until a push changes it, what was sent is not shown. */
-	let steered = $state<string | null>(null);
+	/** The card a 插隊 was done on, until a push tells what became of it. */
+	let steered: string | null = null;
 	/** Why the record cannot be read right now; what was read before stays on screen. */
 	let problem = $state<string | null>(null);
 	/** Operation groups the user opened, by key. */
@@ -168,23 +168,19 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const id = $derived(controller.id);
 	const STEER_LABEL = { single: '插隊送出', all: '全部插隊送出', last: '僅插隊送出此則' } as const;
 	/** The queued cards, newest first. */
-	const cards = $derived.by(() => {
-		if (steered !== JSON.stringify(queued)) return queued.toReversed();
-		// Codex sends the latest only; the others still wait.
-		return queued.at(-1)?.steerScope === 'last' ? queued.slice(0, -1).toReversed() : [];
-	});
+	const cards = $derived(queued.toReversed());
 
 	async function steer(message: QueuedMessage) {
 		const conversation = id;
-		const before = JSON.stringify(queued);
 		steering = conversation;
+		steered = null;
 		const outcome = await agentControl.steer(conversation, message.text);
-		if (steering === conversation) steering = null;
 		if (!outcome.ok) toasts.show('failed', outcome.reason!);
-		else {
-			if (id === conversation) steered = before;
-			if (outcome.alreadyDelivered) toasts.show('info', STEER_DELIVERED_TEXT);
-		}
+		else if (outcome.alreadyDelivered) toasts.show('info', STEER_DELIVERED_TEXT);
+		if (steering !== conversation) return;
+		// Sent, but the push that holds the card may come after this answer: the button stays held until then.
+		if (outcome.ok && queued.some((card) => card.id === message.id && !card.holding)) steered = message.id;
+		else steering = null;
 	}
 	const earlier = new EarlierReads();
 
@@ -859,7 +855,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		untrack(() => stopHolding());
 		held = null;
 		queued = [];
-		steered = null;
+		if (steered) steering = steered = null;
 		if (!controllerId) {
 			view = { items: [], before: null, skipped: 0 };
 			viewOf = controllerId;
@@ -872,7 +868,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 			if (update.ok) {
 				view = withLatest(view, update.page);
 				queued = update.page.queuedMessages ?? [];
-				if (steered !== JSON.stringify(queued)) steered = null;
+				if (steered) steering = steered = null;
 				viewOf = controllerId;
 				targetAtLastPage = untrack(() => judgedId) ?? null;
 				reportAtLastPage = untrack(() => controller.lastReportAt);
@@ -882,8 +878,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				problem = null;
 			} else {
 				if (update.reason !== problem) toasts.show('failed', `對話紀錄讀不到：${update.reason}`);
+				// What was read before stays, the queue too.
 				problem = update.reason;
-				queued = [];
 			}
 		});
 		// Leaving the page or opening another controller ends both reads on the server too.
@@ -1052,13 +1048,14 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		{/if}
 		{#if shown.length || cards.length}
 			<ol>
-				{#each cards as message, index (queued.length - index)}
+				{#each cards as message (message.id)}
+					{@const sending = message.holding || steering === id}
 					<li class="said notice queued" data-kind="user">
 						<p class="meta"><span class="program pending">列隊中</span></p>
 						<div class="text plain">{message.text}</div>
 						{#if message.steerable}
-							<button class="steer" disabled={steering === id} aria-busy={steering === id} onclick={() => steer(message)}>
-								{steering === id ? '送出中…' : STEER_LABEL[message.steerScope]}
+							<button class="steer" disabled={sending} aria-busy={sending} onclick={() => steer(message)}>
+								{sending ? '送出中…' : STEER_LABEL[message.steerScope]}
 							</button>
 						{/if}
 					</li>

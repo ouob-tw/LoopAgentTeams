@@ -53,7 +53,8 @@ export interface TranscriptPage {
 	/** Context use, quota and prompt cache after the latest turn; only the live feed sends it. */
 	usage?: Usage | null;
 	/** The messages waiting in the client's own queue (列隊), oldest first; only the live feed sends it.
-	 *  Empty also when its screen cannot be read. */
+	 *  One sent a moment ago is among them, marked `holding`, until the items have it. Empty also when
+	 *  its screen cannot be read for longer. */
 	queuedMessages?: QueuedMessage[];
 }
 

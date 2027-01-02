@@ -31,12 +31,12 @@ import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, listStops, stopAgent, type HcomAgent } from './hcom.ts';
 import { agyAbsent, agyHoldsSession, findHeld, pausedClientRun, runsLeft, sameClient, whyNotOver, type HeldClient } from './held-conversation.ts';
-import { codexComposer, isRecalled, isSteerClient, latestLeft, parseQueuedMessages, queueShown, type QueuedMessage, type SteerClient } from '../board/queued-messages.ts';
+import { codexComposer, isRecalled, isSteerClient, latestLeft, parseQueuedMessages, queueShown, type ScreenMessage, type SteerClient } from '../board/queued-messages.ts';
 import { countKeys, CTRL_ENTER, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, readPaneScreen, readScreen, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { runCommand } from './external.ts';
 import { recover, readScreenSoon } from './screen.ts';
-import { readQueueSoon } from './transcript.ts';
+import { queueChanged, readQueueSoon } from './transcript.ts';
 import { closeController as closeLatController } from './helper.ts';
 import { agyPauseForInput, clearOrdinaryPause, clearReconnectedAgyPause, finishPauseCheck, isConnected, isEventWait, linkedAgain, linuxBootId, pausedInputRefusal, pausing, readPause, readPauses, rememberAgyPause, supportsPauseExit, writePause, type PauseRecord } from './paused.ts';
 import { reserveTerminalInput } from './peer-records.ts';
@@ -322,6 +322,9 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 	// A timer may fire a little early, so the last moments count as over.
 	const over = () => left() <= 10;
 	const pressed: KeyInput[] = [];
+	/** The messages seen to leave the queue, and those that still waited then. */
+	let sent: string[] = [];
+	let waiting: string[] = [];
 	/** What to say should time run out now. */
 	let late: string = STEER_REASON.timedOut;
 	/** The status of a refusal, where it is not 409. */
@@ -346,7 +349,7 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 			const claim = reserveTerminalInput(board.config, agentId, client);
 			if ('reason' in claim) return { route: null, reason: claim.reason };
 			try {
-				let before: QueuedMessage[] = [];
+				let before: ScreenMessage[] = [];
 				/** Why no key is pressed, on the screen as it is now; null when the first may be. */
 				const look = async (): Promise<ActionResult | null> => {
 					const screen = await readPaneScreen(config(), pane);
@@ -362,6 +365,11 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 				};
 
 				const done = (reason: string | null): ActionResult => ({ route: 'herdr', reason, ...(pressed.length && { keys: countKeys(pressed) }) });
+				const confirmed = (after: ScreenMessage[] = []): ActionResult => {
+					waiting = after.map((message) => message.text);
+					sent = (client === 'codex' ? before.slice(-1) : before).map((message) => message.text);
+					return done(null);
+				};
 				/** Codex's input box as it was with the message taken back into it. */
 				let recalled: string | null = null;
 				const composer = async (): Promise<string | null> => {
@@ -412,12 +420,12 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 					const now = await readPaneScreen(config(), pane);
 					if ('reason' in now) continue;
 					if (client !== 'codex') {
-						if (!queueShown(client, now.text)) return done(null);
+						if (!queueShown(client, now.text)) return confirmed();
 						continue;
 					}
 					const after = parseQueuedMessages(client, now.text).items;
 					if (!latestLeft(before, after) || (!after.length && queueShown(client, now.text))) late = STEER_REASON.unconfirmed;
-					else if (inputForSteer(client, now.text) === 'empty') return done(null);
+					else if (inputForSteer(client, now.text) === 'empty') return confirmed(after);
 					else late = codexComposer(now.text) === recalled ? STEER_REASON.leftInInput : STEER_REASON.unconfirmed;
 				}
 				return done(late);
@@ -439,7 +447,8 @@ export async function steerAgent(board: Board, agentId: string, expectedText?: s
 		// The race's loser fails unheard.
 		run.catch(() => {});
 		readScreenSoon(board, agentId);
-		readQueueSoon(board, agentId);
+		if (sent.length) queueChanged(board, agentId, { kind: 'steered', texts: sent, waiting });
+		else readQueueSoon(board, agentId);
 	}
 }
 

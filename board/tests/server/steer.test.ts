@@ -3,7 +3,7 @@
 // queue the conversation's stream carries. Herdr and hcom are fakes; the screens are the clients' own
 // (`tests/fixtures/queued-messages.ts`).
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { STEER_REASON, type AgentAction, type SteerResponse } from '../../src/lib/board/agent-actions.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
@@ -334,6 +334,62 @@ test("the conversation's stream carries the queue as the screen changes, and non
 		page.close();
 	}
 });
+
+test('no push has a queued message and its record together, or neither, whichever comes first', async () => {
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	const record = join(fixture.dir, 'transcripts', 's-claude.jsonl');
+	const line = (text: string) => JSON.stringify({ kind: 'user', time: '2026-12-31T05:44:27.000Z', text }) + '\n';
+	writeFileSync(record, line('earlier'));
+	const page = follow('s-claude');
+	try {
+		await until(() => page.queue()?.length === 2, 5_000, 'both waiting messages');
+		const from = page.updates.length - 1;
+		// The first is in the record while the screen still shows both.
+		appendFileSync(record, line(FIRST.join(' ')));
+		await until(() => page.queue()?.length === 1, 5_000, 'the first to go');
+		await sleep(1_500);
+		// The second leaves the screen and is in the record only later.
+		setHerdr({ screens: screens({ claude: SENT.claude }) });
+		const held = () => {
+			const update = page.updates.at(-1);
+			return update?.ok && update.page.queuedMessages?.[0]?.holding;
+		};
+		await until(held, 5_000, 'the second to be held');
+		await sleep(1_500);
+		appendFileSync(record, line(SECOND.join('\n')));
+		await until(() => page.queue()?.length === 0, 5_000, 'the second to go');
+		const ids = new Set<string>();
+		for (const update of page.updates.slice(from)) {
+			if (!update.ok) throw new Error(update.reason);
+			const shown = [...update.page.items.map((item) => ('text' in item ? item.text : '')), ...update.page.queuedMessages!.map((item) => item.text)];
+			for (const word of ['ROW13_FIRST', 'ROW13_SECOND']) expect(shown.filter((text) => text.includes(word))).toHaveLength(1);
+			for (const { id, text } of update.page.queuedMessages!) ids.add(`${id} ${text}`);
+		}
+		expect(ids.size).toBe(2);
+	} finally {
+		page.close();
+	}
+}, 20_000);
+
+test('a screen that cannot be read for a moment leaves the queue as it was; three times in a row empty it', async () => {
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts', 's-codex.jsonl'), '');
+	const page = follow('s-codex');
+	const failed = { exit: 1, stderr: JSON.stringify({ error: { code: 'internal', message: 'busy' } }) };
+	const left = () => JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8')).failSeries['pane read'].length;
+	try {
+		await until(() => page.queue()?.length === 2, 5_000, 'both waiting messages');
+		const from = page.updates.length;
+		setHerdr({ failSeries: { 'pane read': [failed, failed] } });
+		await until(() => left() === 0, 8_000, 'both failures');
+		await sleep(1_500);
+		expect(page.updates.slice(from)).toEqual([]);
+		setHerdr({ fail: { 'pane read': failed } });
+		await until(() => page.queue()?.length === 0, 8_000, 'the queue to be emptied');
+	} finally {
+		page.close();
+	}
+}, 30_000);
 
 test("a controller's conversation shows with no queue when its pane is missing or cannot be read", async () => {
 	const { session_id: session, ...controller } = fixture.bound('alpha', 'luna', { client: 'claude' });

@@ -1,11 +1,12 @@
 // The queued messages of a conversation in a real browser: dashed cards at its newest end, 插隊 on
 // the newest one only, named for what it sends, and its toasts. Herdr is a fake; the screens are the
-// clients' own (`tests/fixtures/queued-messages.ts`). `LAT_BOARD_SHOTS` saves screenshots.
-import { mkdirSync, writeFileSync } from 'node:fs';
+// clients' own (`tests/fixtures/queued-messages.ts`). A message that leaves the queue is watched frame by
+// frame while it becomes one of the conversation's. `LAT_BOARD_SHOTS` saves screenshots.
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { AGY_FIRST, AGY_SECOND, agyScreen, CLAUDE_EMPTY_BOX, claudeMessage, claudeScreen, codexScreen, FIRST, SECOND } from '../fixtures/queued-messages.ts';
-import { startFixture, type Fixture } from '../harness.ts';
+import { sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, holdRequests, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
 const QUEUED = {
@@ -24,6 +25,11 @@ let fixture: Fixture;
 let cookie: string;
 let browser: Browser | undefined;
 let tab: Tab;
+
+const recordOf = (name: string, kind = 'jsonl') => join(fixture.dir, 'transcripts', `s-${name}.${kind}`);
+const line = (item: object) => JSON.stringify({ time: '2026-12-31T05:44:27.000Z', ...item }) + '\n';
+/** The client writes the queued message into its record. */
+const deliver = (name: Name, text = SECOND.join('\n')) => appendFileSync(recordOf(name), line({ kind: 'user', text }));
 
 function setHerdr(screens: Partial<Record<Name, string>> = {}, extra: object = {}) {
 	const agents = (Object.keys(QUEUED) as Name[]).map((name) => ({
@@ -52,9 +58,6 @@ beforeAll(async () => {
 	fixture = await startFixture();
 	cookie = await fixture.login('queued-steer');
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	for (const name of Object.keys(QUEUED)) {
-		writeFileSync(join(fixture.dir, 'transcripts', `s-${name}.jsonl`), JSON.stringify({ kind: 'assistant', time: '2026-12-31T05:44:27.000Z', text: '我先等目前的指令跑完。' }) + '\n');
-	}
 	browser = await launchChrome();
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
@@ -62,6 +65,10 @@ beforeAll(async () => {
 }, TEST_MS);
 beforeEach(async () => {
 	if (!CHROME) return;
+	for (const name of Object.keys(QUEUED)) {
+		rmSync(recordOf(name, 'fail'), { force: true });
+		writeFileSync(recordOf(name), line({ kind: 'assistant', text: '我先等目前的指令跑完。' }));
+	}
 	setHerdr();
 	await fixture.refresh(cookie);
 });
@@ -106,6 +113,8 @@ test.skipIf(!CHROME)('a press holds the button as 送出中… and the card goes
 	await tab.until(`${BUTTON}.disabled && ${BUTTON}.textContent.trim() === '送出中…'`, 'the button to be held');
 	await shot(tab, 'sending-390', { phone: true, box: '.detail li.queued', back: { width: 1280, height: 900 } });
 	await tab.eval('window.release()');
+	await sleep(500);
+	deliver('one');
 	await tab.until(`${CARDS}.length === 0`, 'the card to go');
 	expect(await tab.eval<string>(TOASTS)).toBe('');
 }, TEST_MS);
@@ -117,6 +126,90 @@ test.skipIf(!CHROME)('a draft in the input box is refused with its reason, and t
 	await tab.until(`${TOASTS}.includes('終端輸入框尚有草稿，未執行插隊，請先清空後再試。')`, 'the draft toast');
 	await tab.until(`!${BUTTON}.disabled`, 'the button back');
 	await shot(tab, 'refused-390', { phone: true, box: '.detail li.queued', back: { width: 1280, height: 900 } });
+}, TEST_MS);
+
+/** From now on, what each painted frame shows of the message: queued cards, cards of the conversation,
+ *  and whether the queued one's button can be pressed. Only changes are kept. */
+const WATCH = `(() => {
+	const seen = (window.seenFrames = []);
+	const count = (selector) => [...document.querySelectorAll('.detail [data-block="transcript"] ' + selector)].filter((card) => card.textContent.includes('ROW13_SECOND')).length;
+	const look = () => {
+		const button = ${BUTTON};
+		const now = count('li.queued') + ' queued, ' + count('li.said:not(.queued)') + ' said' + (button ? (button.disabled ? ', held' : ', free') : '');
+		if (seen.at(-1) !== now) seen.push(now);
+		requestAnimationFrame(look);
+	};
+	look();
+})()`;
+const frames = () => tab.eval<string[]>('window.seenFrames');
+const SAID = `!${CARDS}.length && document.querySelector('.detail [data-block="transcript"]').textContent.includes('ROW13_SECOND')`;
+
+test.skipIf(!CHROME)('record first: the queued card turns into the message in one frame, and a screen that lags does not bring it back', async () => {
+	await open('one', 1);
+	await tab.eval(WATCH);
+	deliver('one');
+	await tab.until(SAID, 'the message in the conversation');
+	// The terminal is read twice more while it still shows the queue.
+	await sleep(2_200);
+	setHerdr({ one: SENT });
+	await sleep(1_500);
+	expect(await frames()).toEqual(['1 queued, 0 said, free', '0 queued, 1 said']);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('screen first: the card stays with its button held until the record has the message', async () => {
+	await open('one', 1);
+	await tab.eval(WATCH);
+	setHerdr({ one: SENT });
+	await sleep(3_500);
+	deliver('one');
+	await tab.until(SAID, 'the message in the conversation');
+	await sleep(1_500);
+	expect(await frames()).toEqual(['1 queued, 0 said, free', '1 queued, 0 said, held', '0 queued, 1 said']);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('after 插隊 the card is held for a record that takes longer than an ordinary one', async () => {
+	setHerdr({}, { inputSteps: { 'wA:p-one': [{ action: `pane send-text ${CTRL_ENTER}`, screen: SENT }] } });
+	await open('one', 1);
+	await tab.eval(WATCH);
+	await tab.eval(`${BUTTON}.click()`);
+	await sleep(7_500);
+	deliver('one');
+	await tab.until(SAID, 'the message in the conversation');
+	await sleep(1_500);
+	expect(await frames()).toEqual(['1 queued, 0 said, free', '1 queued, 0 said, held', '0 queued, 1 said']);
+	expect(await tab.eval<string>(TOASTS)).toBe('');
+}, TEST_MS);
+
+test.skipIf(!CHROME)('a record that cannot be read for a moment takes neither the conversation nor the queue away', async () => {
+	await open('one', 1);
+	await tab.eval(WATCH);
+	writeFileSync(recordOf('one', 'fail'), '暫時讀不到');
+	appendFileSync(recordOf('one'), line({ kind: 'assistant', text: '還在跑。' }));
+	await tab.until(`${TOASTS}.includes('暫時讀不到')`, 'the failure to be told');
+	await sleep(1_500);
+	expect(await tab.eval<boolean>(`document.querySelector('.detail [data-block="transcript"]').textContent.includes('我先等目前的指令跑完。')`)).toBe(true);
+	rmSync(recordOf('one', 'fail'));
+	await tab.until(`document.querySelector('.detail [data-block="transcript"]').textContent.includes('還在跑。')`, 'the record to be read again', 8_000);
+	expect(await frames()).toEqual(['1 queued, 0 said, free']);
+}, TEST_MS);
+
+test.skipIf(!CHROME).each([
+	[390, 'light'],
+	[390, 'dark'],
+	[1280, 'light'],
+	[1280, 'dark']
+] as const)('at %i in %s: a queued card, the same one held, and the message it becomes', async (width, theme) => {
+	await tab.navigate(fixture.url);
+	await tab.eval(`localStorage.setItem('lat-board-theme', '${theme}')`);
+	await open('one', 1, width);
+	await shot(tab, `handoff-1-queued-${width}-${theme}`);
+	setHerdr({ one: SENT });
+	await tab.until(`${BUTTON}?.disabled`, 'the card to be held');
+	expect(await tab.eval<number>('document.documentElement.scrollWidth - document.documentElement.clientWidth')).toBeLessThanOrEqual(0);
+	await shot(tab, `handoff-2-held-${width}-${theme}`);
+	deliver('one');
+	await tab.until(SAID, 'the message in the conversation');
+	await shot(tab, `handoff-3-said-${width}-${theme}`);
 }, TEST_MS);
 
 const UNCERTAIN = '無法確認插隊結果，重試前請先查看終端分頁。';
