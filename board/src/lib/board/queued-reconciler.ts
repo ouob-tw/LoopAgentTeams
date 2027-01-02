@@ -34,8 +34,8 @@ interface Card {
 	text: string;
 	/** When it goes even without its message; null while it waits on the screen. */
 	heldUntil: number | null;
-	/** It was held at some time, so the screen was already without it. */
-	left: boolean;
+	/** When it last left the screen; null when it never did. */
+	leftAt: number | null;
 	/** The board confirmed the 插隊 that sent it: the same words on the screen, or sent by a
 	 *  later one, are another message. */
 	confirmed: boolean;
@@ -104,7 +104,7 @@ export function reconcileQueue(before: QueueState, event: QueueEvent, now: numbe
 		case 'steered': {
 			// Its record may have been read first and its card be gone: the ones that still wait are not it.
 			const sent = found(state, event.texts, event.waiting);
-			return { ...state, generation: state.generation + 1, cards: cards.map((card) => (sent.has(card) ? { ...card, heldUntil: now + STEER_HANDOFF_HOLD_MS, left: true, confirmed: true } : card)) };
+			return { ...state, generation: state.generation + 1, cards: cards.map((card) => (sent.has(card) ? { ...card, heldUntil: now + STEER_HANDOFF_HOLD_MS, leftAt: card.heldUntil === null ? now : card.leftAt, confirmed: true } : card)) };
 		}
 		case 'dismissed': {
 			const taken = found(state, event.texts);
@@ -134,7 +134,7 @@ function withPage(state: QueueState, page: TranscriptPage, now: number): QueueSt
 		const sent = deliveredBy(state.client, cards, text);
 		cards = cards.filter((card) => !sent.has(card));
 		// The screen was seen without it already: the same words there now are another message.
-		if (![...sent].some((card) => card.left)) lagging.push({ text, until: now + HANDOFF_HOLD_MS });
+		if (![...sent].some((card) => card.leftAt !== null)) lagging.push({ text, until: now + HANDOFF_HOLD_MS });
 	}
 	return { ...seen, cards, lagging, generation: state.generation + 1 };
 }
@@ -169,7 +169,7 @@ function withScreen(state: QueueState, read: QueueRead, now: number): QueueState
 	let { nextId } = state;
 	let at = 0;
 	const holdUpTo = (end: number) => {
-		for (; at < end; at++) cards.push(state.cards[at].heldUntil === null ? { ...state.cards[at], heldUntil: now + HANDOFF_HOLD_MS, left: true } : state.cards[at]);
+		for (; at < end; at++) cards.push(state.cards[at].heldUntil === null ? { ...state.cards[at], heldUntil: now + HANDOFF_HOLD_MS, leftAt: now } : state.cards[at]);
 	};
 	read.texts.forEach((text, index) => {
 		const place = places[index];
@@ -178,7 +178,7 @@ function withScreen(state: QueueState, read: QueueRead, now: number): QueueState
 			cards.push({ ...state.cards[at++], text, heldUntil: null });
 		} else if (added.has(index)) {
 			holdUpTo(places.slice(index).find((later) => later !== null) ?? state.cards.length);
-			cards.push({ id: `q${nextId++}`, text, heldUntil: null, left: false, confirmed: false });
+			cards.push({ id: `q${nextId++}`, text, heldUntil: null, leftAt: null, confirmed: false });
 		}
 	});
 	holdUpTo(state.cards.length);
@@ -253,11 +253,13 @@ function laggingRows<T extends { text: string }>(client: SteerClient, rows: read
 }
 
 /** Those of the `waiting` messages, oldest first, that the client sent as this one input. */
-function deliveredBy<T extends { text: string; heldUntil?: number | null }>(client: SteerClient, waiting: readonly T[], said: string): Set<T> {
-	// Of the same words, one that left the screen was sent; of several, the one held the shortest goes,
-	// so the others last until their own records.
-	const until = (index: number) => waiting[index].heldUntil ?? Number.MAX_VALUE;
-	const order = [...waiting.keys()].sort((a, b) => until(a) - until(b) || a - b);
+function deliveredBy<T extends { text: string } & Partial<Card>>(client: SteerClient, waiting: readonly T[], said: string): Set<T> {
+	// Of the same words, one that left the screen was sent; of several, the one that left
+	// first, or at the same time the one known to be sent. Never by how long each is held: a 插隊 yet to
+	// be confirmed is held for less than one from before it.
+	const left = ({ heldUntil = null, leftAt }: Partial<Card>) => (heldUntil === null ? Infinity : leftAt!);
+	const earlier = (a: T, b: T) => (left(a) === left(b) ? Number(b.confirmed ?? false) - Number(a.confirmed ?? false) : left(a) - left(b));
+	const order = [...waiting.keys()].sort((a, b) => earlier(waiting[a], waiting[b]) || a - b);
 
 	if (client === 'agy') {
 		// It shows a message's first line only, and may send all that wait as one input.

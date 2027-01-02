@@ -293,6 +293,49 @@ test('the same words queued anew while the first 插隊 still waits for its reco
 	expect(chat.cards()).toEqual([]);
 });
 
+test('the first record takes the card that left first, also when a later one is held for less until its 插隊 is confirmed', () => {
+	const chat = following('codex');
+	chat.at(10);
+	chat.screen('go');
+	chat.at(100);
+	chat.on({ kind: 'steered', texts: ['go'], waiting: [] });
+	chat.at(110);
+	chat.screen();
+	chat.at(2_000);
+	chat.screen('go');
+	const second = chat.ids()[1];
+	// A screen read before the board has confirmed the second.
+	chat.at(2_400);
+	chat.screen();
+	expect(chat.cards()).toEqual(['go (held)', 'go (held)']);
+	chat.at(2_450);
+	chat.say('go');
+	expect(chat.ids()).toEqual([second]);
+	chat.at(2_500);
+	chat.on({ kind: 'steered', texts: ['go'], waiting: [] });
+	chat.at(2_550);
+	chat.screen();
+	expect(chat.release()).toBe(12_500);
+	chat.at(10_499);
+	expect(chat.cards()).toEqual(['go (held)']);
+	chat.at(10_500);
+	chat.say('go');
+	expect(chat.cards()).toEqual([]);
+});
+
+test('of two seen to leave at once, the first record takes the one whose 插隊 is confirmed', () => {
+	const chat = following('codex');
+	chat.screen('go', 'go');
+	chat.at(100);
+	chat.screen();
+	chat.on({ kind: 'steered', texts: ['go'], waiting: ['go'] });
+	chat.at(200);
+	chat.say('go');
+	chat.at(300);
+	chat.on({ kind: 'steered', texts: ['go'], waiting: [] });
+	expect([chat.cards(), chat.release()]).toEqual([['go (held)'], 10_300]);
+});
+
 test('a 插隊 confirmed after its record was read leaves the same words still waiting alone', () => {
 	const chat = following('codex');
 	chat.screen('go', 'go');
