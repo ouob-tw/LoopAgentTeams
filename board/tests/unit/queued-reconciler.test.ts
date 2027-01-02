@@ -3,7 +3,7 @@
 import { expect, test } from 'bun:test';
 import type { TranscriptItem } from '../../src/lib/board/transcript.ts';
 import { emptyQueue, nextRelease, reconcileQueue, shownQueue, type QueueEvent, type QueueState } from '../../src/lib/board/queued-reconciler.ts';
-import type { SteerClient } from '../../src/lib/board/queued-messages.ts';
+import { parseQueuedMessages, type SteerClient } from '../../src/lib/board/queued-messages.ts';
 import * as samples from '../fixtures/queued-messages.ts';
 
 /** A conversation followed by hand: what is said and what the screen shows, at times given. */
@@ -168,6 +168,29 @@ test('Antigravity: several messages sent as one input go together, and one below
 	expect(held.cards()).toEqual([]);
 });
 
+test('Antigravity: rows still drawn after their merged input is in the record do not come back, whichever of them are left', () => {
+	const read = (chat: ReturnType<typeof following>, screen: string, deliveredTexts: string[]) =>
+		chat.screen(...parseQueuedMessages('agy', screen, { deliveredTexts }).items.map((item) => item.text));
+	const both = samples.agyScreen([samples.AGY_FIRST, samples.AGY_SECOND]);
+	// The second may have been queued too late to be seen before.
+	for (const seen of [both, samples.agyScreen([samples.AGY_FIRST_ALONE])]) {
+		const chat = following('agy');
+		read(chat, seen, []);
+		chat.at(100);
+		chat.say(samples.AGY_MERGED);
+		expect(chat.cards()).toEqual([]);
+		// The record takes the first row away, and the one with the hint is left.
+		for (const now of [110, 1_000]) {
+			chat.at(now);
+			read(chat, both, [samples.AGY_MERGED]);
+			expect(chat.cards()).toEqual([]);
+		}
+		// One queued below them meanwhile is another message.
+		read(chat, samples.agyScreen([samples.AGY_FIRST, samples.AGY_SECOND_SENT, '▸ third (alt+m to send immediately)']), [samples.AGY_MERGED]);
+		expect(chat.cards()).toEqual(['third']);
+	}
+});
+
 test('screen first: the card is held for 6 s, goes with its record within that, and by itself after', () => {
 	const chat = following('claude');
 	chat.screen('A', 'B');
@@ -222,6 +245,28 @@ test('once 插隊 is confirmed its cards are held for 10 s from then, whether th
 	codex.screen('A', 'B', 'A');
 	codex.on({ kind: 'steered', texts: ['A'] });
 	expect(codex.cards()).toEqual(['A', 'B', 'A (held)']);
+});
+
+test('the same words sent by 插隊 twice are held for 10 s each, and the first record leaves the longer hold', () => {
+	const chat = following('codex');
+	chat.screen('go', 'go');
+	chat.at(100);
+	chat.on({ kind: 'steered', texts: ['go'] });
+	chat.at(110);
+	chat.screen('go');
+	expect(chat.cards()).toEqual(['go', 'go (held)']);
+	chat.at(1_000);
+	chat.on({ kind: 'steered', texts: ['go'] });
+	chat.at(1_010);
+	chat.screen();
+	chat.at(8_000);
+	expect(chat.cards()).toEqual(['go (held)', 'go (held)']);
+	chat.say('go');
+	expect([chat.cards(), chat.release()]).toEqual([['go (held)'], 11_000]);
+	chat.at(10_999);
+	expect(chat.cards()).toEqual(['go (held)']);
+	chat.say('go');
+	expect(chat.cards()).toEqual([]);
 });
 
 test('a message cancelled or edited from the board goes at once, held or not', () => {

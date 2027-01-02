@@ -36,6 +36,8 @@ interface Card {
 	heldUntil: number | null;
 	/** It was held at some time, so the screen was already without it. */
 	left: boolean;
+	/** The board confirmed the 插隊 that sent it: a later one in the same words sent another card. */
+	confirmed: boolean;
 }
 
 export interface QueueState {
@@ -100,7 +102,7 @@ export function reconcileQueue(before: QueueState, event: QueueEvent, now: numbe
 			return event.generation === state.generation ? withScreen(state, event.read, now) : state;
 		case 'steered': {
 			const sent = found(state, event.texts);
-			return { ...state, generation: state.generation + 1, cards: cards.map((card) => (sent.has(card) ? { ...card, heldUntil: now + STEER_HANDOFF_HOLD_MS, left: true } : card)) };
+			return { ...state, generation: state.generation + 1, cards: cards.map((card) => (sent.has(card) ? { ...card, heldUntil: now + STEER_HANDOFF_HOLD_MS, left: true, confirmed: true } : card)) };
 		}
 		case 'dismissed': {
 			const taken = found(state, event.texts);
@@ -155,7 +157,7 @@ function withScreen(state: QueueState, read: QueueRead, now: number): QueueState
 	let unknown = read.texts.flatMap((text, index) => (places[index] === null ? [{ text, index }] : []));
 	const lagging = state.lagging.filter(({ text, until }) => {
 		if (until <= now) return false;
-		const late = deliveredBy(state.client, unknown, text);
+		const late = laggingRows(state.client, unknown, text);
 		unknown = unknown.filter((row) => !late.has(row));
 		return late.size > 0;
 	});
@@ -171,10 +173,10 @@ function withScreen(state: QueueState, read: QueueRead, now: number): QueueState
 		const place = places[index];
 		if (place !== null) {
 			holdUpTo(place);
-			cards.push({ ...state.cards[at++], text, heldUntil: null });
+			cards.push({ ...state.cards[at++], text, heldUntil: null, confirmed: false });
 		} else if (added.has(index)) {
 			holdUpTo(places.slice(index).find((later) => later !== null) ?? state.cards.length);
-			cards.push({ id: `q${nextId++}`, text, heldUntil: null, left: false });
+			cards.push({ id: `q${nextId++}`, text, heldUntil: null, left: false, confirmed: false });
 		}
 	});
 	holdUpTo(state.cards.length);
@@ -193,12 +195,12 @@ function placesOf(client: SteerClient, cards: readonly Card[], texts: readonly s
 	});
 }
 
-/** The card of each of these messages the board acted on: one that left the screen before one that did
+/** The card of each of these messages the board acted on, but for those it sent before: one that left the screen before one that did
  *  not, and the later of two, as Codex gives up its latest. */
 function found({ client, cards }: QueueState, texts: readonly string[]): Set<Card> {
 	const taken = new Set<Card>();
 	for (const text of texts.toReversed()) {
-		const fits = cards.filter((card) => !taken.has(card) && sameMessage(client, card.text, text));
+		const fits = cards.filter((card) => !taken.has(card) && !card.confirmed && sameMessage(client, card.text, text));
 		const card = fits.findLast((one) => one.heldUntil !== null) ?? fits.at(-1);
 		if (card) taken.add(card);
 	}
@@ -222,25 +224,45 @@ function sameMessage(client: SteerClient, a: string, b: string): boolean {
 	return one.start === other.start || begins(one, other.start) || begins(other, one.start);
 }
 
+/** Whether a message shown so is this squashed text, or begins it where its end was cut off. */
+function isText(client: SteerClient, shown: string, text: string): boolean {
+	const { start, cut } = shownAs(client, shown);
+	return start !== '' && (cut ? text.startsWith(start) : text === start);
+}
+
+const linesOf = (said: string): string[] => said.split('\n').map(squash).filter(Boolean);
+
+/** The rows still drawn of what was sent as this one input. Antigravity's are told one by one: the
+ *  first of them may be gone already, as the record takes all but the one with the hint away. */
+function laggingRows<T extends { text: string }>(client: SteerClient, rows: readonly T[], said: string): Set<T> {
+	if (client !== 'agy') return deliveredBy(client, rows, said);
+	const lines = linesOf(said);
+	let line = 0;
+	return new Set(
+		rows.filter((row) => {
+			const at = lines.findIndex((text, index) => index >= line && isText(client, row.text, text));
+			if (at >= 0) line = at + 1;
+			return at >= 0;
+		})
+	);
+}
+
 /** Those of the `waiting` messages, oldest first, that the client sent as this one input. */
 function deliveredBy<T extends { text: string; heldUntil?: number | null }>(client: SteerClient, waiting: readonly T[], said: string): Set<T> {
-	const isText = (shown: string, text: string) => {
-		const { start, cut } = shownAs(client, shown);
-		return start !== '' && (cut ? text.startsWith(start) : text === start);
-	};
-	// Of the same words, the one that left the screen was sent.
-	const held = (one: T) => typeof one.heldUntil === 'number';
-	const order = [...waiting.keys()].sort((a, b) => Number(held(waiting[b])) - Number(held(waiting[a])) || a - b);
+	// Of the same words, one that left the screen was sent; of several, the one held the shortest goes,
+	// so the others last until their own records.
+	const until = (index: number) => waiting[index].heldUntil ?? Number.MAX_VALUE;
+	const order = [...waiting.keys()].sort((a, b) => until(a) - until(b) || a - b);
 
 	if (client === 'agy') {
 		// It shows a message's first line only, and may send all that wait as one input.
-		const lines = said.split('\n').map(squash).filter(Boolean);
-		const first = order.find((index) => lines.length > 0 && isText(waiting[index].text, lines[0]));
+		const lines = linesOf(said);
+		const first = order.find((index) => lines.length > 0 && isText(client, waiting[index].text, lines[0]));
 		if (first === undefined) return new Set();
 		const sent = new Set([waiting[first]]);
 		let line = 1;
 		for (const next of waiting.slice(first + 1)) {
-			const at = lines.findIndex((text, index) => index >= line && isText(next.text, text));
+			const at = lines.findIndex((text, index) => index >= line && isText(client, next.text, text));
 			if (at < 0) break;
 			sent.add(next);
 			line = at + 1;
@@ -249,7 +271,7 @@ function deliveredBy<T extends { text: string; heldUntil?: number | null }>(clie
 	}
 
 	const whole = squash(said);
-	const one = order.find((index) => isText(waiting[index].text, whole));
+	const one = order.find((index) => isText(client, waiting[index].text, whole));
 	if (one !== undefined) return new Set([waiting[one]]);
 	for (const first of waiting.keys()) {
 		let joined = '';
