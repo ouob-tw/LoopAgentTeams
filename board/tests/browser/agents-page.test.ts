@@ -2263,8 +2263,6 @@ for (const surface of ['agent', 'controller']) {
 			await tab.until(`!!document.querySelector('.dock .picker [role="menuitemradio"]')`, 'the effort menu');
 			await tab.eval(`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find(item => item.querySelector('small')?.innerText === 'medium').click()`);
 			await click(surface === 'agent' ? APPLY : '.dock button[aria-label^="套用："]');
-			if (surface === 'agent') {
-			}
 			await tab.until('!!window.press', 'one valid press without randomUUID');
 			const { requestId } = await tab.eval<{ requestId: string }>('window.press');
 			const time = new Date().toISOString();
@@ -2278,11 +2276,16 @@ for (const surface of ['agent', 'controller']) {
 
 			// The test writes a legacy log to mimic the fake server. Latest lookup distinguishes
 			// an active server operation from a log left behind, so emulate live activity until done.
+			// Lose any completed exact response so the reloaded page settles via latest recovery.
 			const fakeLatest = `(() => {
 				const send = window.fetch;
 				window.fetch = async (path, init) => {
 					const response = await send(path, init);
-					if (String(path).includes('recovery=1') && response.ok && (await response.clone().json()).state === 'missing') {
+					const url = String(path);
+					if (!url.startsWith(${JSON.stringify(endpoint + '?')}) || !response.ok) return response;
+					const { state } = await response.clone().json();
+					if (url.includes('requestId=') && state === 'finished') throw new TypeError('Connection lost');
+					if (url.includes('recovery=1') && state === 'missing') {
 						return Response.json({ state: 'pending', operationId: ${JSON.stringify(requestId)} });
 					}
 					return response;
@@ -2302,6 +2305,7 @@ for (const surface of ['agent', 'controller']) {
 			await second.tab.until(progress, 'another browser discovers the running switch');
 			appendFileSync(log, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
 			await notice('已切換', 'the reloaded page sees completion', 8_000);
+			expect(await tab.eval('sessionStorage.getItem("agy-unresolved-switches")')).toBeNull();
 			await second.tab.until(`document.querySelector('.dock .toast')?.innerText.includes('已切換')`, 'another browser sees completion', 8_000);
 			expect(await tab.eval(progress)).toBe(false);
 			expect(await second.tab.eval(progress)).toBe(false);

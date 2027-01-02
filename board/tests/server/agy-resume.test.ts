@@ -3047,6 +3047,32 @@ test('after a board restart an orphaned agy press is recoverable without claimin
 	}
 });
 
+test('finished legacy agy recovery returns each of the switch’s request IDs once', async () => {
+	const operationId = randomUUID();
+	const original = randomUUID();
+	const continued = randomUUID();
+	const finished = randomUUID();
+	const unrelated = randomUUID();
+	const time = new Date().toISOString();
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+	const entry = { kind: 'switch', id: operationId, controllerId: session, requestId: original, client: 'agy', hcomName: 'lead',
+		from: null, to: agyChoice, route: 'restart', state: 'resuming', pane, time, error: null };
+	appendFileSync(log, [
+		entry,
+		{ kind: 'switch-step', switchId: operationId, requestId: continued, time },
+		{ kind: 'switch-step', switchId: randomUUID(), requestId: unrelated, time },
+		{ kind: 'switch-step', switchId: operationId, requestId: continued, time },
+		{ kind: 'switch-step', switchId: operationId, requestId: finished, state: 'done', time }
+	].map((line) => JSON.stringify(line)).join('\n') + '\n');
+	for (const query of ['recovery=1', ...[original, continued, finished].map((id) => 'requestId=' + id)]) {
+		const response = await fixture.fetch('/api/agents/model?session=' + session + '&' + query, { cookie });
+		expect(response.status).toBe(200);
+		const recovery = await response.json();
+		expect(recovery).toMatchObject({ state: 'finished', answer: { ok: true, entry: { id: operationId, state: 'done' } } });
+		expect(recovery.requestIds?.slice().sort()).toEqual([original, continued, finished].sort());
+	}
+});
+
 test('the original agy press can confirm its arrived client after the board dies before logging success', async () => {
 	await switchableAgy();
 	const requestId = randomUUID();

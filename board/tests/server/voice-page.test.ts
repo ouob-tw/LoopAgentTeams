@@ -5,7 +5,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { jsonLines, sleep, until, type Fixture } from '../harness.ts';
-import { begin, page, sent, setVoice, step, voiceBoard, voiceLog, type Mine } from '../voice-call-fixture.ts';
+import { begin, listen, page, sent, setVoice, step, voiceBoard, voiceLog, type Mine } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
 afterEach(async () => {
@@ -23,11 +23,11 @@ const count = (fixture: Fixture, n: number) => until(() => given(fixture).length
 async function call(plan: object = {}) {
 	const made = await voiceBoard(fixtures, {}, plan);
 	const mine = await begin(made.fixture, made.cookie);
-	return { ...made, ...talker(made.fixture, made.cookie, mine), mine };
+	return { ...made, ...talker(made.fixture, made.cookie, mine, made.heard), mine };
 }
 let items = 0;
 /** A page that has the call, telling of sentences as the browser does. */
-function talker(fixture: Fixture, cookie: string, mine: Mine) {
+function talker(fixture: Fixture, cookie: string, mine: Mine, heard: Awaited<ReturnType<typeof listen>>) {
 	const link = (...links: object[]) => page(fixture, cookie, mine, { links });
 	/** The user begins a sentence on the page of `id`. */
 	const starts = async (id: string | null, text: string, unclear = false) => {
@@ -47,14 +47,18 @@ function talker(fixture: Fixture, cookie: string, mine: Mine) {
 	};
 	/** A sentence as it mostly comes: its hand-off 0.7 s after its first word, then its transcript. */
 	const speak = async (id: string | null, text: string, during: () => unknown = () => undefined) => {
+		await until(() => heard.latest()?.callId === mine.callId && heard.latest()?.phase === 'listening', 5_000, 'the call listening before the next sentence');
+		const previousLine = heard.latest()?.lines.at(-1)?.id ?? 0;
+		const hasWords = (words: string) => heard.latest()?.lines.some((line) => line.id > previousLine && line.kind === 'user' && line.text === words);
 		const before = turnsOf(fixture).length;
 		const sentence = await starts(id, text);
+		await until(() => hasWords(text.slice(0, 1)), 5_000, 'the board receives the first word');
 		await sleep(700);
 		await during();
 		await handsOff(sentence);
 		await finishes(sentence);
 		await until(() => turnsOf(fixture).length > before, 3_000, 'its turn');
-		await sleep(200);
+		await until(() => hasWords(text), 5_000, 'the board receives the full transcript');
 	};
 	return { link, starts, handsOff, finishes, speak };
 }
@@ -279,13 +283,14 @@ test('a call taken over, or connected again, goes by the page open on the device
 	const { fixture, speak, link } = await call();
 	await speak('s-shop', '他做到哪了');
 	const other = await fixture.login();
+	const heard = await listen(fixture, other);
 	const theirs = await begin(fixture, other);
 	expect((await link({ turn: 'old', page: { id: 's-shop' } })).status).toBe(409);
-	await talker(fixture, other, theirs).speak('s-poster', '他呢');
+	await talker(fixture, other, theirs, heard).speak('s-poster', '他呢');
 	expect(given(fixture).at(-1).page.id).toBe('s-poster');
 	await fixture.fetch('/api/voice-call', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: theirs.key, reason: '語音連線中斷' }), cookie: other });
 	const again = await begin(fixture, other, theirs.key);
-	await talker(fixture, other, again).speak('s-shop', '這個呢');
+	await talker(fixture, other, again, heard).speak('s-shop', '這個呢');
 	expect(given(fixture)).toHaveLength(3);
 	expect(given(fixture)[2]).toMatchObject({ page: { id: 's-shop' }, messages: [{}] });
 }, 40_000);

@@ -157,7 +157,9 @@ export class OpenPage {
 	/** A sentence has reached the backend. */
 	taken({ turn, text }: { turn: string | null; text: string }): void {
 		const sentence = turn === null ? undefined : this.#sentences.get(turn);
-		if (!sentence || sentence.taken) return;
+		if (!sentence) return;
+		clearTimeout(this.#expecting);
+		if (sentence.taken) return;
 		Object.assign(sentence, { taken: true, words: text });
 		// Once more: something may have come while it was said.
 		if (sentence.page?.id) this.#read(sentence.page.id);
@@ -188,6 +190,7 @@ export class OpenPage {
 	}
 	/** No turn runs any more. */
 	idle(): void {
+		clearTimeout(this.#expecting);
 		for (const sentence of this.#sentences.values()) if (sentence.taken) sentence.done = true;
 		this.#tell();
 	}

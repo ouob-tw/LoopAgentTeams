@@ -89,7 +89,15 @@ export function modelSwitchRecovery(board: Board, session: string, requestId?: s
 	if (PENDING_STATES.has(view.state)) return { state: 'missing' };
 	const time = view.agyFinishedAt ?? view.time;
 	if (!requestId && at - Date.parse(time) > RECENT_MS) return { state: 'missing' };
-	return { state: 'finished', answer: fromSwitch(view, view.id).body, time };
+	const requestIds = new Set<string>();
+	if (view.requestId) requestIds.add(view.requestId);
+	for (const line of lines) {
+		// A continuation can replace the original request ID on the folded view.
+		if (((line.kind === 'switch' && line.id === view.id) || (line.kind === 'switch-step' && line.switchId === view.id)) && line.requestId) {
+			requestIds.add(line.requestId);
+		}
+	}
+	return { state: 'finished', answer: fromSwitch(view, view.id).body, time, ...(requestIds.size && { requestIds: [...requestIds] }) };
 }
 
 /** Before offering recovery of an interrupted press, check whether its own dispatched client arrived. */

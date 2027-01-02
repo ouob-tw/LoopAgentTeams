@@ -1,6 +1,7 @@
 // The page of each sentence when reading it is slow or never ends (ouob-tw/LoopAgentTeams-work#1139);
 // the rest is tested through the board, in server/voice-page.test.ts.
 import { expect, test } from 'bun:test';
+import { mock } from 'node:test';
 import { OpenPage } from '../../src/lib/server/voice-page.ts';
 
 function reader() {
@@ -20,6 +21,44 @@ function reader() {
 	});
 	return { page, host, given };
 }
+
+test.each(['taken', 'idle'] as const)('%s cancels a pending unclear page', (event) => {
+	const { page, host, given } = reader();
+	const sentence = { turn: 't1', text: '他說什麼' };
+	mock.timers.enable({ apis: ['setTimeout'] });
+	try {
+		page.begun(sentence.turn, { id: null });
+		page.taken(sentence);
+		host.busy = true;
+		page.speaks(); // A delta for the sentence the backend has already taken.
+		if (event === 'taken') page.taken(sentence);
+		else page.idle();
+		host.busy = false;
+		mock.timers.tick(500);
+		expect(given).toHaveLength(1);
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test('speech without a browser begun still gives an unclear page after 500 ms', () => {
+	const { page, given } = reader();
+	mock.timers.enable({ apis: ['setTimeout'] });
+	try {
+		page.begun('t1', { id: null });
+		page.taken({ turn: 't1', text: '他說什麼' });
+		page.idle();
+		page.speaks();
+		page.taken({ turn: null, text: '叫他停' });
+		mock.timers.tick(499);
+		expect(given).toHaveLength(1);
+		mock.timers.tick(1);
+		expect(given).toHaveLength(2);
+		expect(given[1]).toMatchObject({ page: null, unclear: true });
+	} finally {
+		mock.timers.reset();
+	}
+});
 
 test('while a page is read slowly, what was read before is marked as maybe behind, then the new is given', async () => {
 	const { page, host, given } = reader();
