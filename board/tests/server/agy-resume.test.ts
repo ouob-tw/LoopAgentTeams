@@ -3058,6 +3058,60 @@ test('after a board restart an orphaned agy press is recoverable without claimin
 	}
 });
 
+test('finished legacy agy recovery returns each of the switch’s request IDs once', async () => {
+	const operationId = randomUUID();
+	const original = randomUUID();
+	const continued = randomUUID();
+	const finished = randomUUID();
+	const unrelated = randomUUID();
+	const finishedAt = new Date().toISOString();
+	const time = new Date(Date.parse(finishedAt) - 60_000).toISOString();
+	const log = join(fixture.dir, 'board-state/sent-log.jsonl');
+	const entry = { kind: 'switch', id: operationId, controllerId: session, requestId: original, client: 'agy', hcomName: 'lead',
+		from: null, to: agyChoice, route: 'restart', state: 'resuming', pane, time, error: null };
+	appendFileSync(log, [
+		entry,
+		{ kind: 'switch-step', switchId: operationId, requestId: continued, time },
+		{ kind: 'switch-step', switchId: randomUUID(), requestId: unrelated, time },
+		{ kind: 'switch-step', switchId: operationId, requestId: continued, time },
+		{ kind: 'switch-step', switchId: operationId, requestId: finished, state: 'done', time: finishedAt }
+	].map((line) => JSON.stringify(line)).join('\n') + '\n');
+	for (const query of ['recovery=1', ...[original, continued, finished].map((id) => 'requestId=' + id)]) {
+		const response = await fixture.fetch('/api/agents/model?session=' + session + '&' + query, { cookie });
+		expect(response.status).toBe(200);
+		const recovery = await response.json();
+		expect(recovery).toMatchObject({ state: 'finished', time: finishedAt, answer: { ok: true, entry: { id: operationId, state: 'done' } } });
+		expect(recovery.requestIds?.slice().sort()).toEqual([original, continued, finished].sort());
+	}
+});
+
+test.each(['view only', 'step only', 'no ID'])('finished legacy agy recovery with %s', async (source) => {
+	const id = randomUUID();
+	const requestId = randomUUID();
+	const finishedAt = new Date().toISOString();
+	const time = new Date(Date.parse(finishedAt) - 60_000).toISOString();
+	const entry = { kind: 'switch', id, controllerId: session, client: 'agy', hcomName: 'lead',
+		from: null, to: agyChoice, route: 'restart', state: 'resuming', pane, time, error: null,
+		...(source === 'view only' ? { requestId } : {}) };
+	const done = { kind: 'switch-step', switchId: id, state: 'done', time: finishedAt,
+		...(source === 'step only' ? { requestId } : {}) };
+	appendFileSync(join(fixture.dir, 'board-state/sent-log.jsonl'), [entry, done].map((line) => JSON.stringify(line)).join('\n') + '\n');
+	for (const query of ['recovery=1', 'requestId=' + requestId]) {
+		const response = await fixture.fetch('/api/agents/model?session=' + session + '&' + query, { cookie });
+		expect(response.status).toBe(200);
+		const recovery = await response.json();
+		if (source === 'no ID') {
+			// An older record without a press ID is not evidence that a browser press completed.
+			expect(recovery).toEqual({ state: 'missing' });
+		} else {
+			expect(recovery).toMatchObject({
+				state: 'finished', time: finishedAt, requestIds: [requestId],
+				answer: { ok: true, entry: { id, state: 'done' } }
+			});
+		}
+	}
+});
+
 test('the original agy press can confirm its arrived client after the board dies before logging success', async () => {
 	await switchableAgy();
 	const requestId = randomUUID();

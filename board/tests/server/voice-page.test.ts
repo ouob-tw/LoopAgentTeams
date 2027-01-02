@@ -5,7 +5,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { jsonLines, sleep, until, type Fixture } from '../harness.ts';
-import { begin, page, sent, setVoice, step, voiceBoard, voiceLog, type Mine } from '../voice-call-fixture.ts';
+import { begin, listen, page, sent, setVoice, step, voiceBoard, voiceLog, type Mine } from '../voice-call-fixture.ts';
 
 const fixtures: Fixture[] = [];
 afterEach(async () => {
@@ -23,11 +23,11 @@ const count = (fixture: Fixture, n: number) => until(() => given(fixture).length
 async function call(plan: object = {}) {
 	const made = await voiceBoard(fixtures, {}, plan);
 	const mine = await begin(made.fixture, made.cookie);
-	return { ...made, ...talker(made.fixture, made.cookie, mine), mine };
+	return { ...made, ...talker(made.fixture, made.cookie, mine, made.heard), mine };
 }
 let items = 0;
 /** A page that has the call, telling of sentences as the browser does. */
-function talker(fixture: Fixture, cookie: string, mine: Mine) {
+function talker(fixture: Fixture, cookie: string, mine: Mine, heard: Awaited<ReturnType<typeof listen>>) {
 	const link = (...links: object[]) => page(fixture, cookie, mine, { links });
 	/** The user begins a sentence on the page of `id`. */
 	const starts = async (id: string | null, text: string, unclear = false) => {
@@ -38,8 +38,9 @@ function talker(fixture: Fixture, cookie: string, mine: Mine) {
 	};
 	type Said = Awaited<ReturnType<typeof starts>>;
 	const handsOff = async ({ turn, item, text }: Said) => {
+		// A fake turn can start and finish as soon as it sees the hand-off.
+		expect((await link({ item, turn })).status).toBe(200);
 		step(fixture, { handoff: item, words: [text] });
-		await link({ item, turn });
 	};
 	const finishes = async ({ turn, text }: Said) => {
 		step(fixture, { emit: { method: 'thread/realtime/transcript/done', params: { role: 'user', text } } });
@@ -47,14 +48,18 @@ function talker(fixture: Fixture, cookie: string, mine: Mine) {
 	};
 	/** A sentence as it mostly comes: its hand-off 0.7 s after its first word, then its transcript. */
 	const speak = async (id: string | null, text: string, during: () => unknown = () => undefined) => {
+		await until(() => heard.latest()?.callId === mine.callId && heard.latest()?.phase === 'listening', 5_000, 'the call listening before the next sentence');
+		const previousLine = heard.latest()?.lines.at(-1)?.id ?? 0;
+		const hasWords = (words: string) => heard.latest()?.lines.some((line) => line.id > previousLine && line.kind === 'user' && line.text === words);
 		const before = turnsOf(fixture).length;
 		const sentence = await starts(id, text);
+		await until(() => hasWords(text.slice(0, 1)), 5_000, 'the board receives the first word');
 		await sleep(700);
 		await during();
 		await handsOff(sentence);
 		await finishes(sentence);
 		await until(() => turnsOf(fixture).length > before, 3_000, 'its turn');
-		await sleep(200);
+		await until(() => hasWords(text), 5_000, 'the board receives the full transcript');
 	};
 	return { link, starts, handsOff, finishes, speak };
 }
@@ -262,12 +267,14 @@ test('however long the call, the backend\'s conversation stays within a limit: e
 }, 40_000);
 
 test('the voice is told before every sentence whose page it is about, also when nothing on it changed, and when that is not known', async () => {
-	const { fixture, speak, starts, handsOff } = await call();
+	const { fixture, speak, starts, handsOff, finishes } = await call();
 	const told = () => sent(fixture, 'thread/realtime/appendText').map(({ role, text }) => [role, /「(kilo|bure)」/.exec(text)?.[1] ?? null]);
 	await speak('s-shop', '跟 bure 說好');
 	await speak('s-shop', '跟他說改用紫色');
 	await speak('s-poster', '叫他停');
-	await handsOff(await starts('s-shop', '叫他等', true));
+	const unclear = await starts('s-shop', '叫他等', true);
+	await handsOff(unclear);
+	await finishes(unclear);
 	await speak(null, '叫他走');
 	expect(told()).toEqual([['developer', 'kilo'], ['developer', 'kilo'], ['developer', 'bure'], ['developer', null], ['developer', null]]);
 	// Before the hand-off that has the voice answer.
@@ -277,15 +284,25 @@ test('the voice is told before every sentence whose page it is about, also when 
 
 test('a call taken over, or connected again, goes by the page open on the device that has it now', async () => {
 	const { fixture, speak, link } = await call();
-	await speak('s-shop', '他做到哪了');
+	// Exercise the slow read deliberately. Wait for both the page identity and the transcript
+	// before handing off; whether a fast helper beats the patience timer depends on host load.
+	const slowTranscriptPlan = { output: { controllers: fixture.listed() }, transcriptDelayMs: 1_000 };
+	fixture.setHelper(slowTranscriptPlan);
+	say(fixture, 's-poster', [{ text: '海報排版好了' }]);
+	await speak('s-shop', '他做到哪了', () => count(fixture, 2));
 	const other = await fixture.login();
+	const heard = await listen(fixture, other);
 	const theirs = await begin(fixture, other);
 	expect((await link({ turn: 'old', page: { id: 's-shop' } })).status).toBe(409);
-	await talker(fixture, other, theirs).speak('s-poster', '他呢');
+	await talker(fixture, other, theirs, heard).speak('s-poster', '他呢', () => count(fixture, 4));
 	expect(given(fixture).at(-1).page.id).toBe('s-poster');
 	await fixture.fetch('/api/voice-call', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: theirs.key, reason: '語音連線中斷' }), cookie: other });
 	const again = await begin(fixture, other, theirs.key);
-	await talker(fixture, other, again).speak('s-shop', '這個呢');
-	expect(given(fixture)).toHaveLength(3);
-	expect(given(fixture)[2]).toMatchObject({ page: { id: 's-shop' }, messages: [{}] });
+	await talker(fixture, other, again, heard).speak('s-shop', '這個呢', () => count(fixture, 6));
+	const shop = { id: 's-shop', name: 'kilo', text: '匯出功能的測試跑完了，共 42 項通過。' };
+	const poster = { id: 's-poster', name: 'bure', text: '海報排版好了' };
+	expect(given(fixture)).toMatchObject([shop, poster, shop].flatMap(({ id, name, text }) => [
+		{ page: { id }, messages_unread: expect.stringContaining('還在讀') },
+		{ page: { id, name }, messages: [{ text }] }
+	]));
 }, 40_000);

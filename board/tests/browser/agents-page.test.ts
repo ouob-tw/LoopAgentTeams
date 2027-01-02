@@ -2225,8 +2225,8 @@ test.skipIf(!CHROME)("390px: a Codex agent that cannot be switched now shows why
 	expect(await tab.eval(FITS)).toBe(true);
 }, TEST_MS);
 
-for (const surface of ['agent', 'controller']) {
-	test.skipIf(!CHROME)(`agy ${surface} page recovers a press on LAN and after a reload`, async () => {
+for (const [surface, first] of [['agent', 'latest'], ['agent', 'exact'], ['controller', 'latest'], ['controller', 'exact']]) {
+	test.skipIf(!CHROME)(`agy ${surface} page recovers a press on LAN and after a reload (${first} first)`, async () => {
 		const agy = { ...LINKED, agent: 'agy' };
 		const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
 		const controller = fixture.bound('lat', 'lino', { session_id: 's-link', client: 'agy' });
@@ -2263,8 +2263,6 @@ for (const surface of ['agent', 'controller']) {
 			await tab.until(`!!document.querySelector('.dock .picker [role="menuitemradio"]')`, 'the effort menu');
 			await tab.eval(`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find(item => item.querySelector('small')?.innerText === 'medium').click()`);
 			await click(surface === 'agent' ? APPLY : '.dock button[aria-label^="套用："]');
-			if (surface === 'agent') {
-			}
 			await tab.until('!!window.press', 'one valid press without randomUUID');
 			const { requestId } = await tab.eval<{ requestId: string }>('window.press');
 			const time = new Date().toISOString();
@@ -2278,17 +2276,32 @@ for (const surface of ['agent', 'controller']) {
 
 			// The test writes a legacy log to mimic the fake server. Latest lookup distinguishes
 			// an active server operation from a log left behind, so emulate live activity until done.
-			const fakeLatest = `(() => {
+			const recoverAfterReload = (first: string) => `(() => {
 				const send = window.fetch;
+				const first = ${JSON.stringify(first)};
+				const pending = () => Response.json({ state: 'pending', operationId: ${JSON.stringify(requestId)} });
+				window.finishedRecovery = [];
 				window.fetch = async (path, init) => {
 					const response = await send(path, init);
-					if (String(path).includes('recovery=1') && response.ok && (await response.clone().json()).state === 'missing') {
-						return Response.json({ state: 'pending', operationId: ${JSON.stringify(requestId)} });
+					const url = String(path);
+					if (!url.startsWith(${JSON.stringify(endpoint + '?')}) || !response.ok) return response;
+					const exact = url.includes('requestId=');
+					const { state } = await response.clone().json();
+					if (state === 'finished') {
+						// The exact lookup comes first in each poll. Lose its completed response
+						// to exercise settlement by latest recovery during the same poll.
+						if (!window.finishedRecovery.length) {
+							if (exact && first === 'latest') throw new TypeError('Connection lost');
+							// A poll may have read a pending exact result just before the log changed.
+							if (!exact && first === 'exact') return pending();
+						}
+						window.finishedRecovery.push(exact ? 'exact' : 'latest');
 					}
+					if (!exact && state === 'missing') return pending();
 					return response;
 				};
 			})()`;
-			const fakeLatestScript = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLatest });
+			const recoveryScript = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: recoverAfterReload(first) });
 			await tab.eval('window.beforeReload = true');
 			await tab.send('Page.navigate', { url: fixture.url + '/' + search });
 			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the reloaded page' });
@@ -2296,16 +2309,20 @@ for (const surface of ['agent', 'controller']) {
 			second = await launchChrome({ screen: SCREEN });
 			const [name, value] = cookie.split('=');
 			await second.tab.send('Network.setCookie', { name, value, url: fixture.url });
-			await second.tab.send('Page.addScriptToEvaluateOnNewDocument', { source: fakeLatest });
+			await second.tab.send('Page.addScriptToEvaluateOnNewDocument', { source: recoverAfterReload('latest') });
 			await second.tab.navigate(fixture.url + '/' + search);
 			await second.tab.boardStarted();
 			await second.tab.until(progress, 'another browser discovers the running switch');
 			appendFileSync(log, JSON.stringify({ kind: 'switch-step', switchId: entry.id, time: new Date().toISOString(), state: 'done' }) + '\n');
-			await notice('已切換', 'the reloaded page sees completion', 8_000);
 			await second.tab.until(`document.querySelector('.dock .toast')?.innerText.includes('已切換')`, 'another browser sees completion', 8_000);
+			await tab.until(`window.finishedRecovery.length >= 3 &&
+				window.noticesShown.some(text => text.includes('已切換'))`, 'completion and subsequent reads of the same result', 12_000);
+			expect(await tab.eval('window.finishedRecovery.slice(0, 3)')).toEqual([first, 'latest', 'latest']);
+			expect(await tab.eval("window.noticesShown.filter(text => text.includes('已切換'))")).toHaveLength(1);
+			expect(await tab.eval('sessionStorage.getItem("agy-unresolved-switches")')).toBeNull();
 			expect(await tab.eval(progress)).toBe(false);
 			expect(await second.tab.eval(progress)).toBe(false);
-			await tab.send('Page.removeScriptToEvaluateOnNewDocument', fakeLatestScript);
+			await tab.send('Page.removeScriptToEvaluateOnNewDocument', recoveryScript);
 			await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `
 				const original = window.fetch;
 				window.fetch = async (path, init) => {
