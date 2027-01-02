@@ -38,8 +38,9 @@ function talker(fixture: Fixture, cookie: string, mine: Mine, heard: Awaited<Ret
 	};
 	type Said = Awaited<ReturnType<typeof starts>>;
 	const handsOff = async ({ turn, item, text }: Said) => {
+		// A fake turn can start and finish as soon as it sees the hand-off.
+		expect((await link({ item, turn })).status).toBe(200);
 		step(fixture, { handoff: item, words: [text] });
-		await link({ item, turn });
 	};
 	const finishes = async ({ turn, text }: Said) => {
 		step(fixture, { emit: { method: 'thread/realtime/transcript/done', params: { role: 'user', text } } });
