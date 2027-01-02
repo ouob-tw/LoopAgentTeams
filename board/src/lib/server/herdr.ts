@@ -330,6 +330,9 @@ export async function workspaceTabs(
 	};
 }
 
+/** Herdr's words for a pane it does not have. */
+const PANE_NOT_FOUND = /\bpane\b.*\bnot found\b/;
+
 /** Sends one request over Herdr's socket and returns its `result`, or why there is none. */
 function socketRequest(config: BoardConfig, method: string, params: object): Promise<{ result: unknown } | { reason: string }> {
 	return new Promise((resolve) => {
@@ -410,7 +413,7 @@ export interface PaneProcess {
 /** What runs in this pane now, over Herdr's socket; or why that cannot be told. */
 export async function paneProcess(config: BoardConfig, pane: string): Promise<PaneProcess | { reason: string; missing?: boolean }> {
 	const read = await socketRequest(config, 'pane.process_info', { pane_id: pane });
-	if ('reason' in read) return { reason: `讀不到它的 Herdr 窗格程序：${read.reason}`, ...(/\bpane\b.*\bnot found\b/.test(read.reason) && { missing: true }) };
+	if ('reason' in read) return { reason: `讀不到它的 Herdr 窗格程序：${read.reason}`, ...(PANE_NOT_FOUND.test(read.reason) && { missing: true }) };
 	const info = (read.result as { process_info?: Record<string, unknown> } | null)?.process_info;
 	const foreground = info?.foreground_processes;
 	const valid = Array.isArray(foreground) && foreground.every((process) => typeof process?.pid === 'number' && Array.isArray(process.argv));
@@ -622,9 +625,9 @@ export async function readScreen(config: BoardConfig, pane: string, source: Scre
 const SCREEN_LINES = 120;
 
 /** One `pane.read` over Herdr's socket: no process is started, so an open screen can be read often. */
-async function paneRead(config: BoardConfig, pane: string, params: { source: 'visible' | 'recent' | 'recent_unwrapped'; format: 'ansi' | 'text'; lines?: number }): Promise<{ text: string } | { reason: string }> {
+async function paneRead(config: BoardConfig, pane: string, params: { source: 'visible' | 'recent' | 'recent_unwrapped'; format: 'ansi' | 'text'; lines?: number }): Promise<{ text: string } | { reason: string; missing?: boolean }> {
 	const read = await socketRequest(config, 'pane.read', { pane_id: pane, ...params });
-	if ('reason' in read) return read;
+	if ('reason' in read) return { ...read, ...(PANE_NOT_FOUND.test(read.reason) && { missing: true }) };
 	const text = (read.result as { read?: { text?: unknown } } | null)?.read?.text;
 	return typeof text === 'string' ? { text } : { reason: '輸出不是預期的格式' };
 }
@@ -632,11 +635,11 @@ async function paneRead(config: BoardConfig, pane: string, params: { source: 'vi
 /**
  * The pane's last lines with their colour codes, however far the user scrolled it up in Herdr, without
  * moving it, over Herdr's socket: the `recent` source ends at the pane's bottom row that shows
- * anything. `rows` is how many were asked for.
+ * anything. `rows` is how many were asked for. `missing` when Herdr has no such pane any more.
  */
-export async function readPaneScreen(config: BoardConfig, pane: string, rows = SCREEN_LINES): Promise<{ text: string; rows: number } | { reason: string }> {
+export async function readPaneScreen(config: BoardConfig, pane: string, rows = SCREEN_LINES): Promise<{ text: string; rows: number } | { reason: string; missing?: boolean }> {
 	const read = await paneRead(config, pane, { source: 'recent', format: 'ansi', lines: rows });
-	return 'reason' in read ? { reason: `讀不到它的 Herdr 畫面：${read.reason}` } : { text: read.text, rows };
+	return 'reason' in read ? { ...read, reason: `讀不到它的 Herdr 畫面：${read.reason}` } : { text: read.text, rows };
 }
 
 /** The pane's last `lines` lines as plain text with the lines it wrapped joined back (the

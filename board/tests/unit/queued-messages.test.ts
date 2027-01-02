@@ -1,11 +1,11 @@
 // Reading a client's queued messages off its screen, and its input box while messages wait.
 import { expect, test } from 'bun:test';
 import { inputBoxEmpty } from '../../src/lib/board/permissions.ts';
-import { codexComposer, isRecalled, latestLeft, parseQueuedMessages, queueShown, type QueuedMessage } from '../../src/lib/board/queued-messages.ts';
+import { codexComposer, isRecalled, latestLeft, parseQueuedMessages, queueShown, type ScreenMessage } from '../../src/lib/board/queued-messages.ts';
 import * as shown from '../fixtures/queued-messages.ts';
 
 const { FIRST, SECOND, claudeMessage, claudeScreen, codexScreen, agyScreen } = shown;
-const one = (text: string): QueuedMessage[] => [{ text, steerable: true, steerScope: 'single' }];
+const one = (text: string): ScreenMessage[] => [{ text, steerable: true, steerScope: 'single' }];
 
 test('Claude: one queued message, two of them wrapped and with several lines, and none', () => {
 	expect(parseQueuedMessages('claude', claudeScreen([claudeMessage(['稍後回覆 OK'], 'queued')])).items).toEqual(one('稍後回覆 OK'));

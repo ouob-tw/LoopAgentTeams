@@ -1,7 +1,8 @@
 // A controller's or another agent's conversation history: which client and session an ID stands for, and
 // a live feed that re-reads the client's record file whenever it changes, and a Claude
 // status-line controller's usage file whenever the status line rewrites it.
-import { isSteerClient, parseQueuedMessages, STEER_CLIENTS, type QueuedMessage } from '../board/queued-messages.ts';
+import { isSteerClient, parseQueuedMessages, STEER_CLIENTS } from '../board/queued-messages.ts';
+import { emptyQueue, nextRelease, reconcileQueue, shownQueue, startedHolding, type QueueEvent, type QueueRead } from '../board/queued-reconciler.ts';
 import type { TranscriptPage, TranscriptUpdate } from '../board/transcript.ts';
 import { everyController } from '../board/types.ts';
 import { usageFrom, type Usage } from '../board/usage.ts';
@@ -50,6 +51,9 @@ interface Subscriber {
 	served: boolean;
 }
 
+/** What the board did to these queued messages, as the screen showed them. */
+export type QueueChange = Extract<QueueEvent, { kind: 'steered' | 'dismissed' }>;
+
 /** One follower per conversation, shared by every page open on it, per board. */
 interface Follower {
 	subscribers: Set<Subscriber>;
@@ -57,6 +61,8 @@ interface Follower {
 	sent: TranscriptUpdate | null;
 	/** Read the client's queue again now. */
 	readQueueSoon: () => void;
+	/** The board itself changed the client's queue. */
+	queueChanged: (change: QueueChange) => void;
 	close: () => void;
 }
 const followers = new WeakMap<Board, Map<string, Follower>>();
@@ -112,19 +118,25 @@ export function readQueueSoon(board: Board, sessionId: string): void {
 	for (const client of STEER_CLIENTS) shared?.get(`${client}\0${sessionId}`)?.readQueueSoon();
 }
 
-/** The messages waiting in the client's queue now; none when it is in no pane or its screen cannot
- *  be read: the conversation shows without them. */
-async function queueNow(board: Board, { client, sessionId }: { client: string; sessionId: string }, page: TranscriptPage | null): Promise<QueuedMessage[]> {
-	if (!isSteerClient(client)) return [];
+/** Tell the pages open on this agent's conversation what the board did to its queue: `steered` holds
+ *  those cards until the record has them, `dismissed` (cancelled or edited) takes them away at once. */
+export function queueChanged(board: Board, sessionId: string, change: QueueChange): void {
+	const shared = followers.get(board);
+	for (const client of STEER_CLIENTS) shared?.get(`${client}\0${sessionId}`)?.queueChanged(change);
+}
+
+/** The messages waiting in the client's queue now, read off its screen. */
+async function queueNow(board: Board, { client, sessionId }: { client: string; sessionId: string }, page: TranscriptPage | null): Promise<QueueRead> {
+	if (!isSteerClient(client)) return 'gone';
 	try {
 		const agent = (await board.current()).agents.find((candidate) => candidate.id === sessionId && candidate.client === client);
-		if (!agent?.inHerdr) return [];
+		if (!agent?.inHerdr) return 'gone';
 		const screen = await readPaneScreen(board.config, agent.herdr.pane);
-		if ('reason' in screen) return [];
+		if ('reason' in screen) return screen.missing ? 'gone' : 'failed';
 		const deliveredTexts = page?.items.flatMap((item) => (item.kind === 'user' ? [item.text] : []));
-		return parseQueuedMessages(client, screen.text, { deliveredTexts }).items;
+		return { texts: parseQueuedMessages(client, screen.text, { deliveredTexts }).items.map((item) => item.text) };
 	} catch {
-		return [];
+		return 'failed';
 	}
 }
 
@@ -143,7 +155,7 @@ function startFollower(
 	board: Board,
 	source: { client: string; sessionId: string },
 	push: (update: TranscriptUpdate) => void
-): Pick<Follower, 'readQueueSoon' | 'close'> {
+): Pick<Follower, 'readQueueSoon' | 'queueChanged' | 'close'> {
 	const { config } = board;
 	let closed = false;
 	const abort = new AbortController();
@@ -159,7 +171,9 @@ function startFollower(
 	const statusLine = source.client === 'claude' || source.client === 'agy';
 	let usage: Usage | null = null;
 	let usageDebounce: ReturnType<typeof setTimeout> | undefined;
-	let queuedMessages: QueuedMessage[] = [];
+	/** Every push takes the queued messages from here, so they always fit the page they go with. */
+	let queue = isSteerClient(source.client) ? emptyQueue(source.client) : null;
+	let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 	let readingQueue = false;
 	let queueAgain = false;
 	let queueTimer: ReturnType<typeof setTimeout> | undefined;
@@ -180,11 +194,27 @@ function startFollower(
 			})
 		: null;
 
+	/** Take this into the queue; the caller pushes it. */
+	function reconcile(event: QueueEvent): void {
+		if (!queue) return;
+		const before = queue;
+		queue = reconcileQueue(before, event, performance.now());
+		clearTimeout(releaseTimer);
+		const release = nextRelease(queue);
+		if (release !== null)
+			releaseTimer = setTimeout(() => {
+				reconcile({ kind: 'time' });
+				send();
+			}, Math.max(1, release - performance.now()));
+		// Its message may be in the record already.
+		if (startedHolding(before, queue)) void read();
+	}
+
 	function send(): void {
 		if (!latest) return;
 		// The permission mode is the record's, read with the page.
 		const update: TranscriptUpdate = latest.ok
-			? { ok: true, page: { ...latest.page, ...(statusLine && { usage: usageFrom({ ...usage, permission: latest.page.usage?.permission }) }), queuedMessages } }
+			? { ok: true, page: { ...latest.page, ...(statusLine && { usage: usageFrom({ ...usage, permission: latest.page.usage?.permission }) }), queuedMessages: queue ? shownQueue(queue) : [] } }
 			: latest;
 		const text = JSON.stringify(update);
 		if (text !== last) {
@@ -194,14 +224,17 @@ function startFollower(
 	}
 
 	async function readQueue(): Promise<void> {
-		if (closed) return;
+		if (closed || !queue) return;
 		if (readingQueue) return void (queueAgain = true);
 		readingQueue = true;
 		clearTimeout(queueTimer);
+		const { generation } = queue;
 		const now = await queueNow(board, source, latest?.ok ? latest.page : null);
 		readingQueue = false;
 		if (closed) return;
-		queuedMessages = now;
+		// Changed meanwhile: what was read is from before that.
+		if (queue.generation !== generation) queueAgain = true;
+		reconcile({ kind: 'screen', read: now, generation });
 		send();
 		if (queueAgain) {
 			queueAgain = false;
@@ -221,6 +254,7 @@ function startFollower(
 		if (closed) return;
 		// A session just started has no record yet: an empty conversation, not a failure.
 		latest = result.ok ? { ok: true, page: result.page } : result.missing ? { ok: true, page: { items: [], before: null, skipped: 0 } } : { ok: false, reason: result.reason };
+		if (latest.ok) reconcile({ kind: 'page', page: latest.page });
 		const targets: WatchTargets = new Map();
 		if (result.ok) addFile(targets, result.path);
 		// The other board logs what it typed in once that is over, after the client's record has it.
@@ -258,8 +292,17 @@ function startFollower(
 		clearTimeout(usageDebounce);
 		clearTimeout(timer);
 		clearTimeout(queueTimer);
+		clearTimeout(releaseTimer);
 		watcher.close();
 		usageWatcher?.close();
 	};
-	return { readQueueSoon: () => void readQueue(), close };
+	return {
+		readQueueSoon: () => void readQueue(),
+		queueChanged: (change) => {
+			reconcile(change);
+			send();
+			void readQueue();
+		},
+		close
+	};
 }

@@ -9,7 +9,8 @@ export const STEER_CLIENTS = ['claude', 'codex', 'agy'] as const;
 export type SteerClient = (typeof STEER_CLIENTS)[number];
 export const isSteerClient = (client: string): client is SteerClient => (STEER_CLIENTS as readonly string[]).includes(client);
 
-export interface QueuedMessage {
+/** A queued message as one reading of the screen has it. */
+export interface ScreenMessage {
 	/** As the terminal shows it: wrapped lines stay apart, as they cannot be told from the message's
 	 *  own, and Antigravity cuts a long one short with `...`. */
 	text: string;
@@ -19,10 +20,25 @@ export interface QueuedMessage {
 	steerScope: 'single' | 'all' | 'last';
 }
 
+/** A queued message as the conversation shows it, followed from one reading to the next
+ *  (`queued-reconciler.ts`). */
+export interface QueuedMessage extends ScreenMessage {
+	/** The same for as long as the message is shown, and no other one's. */
+	id: string;
+	/** It left the screen and is shown until the record has it: nothing can be done with it any more. */
+	holding?: boolean;
+}
+
 export interface QueuedMessagesResult {
 	/** Oldest first, as on the screen. */
-	items: QueuedMessage[];
+	items: ScreenMessage[];
 }
+
+/** What 插隊 is on a message: the latest or not, of `count` that wait. */
+export const steerLabels = (client: SteerClient, count: number, latest: boolean): Pick<ScreenMessage, 'steerable' | 'steerScope'> => ({
+	steerable: latest,
+	steerScope: count <= 1 ? 'single' : client === 'codex' ? 'last' : 'all'
+});
 
 /** How many of Antigravity's latest inputs its rows are compared with. */
 const DELIVERED_MAX = 20;
@@ -114,8 +130,7 @@ function agyTexts(rows: Row[], deliveredTexts: readonly string[]): string[] {
 export function parseQueuedMessages(client: SteerClient, screenAnsi: string, options: { deliveredTexts?: readonly string[] } = {}): QueuedMessagesResult {
 	const rows = rowsOf(screenAnsi);
 	const texts = client === 'claude' ? claudeTexts(rows) : client === 'codex' ? codexTexts(rows) : agyTexts(rows, options.deliveredTexts ?? []);
-	const steerScope = texts.length <= 1 ? 'single' : client === 'codex' ? 'last' : 'all';
-	return { items: texts.map((text, index) => ({ text, steerable: index === texts.length - 1, steerScope })) };
+	return { items: texts.map((text, index) => ({ text, ...steerLabels(client, texts.length, index === texts.length - 1) })) };
 }
 
 /** Whether the screen shows that messages wait, also when none of them can be read off it (a long
@@ -130,11 +145,11 @@ export function queueShown(client: SteerClient, screenAnsi: string): boolean {
  *  come or gone meanwhile, so neither the count nor the latest one tells; of several in the same
  *  words, one fewer does. One wrapped anew by a resized pane reads otherwise but has not left, so the
  *  count must fall both as shown and with its breaks and spaces evened out. */
-export function latestLeft(before: readonly QueuedMessage[], after: readonly QueuedMessage[]): boolean {
+export function latestLeft(before: readonly ScreenMessage[], after: readonly ScreenMessage[]): boolean {
 	const latest = before.at(-1)?.text;
 	if (latest === undefined) return false;
 	const even = (text: string) => text.replace(/\s+/gu, ' ').trim();
-	const count = (items: readonly QueuedMessage[], read: (text: string) => string) => items.filter((item) => read(item.text) === read(latest)).length;
+	const count = (items: readonly ScreenMessage[], read: (text: string) => string) => items.filter((item) => read(item.text) === read(latest)).length;
 	return [even, (text: string) => text].every((read) => count(after, read) < count(before, read));
 }
 
