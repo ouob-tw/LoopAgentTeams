@@ -687,6 +687,9 @@ exit 2
         self.assertIn('Row 1 is an implementation row', refusal)
         self.assertIn('ledger add --stage impl --ticket 1 --agent impl', refusal)
         self.assertNotIn('commit', self.doc()['items'][0]['evidence'])
+        refusal = self.run_ledger('amend', '1', '--reason', 'rebased', '--replace-commit', base, fix,
+                                  '--by', 'impl', fail=True)
+        self.assertIn('implementation (impl) row cannot use --replace-commit', refusal)
 
     def test_tiny_confirmation_records_the_commit_the_reviewer_named(self):
         base, read, moved = self.commits('base', 'read', 'not read')
@@ -783,6 +786,95 @@ exit 2
         self.run_ledger('amend', '1', '--reason', 'same content', '--replace-file', other, later, '--by', 'worker')
         self.assertEqual(self.doc()['items'][0]['evidence']['file'], [str(later)])
         self.cli('session', 'deactivate')
+
+    def test_controller_repairs_rebased_short_commit_evidence_and_deactivates(self):
+        self.commits('base', branch='dev')
+        (self.root / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.git('switch', '-qc', 'feature')
+        (self.root / 'delivered').write_text('result\n')
+        self.git('add', 'delivered')
+        self.git('commit', '-qm', 'deliver')
+        old = self.git('rev-parse', '--short=8', 'HEAD')
+        (self.root / 'follow-up').write_text('follow-up result\n')
+        self.git('add', 'follow-up')
+        self.git('commit', '-qm', 'follow up')
+        follow_up = self.git('rev-parse', 'HEAD')
+        self.add('--agent', 'departed', '--branch', 'feature', '--evidence', 'commit')
+        self.run_ledger('start', '1', '--by', 'departed')
+        self.run_ledger('done', '1', '--by', 'departed', '--commit', old, '--commit', follow_up)
+        self.git('switch', '-q', 'dev')
+        self.git('commit', '--allow-empty', '-qm', 'new base')
+        self.git('rebase', '-q', 'dev', 'feature')
+        self.git('switch', '-q', 'dev')
+        self.git('merge', '-q', '--ff-only', 'feature')
+        self.git('branch', '-D', 'feature')
+        new = self.git('rev-parse', 'HEAD^')
+        new_follow_up = self.git('rev-parse', 'HEAD')
+
+        refusal = self.run_ledger('check', fail=True)
+        self.assertIn(f'invalid commit evidence: {old}', refusal)
+        self.assertIn(f'ledger amend 1 --replace-commit {old} NEW --reason WHY', refusal)
+        self.cli('session', 'deactivate', fail=True)
+        self.run_ledger('amend', '1', '--replace-commit', old, new[:8],
+                        '--replace-commit', follow_up, new_follow_up, '--reason', 'rebased before landing')
+        row, = self.doc()['items']
+        self.assertEqual((row['status'], row['evidence']['commit']), ('done', [new, new_follow_up]))
+        entry = row['history'][-1]
+        self.assertEqual((entry['by'], entry['reason']), ('orch', 'rebased before landing'))
+        self.assertEqual([(repair['old'], repair['new']) for repair in entry['replaced_commits']],
+                         [(old, new), (follow_up, new_follow_up)])
+        self.run_ledger('check')
+        self.cli('session', 'deactivate')
+
+    def test_commit_repair_refusals_preserve_snapshot_and_journal(self):
+        base, = self.commits('base', branch='dev')
+        (self.root / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.git('switch', '-qc', 'feature')
+        (self.root / 'delivered').write_text('result\n')
+        self.git('add', 'delivered')
+        self.git('commit', '-qm', 'deliver')
+        old = self.git('rev-parse', 'HEAD')
+        self.add('--agent', 'worker', '--branch', 'feature', '--evidence', 'commit', stage='research')
+        self.run_ledger('start', '1', '--by', 'worker')
+        self.run_ledger('done', '1', '--by', 'worker', '--commit', old)
+        amend = ('amend', '1', '--reason', 'rebased', '--replace-commit')
+        self.assertIn('still passes', self.run_ledger(*amend, old, old, fail=True))
+
+        self.git('switch', '-q', 'dev')
+        self.git('commit', '--allow-empty', '-qm', 'advance dev')
+        empty = self.git('rev-parse', 'HEAD')
+        (self.root / 'unrelated').write_text('other content\n')
+        self.git('add', 'unrelated')
+        self.git('commit', '-qm', 'different patch')
+        different = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-qc', 'landed', empty)
+        self.git('cherry-pick', old)
+        new = self.git('rev-parse', 'HEAD')
+        self.git('branch', '-D', 'feature')
+        files = (self.path, self.log, self.tip)
+        before = [path.read_bytes() for path in files]
+        for previous, candidate, actor, message in (
+            (base, new, 'orch', 'is not a commit entry'),
+            (old, new, 'stranger', 'Only the controller'),
+            (old, new, 'orch', f'ledger amend 1 --replace-commit {old} NEW --reason WHY'),
+            (old, different, 'orch', 'different stable patch-ids'),
+            (old, empty, 'orch', 'empty patch-id'),
+        ):
+            with self.subTest(message=message):
+                self.assertIn(message, self.run_ledger(*amend, previous, candidate, '--by', actor, fail=True))
+                self.assertEqual([path.read_bytes() for path in files], before)
+
+        self.git('switch', '-q', 'dev')
+        self.git('merge', '-qm', 'merge rebased work', 'landed')
+        merge = self.git('rev-parse', 'HEAD')
+        self.assertIn('is a merge commit', self.run_ledger(*amend, old, merge, fail=True))
+        refusal = self.run_ledger(*amend, base, new, '--replace-commit', old, new, fail=True)
+        self.assertIn(f'{base} is not a commit entry', refusal)
+        self.assertEqual([path.read_bytes() for path in files], before)
+        self.git('reflog', 'expire', '--expire=all', '--all')
+        self.git('gc', '--prune=now')
+        self.assertIn(f'Cannot compute patch-id for {old}', self.run_ledger(*amend, old, new, fail=True))
+        self.assertEqual([path.read_bytes() for path in files], before)
 
     def test_only_the_agent_who_did_a_row_adds_a_commit_to_it(self):
         self.git('init', '-q', '-b', 'main')

@@ -1440,11 +1440,25 @@ def deploy_suite_problems(top, version, plan, row, basis, fixes):
     return problems
 
 
-def row_covers(row, version):
+def covered_commits(row, *, require_attestation=False):
     commits = row['evidence'].get('commit') or []
+    repaired = set()
+    if require_attestation:
+        # A patch-id repair restores reachability. QA coverage requires a claim about the exact commit.
+        for entry in row.get('history', []):
+            for repair in entry.get('replaced_commits', []):
+                repaired.discard(repair['old'])
+                if repair['introduced']:
+                    repaired.add(repair['new'])
+            repaired.difference_update(entry.get('added', {}).get('commit', []))
+    explicit = [sha for sha in commits if sha not in repaired]
     if not commits or row.get('covers_candidate'):
-        commits = [*commits, row.get('candidate')]
-    return any(sha and version.startswith(sha) for sha in commits)
+        explicit.append(row.get('candidate'))
+    return explicit
+
+
+def row_covers(row, version, *, require_attestation=False):
+    return any(sha and version.startswith(sha) for sha in covered_commits(row, require_attestation=require_attestation))
 
 
 def open_findings(top, ledger, row):
@@ -1738,7 +1752,7 @@ def readiness_problems(top, version, ledger):
                              '`lat.py ledger review-result`'))
         qa = [r for r in related if r['stage'] == 'qa']
         if not tiny_exempt(ledger, row) and not any(
-                r['status'] == 'done' and covers(r) for r in qa):
+                r['status'] == 'done' and row_covers(r, version, require_attestation=True) for r in qa):
             problems.append(('missing-record', f"Finish QA for {row['ticket']} at {version}",
                              'run QA on this commit and close its QA row'))
         problems += open_findings(top, ledger, row)
@@ -1774,10 +1788,10 @@ def controller_readiness(top, version, ledger, controller, session, branch):
 
         def evidence(row, bare_number=False):
             match = re.fullmatch(r'([\w.-]+/[\w.-]+)#([1-9]\d*)', str(row.get('ticket')))
-            commits = [*(row['evidence'].get('commit') or []), row.get('candidate')]
+            commits = covered_commits(row, require_attestation=True)
             return (bool(match) and (match[2] in unnamed if bare_number else (match[1].lower(), match[2]) in cited)
                     and row['status'] == 'done'
-                    and row['stage'] in ('impl', 'qa') and row_covers(row, version)
+                    and row['stage'] in ('impl', 'qa')
                     and any(sha and len(sha) >= SHORTEST_COMMIT and version.startswith(sha) for sha in commits)
                     and not (row.get('qa_counts') or {}).get('fail'))
 

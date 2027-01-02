@@ -225,6 +225,28 @@ class LayerTests(PreauthCase):
                 reasons = self.check('merge', '--branch', 'dev', '--commit', commit)['reasons']
                 self.assertFalse([r for r in reasons if 'Finish QA' in r], reasons)
 
+    def test_repaired_qa_commit_does_not_count_as_testing_the_new_candidate(self):
+        git(self.repo, 'switch', '-qc', 'old-qa')
+        old = self.commit('candidate')
+        git(self.repo, 'switch', '-q', 'dev')
+        self.commit('new base', 'base.txt')
+        git(self.repo, 'cherry-pick', old)
+        git(self.repo, 'branch', '-D', 'old-qa')
+
+        def old_evidence(doc):
+            doc['integration_branch'] = 'dev'
+            doc['items'][1]['evidence'] = {'commit': [old]}
+
+        new = self.amendable(mutate=old_evidence)
+        args = ('merge', '--branch', 'dev', '--commit', new)
+        amend = ('amend', '2', '--reason', 'rebased', '--replace-commit', old, new)
+        self.assertIn('Only tester', self.ledger(*amend, '--by', 'boss', fail=True))
+        self.ledger(*amend, '--by', 'tester')
+        self.ledger('check')
+        self.assertIn(f'Finish QA for #1 at {new}', self.check(*args)['reasons'])
+        self.ledger('amend', '2', '--reason', 'tested the landed commit', '--commit', new, '--by', 'tester')
+        self.assertEqual(self.check(*args)['verdict'], 'allow')
+
     def test_merge_requires_current_review_completed_qa_and_passing_summary(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
         args = ('merge', '--branch', 'dev')
