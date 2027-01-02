@@ -505,12 +505,6 @@ def warnings(doc):
                 print(f'Warning: remove {sorted(stale)} from closed ticket {ticket}', file=sys.stderr)
 
 
-def escalate(doc, row, finding):
-    # The question goes on the controller's panel even when an executor records the review (#946).
-    import lat_ask
-    return lat_ask.escalate(Path(doc['workspace']), doc['session_id'], row, finding, doc.get('orchestrator'))
-
-
 def answered(doc, key):
     workspace, sid = Path(doc['workspace']), doc['session_id']
     if ask := sys.modules.get('lat_ask'):
@@ -666,7 +660,7 @@ def review(doc, row, args):
     if args.action == 'problem':
         return
     result = dict(row=row['id'], reviewer=args.reviewer.strip(), findings=args.finding,
-                  clean=args.clean, final=args.final, decision=None, at=now())
+                  clean=args.clean, final=args.final, at=now())
     result['rerun_acks'] = args.rerun_ack
     if args.tiny_confirm:
         if not (row['tiny'] and args.clean and row['base_commit']):
@@ -687,17 +681,27 @@ def review(doc, row, args):
         if args.tiny_confirm:
             result.update(final=True, commit=result['tiny']['commit'])
     doc['reviews'].append(result)
+    stage = row['stage']
+    if stage not in ('impl', 'spec-review'):
+        return
     rounds = [r for r in doc['reviews'] if r['row'] == row['id']]
-    if row['stage'] == 'impl':
+    if stage == 'impl':
         rounds = [r for r in rounds if r['final']]
     blocking = [r for r in rounds if any(f.startswith(('甲:', '乙:')) for f in r['findings'])]
-    count = len(rounds if row['stage'] == 'spec-review' else blocking)
-    if row['stage'] == 'impl':
-        count = len({r.get('commit') or r['at'] for r in blocking})
-    if result in blocking and count >= 3:
-        result['decision'] = escalate(doc, row, '\n'.join(args.finding))
-        block(doc, row, result['decision'], result['decision'])
-        print(f"DECIDE: {result['decision']} r1")
+    if not blocking or blocking[-1] is not result:
+        return
+    count = len(rounds)
+    if stage == 'impl':
+        commit = result.get('commit')
+        previous = {r['commit'] for r in blocking[:-1] if r.get('commit')}
+        if not commit or commit in previous:
+            return
+        count = len(previous) + 1
+    if count >= 3 and count % 3 == 0:
+        print(f"第 {row['id']} 列（票號 {row['ticket']}，{stage}）第 {count} 輪審查仍有甲或乙級問題。"
+              "此列未鎖定，可以繼續修復。\n"
+              "主控若要發起參謀投票或詢問使用者，可參考下列指令。\n"
+              f"  lat.py ask --category other --subject none --row {row['id']} --authority '...'")
 
 
 def eta_fields(text):
