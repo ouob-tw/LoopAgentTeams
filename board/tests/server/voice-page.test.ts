@@ -284,16 +284,25 @@ test('the voice is told before every sentence whose page it is about, also when 
 
 test('a call taken over, or connected again, goes by the page open on the device that has it now', async () => {
 	const { fixture, speak, link } = await call();
-	await speak('s-shop', '他做到哪了');
+	// Exercise the slow read deliberately. Wait for both the page identity and the transcript
+	// before handing off; whether a fast helper beats the patience timer depends on host load.
+	const slowTranscriptPlan = { output: { controllers: fixture.listed() }, transcriptDelayMs: 1_000 };
+	fixture.setHelper(slowTranscriptPlan);
+	say(fixture, 's-poster', [{ text: '海報排版好了' }]);
+	await speak('s-shop', '他做到哪了', () => count(fixture, 2));
 	const other = await fixture.login();
 	const heard = await listen(fixture, other);
 	const theirs = await begin(fixture, other);
 	expect((await link({ turn: 'old', page: { id: 's-shop' } })).status).toBe(409);
-	await talker(fixture, other, theirs, heard).speak('s-poster', '他呢');
+	await talker(fixture, other, theirs, heard).speak('s-poster', '他呢', () => count(fixture, 4));
 	expect(given(fixture).at(-1).page.id).toBe('s-poster');
 	await fixture.fetch('/api/voice-call', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: theirs.key, reason: '語音連線中斷' }), cookie: other });
 	const again = await begin(fixture, other, theirs.key);
-	await talker(fixture, other, again, heard).speak('s-shop', '這個呢');
-	expect(given(fixture)).toHaveLength(3);
-	expect(given(fixture)[2]).toMatchObject({ page: { id: 's-shop' }, messages: [{}] });
+	await talker(fixture, other, again, heard).speak('s-shop', '這個呢', () => count(fixture, 6));
+	const shop = { id: 's-shop', name: 'kilo', text: '匯出功能的測試跑完了，共 42 項通過。' };
+	const poster = { id: 's-poster', name: 'bure', text: '海報排版好了' };
+	expect(given(fixture)).toMatchObject([shop, poster, shop].flatMap(({ id, name, text }) => [
+		{ page: { id }, messages_unread: expect.stringContaining('還在讀') },
+		{ page: { id, name }, messages: [{ text }] }
+	]));
 }, 40_000);
